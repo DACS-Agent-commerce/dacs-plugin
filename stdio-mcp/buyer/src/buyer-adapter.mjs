@@ -405,17 +405,18 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
 
   /** The `work` of a fresh or resumed Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal}`, from which the view is made. */
   function startWork({ purchaseId, operationId, approval, stage, beforeUsedSlot }) {
-    const from = START_STAGES.indexOf(stage);
+    const from = START_STAGES.indexOf(stage), isResumed = beforeUsedSlot !== undefined;
     demand(from >= 0 && (beforeUsedSlot === undefined || typeof beforeUsedSlot === 'function'), 'invalid_state');
     return async ({ owner, wallet, operation, token, historyMark, markHistory }) => {
       const scope = { purchaseId, operationId, approval }, address = operation.terms.buyer.wallet, saved = () => readers.operation(purchaseId).state.protocol;
       // isUnanswered: a request may be without its answer. isOut: the CREATE may have been issued.
-      let mark = historyMark, isUnanswered = false, isOut = false;
+      let mark = historyMark, isUnanswered = isResumed, isOut = false, isPageEnd = false, sellerRefusal = null;
       const outcomeAt = error => mapPurchaseView(readers.operation(purchaseId), { historyMark: mark, clientResult: error }).outcome;
-      /** What the step answers when it cannot go on. Only a coded refusal with nothing left open may end the Start, and never during a stop. */
+      /** What the step answers when it cannot go on. A fresh Start ends on any coded refusal with nothing open; a resumed step ends only after a declined/expired page or a signed seller refusal. Never during a stop. */
       function settle(error) {
         if (isOver(purchaseId)) return { isUnsent: !isOut };
-        const isUnsent = !isOut && !isUnanswered && typeof error?.code === 'string' && !isStopped();
+        const mayEnd = isResumed ? (isPageEnd || (!isUnanswered && error === sellerRefusal)) : !isUnanswered;
+        const isUnsent = !isOut && mayEnd && typeof error?.code === 'string' && !isStopped();
         return { isUnsent, clientResult: error ?? undefined, historyMark: mark, refusal: isUnsent && outcomeAt(error) };
       }
       async function ask(name, input) {
@@ -426,8 +427,9 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
           // The client throws a signed refusal of the seller as an error of its own. Only its history says whose it is.
           const isSellers = mark !== null && historyOf(readers, purchaseId)?.slice(mark).some(({ type, data }) => type === 'protocol_seller_session_refused' && data.code === thrown?.code);
           const error = isSellers ? Object.assign(new OperationError(thrown.code, thrown.code), { answerClass: 'definite' }) : thrown;
-          // Nothing is open after a refusal on this computer that saved nothing, or after the seller refused the very first request.
-          const isLocal = error instanceof OperationError && error.answerClass === undefined && mark !== null && markHistory() === mark;
+          if (isSellers) sellerRefusal = error;
+          // Nothing is open after a refusal on this computer that saved nothing (fresh Start only), or after the seller refused the very first request.
+          const isLocal = !isResumed && error instanceof OperationError && error.answerClass === undefined && mark !== null && markHistory() === mark;
           isUnanswered = !isLocal && outcomeAt(error).class !== 'refused';
           throw error;
         });
@@ -509,7 +511,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
           const answer = await pages.showDecisionPage({ card, expiresAt: approvalDeadlineMs(operation) })
             .catch(error => ({ approval_expired: 'expired', buyer_operation_refused: 'closed' })[error?.code] ?? Promise.reject(error));
           if (answer === 'closed') return { clientResult: { code: 'buyer_operation_refused', message: PAGE_CLOSED }, historyMark: mark };
-          demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : 'approval_expired');
+          if (answer !== 'approved') { isPageEnd = true; refuse(answer === 'declined' ? 'approval_declined' : 'approval_expired'); }
           assertShownText(card, canonicalize(content));
           await savedPurchases.saveCharge(purchaseId, content.content.debit.totalOs, { owner });
           const write = { ...scope, kind: ANCHOR_WRITE.kind, content, material: { createPreimage: captured.params[0].transaction.content.data[1], feeCeilingOs }, originalRequest: captured };
@@ -533,6 +535,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
         return await anchorPermit.withStep({ ...scope, stage: 'anchor', owner, wallet, guard, readOperation: () => readers.operation(purchaseId), readCharge: () => savedPurchases.getCharge(purchaseId, { owner }) }, drive);
       } catch (error) {
         if (beforeUsedSlot && ['approval_intent_invalid', 'approval_intent_missing'].includes(error?.code)) throw error;
+        if (approval !== 1) return { isUnsent: false, clientResult: error ?? undefined, historyMark: mark };
         return settle(error);
       }
     };

@@ -517,13 +517,20 @@ export function createReservationLane(options) {
     return Object.freeze({matched: Object.freeze(matched), unmatched: Object.freeze(unmatched)});
   }
 
+  /** Whether `id` is a reconciliation revocation settlement ID for this purchase's anchor stage. */
+  const revokedAnchorId = (purchaseId, id) => {
+    const prefix = `${purchaseId}:anchor:`, suffix = ':revoked';
+    return typeof id === 'string' && id.startsWith(prefix) && id.endsWith(suffix)
+      && /^(0|[1-9][0-9]*)$/.test(id.slice(prefix.length, -suffix.length));
+  };
+
   /** The trusted reader's proof that the Start ended with no wallet anchor attempt and Approval 1 closed at that revision. */
-  function proveUnsent(owner, {purchaseId, operationId, bindingClosedRevision}, floor) {
+  function proveUnsent(owner, {purchaseId, operationId, bindingClosedRevision}, floor, statuses = TERMINAL) {
     let proof;
     try { proof = options.readUnsentStart(owner, purchaseId); } catch (cause) { refuse(UNPROVEN, cause); }
     const {operation, history, approval1} = proof ?? {};
     const protocol = operation?.state?.protocol;
-    if (operation?.id !== operationId || !TERMINAL.includes(operation.status) || !plain(protocol) ||
+    if (operation?.id !== operationId || !statuses.includes(operation.status) || !plain(protocol) ||
         (Object.hasOwn(protocol, 'walletAnchor') ? protocol.walletAnchor !== null : 'walletAnchor' in protocol) ||
         protocol.stage === 'agreement-anchored' || protocol.agreement !== undefined || !Array.isArray(protocol.attempts) ||
         protocol.attempts.some(a => a?.outcome === 'anchored') || !Array.isArray(history) || history.length < Math.max(floor, 1) ||
@@ -536,45 +543,63 @@ export function createReservationLane(options) {
   /**
    * Frees both stages of a Start that ended before any anchor attempt, on durable proof only. Writes both intents,
    * settles each missing stage to zero with release, then marks both done; a proved repeat finishes or returns the pair.
+   * When reconciliation already freed the anchor stage as `revoked`, frees the remaining payment stage by the same proof.
    */
   async function releaseUnsentStart(owner, request) {
     const {purchaseId, operationId, bindingClosedRevision: closedAt} = plain(request) ? request : {};
     if (Object.keys(request ?? {}).length !== 3 || !validId(purchaseId) || !validId(operationId) || !count(closedAt)) refuse(UNPROVEN);
     requireOwner(owner);
     const ids = STAGES.map(stage => `${UNSENT}${stage}:${closedAt}`);
-    // The one untouched pair, or one carrying exactly this release's two intents and a prefix of its two events.
+    // Either the untouched/unsent pair, or a cancelled Start whose bound anchor stage is already freed as `revoked`.
     const pair = () => {
       let stages;
       try { ({stages} = inspect(purchaseId, {settling: i => i.settlementId.startsWith(UNSENT)})); } catch (cause) { refuse(UNPROVEN, cause); }
       const rows = journal.liveView().settlementIntents.filter(i => i.purchaseId === purchaseId);
       const [anchor, payment] = STAGES.map(stage => stages[stage]);
       const events = [anchor, payment].map(s => s.record?.settlements.map(e => e.id) ?? []);
-      const exact = (i, n) => i.intentId === ids[n] && i.settlementId === ids[n] && i.stage === STAGES[n] && i.release &&
-        sameParts(i, ZERO, 'retained') && i.state === rows[0].state && i.state !== 'closed-refused';
-      if (!anchor.record || !payment.record || payment.intent.binding || (anchor.intent.binding && anchor.intent.binding.operationId !== operationId) ||
-          (rows.length ? rows.length !== 2 || !rows.every(exact) : events.flat().length) ||
+      if (!anchor.record || !payment.record || payment.intent.binding || (anchor.intent.binding && anchor.intent.binding.operationId !== operationId)) refuse(UNPROVEN);
+      const exactUnsent = (i, n, state) => i.intentId === ids[n] && i.settlementId === ids[n] && i.stage === STAGES[n] && i.release &&
+        sameParts(i, ZERO, 'retained') && i.state === state && i.state !== 'closed-refused';
+      const anchorRevoked = rows.length >= 1 && rows.length <= 2 && rows.find(i => i.stage === 'anchor' && !isUnsentRelease(i));
+      if (anchorRevoked) {
+        const payRow = rows.find(i => i !== anchorRevoked);
+        const anchorOk = anchor.intent.binding?.operationId === operationId && anchorRevoked.state === 'done' && anchorRevoked.key === anchor.key &&
+          anchorRevoked.release === true && sameParts(anchorRevoked, ZERO, 'retained') && count(anchorRevoked.historySeq) &&
+          revokedAnchorId(purchaseId, anchorRevoked.settlementId) && anchor.record.released === true &&
+          Object.values(anchor.record.remaining).every(part => part === 0n) &&
+          events[0].length === 1 && events[0][0] === anchorRevoked.settlementId;
+        const payOk = payRow
+          ? exactUnsent(payRow, 1, payRow.state) && events[1].every(id => id === ids[1])
+          : events[1].length === 0;
+        if (!anchorOk || !payOk) refuse(UNPROVEN);
+        return {rows: payRow ? [payRow] : [], events, keys: [anchor.key, payment.key], anchorId: anchorRevoked.settlementId, floor: Math.max(anchorRevoked.historySeq, payRow?.historySeq ?? 1), revokedAnchor: true};
+      }
+      if ((rows.length ? rows.length !== 2 || !rows.every((i, n) => exactUnsent(i, n, rows[0].state)) : events.flat().length) ||
           events.some((seen, n) => seen.some(id => id !== ids[n])) || (events[1].length && !events[0].length)) refuse(UNPROVEN);
-      return {rows, events, keys: [anchor.key, payment.key]};
+      return {rows, events, keys: [anchor.key, payment.key], anchorId: ids[0], floor: rows[0]?.historySeq ?? 1, revokedAnchor: false};
     };
-    let {rows, events, keys} = pair();
-    const seq = proveUnsent(owner, request, rows[0]?.historySeq ?? 1);
+    let {rows, events, keys, anchorId, floor, revokedAnchor} = pair();
+    const checkProof = minSeq => proveUnsent(owner, request, minSeq, revokedAnchor ? ['cancelled'] : TERMINAL);
+    const seq = checkProof(floor);
     if (!rows.length) {
-      const {revision} = journal.liveView();
-      const added = STAGES.map((stage, n) => {
-        const {parts, ...fields} = newIntent(purchaseId, stage, keys[n], ZERO);
+      const {revision} = journal.liveView(), targetStages = revokedAnchor ? [1] : [0, 1];
+      const added = targetStages.map(n => {
+        const {parts, ...fields} = newIntent(purchaseId, STAGES[n], keys[n], ZERO);
         return {...fields, intentId: ids[n], settlementId: ids[n], retained: parts, release: true, historySeq: seq, expectedRevision: revision};
       });
       const committed = await journal.updateUnderOwner(owner, doc => { (doc.settlementIntents ??= []).push(...added); });
       requireOwner(owner);
       if (journal.liveView().revision !== committed.revision) refuse(UNPROVEN);
-      ({rows, events} = pair());
-      proveUnsent(owner, request, seq);
+      ({rows, events, anchorId, revokedAnchor} = pair());
+      checkProof(seq);
     }
-    if (rows[0].state === 'open') for (const n of [0, 1]) if (!events[n].length) ledger.settle(keys[n], ids[n], ZERO, {release: true});
+    const targetStages = revokedAnchor ? [1] : [0, 1];
+    if (rows[0].state === 'open') for (const n of targetStages) if (!events[n].length) ledger.settle(keys[n], ids[n], ZERO, {release: true});
     const [anchor, payment] = keys.map(key => ledger.keyed(key));
-    if (![anchor, payment].every((r, n) => r.released && r.settlements.length === 1 && r.settlements[0].id === ids[n])) refuse(UNPROVEN);
-    // With both events there from an earlier call, nothing above has saved the ledger.
-    if (rows[0].state === 'open') await (events.every(seen => seen.length) ? completeSaved : markDone)(owner, rows);
+    const expectedIds = [anchorId, ids[1]];
+    if (![anchor, payment].every((r, n) => r.released && r.settlements.length === 1 && r.settlements[0].id === expectedIds[n])) refuse(UNPROVEN);
+    // With all target events there from an earlier call, nothing above has saved the ledger.
+    if (rows[0].state === 'open') await (targetStages.every(n => events[n].length) ? completeSaved : markDone)(owner, rows);
     return Object.freeze({anchor, payment});
   }
 
