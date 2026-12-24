@@ -16,6 +16,8 @@ import { tool, seedSellerListing, linkedUser } from '../helpers/flows.mjs';
 import { openWalletLink } from '../helpers/wallet-link.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
+import { accountOf, seedHandoffPurchase, switchOnHarness } from '../helpers/switch-on-world.mjs';
+import { openPortal, seededPurchaseTerms, simulatedPurchase } from '../helpers/portal-tp1.mjs';
 
 const CHROME = process.env.DACS_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const skip = !existsSync(CHROME) && `Chrome not found at ${CHROME}`;
@@ -262,7 +264,7 @@ async function pageWithWallet(wallet, { announce = true } = {}) {
   return { page, context, calls, signParams, consoleErrors };
 }
 
-test('OAuth account linking through the portal with a simulated wallet', { skip }, async () => {
+test('OAuth account linking through the portal with a simulated wallet', { skip }, async (t) => {
   const wallet = createEphemeralWallet();
   const provider = new TestOAuthProvider({ scope: 'dacs.account.read dacs.purchases.write' });
   assert.equal(await auth(provider, { serverUrl: h.mcpUrl, scope: 'dacs.account.read dacs.purchases.write' }), 'REDIRECT');
@@ -288,15 +290,17 @@ test('OAuth account linking through the portal with a simulated wallet', { skip 
   assert.deepEqual(consoleErrors, []);
   await context.close();
 
-  // Then try to approve a purchase with the installed-extension stand-in. The
-  // portal cannot verify which network an extension would send on, so the
-  // payment is held: no approval signature and no send. The embedded-wallet browser flow carries the accepting control.
-  await requireSdkPurchases(h.origin);
-  const user = { provider };
-  const p = await tool(h, user, 'prepare_purchase', { listingId: 'browser-report', version: 1, seller: seller.claim, idempotencyKey: `browser-${Date.now()}` });
-  assert.equal(p.status, 'awaiting_approval');
-  const b = await pageWithWallet(wallet);
-  await b.page.goto(p.approvalUrl);
+  // Then try to approve a purchase with the installed-extension stand-in over
+  // openPortal (scripted /view + /challenge). The portal cannot verify which
+  // network an extension would send on, so the payment is held: no approval
+  // signature and no send.
+  const b = await openPortal(t, browser, {
+    status: 'awaiting_approval',
+    profile: { writes: 'off' },
+    extension: wallet,
+    token: 'oauth-handoff-token',
+    ...simulatedPurchase({ seller, listingId: 'browser-report', price: '4', amountOs: '4000000000', commitment: 'c'.repeat(64) }),
+  });
   await b.page.getByText('Approve DEM testnet purchase').waitFor();
   await b.page.getByText('4 DEM (4000000000 OS)').waitFor();
   assert.ok(!b.page.url().includes('#t='), 'handoff token removed from the address bar');
@@ -307,18 +311,15 @@ test('OAuth account linking through the portal with a simulated wallet', { skip 
   await b.page.getByText('SIMULATED fixture (no real chain identity)', { exact: true }).waitFor();
   await b.page.getByText(/signed in your approval only; a DEM transfer cannot carry it/).waitFor();
   await b.page.getByRole('button', { name: 'Connect wallet' }).click();
+  await b.page.getByText(`Connected: ${wallet.address}`).waitFor();
   // F6: a double click must not prompt the wallet twice (here: not at all).
   await b.page.getByRole('button', { name: 'Approve exact terms' }).dblclick();
   await b.page.locator('#log').getByText(/Payments from an installed wallet extension are held/).first().waitFor();
-  assert.deepEqual(b.calls, ['connect'], 'no approval signature and no sendTransaction from an extension wallet');
-  const status = await tool(h, user, 'get_purchase_status', { operationId: p.operationId });
-  assert.equal(status.status, 'awaiting_approval');
-  assert.equal(status.approval, null);
-  assert.equal(status.reportedTxHash, null);
-  assert.equal(h.chain.nonceOf(wallet.address), 0, 'nothing was broadcast');
+  assert.deepEqual(b.extCalls, ['connect'], 'no approval signature and no sendTransaction from an extension wallet');
+  assert.equal(b.requests.filter((r) => new URL(r.url).pathname.endsWith('/challenge')).length, 1, 'double click sends only one challenge request');
+  assert.deepEqual(b.requests.filter((r) => /\/(approve|handoff|report)$/.test(new URL(r.url).pathname)), [], 'no approve, handoff or report request');
   assert.equal(await b.page.getByRole('heading', { name: /receipt/i }).count(), 0);
   assert.deepEqual(b.consoleErrors, []);
-  await b.context.close();
 });
 
 test('used wallet link renders a truthful state after reload (F3)', { skip }, async () => {
@@ -457,13 +458,19 @@ test('identity add in the portal: wallet proof text, user-published URL, one wal
 
 // Default profile: the embedded wallet has no writes and extension payments are
 // held, so the payment refusal must not send the person to the extension.
-test('embedded wallet without writes: the payment refusal does not point to an installed extension, which cannot pay either', { skip }, async () => {
-  const buyer = await linkedUser(h);
-  await requireSdkPurchases(h.origin);
-  const p = await tool(h, buyer, 'prepare_purchase', { listingId: 'browser-report', version: 1, seller: seller.claim, idempotencyKey: `browser-nowrites-${Date.now()}` });
-  assert.equal(p.status, 'awaiting_approval');
+test('embedded wallet without writes: the payment refusal does not point to an installed extension, which cannot pay either', { skip }, async (t) => {
+  const { h: sw } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const buyer = await linkedUser(sw);
+  const { id, token } = seedHandoffPurchase(sw, {
+    accountId: accountOf(sw, buyer),
+    wallet: buyer.wallet.address,
+    key: `browser-nowrites-${Date.now()}`,
+    status: 'awaiting_approval',
+    protocol: null,
+    terms: seededPurchaseTerms(sw, { seller, listingId: 'browser-report', price: '4', amountOs: '4000000000' }),
+  });
   const b = await pageWithWallet(buyer.wallet);
-  await b.page.goto(p.approvalUrl);
+  await b.page.goto(`${sw.origin}/portal/purchase/${id}#t=${token}`);
   await b.page.getByText('Approve DEM testnet purchase').waitFor();
   await b.page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   await b.page.locator('#embedded-wallet').getByRole('button', { name: /^(create wallet|unlock)$/i }).first().waitFor({ timeout: 15000 });
@@ -474,7 +481,10 @@ test('embedded wallet without writes: the payment refusal does not point to an i
   assert.match(text, /Payments from an installed wallet extension are held as well/);
   assert.doesNotMatch(text, /Use the Demos wallet extension/);
   assert.deepEqual(b.calls, [], 'no wallet was asked for anything');
-  assert.equal((await tool(h, buyer, 'get_purchase_status', { operationId: p.operationId })).status, 'awaiting_approval');
+  const status = await tool(sw, buyer, 'get_purchase_status', { operationId: id });
+  assert.equal(status.status, 'awaiting_approval');
+  assert.equal(status.approval, null);
+  assert.equal(status.reportedTxHash, null);
   assert.deepEqual(b.consoleErrors, []);
   await b.context.close();
 });

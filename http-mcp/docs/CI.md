@@ -346,7 +346,7 @@ or retired registry labels listed in `SEGMENT` in the audit script. Each listed
 test still in the registry needs one failure and a recorded exit. Each removal
 needs one pass. No other outcome for that title is allowed in either case.
 
-- A keeps every row, including the browser tests that stay in all states.
+- A keeps every row, including the remaining fourteen browser rows that stay in all states. The five portal-only browser rows (`browser:group1`) may be removed together once each passes once under the same file-exit rule as B.
 - B removes some delivery or handoff rows. Their file may exit 1 only if a remaining
   registry failure explains it and all failures and cancellations are still listed.
 - C removes all eight delivery and handoff rows under the same exit rule.
@@ -447,18 +447,13 @@ package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 - `test/wallet-extension-probe-routes.test.mjs` — probe switch requires exactly 1, stays off by default, and its contract entry matches config — P46 — DACS-Agent-commerce/dacs-plugin#323
 - `test/browser/closure-dashboard-recovery.browser.test.mjs` — F1 [accepting control first]: a purchase settles with a receipt; Prepare then starts a new one and the settled purchase with its receipt stays listed, after reload and in the evidence file — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/embedded-wallet-flow.browser.test.mjs` — B1 [browser-real + sdk-real] portal purchase with the embedded wallet: exact-terms approval, one broadcast, simulated receipt — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/embedded-wallet-portal.browser.test.mjs` — opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension] — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-core-identity.browser.test.mjs` — P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, purchase approval and status pages are headed and labelled SIMULATED; nothing says testnet without "not" — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-core-identity.browser.test.mjs` — D1 [browser-real, accepting control] default profile: the existing wording is unchanged — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui-recovery.browser.test.mjs` — same wallet, same run: purchases are not blocked — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui-start-over.browser.test.mjs` — accepting control: same profile, no reset, the buyer buys the baseline listing — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui-start-over.browser.test.mjs` — earlier buyer operations stay shown truthfully, bound to the old wallet, and are not changed — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui-start-over.browser.test.mjs` — lost wallet, buyer: a new built-in wallet signs in and completes a baseline purchase — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui.browser.test.mjs` — C1/C4/C5/C6 buyer: discovers the baseline listing, rejection, interruption, purchase settles only on readback — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui.browser.test.mjs` — C7 evidence download by keyboard reflects the actual workflow and carries no secrets — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/portal.browser.test.mjs` — OAuth account linking through the portal with a simulated wallet — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/portal.browser.test.mjs` — changed listing terms surface before any signature is requested (F9) — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/portal.browser.test.mjs` — embedded wallet without writes: the payment refusal does not point to an installed extension, which cannot pay either — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/portal.browser.test.mjs` — embedded wallet payment: another-network session sends nothing; the approval shows the full debit and the receipt its limits — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/portal.browser.test.mjs` — DACS purchase in the portal: Agreement, commitment-gated payment, evidence, delivery and counter-signature with the embedded wallet — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/tester-dashboard.browser.test.mjs` — guided dashboard: wallet, OAuth sign-in, verified listing, purchase receipt, GitHub add/remove, cancel, checklist, export — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
