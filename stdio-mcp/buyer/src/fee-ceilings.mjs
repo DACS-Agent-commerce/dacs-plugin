@@ -20,7 +20,9 @@ export function networkFeeCeilingOs() {
  * The frozen `{sessionCeilingOs, passCeilingOs}` of a step `{stages, priceOs, operation}`, both equal. A step that pays gets what the signed
  * CREATE of the saved purchase `operation` left. It needs a positive bigint price, which is only checked. Any other step gets the whole limit,
  * and its price and purchase are not read. Throws purchase_composition_invalid with `details.field`, or the client's own write-fee-cap when
- * the signed CREATE is missing, changed or unreadable.
+ * the signed CREATE is missing, changed or unreadable. The caller checks `networkFeeCeilingOs()` before building the purchase factory, relies
+ * on the step opener to validate returned limits, and passes the client's smaller CREATE limit to `runStep` for an anchor pass instead of
+ * `passCeilingOs`.
  */
 export function stepFeeCeilings(step) {
   const stages = Array.isArray(step?.stages) ? [...step.stages] : [undefined];
