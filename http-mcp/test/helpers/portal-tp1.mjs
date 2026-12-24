@@ -242,11 +242,12 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
   let reverted;
   if (removeCall) {
     const original = await readFile(new URL('portal.js', assets), 'utf8');
-    const calls = [...original.matchAll(/^ +provider.*\.setRelayAccess.*;$/gm)];
-    assert.equal(calls.length, 2);
-    const call = calls[removeCall === 'approve' ? 0 : 1];
-    reverted = original.slice(0, call.index) + original.slice(call.index + call[0].length);
-    assert.equal([...reverted.matchAll(/^ +provider.*\.setRelayAccess.*;$/gm)].length, 1);
+    // Approval and handoff share one call. An empty statement takes its place, because an else follows it.
+    const call = 'provider.setRelayAccess?.(next.relayAccess?.capability);';
+    const parts = original.split(call);
+    assert.equal(parts.length, 2);
+    assert.equal(original.match(/setRelayAccess\?\.\(/g).length, 1);
+    reverted = parts.join(';');
   }
   await page.route('**/*', async (route) => {
     const req = route.request();
