@@ -93,6 +93,9 @@ const allowed = {
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
   'test/buyer/purchase-gates.test.mjs': {replaces: "the client's RPC endpoint rule, for the network name check only",
     names: ['/rpc-binding.mjs?rule', '@kynesyslabs/dacs-client/rpc-endpoint', 'data:text/javascript,*'], preloads: []},
+  // It starts a child on a PTY with a temporary runtime and cold-status observer hook for resolve-purchase.mjs.
+  'test/buyer/runtime.test.mjs': {replaces: 'nothing itself: one child observes runtime.mjs and cold-status.mjs below resolve-purchase.mjs',
+    names: [], preloads: ['process']},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
   // It names the scanned words and starts the children below.
   [self]: {replaces: 'nothing'},
