@@ -133,6 +133,8 @@ async function registeredTitles(name) {
 const displayTitles = [
   'a held installed verifier gives false availability and purchasability, an admitted result with the activation substituted gives both true in keystore mode, and a Directory field turns neither on',
   'a missing or failed coordinate check, or a changed listing id, version, seller or content in the verified listing, refuses listing_mismatch before preparation or approval',
+  'a second check that got no answer from the chain shows the Listing as not for sale with its own reason, and hides no other fault',
+  'a second check that passes the Listing without an answer from the chain never shows it for sale',
   'a supported Listing is a raw purchase candidate with the simulated or the keystore wallet mode and with no other',
   'a purchase check that is not admitted keeps the Listing visible and not for sale',
 ];

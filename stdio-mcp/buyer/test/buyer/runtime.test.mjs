@@ -605,10 +605,12 @@ test('a purchase needs a valid daily limit, keystore path, writesEnabled, allowl
   assert.equal(checkPayee(OTHER_PAYEE.slice(2)), undefined);
   assert.throws(() => checkPayee(BUYER_ADDRESS), { code: 'purchase_payee_not_allowed' });
   assert.throws(() => checkPayee('not-an-address'), { code: 'purchase_payee_not_allowed' });
-  // Filesystem STOP file refuses before any node request or lock.
+  // Filesystem STOP file refuses before any node request or lock, and before the password is read.
+  const noPassword = { ...base, keystorePassphrase: undefined };
   writeFileSync(join(h.dir, 'STOP'), '');
-  await assert.rejects(createPurchaseFactory(base, h.factorySeams()).get(), { code: 'writes_stopped' });
+  for (const cfg of [base, noPassword]) await assert.rejects(createPurchaseFactory(cfg, h.factorySeams()).get(), { code: 'writes_stopped' });
   rmSync(join(h.dir, 'STOP'));
+  await assert.rejects(createPurchaseFactory(noPassword, h.factorySeams()).get(), { code: 'keystore_passphrase_unavailable' });
   h.untouched();
 });
 
@@ -1318,7 +1320,8 @@ async function clientLeaves(h, { early = false, fails = false, display = false }
     await new Promise(resolve => setImmediate(resolve));
     process.stdout.write(JSON.stringify(seen));
   `;
-  return promisify(execFile)(process.execPath, ['--import', new URL('../helpers/activation-hook.mjs', import.meta.url).href, '--input-type=module', '-e', child, JSON.stringify({ env: h.env, coords, early, fails, display, trustedNode, approvalOrigin })],
+  const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
+  return promisify(execFile)(process.execPath, ['--import', activationHook, '--input-type=module', '-e', child, JSON.stringify({ env: h.env, coords, early, fails, display, trustedNode, approvalOrigin })],
     { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 }).then(({ stdout, stderr }) => ({ exit: 0, stdout, stderr }), ({ code, stdout, stderr }) => ({ exit: code, stdout, stderr }));
 }
 
@@ -1375,7 +1378,8 @@ test('outside the Node versions of the purchase store dacs_buy refuses before th
     process.stdout.write(JSON.stringify(rows));
   `;
   const older = ['20.19.0', '22.12.9', '22.13.0', '22.22.1', '23.4.0', '24.0.0', '24.14.9', '25.0.0', '26.1.0'], current = ['22.22.2', '24.15.0'];
-  const { stdout } = await promisify(execFile)(process.execPath, ['--import', new URL('../helpers/activation-hook.mjs', import.meta.url).href, '--input-type=module', '-e', child, JSON.stringify({
+  const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
+  const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, '--input-type=module', '-e', child, JSON.stringify({
     env: h.env, forms: [coords, { purchaseId }], versions: [...older.map(version => [version, false]), ...current.map(version => [version, true])], trustedNode, approvalOrigin,
     blocks: [0, 1, 2].map(number => blockReply(number, DEC16_TESTNET.chainIdentity)),
   })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 });
