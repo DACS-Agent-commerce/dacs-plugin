@@ -111,7 +111,8 @@ test('default page: a check that runs out of time names the re-check button only
     assert.deepEqual(waiting, [open_ ? ['Re-check DACS steps'] : [], 0], label);
     // The time limit always leaves the click on the page, once, and the text that names it.
     assert.deepEqual(h.buttons(), ['Re-check DACS steps'], label);
-    assert.match(h.log(), /Still checking the DACS steps\. Nothing was resent; the server keeps checking\./, label);
+    assert.match(h.log(), /Still checking the DACS steps\. The server keeps checking\./, label);
+    assert.doesNotMatch(h.log(), /Nothing was resent/, label);
     assert.equal(names(h), 1, h.log());
     assert.equal(h.text().includes('was paused while writes were stopped'), open_ && paused, label);
     assert.equal(h.wallet.length, 1, label);
