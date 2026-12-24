@@ -36,7 +36,7 @@ const validPins = list => list === undefined || (Array.isArray(list) && list.eve
 
 export function checkThinPlugin(root, config) {
   root = fs.realpathSync(root);
-  const violations = [], unverifiable = [], waivers = [], edges = [], modules = new Map(), skipped = [];
+  const violations = [], unverifiable = [], waivers = [], edges = [], modules = new Map(), skipped = [], places = new Set();
   const rel = p => within(root, p) ? path.relative(root, p).split(path.sep).join('/') || '.' : '<outside-project>';
   const issue = (list, rule, file, line = 0, detail = '') => list.push({rule, file: rel(file), line, detail});
   const readJson = p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { issue(unverifiable, 'unreadable-json', p); return null; } };
@@ -227,7 +227,9 @@ export function checkThinPlugin(root, config) {
     for (const res of stars) { const o = follow({res, name}); if (o !== 'absent') return o; }
     return 'absent';
   }
-  const report = {violation: row => violations.push(row), unverifiable: row => unverifiable.push(row), waiver: row => waivers.push(row), edge: row => edges.push(row)};
+  // The scanner gives one row per place, so its rows about a line of code are counted as they come, also when two are equal.
+  const place = list => row => { if (row.line > 0) places.add(row); list.push(row); };
+  const report = {violation: place(violations), unverifiable: place(unverifiable), waiver: row => waivers.push(row), edge: row => edges.push(row)};
   const scan = createModuleScanner({ts, config, resolve, exportOrigin: originOf, rel, report, modules});
 
   const entryResultsByIndex = new Map(), plainResults = new Map(), plainEntries = [], sameAsEntries = [], sameAsNames = new Set();
@@ -286,7 +288,7 @@ export function checkThinPlugin(root, config) {
 
   function finish(entries = [], bfsEntries = entries) {
     const exitCode = violations.length ? 1 : unverifiable.length ? 2 : 0;
-    const dedup = rows => [...new Map(rows.map(r => [JSON.stringify(r), r])).values()];
+    const dedup = rows => [...new Map(rows.map(r => [places.has(r) ? r : JSON.stringify(r), r])).values()];
     // Multi-source breadth-first traversal from the entry modules: one shortest local import chain
     // per finding, starting at the closest configured entry and independent of scan order; a module
     // already reached is never queued again, so a cycle ends the walk.

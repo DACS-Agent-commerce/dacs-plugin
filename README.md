@@ -185,7 +185,9 @@ they were not downloaded from the registry. demosdk is the registry's own
 package, checked the same way. A missing or different archive stops the check
 before it installs a plugin. Known findings are listed in
 `scripts/ci/import-check-known-findings.json` and compared by
-`scripts/ci/import-check-known.mjs`: the job exits 0 when every finding matches
+`scripts/ci/import-check-known.mjs`. An entry names the plugin, the file, the
+rule, the imported or defined name or the exact piece of code, the count and the
+reason, and never a line number. The job exits 0 when every finding matches
 that list (printing `known findings: N, not release-ready`, with notices for
 vanished entries or lower counts outside `main`), 1 for any new finding, higher
 count, or (with `--exact` on `main`) vanished entry or lower count, and 2 for

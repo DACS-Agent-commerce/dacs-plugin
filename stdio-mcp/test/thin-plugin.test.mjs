@@ -316,6 +316,18 @@ test('an unsupported config fails closed', t => {
   for (const config of [{}, null, {...f.config, entries: []}]) assert.equal(checkThinPlugin(f.root, config).exitCode, 2);
 });
 
+test('the report counts two places on one line as two findings, also with the same code, and an unreadable file once', t => {
+  const f = fixture(t, `import './data.json';\nimport './more.js';\nexport const both = [table[key], table[key], other[key]];`);
+  f.put('src/more.ts', `import './data.json';`); f.put('src/data.json', '{');
+  const r = f.run(), read = r.unverifiable.filter(u => u.rule === 'computed-member-read');
+  assert.deepEqual(read.map(u => u.detail), ['table[key]', 'table[key]', 'other[key]']);
+  assert.equal(new Set(read.map(u => u.line)).size, 1);
+  assert.equal(r.unverifiable.filter(u => u.rule === 'unreadable-json').length, 1);
+  assert.equal(r.summary.graph.rules['computed-member-read'], 3);
+  const local = fixture(t, 'export function deriveJobId(a) { return a; } export const o = {deriveJobId(b) { return b; }};').run();
+  assert.deepEqual(local.violations.map(v => v.detail), ['job-id:deriveJobId', 'job-id:deriveJobId']);
+});
+
 const appToolRow = {callee: 'registerAppTool', nameArg: 1};
 const refusedUnscanned = (r, details, label) => {
   assert.equal(r.exitCode, 2, label);
@@ -335,7 +347,7 @@ test('argument-index and scan-only-root grammar passes positive controls and ref
   const wrongPosition = appTool({...appToolRow, nameArg: 0});
   assert.equal(wrongPosition.exitCode, 1);
   assert.deepEqual(wrongPosition.violations.map(v => [v.rule, v.detail]), [['missing-handler-registration', 'dacs_search:dacs_search']]);
-  assert.deepEqual(wrongPosition.unverifiable.map(u => [u.rule, u.detail]), [['nonliteral-registration-name', 'registerAppTool']]);
+  assert.deepEqual(wrongPosition.unverifiable.map(u => [u.rule, u.detail]), [['nonliteral-registration-name', 'registerAppTool(server)']]);
 
   const withApp = (app, ...roots) => { const f = fixture(t); f.put('src/app.mjs', app); f.config.scanOnlyRoots = ['src/app.mjs', ...roots]; return f; };
   const clean = withApp('export const start = () => 1;', 'src/server.ts').run();

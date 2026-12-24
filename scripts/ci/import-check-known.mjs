@@ -2,6 +2,12 @@
  * Compares finalized import-check reports for http-mcp and stdio-mcp against the
  * checked-in known-findings list.
  *
+ * An entry names one finding exactly: plugin, file and rule (`rule` or `kind`), then in `detail` the imported or
+ * defined name or the piece of code as the checker reports it, the count, and why it is known (`cause` and
+ * `removal` of a violation, `reason` of an unverifiable place). It holds no line number, so a change elsewhere in
+ * the file leaves the list as it is. Two places with the same text in one file count as two, also on one line.
+ * Only a rule about a whole file (WHOLE_FILE_RULES) has no `detail`. A violation is known once: its count is 1.
+ *
  * Modes:
  * - Default: exits 1 only on a new or repeated violation, a new unverifiable place,
  *   or a higher unverifiable count. Vanished entries or lower counts exit 0 with one
@@ -30,10 +36,13 @@ export const DEFAULT_KNOWN_FILE = path.join(SCRIPT_DIR, 'import-check-known-find
 const PLUGINS = ['http-mcp', 'stdio-mcp'];
 const RULE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const FAILURE_RULE = 'configuration-or-check-failure';
-const VIOLATION_KEYS_PLAIN = 'cause,file,plugin,removal,rule';
-const VIOLATION_KEYS_DETAIL = 'cause,detail,file,plugin,removal,rule';
-const UNVERIFIABLE_KEYS_PLAIN = 'count,file,kind,plugin';
-const UNVERIFIABLE_KEYS_DETAIL = 'count,detail,file,kind,plugin';
+const LIST_VERSION = 2;
+const VIOLATION_KEYS_PLAIN = 'cause,count,file,plugin,removal,rule';
+const VIOLATION_KEYS_DETAIL = 'cause,count,detail,file,plugin,removal,rule';
+const UNVERIFIABLE_KEYS_PLAIN = 'count,file,kind,plugin,reason';
+const UNVERIFIABLE_KEYS_DETAIL = 'count,detail,file,kind,plugin,reason';
+/** The rules whose finding is about a whole file, so the file and the rule already name it. Every other entry needs a `detail`. */
+const WHOLE_FILE_RULES = new Set(['local-dacs-module', 'missing-dacs-client', 'parse-error', 'unreadable-module', 'unreadable-json', 'unsupported-module-kind', 'unsupported-lockfile', 'invalid-tsconfig']);
 const PRIMITIVE_DETAIL = /^[a-z][a-z0-9-]{0,63}:.+$/;
 const MAX_KNOWN_BYTES = 1024 * 1024;
 const EXIT = { pass: 0, fail: 1, unverifiable: 2 };
@@ -68,10 +77,10 @@ const unverifiableKey = (plugin, file, kind, detail) => JSON.stringify([plugin, 
 const formatViolation = (plugin, rule, file, detail) => `${plugin} ${rule} ${file} ${detail === '' ? '(module)' : detail}`;
 const formatUnverifiable = (plugin, file, kind, detail) => (detail === '' ? `${plugin} ${file} ${kind}` : `${plugin} ${file} ${kind} ${detail}`);
 
-/** Validates and parses the checked-in known-findings JSON file. Throws on any schema error, line number or duplicate. */
+/** Validates and parses the checked-in known-findings JSON file. Throws on any schema error, line number, missing detail or reason, or duplicate. */
 export function readKnownFindings(file = DEFAULT_KNOWN_FILE) {
   const data = readBoundedJson(file, MAX_KNOWN_BYTES);
-  if (!hasKeys(data, 'schemaVersion,unverifiable,violations') || data.schemaVersion !== 1 || !Array.isArray(data.violations) || !Array.isArray(data.unverifiable)) {
+  if (!hasKeys(data, 'schemaVersion,unverifiable,violations') || data.schemaVersion !== LIST_VERSION || !Array.isArray(data.violations) || !Array.isArray(data.unverifiable)) {
     throw new Error('known findings list is malformed');
   }
   const seenViolations = new Set();
@@ -79,9 +88,9 @@ export function readKnownFindings(file = DEFAULT_KNOWN_FILE) {
     const hasDetail = isPlainObject(entry) && Object.hasOwn(entry, 'detail');
     const detailOk = hasDetail
       ? hasKeys(entry, VIOLATION_KEYS_DETAIL) && singleLine(entry.detail) && (entry.rule !== 'local-protocol-primitive' || PRIMITIVE_DETAIL.test(entry.detail))
-      : hasKeys(entry, VIOLATION_KEYS_PLAIN) && entry.rule !== 'local-protocol-primitive';
+      : hasKeys(entry, VIOLATION_KEYS_PLAIN) && WHOLE_FILE_RULES.has(entry.rule);
     const valid = detailOk && PLUGINS.includes(entry.plugin) && RULE_ID.test(entry.rule)
-      && isRunPath(entry.file) && singleLine(entry.cause) && singleLine(entry.removal);
+      && isRunPath(entry.file) && singleLine(entry.cause) && singleLine(entry.removal) && entry.count === 1;
     if (!valid) throw new Error('known violation entry is malformed');
     const id = violationKey(entry.plugin, entry.rule, entry.file, hasDetail ? entry.detail : '');
     if (seenViolations.has(id)) throw new Error(`duplicate known violation: ${id}`);
@@ -92,8 +101,8 @@ export function readKnownFindings(file = DEFAULT_KNOWN_FILE) {
     const hasDetail = isPlainObject(entry) && Object.hasOwn(entry, 'detail');
     const detailOk = hasDetail
       ? hasKeys(entry, UNVERIFIABLE_KEYS_DETAIL) && singleLine(entry.detail)
-      : hasKeys(entry, UNVERIFIABLE_KEYS_PLAIN);
-    const valid = detailOk && PLUGINS.includes(entry.plugin)
+      : hasKeys(entry, UNVERIFIABLE_KEYS_PLAIN) && WHOLE_FILE_RULES.has(entry.kind);
+    const valid = detailOk && PLUGINS.includes(entry.plugin) && singleLine(entry.reason)
       && (entry.file === '.' || isRunPath(entry.file)) && RULE_ID.test(entry.kind)
       && Number.isSafeInteger(entry.count) && entry.count >= 1;
     if (!valid) throw new Error('known unverifiable entry is malformed');
@@ -277,15 +286,10 @@ export function updateKnownFindings(reports, known) {
   const violations = known.violations.filter((entry) => actualViolations.has(violationKey(entry.plugin, entry.rule, entry.file, entry.detail ?? '')));
   const unverifiable = [];
   for (const entry of known.unverifiable) {
-    const detail = entry.detail ?? '';
-    const count = actualUnverifiable.get(unverifiableKey(entry.plugin, entry.file, entry.kind, detail));
-    if (count !== undefined) {
-      unverifiable.push(detail === ''
-        ? { plugin: entry.plugin, file: entry.file, kind: entry.kind, count }
-        : { plugin: entry.plugin, file: entry.file, kind: entry.kind, detail, count });
-    }
+    const count = actualUnverifiable.get(unverifiableKey(entry.plugin, entry.file, entry.kind, entry.detail ?? ''));
+    if (count !== undefined) unverifiable.push({ ...entry, count });
   }
-  return { status: EXIT.pass, problems: [], updated: { schemaVersion: 1, violations, unverifiable } };
+  return { status: EXIT.pass, problems: [], updated: { schemaVersion: LIST_VERSION, violations, unverifiable } };
 }
 
 function worstStatus(first, second) {

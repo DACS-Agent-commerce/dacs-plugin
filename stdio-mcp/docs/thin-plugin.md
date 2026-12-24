@@ -80,7 +80,13 @@ Without a build and an installed `buyer/`, the report has extra
 | `overall` | `violations`, `unverifiable`, `status`, `exitCode` | All findings together. |
 
 `rules` counts the findings of each rule. A finding has a `rule`, `file`, `line`
-and `detail`. At the end of a check, each finding also gets an `entry`, a `chain`
+and `detail`. Where the rule is about a place in the code, `detail` holds the
+imported or defined name, or the piece of code as it is written: without
+comments, and with one space where the source has a gap. Code over 160
+characters is cut and then ends with the SHA-256 of the whole. Two places on one
+line are two findings.
+
+At the end of a check, each finding also gets an `entry`, a `chain`
 and a `chainKind`, and `chainKind` decides the family:
 
 - `import`: a `graph` finding. `chain` is the shortest import path from a tool's

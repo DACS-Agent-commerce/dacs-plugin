@@ -71,7 +71,7 @@ export const PRODUCT_VIOLATION = { 'http-mcp/src/app.mjs': "import './dacs/local
 export function makeFlowCheckout({ files = {}, earlierChecker = false } = {}) {
   const dir = makeTempDir('flow-checkout');
   for (const entry of COMMITTED) cpSync(path.join(REPO_ROOT, entry), path.join(dir, entry), { recursive: true });
-  writeFileSync(path.join(dir, 'scripts', 'ci', 'import-check-known-findings.json'), JSON.stringify({ schemaVersion: 1, violations: [], unverifiable: [] }) + '\n');
+  writeFileSync(path.join(dir, 'scripts', 'ci', 'import-check-known-findings.json'), JSON.stringify({ schemaVersion: 2, violations: [], unverifiable: [] }) + '\n');
   if (earlierChecker) for (const file of CHECKER_FILES) cpSync(path.join(EARLIER_CHECKER, file), path.join(dir, 'stdio-mcp', 'scripts', file));
   for (const [file, content] of Object.entries({ ...pluginFiles(), ...files })) {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
