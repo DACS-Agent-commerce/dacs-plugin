@@ -177,19 +177,19 @@ test('with the client package held as a whole the purchase stays held after a re
   await untouched(p, rows, journal);
 });
 
-test('a purchase that the stop file paused is verified after a restart but gets no delivery, also once the file is gone; the click goes on with it once', async (t) => {
+test('a restart under the stop file changes nothing; once the file is gone, a restart verifies the paused purchase but starts no delivery, and the click goes on with it once', async (t) => {
   const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' } }), kill = join(p.w.h.config.dataDir, 'KILL');
   const token = p.services().ops.handoffTokenFor(p.operationId), post = (path, body = {}) => postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${path}`, { token, ...body });
   const paused = () => p.w.h.app.db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(p.operationId) !== undefined;
   writeFileSync(kill, '');
-  assert.equal(await p.restart(), 'verified');
-  await wait(300);
-  const { status, verified } = await p.state();
-  assert.deepEqual({ status, verified, held: await held(p) }, { status: 'settled_verified', verified: true, held: false });
-  assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'stopped: nothing is started');
+  const told = async () => { const { status, verified } = await p.state(); return { status, verified, held: await held(p) }; };
+  assert.equal(await p.restart(), 'readback_only');
+  assert.deepEqual(await told(), { status: 'broadcast_reported', verified: false, held: true });
+  assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'stopped: nothing is saved or started');
   unlinkSync(kill);
   assert.equal(await p.restart(), 'verified');
   await wait(300);
+  assert.deepEqual(await told(), { status: 'settled_verified', verified: true, held: false });
   assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'the file is gone, the pause is not');
   for (const path of ['auto/recheck', 'protocol/recheck']) assert.deepEqual([(await post(path)).body.error, p.deliveries.length], ['writes_suspended', 0], path);
   assert.equal((await post('protocol/recheck', { resume: true })).status, 200);
