@@ -705,7 +705,7 @@ test('a replaced or late request that meets the stop file still saves the pause'
     assert.equal(s.suspendRow().length, 1, `the replaced Start saves the pause (${point})`);
   }
 
-  // A signed step whose Start was replaced during its client call, whether that call answers or fails.
+  // A signed step whose Start was replaced during its client call, whether that call answers or fails: only a Start of a purchase that is over replaces it.
   for (const fails of [false, true]) {
     const s = await stopStagedWorld(t);
     await s.world.openStage('delegation');
@@ -713,6 +713,8 @@ test('a replaced or late request that meets the stop file still saves the pause'
     s.world.points['agreementDelegation:end'] = async () => { await take(); if (fails) throw new OperationError('seller_unavailable', 'TEST'); };
     const late = s.world.stage('delegation', s.world.signed.delegation());
     await gate.reached;
+    assert.deepEqual(refused(await s.world.start({ buyerClick: true })), REFUSED, 'the purchase is open');
+    s.world.write({ status: 'agreement_rejected', protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } });
     assert.equal((await s.world.start({ buyerClick: true })).status, 200, 'the newer Start');
     s.installKill();
     gate.release();

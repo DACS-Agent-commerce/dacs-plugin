@@ -21,7 +21,9 @@
 // that is open. A step is refused when its record is unknown, replaced by a
 // newer Start, expired, at another step, or when the purchase, its account,
 // wallet or terms changed; the same is checked again when its client call
-// returns, so a late result moves nothing. The newest Start to arrive wins. One
+// returns, so a late result moves nothing. The newest Start to arrive wins, but
+// none is taken while a `begin`, `delegation` or `sign` request of the purchase
+// runs, unless the purchase is over: ended, or its CREATE with the wallet. One
 // staged request runs per purchase at a time, and none is sent again by itself:
 // the saved purchase decides what a new request still has to do.
 //
@@ -33,6 +35,7 @@ import { intentProfile } from '../../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../../public/portal/tp1-profile.mjs';
 import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
 import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
+import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
 import { contextUnknown, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
@@ -66,6 +69,8 @@ const unfinished = (code, cause) => Object.assign(new OperationError(code, 'this
 const saved = (operation) => operation.state?.protocol ?? {};
 const draftOf = ({ sessionDelegation, delegationMessage }) => (sessionDelegation?.payload && delegationMessage ? { payload: sessionDelegation.payload, message: delegationMessage } : null);
 const keptPresentation = ({ buyerBundle }) => buyerBundle.presentation.signatures[0].signature;
+// Whether both texts are the same 64 signature bytes; the client saves some as base64url and the wallet sends hex.
+const sameSignature = (given, kept) => { try { return decodeSignature(given).equals(decodeSignature(kept)); } catch { return false; } };
 
 /** The checked body of a Start route. Throws for a member the route does not take and for one that is missing, not text or too long. */
 function readBody(action, body) {
@@ -273,7 +278,11 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const step = { record, signature, read, given: signature === undefined ? {} : { [field]: signature },
         guard: () => guard(id, action),
         need(met) { if (!met) throw refused('the saved purchase does not fit this step'); },
-        signs(needed) { if (needed !== (signature !== undefined)) throw refused(needed ? `a ${action} signature is required` : 'the purchase already holds this signature'); },
+        // A copy of the signature the purchase holds is the same step, and goes on as if none was given.
+        signs(needed, kept) {
+          if (!needed && sameSignature(step.signature, kept)) Object.assign(step, { signature: undefined, given: {} });
+          if (needed !== (step.signature !== undefined)) throw refused(needed ? `a ${action} signature is required` : 'the purchase already holds this signature');
+        },
         async call(name, more = {}) {
           let result;
           try { result = await clientStep(record, token, name, more); } catch (error) { current(); guard(id, action); throw UNFINISHED[error?.code] ? unfinished(UNFINISHED[error.code], error) : error; }
@@ -308,6 +317,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
       if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
+      // The older request may still save its signature, and until it ends the server takes no other one. So this Start asks the wallet for nothing and replaces no Start.
+      if (!over && ['begin', 'delegation', 'sign'].includes(flights.get(id)?.record.stage)) throw new OperationError('intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.');
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {
@@ -326,7 +337,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     router.post('/portal/api/purchase/:id/intent/begin', json, api((req) => staged(req, 'begin', async (step) => {
       let { p, plan } = step.read(), result;
       step.need(plan?.kind === 'begin');
-      step.signs(Boolean(plan.needsProof));
+      step.signs(Boolean(plan.needsProof), p.sessionBegin.body?.buyerProof?.signature);
       step.guard();
       if (!p.sessionBegin.claim) {
         ({ p, plan, result } = await step.call('agreementBeginAccept', step.given));
@@ -341,9 +352,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }), checks('begin')));
 
     router.post('/portal/api/purchase/:id/intent/delegation', json, api((req) => staged(req, 'delegation', async (step) => {
-      const { plan } = step.read();
+      const { p: before, plan } = step.read();
       step.need(plan === null || plan.kind === 'reuse-delegation');
-      step.signs(plan === null);
+      step.signs(plan === null, before.sessionDelegation?.signature);
       step.guard();
       const { p, plan: reached, result } = await step.call('agreementDelegation', step.given);
       step.need(reached?.kind === 'reuse-delegation' && p.identity && result.message === p.identity.message);
@@ -359,7 +370,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         step.guard();
         await step.call('agreementDelegation');
       }
-      step.signs(!p.buyerBundle);
+      step.signs(!p.buyerBundle, p.buyerBundle && keptPresentation(p));
       step.guard();
       if (plan.next !== 'context') ({ p, plan } = await step.call('agreementIdentityAccept', { presentationSignature: step.signature ?? keptPresentation(p) }));
       step.need(plan?.next === 'context');
@@ -380,13 +391,16 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }), checks('context')));
 
     router.post('/portal/api/purchase/:id/intent/sign', json, api((req) => staged(req, 'sign', async (step) => {
-      const kept = step.read(), { plan } = kept;
-      step.need(['accepted', 'signed'].includes(plan?.kind));
-      step.signs(plan.kind === 'accepted');
+      function fits() {
+        const { p, plan } = step.read();
+        step.need(['accepted', 'signed'].includes(plan?.kind));
+        step.signs(plan.kind === 'accepted', p.signatures?.agreement);
+      }
+      fits();
       step.guard();
       // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
-      // waited for another call of the purchase, so the Start, the purchase, the stop and the pause are read again.
-      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); step.read(); });
+      // waited for another call of the purchase, so the stop, the pause, the Start, the purchase and its saved signature are read again.
+      const { row, plan: reached } = await askClient(step.record.operationId, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); fits(); });
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));
