@@ -137,20 +137,22 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     };
     const reapprovalRequired = retained === REAPPROVE, reapprovalClosed = clientResult?.code === REAPPROVE || (reapprovalRequired && !isRenewed());
     const handoffEnd = Date.parse(createdAt) + handoffTtlMs;
+    const isEnded = operationIsOver(operation);
     const answered = outcomeOf(clientResult ?? { code: reapprovalRequired && !reapprovalClosed ? undefined : retained }, {
       earlierAttempts: isLocal && !isUntouched ? whole : earlierAttemptsOf(history, historyMark),
-      context: { knownPurchase: true, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension,
+      context: { knownPurchase: true, purchaseEnded: isEnded, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension,
         reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason() },
     });
     const kept = (cls, code, retry, transportInvoked = isUntouched ? false : null) => Object.freeze({ class: cls, code, retry, transportInvoked });
     const savedOutcome = () => {
       if (answered.class === 'suspended') return answered;
-      if (operationIsOver(operation)) return protocol.stage === 'completed' && status === 'settled_verified' ? kept('result', status, 'none', true) : kept('readback-only', status, 'none');
+      if (isEnded) return protocol.stage === 'completed' && status === 'settled_verified' ? kept('result', status, 'none', true) : kept('readback-only', status, 'none');
       if (answered.class === 'readback-only') return answered;
       return kept(isAgreeing && isUntouched && approvalDeadlineMs(operation) > clock.now() ? 'progress' : 'unknown', isAgreeing ? 'purchase_in_progress' : status, 'resume');
     };
     const ending = clientResult && answered.code === 'writes_stopped' ? null : endingOf(operation, history);
-    const outcome = ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
+    const raw = ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
+    const outcome = raw.retry === 'explicit-new' && !isEnded ? Object.freeze({ ...raw, retry: 'resume' }) : raw;
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
     const approval1Approved = Boolean(protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned);
@@ -548,7 +550,9 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
     if (!ending) return view;
     if (!ending.ended || !clientResult) return Object.freeze({ ...view, diagnostics: ending });
-    const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
+    const { code } = clientResult, outcome = refusal.class === 'refused'
+      ? (refusal.retry === 'resume' ? Object.freeze({ ...refusal, retry: 'explicit-new' }) : refusal)
+      : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
     return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending), diagnostics: ending });
   }
   return { start, startWork, endUnsentStart };

@@ -42,12 +42,12 @@ export function earlierAttemptsOf(history, historyMark) {
 
 /**
  * The outcome `{class, code, cause?, reason?, retry, transportInvoked}` of a client answer or error. Without proof that there was no
- * earlier work, nothing is refused. `context` holds saved or current facts: knownPurchase, handoffExpired, recordedSuspension (the
- * client's record), reapprovalRequired, reapprovalClosed and stopReason.
+ * earlier work, nothing is refused. `context` holds saved or current facts: knownPurchase, purchaseEnded, handoffExpired,
+ * recordedSuspension (the client's record), reapprovalRequired, reapprovalClosed and stopReason.
  */
 export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const hasEarlier = earlierAttempts?.possibleDispatch !== false || earlierAttempts.retainedWork !== false;
-  const { knownPurchase, handoffExpired, recordedSuspension, reapprovalRequired, reapprovalClosed, stopReason } = context ?? {};
+  const { knownPurchase, purchaseEnded, handoffExpired, recordedSuspension, reapprovalRequired, reapprovalClosed, stopReason } = context ?? {};
   const answer = isClientAnswer(given) ? ANSWERS[given.answerClass] : null;
   // The client's own refusal, without a class, was raised on this computer.
   const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
@@ -68,7 +68,8 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const cause = CAUSES.find(known => known === given?.causeCode), more = cause && { cause };
   if (isUnsent) return outcome('refused', code, 'none', more);
   if (!answer || (hasEarlier && answer[0] === 'refused')) return outcome('unknown', code, 'resume', more);
-  return outcome(answer[0], code, hasEarlier && given.answerClass === 'not-sent' ? 'resume' : answer[1], more);
+  const retry = answer[1] === 'explicit-new' && (hasEarlier || purchaseEnded === false) ? 'resume' : answer[1];
+  return outcome(answer[0], code, retry, more);
 }
 
 const PAYMENT_TRACES = ['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'payment_uncertain'];

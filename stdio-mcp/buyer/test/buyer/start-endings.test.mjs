@@ -1,7 +1,9 @@
 // How a purchase start ends on a seller refusal or declined anchor page, and issued or unknown anchor states that keep both stages held.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anchorPages, assertHeld, assertUnsent, atDispatch, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, assertHeld, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+
+const { OperationError, SellerTlsUnusableError } = await import('@kynesyslabs/dacs-client');
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 /** The seller does not take up the first request, so the start ends right after its reservation. */
@@ -57,6 +59,58 @@ test('a Start whose anchor CREATE was issued or may have been keeps both reserve
     async 'not known, because the slot cannot be read'(t) {
       const run = await runStart(t, { onAnchor: () => 'deny', before(world) { world.on('journal.approvalView', () => { throw coded('purchase_journal_commit_uncertain'); }); } });
       assertHeld(run, { writeState: null });
+    },
+  });
+});
+
+test('an open Start whose first contact fails keeps both holds and answers retry resume and next resume, while an ended Start answers explicit-new', async t => {
+  const answer = (answerClass, code = 'seller_not_ready') => Object.assign(new OperationError(code, code), { answerClass });
+  const assertOpenHold = async (run, expectedOutcome, { stopped = false, diagnostics } = {}) => {
+    const { world, id, view, saved } = run;
+    assert.deepEqual([run.answer.code, view?.status, view?.outcome, view?.next], [null, 'agreement_pending', expectedOutcome, 'resume']);
+    assert.deepEqual(view?.diagnostics, diagnostics);
+    assert.deepEqual([saved.held, saved.approval1?.closed === true, saved.entry, saved.record], [BOTH, false, null, null]);
+    assert.deepEqual([world.count('guard.closeBinding'), world.count('lane.releaseUnsentStart')], [0, 0]);
+    if (stopped) {
+      assert.equal((await world.buy()).code, 'writes_stopped');
+      world.stop(null);
+    }
+    const repeat = await world.buy();
+    assert.deepEqual([repeat.code, repeat.value?.purchaseId, repeat.value?.status, repeat.value?.outcome.retry, repeat.value?.next, world.newest().id],
+      [null, id, 'agreement_pending', 'resume', 'resume', id]);
+    assert.deepEqual((await world.saved(id)).held, BOTH);
+  };
+  await each(t, {
+    async 'not-sent on first contact'(t) {
+      const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', async () => { throw new SellerTlsUnusableError('private'); }); } });
+      await assertOpenHold(run, { class: 'not-started', code: 'seller_tls_unusable', cause: 'tls', retry: 'resume', transportInvoked: false });
+      assert.equal(run.world.count('service.cancel'), 0);
+    },
+    async 'not-started on first contact'(t) {
+      const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', async () => { throw answer('not-started'); }); } });
+      await assertOpenHold(run, { class: 'not-started', code: 'seller_not_ready', retry: 'resume', transportInvoked: true });
+      assert.equal(run.world.count('service.cancel'), 0);
+    },
+    async 'failed-bootstrap with a stop file'(t) {
+      const run = await runStart(t, { before(world) {
+        world.on('service.agreementBeginAccept', async () => { world.stop('kill'); throw answer('failed-bootstrap'); });
+      } });
+      await assertOpenHold(run, { class: 'refused', code: 'seller_not_ready', retry: 'resume', transportInvoked: true }, { stopped: true });
+      assert.equal(run.world.count('service.cancel'), 0);
+    },
+    async 'ending the Start fails'(t) {
+      const run = await runStart(t, { before(world) {
+        world.on('service.agreementBeginAccept', async () => { throw answer('failed-bootstrap'); });
+        world.on('service.cancel', async () => { throw coded('cancel_failed'); });
+      } });
+      await assertOpenHold(run, { class: 'unknown', code: 'seller_not_ready', retry: 'resume', transportInvoked: null },
+        { diagnostics: { ended: false, plan: 'none', reservation: 'cancel_failed' } });
+      assert.equal(run.world.count('service.cancel'), 1);
+    },
+    async 'ended failed-bootstrap still answers explicit-new'(t) {
+      const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', async () => { throw answer('failed-bootstrap'); }); } });
+      assertUnsent(run, 'seller_not_ready', { attempted: false });
+      assert.deepEqual(run.view.outcome, { class: 'refused', code: 'seller_not_ready', retry: 'explicit-new', transportInvoked: true });
     },
   });
 });
