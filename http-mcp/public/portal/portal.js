@@ -346,8 +346,9 @@ function findHash(value, depth = 0) {
   return null;
 }
 
+// `recheck` says whether the page shows the button that the last sentence names.
 const UNKNOWN_OUTCOME = {
-  payment: (hash, order) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}. Use “Re-check DACS steps” to check again.`,
+  payment: (hash, order, recheck = false) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}.${recheck ? ' Use “Re-check DACS steps” to check again.' : ''}`,
 };
 
 // The pinned wallet answers these before it signs anything.
@@ -803,6 +804,7 @@ async function purchaseFlow(id) {
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
   let lastSuspensionId = null, writesSuspended = false, explicitRecheck = false;
+  let recheckShown = false; // Whether the drawn page has the Re-check button. Texts name it only then.
   async function recheckUntilSettled() {
     const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
     explicitRecheck = false;
@@ -814,30 +816,40 @@ async function purchaseFlow(id) {
       render(pending);
       for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = true;
     } });
-    if (view.poll?.deadlineReached) log('Still checking the DACS steps. Nothing was resent; the server keeps checking. Use “Re-check DACS steps” to look again.', 'warn');
+    if (view.poll?.deadlineReached) log(`Still checking the DACS steps. Nothing was resent; the server keeps checking.${recheckShown ? ' Use “Re-check DACS steps” to look again.' : ''}`, 'warn');
     return view;
   }
-  const recheckAction = () => action('Re-check DACS steps', async () => {
-    explicitRecheck = true;
-    try { render(await recheckUntilSettled()); } finally { explicitRecheck = false; }
-  }, { cls: 'secondary', id: 'dacs-recheck' });
+  const recheckAction = () => {
+    recheckShown = true;
+    return action('Re-check DACS steps', async () => {
+      explicitRecheck = true;
+      try { render(await recheckUntilSettled()); } catch (error) {
+        // A refusal by the stop or a saved pause carries no view. The saved state is drawn, so the next click resumes.
+        if (['writes_stopped', 'writes_suspended'].includes(error.code)) render(await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => { throw error; }));
+        throw error;
+      } finally { explicitRecheck = false; }
+    }, { cls: 'secondary', id: 'dacs-recheck' });
+  };
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
     needWallet();
     const res = await paymentNotes.alone(id, () => provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] }));
     envelopeError(res);
     const kinds = res?.data?.records?.map((record) => record.kind);
+    let noRecord = false;
     if (!kinds) throw new Error('This wallet keeps no payment record. Connect the embedded wallet that was asked to pay.');
     if (neverLeftWallet(kinds)) {
       paymentNotes.clear(id);
       log('The wallet record shows that this payment never left the wallet.');
     } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-    else log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}. Use “Re-check DACS steps” to check again.`, 'warn');
-    render(await api(`/portal/api/purchase/${id}/view`, { token }));
+    else noRecord = true;
+    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } finally {
+      if (noRecord) log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}.${recheckShown ? ' Use “Re-check DACS steps” to check again.' : ''}`, 'warn');
+    }
   }
   // Shown in place of every payment action while a payment may have been sent.
   const paymentWarning = ({ nonce, txHash }) => (txHash
-    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id))]
+    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id, recheckShown))]
     : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
       action('Check this payment in your wallet', () => checkPayment(nonce))]);
   let lastSellerIdentity;
@@ -869,6 +881,7 @@ async function purchaseFlow(id) {
     ];
   };
   const render = (view) => {
+    recheckShown = false;
     lastSuspensionId = view.sellerSuspension?.id ?? null;
     writesSuspended = view.writesSuspended === true;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
@@ -948,7 +961,7 @@ async function purchaseFlow(id) {
     // Before payment, or once the server has read it back, a note says nothing new.
     const noteless = ['agreement_pending', 'broadcast_reported', 'settled_verified', 'payment_failed', 'payment_mismatch'];
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
-    if (note) nodes.push(...paymentWarning(note));
+    const noteAt = nodes.length;
     if (proven) nodes.push(el('p', { class: 'warn', role: 'alert' }, unsentText(view.status)));
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop.
     const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !proven);
@@ -1031,6 +1044,7 @@ async function purchaseFlow(id) {
       ? `${view.verification.outcome === 'recheck_limit' ? 'Re-check limit reached; ' : view.verification.outcome === 'recheck_paused' ? 'Re-check is paused; ' : ''}next check is available in ${waitSeconds(view.verification.retryAfterMs)}.`
       : null;
     for (const text of [view.ended?.text, proven ? null : statusText, nextCheckText]) if (text) nodes.push(el('p', { role: 'status' }, text));
+    if (note) nodes.splice(noteAt, 0, ...paymentWarning(note));
     flow(...compact(...nodes));
   };
   // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
@@ -1096,6 +1110,7 @@ async function purchaseFlow(id) {
         throw new Error(`Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: ${id}.`);
       }
       render(reported);
+      if (error.outcomeUnknown && !error.notAsked) error.message = UNKNOWN_OUTCOME.payment(error.txHash ?? 'unknown', id, recheckShown);
       throw error;
     }
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });

@@ -115,19 +115,26 @@ wallet journal and decides on a copy of the purchase first.
   which the page displays. On the default page (with `DACS_INTENT_APPROVAL=on` and auto-advance
   off), the click is offered for held native payments in `payment_handoff`, `broadcast_reported`,
   and `payment_uncertain` without requiring a stop pause. It never signs, sends, frees the wallet,
-  or ends the purchase. Two concurrent clicks share one check. For a claimed Agreement CREATE that
-  may be out, the same bounded page recheck compares the lane record with the purchase before
-  answering `verified`, reads the CREATE back on an in-memory copy once, and commits the finished
-  copy records into the real wallet journal under the wallet lock only if the real records are
-  unchanged (without a second node read); a CREATE that is not found leaves the journal unchanged
-  and stays held, and opening failures return `chain_unavailable`.
+  or ends the purchase. Two concurrent clicks share one check. The page names the button only while it
+  shows it, and after a click that the stop or a saved pause refuses it draws the saved state, so the
+  next click resumes.
+- For a claimed Agreement CREATE that may be out, the same bounded page recheck compares the lane
+  record with the purchase before answering `verified` and reads the CREATE back once on an in-memory
+  copy. It then writes the records that this read changed into the real wallet journal, under the
+  wallet lock (and the native lane lock when a native record changed) and without a second node read.
+  Under the locks it first compares exactly these records with the real ones: a record that is new or
+  different there answers `journal_changed` and nothing is written. Each record is read back after its
+  write, and the lane record comes last, so a check that ends in between is finished by the next click.
+  A journal error, or a record that reads back differently, answers `journal_unavailable` with the time
+  of the next check. A CREATE that is not found leaves the journal unchanged and stays held, and
+  opening failures return `chain_unavailable`.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
   constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no
   such event is saved. The buyer's click on the purchase page goes on with a paused one.
 - While the stop file is present the check changes nothing, and an explicit resume skips only a
-  saved pause while still honoring a live stop file right before writing the real journal (saving
-  the stop as a pause outside any transaction). Once the stop file is removed, either a later start
+  saved pause while still honoring a live stop file. The check asks for the stop again once it has the
+  journal locks, right before its first write, and saves the stop as a pause outside any transaction. Once the stop file is removed, either a later start
   or the buyer's explicit recheck on the purchase page can verify the payment and end the hold.
 - A delivery that stops or fails after that event is not started again by a later start. The check on the
   purchase page goes on with it, each time it is asked. Until the delivery is verified the page and the

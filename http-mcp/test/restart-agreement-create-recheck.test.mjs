@@ -12,8 +12,8 @@ const { contentHash } = await import('@kynesyslabs/dacs');
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
 const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
-const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs');
-const { createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
+const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { RECHECK_BOUNDS, createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
 const { SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { signedAgreement, signedCreateRecord } = await import('./helpers/create-evidence-world.mjs');
 const { postJson, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -54,7 +54,7 @@ function createNode(clock) {
 }
 
 /** Prepares an Agreement purchase, issues and claims its CREATE request, writes the signed lane record, and restarts. */
-async function claimedCreateWorld(t, { withLane = true } = {}) {
+async function claimedCreateWorld(t, { withLane = true, olderLane = false } = {}) {
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000);
   const node = createNode(clock);
   const w = await admittedSessionWorld(t, { appOptions: { fetchImpl: routedFetch(node) } });
@@ -72,6 +72,10 @@ async function claimedCreateWorld(t, { withLane = true } = {}) {
   opState.protocol = { ...opState.protocol, stage: 'agreement-signing' };
   db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(opState), operationId);
   services().switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'agreementSubmit' });
+
+  // From a wallet's second purchase on, its lane record is older than the purchase's plan and stands before it in the journal.
+  if (olderLane) await journal.put(`sr2/wallet/${walletLane({ network: NETWORK, chainIdentity: CHAIN, address: wallet })}`, { stage: 'broadcast-accepted', nonce: 0, hash: 'e'.repeat(64),
+    observation: 'native-read-visible', anchorReceipt: { transactionRef: { value: 'e'.repeat(64) } }, approved: { logicalAddress: 'dacs3:agreement:earlier-job' } });
 
   // Capture the CREATE request through the real wallet bridge and delivery store.
   const deliveryWallet = services().switchOn.delivery.walletFactoryFor(operationId)();
@@ -427,4 +431,129 @@ test('a failure opening the CREATE source returns chain_unavailable instead of t
   const second = await rc.recheck(op);
   assert.equal(second.outcome, 'recheck_paused');
   assert.equal(opens, 1, 'second click during pause does not reopen the source');
+});
+
+/** The included CREATE's check over this world's own journal. `journal` replaces journal calls, `resumed(copy)` runs on the copy after the read. */
+function checkOver(t, c, { journal = {}, resumed, ...options } = {}) {
+  const { db, services } = c.w.h.app, holds = new Map([[c.operationId, HELD]]), base = services.switchOn.restartParts;
+  const bridgeOver = (given) => {
+    const bridge = base.createPurchaseWalletBridge(given);
+    return { ...bridge, async resume(input) { const out = await bridge.resume(input); await resumed(given.walletFactory().journal); return out; } };
+  };
+  const rc = createRestartCheck({ parts: { ...base, ...(resumed ? { createPurchaseWalletBridge: bridgeOver } : {}) }, db, ops: services.ops, coordinates: services.coordinates,
+    journal: { ...services.clientJournal, ...journal }, held: holds, deliver: async () => {}, now: c.clock.now, ...options });
+  t.after(() => rc.close());
+  return { rc, holds, real: services.clientJournal, walletKey: `sr2/wallet/${c.lane}`, op: services.ops.get(c.accountId, c.operationId) };
+}
+/** Runs `work` while another holder has the journal lock `key`, and frees the lock however `work` ends. */
+async function whileTaken(journal, key, work) {
+  let free;
+  const holder = journal.withWalletLock(key, () => new Promise((resolve) => { free = resolve; }));
+  await until(() => free);
+  try { return await work(); } finally { free(); await holder; }
+}
+const planOf = (entries) => entries.find(([key]) => key.startsWith('sr2/adapter/'))?.[1];
+
+test('the lane record is written last, also when it is older than the plan, and a check that ends after its first write is finished by the next click', async (t) => {
+  const c = await claimedCreateWorld(t, { olderLane: true });
+  c.node.storage.include(c.signedCreate);
+  const { clientJournal } = c.services(), keys = (await clientJournal.entries()).map(([key]) => key);
+  assert.ok(keys.indexOf(`sr2/wallet/${c.lane}`) < keys.findIndex((key) => key.startsWith('sr2/adapter/')), 'the lane record is the older one');
+
+  const put = [];
+  const ended = checkOver(t, c, { journal: { async put(key, value) {
+    if (put.length === 1) throw new Error('TEST the process ends here');
+    put.push(key);
+    return clientJournal.put(key, value);
+  } } });
+  assert.notEqual((await ended.rc.recheck(ended.op)).outcome, 'verified');
+  assert.equal(put.length, 1);
+  assert.notEqual(put[0], ended.walletKey);
+  assert.equal((await clientJournal.get(ended.walletKey)).anchorReceipt, undefined, 'the lane record still says that the check is open');
+
+  const next = checkOver(t, c);
+  assert.equal((await next.rc.recheck(next.op)).outcome, 'verified');
+  assert.equal(planOf(await clientJournal.entries()).stage, 'verified');
+  assert.equal((await clientJournal.get(next.walletKey)).anchorReceipt.transactionRef.value, c.signedCreate.hash);
+  assert.deepEqual(c.node.sent, []);
+});
+
+test('a stop that comes while the check waits for the wallet lock writes no record and is saved as a pause, also after an explicit click', async (t) => {
+  for (const resume of [false, true]) {
+    const c = await claimedCreateWorld(t);
+    c.node.storage.include(c.signedCreate);
+    const { clientJournal } = c.services(), before = await clientJournal.entries();
+    let stop = false;
+    const saved = [];
+    const { rc, op, holds, walletKey } = checkOver(t, c, {
+      journal: { withWalletLock: (key, work) => { if (key === walletKey) stop = true; return clientJournal.withWalletLock(key, work); } },
+      stopped: (id) => { if (stop) saved.push(id); return stop; },
+    });
+    const { outcome, retryAfterMs } = await rc.recheck(op, { resume });
+    assert.deepEqual([outcome, retryAfterMs], ['readback_only', RECHECK_BOUNDS.basePauseMs], `resume: ${resume}`);
+    assert.deepEqual(saved, [c.operationId]);
+    assert.deepEqual(await clientJournal.entries(), before);
+    assert.equal(holds.get(c.operationId), HELD);
+  }
+});
+
+test('the check waits for the wallet lock and for the native lane lock, and writes only once both are free', async (t) => {
+  const c = await claimedCreateWorld(t);
+  c.node.storage.include(c.signedCreate);
+  const nativeLane = nativeWalletLaneKey({ network: NETWORK, chainIdentity: CHAIN }, c.wallet);
+  // The copy also changes the native lane record, as a check that finishes it does.
+  const resumed = async (copy) => copy.put(nativeLane, { ...await copy.get(nativeLane), observation: 'native-read-visible' });
+  const { rc, op, real, walletKey } = checkOver(t, c, { resumed });
+  const before = await real.entries();
+  for (const key of [walletKey, nativeLane]) {
+    await whileTaken(real, key, async () => {
+      const { outcome, retryAfterMs } = await checkOver(t, c, { resumed }).rc.recheck(op);
+      assert.deepEqual([outcome, retryAfterMs], ['journal_unavailable', RECHECK_BOUNDS.basePauseMs], key);
+      assert.deepEqual(await real.entries(), before, `nothing is written while ${key} is taken`);
+    });
+  }
+  assert.equal((await rc.recheck(op)).outcome, 'verified');
+  assert.equal((await real.get(nativeLane)).observation, 'native-read-visible');
+  assert.equal((await real.get(walletKey)).anchorReceipt.transactionRef.value, c.signedCreate.hash);
+});
+
+test('a record that appears in the journal during the read keeps its value, and nothing else is written', async (t) => {
+  const c = await claimedCreateWorld(t);
+  c.node.storage.include(c.signedCreate);
+  const added = 'sr2/adapter/TEST-added', { clientJournal } = c.services(), before = await clientJournal.entries();
+  const { rc, op, holds } = checkOver(t, c, { async resumed(copy) {
+    await copy.put(added, { from: 'the copy' });
+    await clientJournal.put(added, { from: 'another writer' });
+  } });
+  assert.equal((await rc.recheck(op)).outcome, 'journal_changed');
+  assert.deepEqual(await clientJournal.entries(), [...before, [added, { from: 'another writer' }]]);
+  assert.equal(holds.get(c.operationId), HELD);
+});
+
+test('a journal error or a record that reads back differently ends the check with a wait time, keeps the hold and writes nothing further', async (t) => {
+  const c = await claimedCreateWorld(t);
+  c.node.storage.include(c.signedCreate);
+  const { clientJournal } = c.services(), before = await clientJournal.entries();
+  for (const code of ['journal-busy', 'journal-fenced', 'journal-capacity']) {
+    const refused = async () => { throw Object.assign(new Error(`TEST ${code}`), { code }); };
+    const { rc, op, holds } = checkOver(t, c, { journal: code === 'journal-busy' ? { withWalletLock: refused } : { put: refused } });
+    assert.deepEqual(await rc.recheck(op), { outcome: 'journal_unavailable', retryAfterMs: RECHECK_BOUNDS.basePauseMs }, code);
+    assert.equal((await rc.recheck(op)).outcome, 'recheck_paused', code);
+    assert.equal(holds.get(c.operationId), HELD, code);
+  }
+  // The journal takes the first record but keeps the older one: the second record is not written.
+  const asked = [];
+  const { rc, op } = checkOver(t, c, { journal: { put: async (key) => { asked.push(key); } } });
+  assert.equal((await rc.recheck(op)).outcome, 'journal_unavailable');
+  assert.equal(asked.length, 1);
+  assert.deepEqual(await clientJournal.entries(), before);
+
+  // On the page's route the same error is an answer with the time of the next check.
+  const click = () => postJson(c.w.h, `/portal/api/purchase/${c.operationId}/protocol/recheck`, { token: c.token });
+  await whileTaken(clientJournal, `sr2/wallet/${c.lane}`, async () => {
+    let answer = await click();
+    while (answer.body.poll?.pending) answer = await click();
+    assert.deepEqual([answer.status, answer.body.verification?.outcome], [200, 'journal_unavailable']);
+    assert.ok(answer.body.verification.retryAfterMs > 0);
+  });
 });

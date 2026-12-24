@@ -149,8 +149,9 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   // Explicit resume skips a saved pause, never a live stop file.
   const blockedByStop = (operationId, resume = false) => (resume ? stopped(operationId) : (paused(operationId) || stopped(operationId)));
 
-  // Read-only check of a claimed Agreement CREATE after a restart: reads it back on a copy once, then writes the finished
-  // copy records into the real journal under the wallet lock only if the real records are unchanged.
+  // Read-only check of a claimed Agreement CREATE after a restart: reads it back on a copy once, then writes the records that the
+  // read changed into the real journal, under its locks and only if the real ones are unchanged. The lane record is written last:
+  // while it is unfinished the next check reads again and finishes the others. A journal error leaves the purchase held.
   async function runCreateCheck({ operationId, accountId, wallet }, signal, { resume = false } = {}) {
     const row = claimedCreate.get(operationId), operation = ops.get(accountId, operationId);
     if (!row || !operation || row.account_id !== accountId || row.wallet !== wallet || operation.terms?.buyer?.wallet !== wallet) return 'no_signed_copy';
@@ -186,21 +187,25 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       if (signal.aborted) return 'stopped';
       if (blockedByStop(operationId, resume)) return 'readback_only';
       const initial = new Map(entries);
-      const changed = (await copy.entries()).filter(([key, value]) => !initial.has(key) || !isDeepStrictEqual(initial.get(key), value));
+      const changed = (await copy.entries()).filter(([key, value]) => !initial.has(key) || !isDeepStrictEqual(initial.get(key), value))
+        .sort(([a], [b]) => Number(a === walletKey) - Number(b === walletKey));
       if (changed.length === 0) return 'verified';
       const nativeLane = nativeWalletLaneKey({ network: request.network, chainIdentity: request.transaction?.content?.chainIdentity }, wallet);
       const commit = () => journal.withWalletLock(walletKey, async () => {
         for (const [key] of changed) {
           const current = await journal.get(key);
-          if (initial.has(key) ? !isDeepStrictEqual(current, initial.get(key)) : current !== undefined) return false;
+          if (initial.has(key) ? !isDeepStrictEqual(current, initial.get(key)) : current !== undefined) return 'journal_changed';
         }
-        for (const [key, value] of changed) await journal.put(key, value);
-        return true;
+        // A stop may have come while this check waited for the locks.
+        if (blockedByStop(operationId, resume)) return 'readback_only';
+        for (const [key, value] of changed) {
+          await journal.put(key, value);
+          if (!isDeepStrictEqual(await journal.get(key), value)) return 'journal_unavailable';
+        }
+        return 'verified';
       });
-      const committed = changed.some(([key]) => key === nativeLane || key.startsWith('devnet/native-transfer/'))
-        ? await journal.withWalletLock(nativeLane, commit)
-        : await commit();
-      return committed ? 'verified' : 'journal_changed';
+      const native = changed.some(([key]) => key === nativeLane || key.startsWith('devnet/native-transfer/'));
+      try { return await (native ? journal.withWalletLock(nativeLane, commit) : commit()); } catch { return 'journal_unavailable'; }
     } finally { await createSource.close(); }
   }
 
