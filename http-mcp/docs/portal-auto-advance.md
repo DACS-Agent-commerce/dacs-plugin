@@ -81,6 +81,9 @@ CREATE.
 An embedded wallet stays unlocked during the active purchase until five minutes
 without trusted foreground input, purchase end, or pagehide. Hidden tabs also
 have a five-minute limit, checked on return if browser timers were throttled.
+A finally refused check that ends the automatic reads locks the wallet once; the
+buyer can unlock it again on this page, under the same limits. After purchase
+end, `buyer_access_closed` or pagehide, this page keeps it locked.
 Background readbacks and synthetic events never extend unlock time. These limits
 call the wallet's existing `lock()` handle: its approval is cancelled, sensitive
 fields and phrase references cleared, and the SDK session discarded. JavaScript

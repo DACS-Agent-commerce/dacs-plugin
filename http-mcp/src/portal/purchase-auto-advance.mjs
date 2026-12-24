@@ -105,7 +105,8 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       conflict(error);
       if(disposed)return null;
       if(refused(error))refuse(error);
-      else if(!recoverable(error)){stopped=true;clear();end();lock(true);notice(error.message,'bad');}
+      // The purchase is still open: the wallet is locked once, and the buyer may unlock it again.
+      else if(!recoverable(error)){if(!stopped)end(false);stopped=true;clear();lock(true);notice(error.message,'bad');}
       else{recovering||=!stopped;delay=Math.min(delay*2,8000);checking(error);}
       return null;
     }).finally(()=>{inflight=null;schedule();});
@@ -163,7 +164,8 @@ export function createPurchaseWalletIdle({wallet=()=>null,document=globalThis.do
   document.addEventListener('visibilitychange',visibility);
   return{
     unlocked(){if(!active){lock();return false;}last=now();schedule();return !wallet()?.getPublicState().locked;},
-    end(){active=false;lock();},
+    // Only a final end keeps the wallet locked; after any other the idle rule goes on.
+    end(final=true){if(final)active=false;lock();},
     destroy(){active=false;lock();document.removeEventListener('pointerdown',activity);document.removeEventListener('keydown',activity);document.removeEventListener('visibilitychange',visibility);},
   };
 }

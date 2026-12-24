@@ -1013,3 +1013,78 @@ test('automatic page: after a dropped and a refused check a kept payment is not 
     assert.equal(h.handoffs(), 1);
   } finally { h.destroy(); }
 });
+
+/**
+ * A purchase page with a kept payment and the embedded wallet as the page opens it: a lock reports back at once, and an
+ * unlock hands the page a provider, which the buyer then connects. The next automatic check is refused for good.
+ */
+async function refusedWithWallet() {
+  const wallet = embeddedWallet({ answer: async ({ method }) => ({ success: true, data: method === 'connect' ? BUYER : { hash: HASH, nonce: 7 } }) });
+  const refused = () => ({ ok: false, status: 500, data: { error: 'server_error', message: 'TEST server error' } }), checks = [refused];
+  const h = openNative({ auto: true, wallet, onCheck: () => checks.shift()?.() });
+  let locked = false, locks = 0;
+  h.context.__opened = { getPublicState: () => ({ locked }), lock() { locked = true; locks += 1; vm.runInContext('onEmbeddedState({ locked: true })', h.context); } };
+  h.context.__unlocked = wallet.provider;
+  vm.runInContext('embedded = __opened', h.context);
+  const page = { ...h, checks, refused, locks: () => locks, locked: () => locked,
+    asked: () => wallet.calls.map((c) => c.method).filter((method) => method !== 'connect'),
+    connected: () => vm.runInContext('provider === __unlocked && address !== null', h.context),
+    async unlock() {
+      locked = false;
+      vm.runInContext('onEmbeddedProvider(__unlocked)', h.context);
+      if (!locked) await h.document.getElementById('connect').fire('click');
+    } };
+  await h.start();
+  await refuseOnce(h, () => h.context.__opened.lock());
+  await page.unlock();
+  assert.equal(page.connected(), true);
+  const before = locks;
+  await h.clock.advance(Math.min(...[...h.clock.timers.values()].map((timer) => timer.ms)));
+  assert.equal(checks.length, 0);
+  assert.ok(h.log().includes('TEST server error'), h.log());
+  assert.deepEqual([locks - before, locked, page.connected()], [1, true, false], 'the refused check locks the wallet once');
+  return page;
+}
+
+for (const [name, steps] of [
+  ['Re-check DACS steps and an unlock', async (h) => { await h.click(RECHECK_LABEL); await h.unlock(); }],
+  // This click is refused as well, and the page then reads the saved purchase.
+  ['an unlock and a refused Re-check DACS steps', async (h) => { await h.unlock(); h.checks.push(h.refused); await h.click(RECHECK_LABEL); }],
+]) test(`automatic page: after a finally refused check, ${name}, the wallet stays unlocked and a kept payment is sent once`, async () => {
+  const h = await refusedWithWallet(), locks = h.locks();
+  try {
+    await steps(h);
+    assert.equal(h.checks.length, 0);
+    assert.ok(h.text().includes(CHANGED), h.text());
+    assert.deepEqual([h.locked(), h.connected(), h.locks()], [false, true, locks]);
+    await h.clock.advance(200_000);
+    assert.deepEqual([h.locked(), h.connected(), h.locks()], [false, true, locks]);
+    assert.deepEqual(h.asked(), []);
+
+    await h.click(SEND_LABEL);
+    assert.deepEqual(h.asked(), ['sendTransaction']);
+    assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
+    assert.ok(!h.buttons().includes(SEND_LABEL), JSON.stringify(h.buttons()));
+    await h.clock.advance(60_000);
+    assert.deepEqual([h.asked(), h.handoffs()], [['sendTransaction'], 1]);
+  } finally { h.destroy(); }
+});
+
+test('automatic page: a wallet unlocked after a finally refused check is locked after five minutes without input, and for good when the purchase ends or the page closes', async () => {
+  for (const [name, final, end] of [
+    ['five minutes without input', false, async (h) => { await h.clock.advance(299_999); assert.equal(h.locked(), false); await h.clock.advance(1); }],
+    ['the purchase ends', true, async (h) => { h.state.status = 'cancelled'; await h.click(RECHECK_LABEL); }],
+    ['the page closes', true, (h) => h.window.fire('pagehide')],
+  ]) {
+    const h = await refusedWithWallet();
+    try {
+      await h.unlock();
+      assert.deepEqual([h.locked(), h.connected()], [false, true], name);
+      await end(h);
+      assert.deepEqual([h.locked(), h.connected()], [true, false], name);
+      await h.unlock();
+      assert.deepEqual([h.locked(), h.connected()], [final, !final], name);
+      assert.deepEqual(h.asked(), [], name);
+    } finally { h.destroy(); }
+  }
+});
