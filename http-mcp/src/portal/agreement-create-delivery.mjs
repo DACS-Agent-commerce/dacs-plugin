@@ -15,6 +15,8 @@ import { transaction } from '../store/database.mjs';
 
 /** Maximum recovery passes retained for one delivery. */
 export const CREATE_PASS_LIMIT = 8;
+/** How long a call for a purchase waits for the calls before it. */
+const ASK_WAIT_MS = 30_000;
 /** The evidence capability header; it confers no claim or signing authority. */
 export const CREATE_JOURNAL_HEADER = 'x-dacs-create-journal';
 const REQUEST_LIMIT = 64 * 1024, HISTORY_LIMIT = 64;
@@ -115,7 +117,7 @@ export function retainedRetirementBinding(row) {
  * Creates the synchronous app store and the client's immediate wallet handoff. Store errors propagate. `signedLane` is
  * the signed relay's lane reader; without one the call throws TypeError. A recovery pass on a lane it reports signed is refused.
  */
-export function createAgreementCreateDelivery({ db, starts, gates, signedLane, now = () => Date.now(), random = randomBytes }) {
+export function createAgreementCreateDelivery({ db, starts, gates, signedLane, now = () => Date.now(), random = randomBytes, askWaitMs = ASK_WAIT_MS }) {
   if (typeof signedLane !== 'function') throw new TypeError('signed_lane_reader_missing');
   const stored = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
   const signedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND wallet = ?
@@ -333,18 +335,39 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (!gates.endPurchase || !isWithdrawn(operation) || operation.status !== 'agreement_pending' || wasFetched(operationId) || gate() || gates.recoveryHeld?.(operationId)) return false;
     return (await gates.endPurchase({ accountId: operation.account_id, operationId, why: 'withdrawn' })).ended.state === 'ended';
   }
+  // Whether `earlier`, which never rejects, is over within the limit of a wait.
+  const isOver = earlier => new Promise(resolve => {
+    const timer = setTimeout(resolve, askWaitMs, false);
+    earlier.then(() => { clearTimeout(timer); resolve(true); });
+  });
+  // What can have come while a call waited: a hold, and the end of the time to approve, which the client saves when it is asked next.
+  function requireStillOpen(operationId) {
+    requireOpen(operationId);
+    const operation = purchase.get(operationId);
+    if (operation?.status === 'agreement_pending' && !(Date.parse(operation.expires_at) > now())) throw new OperationError('invalid_state', 'The time to approve this purchase is over. Check it again to see where it stands.');
+  }
   /**
    * Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet or once a
    * withdrawal ended it. The calls for one purchase run in the order they came, and each decides from what the one before it
-   * saved, whether that one failed or not. No wallet fetches the request before the last of them is over.
+   * saved, whether that one failed or not. No wallet fetches the request before the last of them is over. `check()` throws what
+   * refuses the call: it runs after the wait, before anything ends, and again right before the client is asked. A call that waited
+   * longer than the limit is refused and changes nothing, and the calls after it go on waiting for the ones before it.
    */
-  async function askClient({ operationId, journal, ask, readBack }) {
-    const earlier = [...asking].findLast(other => other.operationId === operationId), call = { operationId, ...Promise.withResolvers() };
+  async function askClient({ operationId, journal, check = () => {}, ask, readBack }) {
+    const earlier = [...asking].findLast(other => other.operationId === operationId)?.promise, call = { operationId, ...Promise.withResolvers() };
+    let left;
     asking.add(call);
     try {
-      await earlier?.promise;
-      return await (await endWithdrawn(operationId) || awaitsFetch(operationId) || await fetchedUnproven(operationId, journal) ? readBack() : ask());
-    } finally { asking.delete(call); call.resolve(); }
+      if (earlier && !await isOver(earlier)) {
+        left = earlier;
+        throw new OperationError('purchase_busy', 'Another step of this purchase is still running. This request changed nothing. Check the purchase again in a moment.');
+      }
+      check();
+      if (earlier) requireStillOpen(operationId);
+      if (await endWithdrawn(operationId) || awaitsFetch(operationId) || await fetchedUnproven(operationId, journal)) return await readBack();
+      check();
+      return await ask();
+    } finally { asking.delete(call); call.resolve(left); }
   }
   /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
   function provenUnfetched(operationId) {

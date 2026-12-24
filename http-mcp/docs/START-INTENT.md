@@ -158,7 +158,11 @@ the wallet signed is then not known, so the purchase stays open until its time i
 over and the wallet stays held. While the purchase client works on a purchase,
 no wallet gets its request, and the claim is refused with `claim_conflict`. A
 re-check or a sign step asked meanwhile for the same purchase waits for it, and
-is then answered from what it saved, or asks the purchase client itself. The
+is then answered from what it saved, or asks the purchase client itself. After
+the wait, and before anything ends or the client is asked, it meets the stop, a
+pause, a hold, a withdrawal and the end of the time to approve like a new
+request; a click is refused only by a pause saved since it came. After 30
+seconds the request gives up with `purchase_busy` and changes nothing. The
 step-by-step `agreement/sign` follows the same rules. A held purchase gets the
 refusal of its hold.
 

@@ -610,7 +610,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
 
   // One Start approval for the embedded wallet (switch on only).
-  const askClient = (operationId, ask, readBack) => createDelivery?.askClient?.({ operationId, journal, ask, readBack }) ?? ask();
+  const askClient = (operationId, ask, readBack, check) => (createDelivery?.askClient ? createDelivery.askClient({ operationId, journal, ask, readBack, check }) : (check(), ask()));
+  // What a call meets again once the calls before it are over: the stop, and a pause. A click, which has a `resume`, is refused only by a pause saved since it came.
+  const meetStop = (operationId, route, resume) => { stopGuard?.afterAuthorization({ operationId, route, automatic: !resume }); resume?.still(); };
   const savedOnly = (req) => ({ operation: purchases.portalOperation(req.params.id, req.body?.token), verification: { outcome: 'readback_only' } });
   startIntents?.mount(router, { api, json, answerView, address, ranOut, askClient, stopGuard });
 
@@ -634,7 +636,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/sign');
-    const r = await askClient(id(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) }), () => savedOnly(req));
+    const r = await askClient(id(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) }), () => savedOnly(req), () => meetStop(id(req), 'agreement/sign', resume));
     if (r.verification) resume?.kept(); else resume?.taken();
     return purchaseView(r.operation);
   }));
@@ -665,19 +667,23 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       // With nothing to read back, a held purchase gets the refusal of its hold below.
       if (held && !held.nothingToRead) return { operation: purchases.portalOperation(operation.id, token(req)),
         verification: { outcome: held.outcome, ...(held.retryAfterMs != null ? { retryAfterMs: held.retryAfterMs } : {}) }, recheckHeld: true };
-      if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
+      if (recordedHash) {
+        resuming = true;
+        return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
+      }
       // While the saved request is with the wallet there is nothing to submit: this reads the purchase and leaves a pause in place.
-      return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) }), () => savedOnly(req));
+      return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) }), () => savedOnly(req),
+        () => { meetStop(operation.id, 'protocol/recheck', resume); resuming = isResume; });
     };
     // The click's own call. The suspended row goes only when the client took it: a refusal, a failure or a mere read leaves the row.
+    // A click that is refused before its turn, or gave up its wait, took nothing and has nothing to put back.
     const resumed = async () => {
       let took = false;
-      resuming = true;
       try {
         const result = await check();
         took = result.verification?.outcome !== 'readback_only' && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
-      } finally { resuming = false; if (took) resume?.taken(); else resume?.kept(); }
+      } finally { if (took) resume?.taken(); else if (resuming) resume?.kept(); resuming = false; }
     };
     // An automatic poll may collect what a click started. Only one that starts work of its own needs a purchase without a row.
     const work = () => {

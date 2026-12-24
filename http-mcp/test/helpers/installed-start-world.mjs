@@ -56,9 +56,10 @@ function completeRow({ opened: { db }, purchase, seller }) {
  * `rechecks` list the client's calls, `ended` why the server ended the purchase, `requests` counts what the client handed to the delivery store, `agreements` the Agreement
  * messages that the wallet signed, `signAnswers` what the server answered the page's sign steps. `afterSave` runs once, right after
  * the delivery is saved and before the client has its answer. `beforeSellerAnswer` runs once, before the seller's next answer.
- * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step.
+ * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step. `askWaitMs` is the delivery store's
+ * limit of a wait, or its own when it is left out.
  */
-export async function installedStart(t) {
+export async function installedStart(t, { askWaitMs } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
   const w = { submits: [], rechecks: [], ended: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
@@ -97,7 +98,7 @@ export async function installedStart(t) {
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();
-  delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), now: clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase } });
+  delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase } });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
   const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts,

@@ -190,8 +190,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
   }
 
   // `answerView(operation, extra, sellerIdentity?)` is the purchase as a Start answers it. `ranOut(operation)` ends a purchase that ran out and frees its wallet.
-  // `askClient(operationId, ask, readBack)` resolves `ask()`, the client's Agreement step, or `readBack()` while the saved CREATE request is with the wallet.
-  function mount(router, { api, json, answerView, address, ranOut = async () => {}, askClient = (operationId, ask) => ask(), stopGuard = null }) {
+  // `askClient(operationId, ask, readBack, check)` resolves `ask()`, the client's Agreement step, or `readBack()` while the saved CREATE request is with
+  // the wallet. `check()` throws what refuses the step once the calls before it are over.
+  function mount(router, { api, json, answerView, address, ranOut = async () => {}, askClient = (operationId, ask, readBack, check) => (check(), ask()), stopGuard = null }) {
     // Of the six routes only a clicked `start` lifts a pause; the later ones refuse a paused purchase, also with a fresh signature.
     // With `automatic` false only the stop is asked: before a replaced or late request is refused, so that it saves the pause too.
     const guard = (operationId, action, automatic = true) => { stopGuard?.afterAuthorization({ operationId, route: `intent/${action}`, automatic }); };
@@ -384,8 +385,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       step.signs(plan.kind === 'accepted');
       step.guard();
       // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
-      // waited for another call of the purchase, so the Start, the purchase and the pause are read again.
-      const { row, plan: reached } = await askClient(kept.row.id, () => { step.read(); step.guard(); return step.call('agreementSubmit', step.given); }, step.read);
+      // waited for another call of the purchase, so the Start, the purchase, the stop and the pause are read again.
+      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); step.read(); });
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));
