@@ -5,8 +5,9 @@ const unavailable = () => new Error('approval unavailable');
 /**
  * `links` is an async iterable of the links that the terminal shows, `pending` settles when the purchase does, and `cards` holds for each
  * identifier the HTML parts that its page must show. `seen` counts the links and `approved` lists the accepted identifiers.
+ * Until `hasStarted()` is true no page can be approved. Once `signal` aborts, every selection is refused and none is recorded.
  */
-export function createPageDriver({links, pending, cards}) {
+export function createPageDriver({links, pending, cards, hasStarted = () => true, signal = new AbortController().signal}) {
   const shown = [], approved = [];
   let seen = 0, isBusy = false, isOver = false, hasEnded = false, last, wake = () => {};
   function finish() { isOver = true; wake(); }
@@ -25,23 +26,25 @@ export function createPageDriver({links, pending, cards}) {
     if (!origin) throw new Error('not an approval link');
     return {origin, path};
   }
-  const load = (url, init) => fetch(url, {...init, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS)});
+  const load = (url, init) => fetch(url, {...init, redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])});
 
   /** Allows one selection at a time and only a known identifier. */
   async function select(card, isAllowed, work) {
     if (!ORDER.includes(card)) throw new TypeError('invalid card');
-    if (isBusy || !isAllowed()) throw unavailable();
+    if (isBusy || signal.aborted || !isAllowed()) throw unavailable();
     isBusy = true;
-    try { return await work(); } finally { isBusy = false; }
+    try { await work(); } catch (error) { throw signal.aborted ? unavailable() : error; } finally { isBusy = false; }
   }
 
   /** Waits for the page of the next card, checks it and approves it once. */
-  const approve = card => select(card, () => !isOver && ORDER[approved.length] === card && Object.hasOwn(cards, card), async () => {
+  const approve = card => select(card, () => hasStarted() && !isOver && ORDER[approved.length] === card && Object.hasOwn(cards, card), async () => {
     const {origin, path} = await nextLink(), page = await load(origin + path), html = await page.text(), action = `${path}/approve`;
     if (page.status !== 200 || ![...cards[card], `<form method="post" action="${action}"`].every(part => html.includes(part))) throw new Error('the page shows another card');
     if (isOver) throw unavailable();
     const form = Object.freeze({url: origin + action, method: 'POST', headers: Object.freeze({origin, 'content-type': 'application/x-www-form-urlencoded'}), body: ''});
-    if ((await load(form.url, form)).status !== 200) throw new Error('the approval was refused');
+    const {status} = await load(form.url, form);
+    signal.throwIfAborted();
+    if (status !== 200) throw new Error('the approval was refused');
     approved.push(card);
     last = {card, form, isPressed: false};
   });
