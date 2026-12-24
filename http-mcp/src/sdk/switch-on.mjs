@@ -59,7 +59,7 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createDelegatedPurchaseApprovalReader, createListingVerifier } from '@kynesyslabs/dacs-client';
 import { admitTp1Authority, createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { ConfigError } from '../config.mjs';
-import { purchaseStore } from '../store/database.mjs';
+import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
@@ -76,6 +76,7 @@ import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
+import { createRestartCancel } from './restart-readback.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -704,7 +705,7 @@ function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
 // Re-read the stored row for a plan check: a diagnostic snapshot omits private state.
 // Neither reader waits for the hold. The lane read opens a buyer session, also for a purchase held after a restart, and
 // only reads through it. The page's recheck can continue a signed Agreement in a buyer session, so while the path is
-// held, and for a held purchase, it gets the passive reader and opens none; otherwise the recovery gate reserves the
+// held, and for a held purchase, it gets the passive reader and opens none; otherwise the recovery gate admits the
 // purchase first and the seller gate runs the call as a recheck. A held purchase's status, evidence and plan come from
 // the passive reader, and its status says so.
 // `present()` says whether the process reader is really there: it can be built and has every passive member.
@@ -930,6 +931,15 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       throw new OperationError(tp1Code(error), 'the TP-1 authority of this purchase session was not admitted', undefined, { cause: error });
     }
   }
+  // The operation store of one buyer session: a purchase it creates is saved together with its recovery row, or not at all when the
+  // session is no longer current. A repeated prepare gets the saved purchase and writes no row, also when that one has none.
+  const preparingOps = ({ accountId, wallet, key }) => Object.create(ops, { createIdempotent: { enumerable: true, value: (input) => transaction(db, () => {
+    const saved = ops.createIdempotent(input);
+    if (!saved.created) return saved;
+    if (!key.current()) throw notFound();
+    rows.create({ operationId: saved.operation.id, accountId, wallet, accounts, currentBindingDigest });
+    return saved;
+  }) } });
   // Whether a session still has the binding and node connection it was admitted with; true while it is being built.
   function stillAdmitted({ bound }) {
     if (!bound) return true;
@@ -1000,7 +1010,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain: sessionChain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
-      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
+      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
@@ -1086,6 +1096,25 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitBuyer('cancel', { accountId, operationId }), ended = end({ accountId, operationId, why });
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
+  async function cancelPurchase(name, args) {
+    if (!held.has(args?.operationId)) {
+      try { return await actAndRelease(name, args); } catch (error) {
+        // The cancel after a restart ends the recovery row, which refuses every later action. Asked again, it only says so.
+        if (error?.code !== 'recovery_held' || error.details?.cause !== 'terminal') throw error;
+        const { operation } = buyerFor(args);
+        if (operation.status !== 'cancelled') throw error;
+        return { operation, cancelled: true, message: `Already cancelled: ${operation.id}.` };
+      }
+    }
+    let buyer;
+    try { buyer = admitBuyer(name, args); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      assertPurchasePathOpen(name);
+      throw new OperationError('recovery_held', 'the saved purchase state is unreadable, so this purchase was not cancelled',
+        { cause: held.get(args.operationId), reason: 'state_unreadable' });
+    }
+    return cancelHeld({ ...buyer, operationId: args.operationId });
+  }
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
@@ -1093,7 +1122,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         admitAction(name, args);
         throw new OperationError('session_gone_reapprove', 'a seller session is never renewed under an earlier approval; prepare the purchase again');
       }
-      const result = await (['cancel', 'prepare'].includes(name) ? actAndRelease : act)(name, args);
+      const result = await (name === 'cancel' ? cancelPurchase : name === 'prepare' ? actAndRelease : act)(name, args);
       // This member needs action admission but returns only a wallet lane read.
       if (name === 'nativePaymentLane') buyerFor(args);
       const answered = result?.operation;
@@ -1121,6 +1150,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
     readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs });
+  const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db });
@@ -1292,14 +1322,23 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess,
     // What the check after a restart reads and saves with, or null without a startup binding. No protocol: no step can follow.
-    restartParts: atStartup && Object.freeze({ chain, pathHeld: purchasePathHeld,
+    restartParts: atStartup && Object.freeze({
+      chain: createDemosChainReader({ rpcUrl: config.chain.rpcUrl, network: chain.network, timeoutMs: config.chain.timeoutMs, fetchImpl: owner.fetchImpl,
+        chainReads: { ...chain, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } } }),
+      pathHeld: purchasePathHeld,
       openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
+      openCreateSource: keylessPurchaseSource && (async (targetJournal = boundJournal) => (await keylessPurchaseSource({ admission: atStartup.admission, owner, journal: targetJournal, stopped, feeCeilingOs })).sourceCapability),
+      createPurchaseWalletBridge,
       verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
     endPurchase,
-    shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, accountId, operationId, status, now }),
+    // `held` says whether the purchase is on hold, `earlierVersion` that it is so for its missing recovery row, except one whose payment is verified.
+    shownPurchase({ accountId, operationId, status }) {
+      const shown = { ...shownPurchase({ ops, delivery, accountId, operationId, status, now }), held: held.has(operationId) };
+      return held.get(operationId) === 'recovery_row_missing' && status !== 'settled_verified' ? { ...shown, earlierVersion: true } : shown;
+    },
     /**
      * Returns the frozen evidence ports `{ delivery, starts, purchases, readPurchase, recorder, chain, journal }`, the
      * process's own members by reference. `readPurchase(operationId, token)` is the purchase its handoff token

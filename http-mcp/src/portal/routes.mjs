@@ -31,7 +31,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { EARLIER_VERSION_TEXT, WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -134,7 +134,7 @@ function sameSecret(expected, given) {
 // a second one. The link routes and, with `operations` (the operation store) and `accounts`, the native wallet relay ask it.
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, requestAccount = null, operations = null, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null, journal = null,
   nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
-  stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null,
+  stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null, restartCheck = null,
   startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null }) {
   const router = express.Router();
   const purchasePoll=createPurchasePoll(),signTimes=new Map();
@@ -418,7 +418,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   const deliveryView = operationId => { const retained = createDelivery?.forOperation(operationId); return retained ? savedStateView(retained, ['id', 'state', 'feeCeilingOs', 'retirement']) : null; };
   const shownAs = ({ accountId, id: operationId }, status) => shownPurchase?.({ accountId, operationId, status }) ?? { status };
-  const withDeliveryText = (evidence, id) => (evidence.protocol ? { ...evidence, protocol: { ...evidence.protocol, next: deliveryOpenText(id, { held: purchasePathHeld() }) } } : evidence);
+  const withNext = (evidence, next) => (evidence.protocol ? { ...evidence, protocol: { ...evidence.protocol, next } } : evidence);
   // The purchase as the Start routes answer it: its own saved members under the shown status, with no passive result reader asked.
   const answerView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), { status } = shownAs(operation, operation.status)) => ({
     id: operation.id,
@@ -430,14 +430,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...extra,
   });
-  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, deliveryOpen } = shown) => ({
+  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, deliveryOpen, earlierVersion } = shown,
+    told = earlierVersion ? EARLIER_VERSION_TEXT : deliveryOpen ? deliveryOpenText(operation.id, { held: purchasePathHeld() }) : null) => ({
     ...answerView(operation, {}, sellerIdentity, shown),
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: Boolean(stopGuard?.isSuspended(operation.id)),
     // Only the report view shows the delivered report, so only then is it sent whole.
-    evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(deliveryOpen ? withDeliveryText(purchases.portalEvidence(operation), operation.id) : purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
-      ...(outcomeUnknown ? { outcomeUnknown, next: outcomeUnknownText(operation.id) } : {}) },
+    evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told ? withNext(purchases.portalEvidence(operation), told) : purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
+      ...(outcomeUnknown ? { outcomeUnknown, next: `${earlierVersion ? `${told} ` : ''}${outcomeUnknownText(operation.id)}` } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(endPurchase && status === 'agreement_pending' && !outcomeUnknown ? { canDecline: true } : {}),
@@ -452,7 +453,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const readOnly = Boolean(stopGuard?.rawStopped());
     if (readOnly) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
     else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
-    const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',()=>purchases.verifyDeal({accountId:operation.accountId,operationId:operation.id,...(readOnly?{}:{txHash:req.body?.txHash,attachOnly:true})})),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
+    const recheckWork = async () => {
+      const held = !readOnly && restartCheck ? await restartCheck.recheck(operation) : null;
+      if (held) return { operation: purchases.portalOperation(operation.id, req.body?.token),
+        verification: { outcome: held.outcome, ...(held.retryAfterMs != null ? { retryAfterMs: held.retryAfterMs } : {}) } };
+      return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, ...(readOnly ? {} : { txHash: req.body?.txHash, attachOnly: true }) });
+    };
+    const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',recheckWork),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
     // Both routes can join the same poll. Check this caller before showing even a retained result.
     purchases.portalOperation(operation.id, req.body?.token);
     return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000}});
@@ -561,8 +568,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     throw new OperationError('not_configured', 'the wallet report is not recorded on this server', { reason: error.code });
   };
   // The text of a payment that a check did not prove. A result without an outcome has none.
+  const isRecoveryHeld = (operation) => {
+    if (restartCheck?.isHeld(operation.id)) return true;
+    try { return purchases.status?.(operation.accountId, operation.id)?.recoveryHeld === true; } catch { return false; }
+  };
   const paymentStatus = ({ operation, verification }) => {
-    const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome });
+    const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome, held: isRecoveryHeld(operation) });
     return text ? { paymentStatus: text } : {};
   };
   const recordPassiveReport = (operation, req) => {
@@ -592,7 +603,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         const work = () => purchases.reportWalletResult({ operationId: req.params.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode });
         result = await reportAnswer(req, () => (operation && stopGuard ? observeSdkSuspension(operation.id, req.body?.token, 'report', work) : work())).catch(reportNotTaken);
       } catch (error) {
-        if (operation && stopGuard && SDK_STOP_CODES.has(error?.code)) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);
+        const restartHeld = (error?.code === 'recovery_held' && error.details?.cause === 'recovery_readback_only')
+          || (error?.code === 'purchase_path_held' && restartCheck?.isHeld(req.params.id));
+        if ((operation && stopGuard && SDK_STOP_CODES.has(error?.code)) || restartHeld) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);
         else throw error;
       }
     }
@@ -651,7 +664,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       resume = stopGuard?.beginResume({ operationId: operation.id, route: 'protocol/recheck' });
     } else if (givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId requires resume: true');
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
-    const check = () => {
+    const check = async () => {
+      const held = restartCheck ? await restartCheck.recheck(operation, { resume: isResume }) : null;
+      // With nothing to read back, a held purchase gets the refusal of its hold below.
+      if (held && !held.nothingToRead) return { operation: purchases.portalOperation(operation.id, token(req)),
+        verification: { outcome: held.outcome, ...(held.retryAfterMs != null ? { retryAfterMs: held.retryAfterMs } : {}) }, recheckHeld: true };
       if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
       // While the saved request is with the wallet there is nothing to submit: this reads the purchase and leaves a pause in place.
       return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) }), () => savedOnly(req));
@@ -662,7 +679,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       resuming = true;
       try {
         const result = await check();
-        took = result.verification?.outcome !== 'readback_only';
+        took = result.verification?.outcome !== 'readback_only' && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
       } finally { resuming = false; if (took) resume?.taken(); else resume?.kept(); }
     };
@@ -675,7 +692,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // The client still works on the click's call, so it took it, except for a purchase that is held for readback.
     if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) resume?.taken();
     purchases.portalOperation(id(req), token(req));
-    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
+    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
   }));
 
   // ---- identity add/remove (offline candidate; held unless fixture-only) ----

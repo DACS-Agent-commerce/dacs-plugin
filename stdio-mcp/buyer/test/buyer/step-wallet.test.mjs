@@ -53,7 +53,7 @@ test('the opener refuses a missing binding input, a missing fee ceiling source o
     'stopped', 'clock', 'closer.trackStep', 'closer.enterPass', 'closer.closing', 'closer.trackRenewal', 'router.withSession', 'router.signerFor', 'stepFeeCeilings', 'readOperation'])
     await refuses(path, changed(inputs, path.split('.')), owner, step());
   for (const [field, path, value] of [['owner', 'owner.acquireConnectionFence', 7], ['durableJournal', 'durableJournal.withWalletLock', null], ['keystore.path', 'keystore', undefined], ['keystore.path', 'keystore.path', 'wallet'],
-    ['keystore.passphrase', 'keystore.passphrase', ''], ['keystore.address', 'keystore.address', '0x12'], ['chain.identityRecord', 'chain', undefined], ['chain.listings', 'chain.listings', {}],
+    ['keystore.passphrase', 'keystore.passphrase', 'TEST'], ['keystore.address', 'keystore.address', '0x12'], ['chain.identityRecord', 'chain', undefined], ['chain.listings', 'chain.listings', {}],
     ['clock', 'clock', {}], ['closer.trackStep', 'closer', undefined], ['router.signerFor', 'router', undefined]]) await refuses(field, changed(inputs, path.split('.'), value), owner, step());
 
   const holed = Array(1), bad = {
@@ -76,7 +76,24 @@ test('the opener refuses a missing binding input, a missing fee ceiling source o
   assert.equal(entry.calls.length, 4);
   const { owner: used, journal, clock, stopped, approve, keystorePath, passphrase, expectedAddress } = entry.calls[0], { path, address } = inputs.keystore;
   assert.ok(used === inputs.owner && journal === inputs.durableJournal && clock === inputs.clock && stopped === inputs.stopped && approve === world.guard.approve);
-  assert.deepEqual([keystorePath, passphrase, expectedAddress], [path, inputs.keystore.passphrase, address]);
+  assert.deepEqual([keystorePath, passphrase, expectedAddress], [path, inputs.keystore.passphrase(), address]);
+});
+
+test('the password is asked for once for each wallet that opens, after every other check, and what its source refuses passes unchanged', async t => {
+  const world = await createProductionOpenerWorld(t), owner = {}, { inputs, step } = world, asked = [];
+  const passphrase = () => { asked.push(entry.calls.length); return inputs.keystore.passphrase(); };
+  const opener = more => createStepSessionOpener({ ...inputs, keystore: { ...inputs.keystore, passphrase }, ...more });
+  await assert.rejects(opener()(owner, step({ purchaseId: '' })), names('purchaseId'));
+  await assert.rejects(opener({ stepFeeCeilings: () => ({ sessionCeilingOs: '0', passCeilingOs: '1' }) })(owner, step()), names('sessionCeilingOs'));
+  await assert.rejects(opener({ closer: { ...inputs.closer, closing: () => true } })(owner, step()), CLOSED);
+  assert.deepEqual(asked, [], 'a refused step asks for no password');
+  const open = opener();
+  for (let count = 0; count < 2; count++) await (await open(owner, step())).close();
+  assert.deepEqual(asked, [0, 1], 'each wallet of one opener asks again, right before its keystore is read');
+
+  const failure = refusal('keystore_passphrase_unavailable');
+  await assert.rejects(opener({ keystore: { ...inputs.keystore, passphrase() { throw failure; } } })(owner, step()), error => error === failure);
+  assert.equal(entry.calls.length, 2, 'without a password the keystore is not read');
 });
 
 test('a payment step reads the saved purchase once and refuses a missing purchase or a limit outside the fee limit before the keystore is read', async t => {
@@ -125,7 +142,7 @@ test('an installed fee limit that is not a plain amount refuses every step befor
     import {TP1_APPROVED_IDENTITY_RECORD as identityRecord} from '@kynesyslabs/dacs/wire';
     const {createStepSessionOpener} = await import(process.env.STEP_WALLET), f = () => false, all = names => Object.fromEntries(names.split(' ').map(name => [name, f]));
     const open = createStepSessionOpener({owner: all('acquireConnectionFence currentLocal getContext'), durableJournal: all('get put entries withWalletLock appendUnderLock withOwnedOrAcquiredLane'),
-      keystore: {path: '/there/is/no/keystore', passphrase: 'TEST', address: '0x' + '1'.repeat(64)}, chain: {identityRecord, listings: all('isRegistered'), purchases: all('findByJobId'), participantImplementations: all('entriesFor')},
+      keystore: {path: '/there/is/no/keystore', passphrase: () => 'TEST', address: '0x' + '1'.repeat(64)}, chain: {identityRecord, listings: all('isRegistered'), purchases: all('findByJobId'), participantImplementations: all('entriesFor')},
       stopped: f, clock: all('now'), closer: all('trackStep enterPass closing trackRenewal'), router: all('signerFor withSession'), readOperation: f, stepFeeCeilings: () => ({sessionCeilingOs: '1', passCeilingOs: '1'})});
     const step = {purchaseId: 'p', operationId: 'p', stages: ['anchor'], deadlineAt: 1, approval: 1, approve: f, synchronousChecks: [f, f]};
     console.log(JSON.stringify(await open({}, step).catch(({code, details}) => [code, details?.field])));`;
@@ -256,7 +273,7 @@ test("a keystore written in the plugin's own format opens through the real SDK e
     const { wallet, stillCovers } = await world.openStep(owner);
     assert.equal(entry.compositions[0].wallet.getPublicAccount().address, keystore.address);
     await wallet.close();
-    for (const [change, code] of [[{ passphrase: 'another passphrase' }, 'keystore_unlock_failed'], [{ address: '0x' + '1'.repeat(64) }, 'keystore_address_mismatch']]) {
+    for (const [change, code] of [[{ passphrase: () => 'another passphrase' }, 'keystore_unlock_failed'], [{ address: '0x' + '1'.repeat(64) }, 'keystore_address_mismatch']]) {
       const openStepSession = createStepSessionOpener({ ...world.inputs, keystore: { ...keystore, ...change } }), opened = entry.calls.length;
       await assert.rejects(createWalletFor({ lane: world.lane, guard: world.guard, openStepSession })(owner, world.step({ stillCovers })), { code });
       assert.equal(entry.calls.length, opened + 1, 'a refused keystore is not tried again');

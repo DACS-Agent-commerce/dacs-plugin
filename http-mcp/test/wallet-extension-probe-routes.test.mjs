@@ -51,7 +51,10 @@ const legacy = {
   // A payment handed out while the wallet changed is kept for the right wallet, a retry reads the purchase first, and each request of the Agreement broker compares the wallet.
   // A repeated payment shows the purchase as it was just read, and a settled purchase drops the kept payment.
   // A click on a kept payment goes on only while the purchase it just read and drew still keeps that payment.
-  'portal.js': '688cd90f8216c50017a394ae226b8ed314f560e6da903db5176add305a1598b0',
+  // The default page offers Re-check DACS steps for open native payments, shows pause/limit wait times, and directs buyers to the click.
+  // Its texts name that button only while the page shows it, and a click refused by a stop or a saved pause draws the saved state.
+  // A payment that no wallet was asked for offers no Re-check unless it is paused, a check that ran out of time draws its view before it logs, and a page that goes on checking by itself names no button.
+  'portal.js': '4b17c377e0425abd5a88e704d4bfdf2c473f6205f7c7a201ae8ce95cc62d612f',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

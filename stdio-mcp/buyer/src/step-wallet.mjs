@@ -45,6 +45,31 @@ export function createStepBoundaryRouter() {
   });
 }
 
+const bridgeScope = new AsyncLocalStorage();
+/** Installs pass-scoped lookup on a mutable router draft `{withSession, trackStep, closing}` and returns frozen `{bridgeWalletFactory, getPublicAccount, getWriteProfile}`. */
+export function stepBridgeFor(router) {
+  requireAll({router: isObject(router), 'router.withSession': has(router, 'withSession'), 'router.trackStep': has(router, 'trackStep'), 'router.closing': has(router, 'closing')});
+  const {withSession, trackStep, closing} = router, registered = new WeakMap();
+  router.trackStep = composition => {
+    const release = trackStep.call(router, composition), boundary = composition?.effectBoundary;
+    let released = false;
+    if (isObject(boundary)) registered.set(boundary, composition);
+    return () => { if (!released) { released = true; if (isObject(boundary) && registered.get(boundary) === composition) registered.delete(boundary); release(); } };
+  };
+  router.withSession = (effectBoundary, work) => withSession.call(router, effectBoundary, () => {
+    const scope = {router, effectBoundary};
+    return bridgeScope.run(scope, async () => { try { return await work(); } finally { scope.effectBoundary = null; } });
+  });
+  const current = (field, ok) => {
+    const scope = bridgeScope.getStore(), c = scope?.router === router && scope.effectBoundary ? registered.get(scope.effectBoundary) : undefined;
+    if (!c || closing.call(router) || c.wallet?.isLocked?.() !== false || !ok(c)) throw invalid(field);
+    return c;
+  };
+  return Object.freeze({ bridgeWalletFactory: o => current('bridgeWalletFactory', c => isFunction(c.walletFactory)).walletFactory(o),
+    getPublicAccount: () => current('getPublicAccount', c => isFunction(c.wallet?.getPublicAccount)).wallet.getPublicAccount(),
+    getWriteProfile: () => current('getWriteProfile', c => isFunction(c.wallet?.getWriteProfile)).wallet.getWriteProfile() });
+}
+
 /** The step's own values, with copies of its two lists, so that a later change by the caller has no effect. */
 function checkedStep(lockOwner, {purchaseId, operationId, priceOs, stages, deadlineAt, approval, approve, synchronousChecks}) {
   const [kept, checks] = [stages, synchronousChecks].map(list => Object.freeze(Array.isArray(list) ? Array.from(list) : [undefined]));
@@ -77,6 +102,7 @@ function limitsOf({stepFeeCeilings, readOperation}, {purchaseId, operationId, pr
  * `trackStep`, `enterPass` and `closing`.
  * - A missing or malformed input throws purchase_composition_invalid with `details.field` before the keystore is read. So does a payment step
  *   without its saved purchase, and a fee limit above the installed one. A refusal of the client passes unchanged.
+ * - `keystore.passphrase()` is asked once for each wallet, after every other check, and its answer is not kept. What it throws passes unchanged.
  * - runStep(work, {feeCeilingOs}) runs `work` in one pass, alone on the connection, under the step's fee limit or a lower one. After
  *   PURCHASE_PASS_WINDOW_MS a pass signs and sends nothing more. Right before each signature and each send the chain, the stop and the step's two
  *   checks are asked again.
@@ -99,14 +125,14 @@ export function createStepSessionOpener(inputs = {}) {
   async function openView(lockOwner, given, letGo) {
     requireAll({
       owner: has(owner, 'acquireConnectionFence', 'currentLocal', 'getContext'), durableJournal: has(durableJournal, ...JOURNAL),
-      'keystore.path': isText(keystore?.path) && isAbsolute(keystore.path), 'keystore.passphrase': isText(keystore?.passphrase), 'keystore.address': isAddress(keystore?.address),
+      'keystore.path': isText(keystore?.path) && isAbsolute(keystore.path), 'keystore.passphrase': isFunction(keystore?.passphrase), 'keystore.address': isAddress(keystore?.address),
       'chain.identityRecord': isObject(identityRecord ?? null), 'chain.listings': has(listings, 'isRegistered'), 'chain.purchases': has(purchases, 'findByJobId'),
       'chain.participantImplementations': has(participantImplementations, 'entriesFor'), stopped: isFunction(stopped), clock: has(clock, 'now'),
       'router.signerFor': has(router, 'signerFor'), 'router.withSession': has(router, 'withSession'), stepFeeCeilings: isFunction(stepFeeCeilings), readOperation: isFunction(readOperation),
     });
     const step = checkedStep(lockOwner, given), {sessionCeilingOs, passCeilingOs} = limitsOf(inputs, step);
     if (closer.closing()) throw closedNow();
-    const composition = await openKeystoreWalletSession({keystorePath: keystore.path, passphrase: keystore.passphrase, expectedAddress: keystore.address, owner, journal: durableJournal,
+    const composition = await openKeystoreWalletSession({keystorePath: keystore.path, passphrase: keystore.passphrase(), expectedAddress: keystore.address, owner, journal: durableJournal,
       identityRecord, listings, purchases, participantImplementations, approve: step.approve, stopped, clock, feeCeilingOs: sessionCeilingOs});
     let release, ending;
     try {

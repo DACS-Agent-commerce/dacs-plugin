@@ -67,7 +67,7 @@ test('a yes that comes after No is refused for good, also after a restart', asyn
     assert.equal(w.counters.sellerRequests, 0);
   }
   const closed = () => assert.deepEqual(fetchRequest(w, buyer, unfetched, start), { delivery: { id: w.delivered(unfetched).delivery_id, state: 'closed' } });
-  // The recovery row that the purchase's first action writes, so a late request is refused for its purchase alone.
+  // The purchase has its recovery row, so a late request is refused for its purchase alone.
   w.h.app.services.switchOn.reserveEffectIds({ operationId: signing.operationId, accountId: buyer.accountId, wallet: buyer.wallet, effect: 'agreementSubmit' });
   assert.equal((await decline(w, signing, 'start')).ended.state, 'ended');
   w.faults.retire = stopAfterEnd;
@@ -226,14 +226,14 @@ test('a stop file that appears while a pass ends older purchases leaves the next
     const older = await strandedAgreement(w, buyer, { purchase: order });
     w.clock.at = null;
     if (!open) w.end(buyer, older, 'cancelled');
-    db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(older.operationId);
-    const before = text(older), asked = w.asked.length;
+    const before = text(older), row = w.row(older), asked = w.asked.length;
+    assert.ok(row, 'the older purchase was saved with its recovery row');
     afterRetire = ({ operationId }) => { if (operationId === newer.operationId) writeFileSync(kill, ''); };
     const answer = await post(w, newer, route, route === 'view' ? {} : { address: buyer.wallet, buyerClick: true });
     afterRetire = null;
     assert.deepEqual(w.asked.slice(asked), [newer.operationId], 'the client is not asked about the older purchase');
     assert.equal(w.stored(buyer, newer).status, 'expired', 'the write before the stop stays');
-    assert.deepEqual([w.stored(buyer, older).status, w.row(older), text(older) === before, await stageOf(older)], [open ? 'agreement_pending' : 'cancelled', undefined, true, 'prepared'], 'the older purchase stays as it was');
+    assert.deepEqual([w.stored(buyer, older).status, w.row(older), text(older) === before, await stageOf(older)], [open ? 'agreement_pending' : 'cancelled', row, true, 'prepared'], 'the older purchase stays as it was');
     if (route === 'view') assert.deepEqual([answer.http, answer.status, answer.walletRelease], [200, 'expired', released(open ? 'try-again' : 'uncertain', older)], 'the read answers, and says that the wallet is not free yet');
     else assert.deepEqual([answer.http, answer.error], [409, 'writes_stopped']);
 

@@ -2104,12 +2104,12 @@ const storeRows = w => JSON.stringify(['accounts', 'operations', 'operation_even
   .map(name => w.store.db.prepare(`SELECT * FROM ${name}`).all()));
 const heldStatusView = id => ({
   purchaseId: id,
-  outcome: {class: 'held', code: 'purchase_held_unmatched', retry: 'resume', transportInvoked: null},
+  outcome: {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null},
   status: 'awaiting_approval',
   stage: 'seller-committed',
   approvals: {1: 'approved', 2: 'open'},
   labels: {network: networkIdentityLabel(STATUS_DOMAIN), status: PURCHASE_STATUS_HELP.awaiting_approval},
-  next: 'resume',
+  next: 'none',
   message: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for '
     + 'it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
 });

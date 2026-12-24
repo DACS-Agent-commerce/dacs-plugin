@@ -23,7 +23,7 @@ import { fixtureListing } from '../fixtures/listings.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { linkedUser } from './flows.mjs';
 import { startHarness } from './harness.mjs';
-import { NODE_ORIGIN, accountOf, routedFetch, switchedOn, tp1Node } from './switch-on-world.mjs';
+import { NODE_ORIGIN, accountOf, recoveryRow, routedFetch, saveRow, switchedOn, tp1Node } from './switch-on-world.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 // The client exports no subpath for its stop record, so it is loaded by file next to the package entry.
@@ -166,7 +166,7 @@ const countBy = (list) => list.reduce((counts, name) => ({ ...counts, [name]: (c
  * `nodeWalletNamespace`, when given, replaces the installed node-wallet namespace; null or one without the keyless
  * source constructor is passed on as it is. Closed after the test.
  */
-export async function admittedSessionWorld(t, { node = tp1Node(), settings = {}, appOptions = {}, nodeWalletNamespace = installedNodeWallet } = {}) {
+export async function admittedSessionWorld(t, { node = tp1Node(), settings = {}, configure, appOptions = {}, nodeWalletNamespace = installedNodeWallet } = {}) {
   const captured = { protocols: [], passive: [], services: new Map(), serviceOptions: [], bridgeFors: [], sources: [], bridges: [], walletRequests: [], relays: [], recorders: [], native: [] };
   const hooks = {};
   const verifierCalls = [];
@@ -230,7 +230,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
   } };
   const origins = [];
   worldNode(node);
-  const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: switchedOn(settings), appOptions: { ...rest, purchaseClientNamespace: client,
+  const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: configure ?? switchedOn(settings), appOptions: { ...rest, purchaseClientNamespace: client,
     nodeWalletNamespace: nodeWallet, receiptsNamespace: recordedParts(receiptsNamespace, NATIVE_FUNCTIONS.receipts, captured, hooks), walletBridgeNamespace, recorderNamespace,
     ...listingVerifierOption(listingVerifierFactory, verifierCalls, { getOffer: () => registeredOffer, hooks }) } });
   const extraHandles = [];
@@ -358,7 +358,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
         .run(JSON.stringify(terms), sha256Hex(canonicalize(terms)), jobId, expiresAt, operationId);
       let delivery = null;
       if (claimedDelivery) {
-        const { startId, deliveryId } = switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'agreementIdentity' });
+        const { startId, deliveryId } = saveRow(h, { operationId, accountId, wallet });
         const value = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'demos-testnet',
           owner: 'did:demos:agent:' + wallet.slice(2), jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope',
           transaction: { content: ['exact request'] } };
@@ -376,12 +376,12 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
       return { operationId, handoffToken, delivery };
     },
     /**
-     * Reserves the recovery row of an unfinished Agreement purchase of `buyer` (`seeded`, else a new seedPurchase) and
-     * writes a retained wallet lane record through the app's own journal. Resolves `{ operationId, handoffToken, lane }`.
+     * Writes the recovery row of an unfinished Agreement purchase of `buyer` (`seeded`, else a new seedPurchase), unless it has
+     * one, and a retained wallet lane record through the app's own journal. Resolves `{ operationId, handoffToken, lane }`.
      */
     async retainedPurchase(buyer, { seeded } = {}) {
       seeded ??= await this.seedPurchase(buyer);
-      h.app.services.switchOn.reserveEffectIds({ operationId: seeded.operationId, accountId: buyer.accountId, wallet: buyer.wallet, effect: 'protocolRecheck' });
+      if (!recoveryRow(h, seeded.operationId)) saveRow(h, { operationId: seeded.operationId, accountId: buyer.accountId, wallet: buyer.wallet });
       const lane = walletLane({ network: 'demos-testnet', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, address: buyer.wallet });
       await createLaneView({ journal: h.app.services.clientJournal }).put(lane, { stage: 'issued', nonce: 1, hash: 'ab'.repeat(32) });
       return { ...seeded, lane };

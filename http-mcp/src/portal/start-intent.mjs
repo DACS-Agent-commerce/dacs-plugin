@@ -49,6 +49,8 @@ const STAGED_ACTIONS = ['agreementIdentity', 'agreementDelegation', 'agreementId
 const OPENS = { begin: 'begin', 'reuse-delegation': 'delegation', accepted: 'sign', signed: 'sign', failed: 'failed', 'create-recovery': 'recovery' };
 // The client's codes for a plan that is still running or waits for the seller's context, and what the page is told.
 const UNFINISHED = { plan_in_progress: 'plan_in_progress', agreement_context_held: 'context_attempt_pending' };
+// No Start goes on with a purchase at one of these.
+const CLOSED_STATUSES = new Set([...CLOSED_PURCHASE_STATUSES, 'declined', 'failed']);
 
 const refused = (reason) => new OperationError('intent_refused', `${reason}. Start again to go on from the saved steps.`);
 // A purchase past its time that nothing has ended yet: it may still have an unknown outcome, and no new Start goes on with it.
@@ -79,9 +81,10 @@ function readBody(action, body) {
 }
 
 /**
- * Returns `{ mount, issue, admit, current, get }`. `purchases`, `accounts` and `now` are enough to keep and check records. A
- * Start also needs the parts of a server with SDK purchases on and refuses not_configured without one: `chain`'s nonce reader,
- * `readPurchase` and `admittedBindingFor` of the same composition as `purchases`, and the installed `paidWriteFeeCeilingOs`.
+ * Returns `{ mount, issue, admit, revoke, current, get }`. `purchases`, `accounts` and `now` are enough to keep and check records;
+ * `revoke(operationId)` forgets a cancelled purchase's Start, so a request still running for it ends refused. A Start also needs
+ * the parts of a server with SDK purchases on and refuses not_configured without one: `chain`'s nonce reader, `readPurchase` and
+ * `admittedBindingFor` of the same composition as `purchases`, and the installed `paidWriteFeeCeilingOs`.
  */
 export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, readPurchase = null, admittedBindingFor = null, paidWriteFeeCeilingOs = null,
   now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
@@ -123,6 +126,11 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
   function linked(operation, wallet) {
     return operation.terms.buyer.wallet === wallet && accounts.walletOwner(wallet) === operation.accountId;
   }
+  function revoke(operationId) {
+    arrivals.delete(operationId);
+    const previous = latest.get(operationId);
+    if (previous) { records.delete(previous); latest.delete(operationId); }
+  }
   // Without `readPurchase` this server runs no purchases, and the passive reader gives its own refusal.
   function authenticated(operationId, token) {
     if (!readPurchase) return purchases.portalOperation(operationId, token);
@@ -143,6 +151,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     if (record.expiresAt <= now()) throw refused('this purchase start expired');
     if (stage !== undefined && record.stage !== stage) throw refused('this step is not open for this purchase start');
     return { operation, record };
+  }
+  function admit(operationId, token, recordId) {
+    if (CLOSED_STATUSES.has(authenticated(operationId, token).status)) throw refused('this purchase is no longer open');
+    return recordChecks(operationId, token, recordId).operation;
   }
   function dropIfCurrent(record) {
     if (records.get(latest.get(record.operationId)) !== record) return;
@@ -192,7 +204,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {
-      const ended = CLOSED_PURCHASE_STATUSES.has(operation.status), claimed = deliveryOf(operation)?.state === 'claimed';
+      const ended = CLOSED_STATUSES.has(operation.status), claimed = deliveryOf(operation)?.state === 'claimed';
       if (ended && !claimed) throw new OperationError('intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.');
       if (saved(operation).bootstrapEnd || ended || claimed) throw refused('the purchase ended or moved on');
       if (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now()))) throw timeOver();
@@ -203,7 +215,11 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
 
     /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. */
     async function prepareStart(first, token, operation, automatic) {
-      const fresh = () => unsuspended(stillOpen(recordChecks(first.operationId, token, first.id, undefined, () => guard(first.operationId, 'start', false)).operation));
+      const fresh = () => {
+        const read = unsuspended(stillOpen(recordChecks(first.operationId, token, first.id, undefined, () => guard(first.operationId, 'start', false)).operation));
+        if (read.status !== operation.status) throw refused('the purchase ended or moved on');
+        return read;
+      };
       let binding = null, nonce = null;
       try { binding = await admittedBindingFor(operation); } catch { /* A failed selection admits nobody. */ }
       const checked = fresh();
@@ -374,5 +390,5 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       ? res.status(409).json({ error: 'intent_refused', message: malformed('body').message }) : next(error)));
   }
 
-  return { mount, issue, admit: (...args) => recordChecks(...args).operation, current: operationId => records.get(latest.get(operationId)) ?? null, get: recordId => records.get(recordId) ?? null };
+  return { mount, issue, admit, revoke, current: operationId => records.get(latest.get(operationId)) ?? null, get: recordId => records.get(recordId) ?? null };
 }

@@ -198,7 +198,7 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   assert.deepEqual(simulationFaults(modules), []);
   assert.ok(!fs.existsSync(path.join(root, 'buyer/src/adapters.mjs')));
   // The scan finds real imports in a shipped file and retired adapter imports.
-  assert.deepEqual(importedNames('server', modules['buyer/src/server.mjs'], 'buyer-adapter.mjs'), ['createPurchaseTools', 'createBuyerAdapter', 'unboundPurchasePorts']);
+  assert.deepEqual(importedNames('server', modules['buyer/src/server.mjs'], 'buyer-adapter.mjs'), ['createPurchaseTools']);
   assert.deepEqual(importedNames('control', `import {${RETIRED.join(', ')}} from './adapters.mjs';`), RETIRED);
   for (const name of [...Object.keys(modules), ...under('buyer/test')]) {
     for (const removed of ['adapters.mjs', 'engine.mjs']) assert.deepEqual(importedNames(name, read(name), removed), [], `${name} loads ${removed}`);

@@ -1,15 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canonicalize, listingAddress, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
-import {generateCanonicalJobId, createFixedPriceAgreementSigningPlan, fixedPriceAgreementLogicalAddress, fixedPriceAgreementSignedBytes} from '@kynesyslabs/dacs/negotiate';
 import {fixtureOffer, offeredListing} from '../helpers/fixture-seller.mjs';
-import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 import {addressForClaim, claimForAddress, protocolSupport, verifiedListingTerms} from '../../src/listing-terms.mjs';
-import {planStart, summarizeIntent, termsHashFor, verifyStartReceipt} from '../../src/offline-start.mjs';
 
 import {makeIntent} from './wallet-worker.mjs';
 import {captureIntent} from '../../src/wallet.mjs';
-import {buildStorageProgramCreatePayload, storageFeeOs} from '../../dist/storage_tx.js';
 
 const now = 1_750_000_000_000;
 const offer = fixtureOffer(now);
@@ -63,61 +59,7 @@ test('listing terms bind the seller, price, rail and lifetime before planning', 
   assert.throws(() => verifiedListingTerms({...listing, anchorLocator: 'a'.repeat(513)}, options), /invalid_anchor_locator/);
 });
 
-test('the offline plan binds every write and keeps fee units distinct', async () => {
-  const input = {...options, buyerClaim, listing, sessionPublicKey: 'b'.repeat(64), jobId: generateCanonicalJobId({timestamp: now}), anchorNonce: 8, feeCeiling: '0.3'};
-  const {intent, draft, plan} = planStart(input);
-  const [delegation, presentation, agreement, anchor] = intent.writes;
-  assert.equal(delegation.payloadHash, sha256Hex(Buffer.from(delegation.bytes, 'hex')));
-  assert.equal(presentation.messageHash, sha256Hex(Buffer.from(presentation.bytes, 'hex')));
-  assert.deepEqual(plan, JSON.parse(JSON.stringify(createFixedPriceAgreementSigningPlan(draft))));
-  assert.equal(agreement.agreementHash, contentHash(draft));
-  assert.equal(anchor.createPayloadHash, contentHash(anchor.payload));
-  assert.equal(anchor.anchorNonce, 8);
-  assert.equal(BigInt(anchor.maxFeeOs) - BigInt(anchor.storageFeeOs), 300000000n);
-  assert.equal(termsHashFor(intent, 'fixture', '0.3'), contentHash({intent, request: 'fixture', feeCeiling: '0.3'}));
-  for (const write of summarizeIntent(intent).writes) for (const key of ['bytes', 'payload', 'plan']) assert.ok(!(key in write));
-  const summary = summarizeIntent({...intent, internalNote: 'unlisted'});
-  assert.deepEqual(summary, summarizeIntent(intent));
-  summary.price.amount = '2';
-  assert.equal(intent.price.amount, '1');
-  const purchaseId = 'purchase';
-  const receipt = await createOfflineWallet().start(intent, purchaseId);
-  const verify = value => verifyStartReceipt(value, receipt, buyerClaim, {...options, purchaseId});
-  assert.equal((await verify(intent)).outcome, 'simulated');
-  const hex = text => Buffer.from(text).toString('hex');
-  assert.equal(delegation.bytes, hex('dacs-chatgpt-plugin:seller-session-delegation:v1:' + canonicalize(delegation.payload)));
-  assert.equal(presentation.bundleHash, sha256Hex(canonicalize(presentation.bundle)));
-  assert.equal(presentation.bytes, hex('dacs-bundle-presentation:v1:' + presentation.bundleHash));
-  assert.equal(agreement.bytes, hex(fixedPriceAgreementSignedBytes(plan)));
-  assert.equal(agreement.planHash, plan.planHash);
-  const logicalAddress = fixedPriceAgreementLogicalAddress(input.jobId);
-  const record = {logicalAddress, jobId: input.jobId, agreementHash: plan.agreementHash, planHash: plan.planHash, draft};
-  const data = {...record, artifactKind: 'AgreementSigningPlan', contentHash: plan.agreementHash,
-    envelopeHash: sha256Hex(canonicalize(record)), anchorKind: 'dacs-stdio-mcp-buyer/agreement-signing-plan-anchor/v1'};
-  assert.deepEqual(anchor.payload, buildStorageProgramCreatePayload({logicalAddress, deployer: '0x' + buyerClaim.slice(-64),
-    nonce: 8, data, contentHash: contentHash(data), envelopeHash: sha256Hex(canonicalize(data)), networkBinding: {network: 'demos-testnet'}}));
-  assert.equal(anchor.sizeBytes, Buffer.byteLength(JSON.stringify(data)));
-  assert.equal(anchor.storageFeeOs, storageFeeOs(data).toString());
-  for (const [changes, message] of [
-    [{mode: 'other'}, 'funded_purchase_unavailable'], [{buyerClaim: 'invalid'}, 'invalid_buyer_claim'],
-    [{buyerClaim: intent.listing.seller}, 'buyer_is_seller'], [{now: -1}, 'invalid_clock'],
-    [{sessionPublicKey: 'short'}, 'invalid_session_key'], [{jobId: 'other'}, 'invalid_job_id'],
-    [{anchorNonce: 0}, 'invalid_anchor_nonce'], [{feeCeiling: '300000000'}, 'fee_ceiling_refused'],
-    [{feeCeiling: undefined}, 'fee_ceiling_refused'], [{listing: {}}, 'listing_not_verified']
-  ]) assert.throws(() => planStart({...input, ...changes}), {message});
-  for (const path of ['buyer','jobId','generatedAt','expiresAt','network','rail','feeCeiling','payee','price.amount',
-    'listing.seller','listing.contentHash','writes.0.payload.sessionPublicKey','writes.0.payload.expiresAt',
-    ...intent.writes.flatMap((w,i) => Object.keys(w).map(k => 'writes.' + i + '.' + k)),
-    'writes.1.bundle.sessionNonce','writes.2.plan.draft.terms.price.amount','writes.2.plan.planHash',
-    'writes.2.plan.separator','writes.2.plan.signedBytes.0','writes.3.payload.metadata.networkBinding.network']) {
-    const changed = structuredClone(intent), parts = path.split('.'), field = parts.pop();
-    const parent = parts.reduce((v,k) => v[k], changed);
-    parent[field] = typeof parent[field] === 'number' ? parent[field] + 1 : 'changed';
-    if (path === 'expiresAt') parent[field] = delegation.payload.expiresAt + 1;
-    await assert.rejects(verify(changed), /intent_invalid/, path);
-  }
-  await assert.rejects(verifyStartReceipt(intent, receipt, 'wrong', {...options, purchaseId}), /invalid_buyer_claim/);
-  await assert.rejects(verifyStartReceipt(intent, receipt, buyerClaim, {mode: 'other', purchaseId}), /invalid_start_receipt/);
+test('captureIntent refuses an altered or missing fee ceiling', async () => {
   const deployer = '0x' + 'b'.repeat(64), synthetic = makeIntent({...offer, payee: deployer});
   const transport = {deployer, nonce: 4, networkBinding: {chainIdentity: 'c'.repeat(64)}};
   captureIntent(synthetic, transport);

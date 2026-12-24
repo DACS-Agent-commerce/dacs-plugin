@@ -11,6 +11,7 @@ const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
 const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
 const { ANCHOR_NOT_ISSUED, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
+const { saveRow } = await import('./helpers/switch-on-world.mjs');
 
 const PAST = -1;
 const released = (state, { operationId }) => ({ state, purchaseId: operationId });
@@ -131,8 +132,11 @@ test('an Agreement that was handed to the wallet stays locked, and cancel and pr
     const behind = await strandedAgreement(w, other, { purchase: second }), before = w.asked.length;
     w.clock.at = null;
     w.end(other, unread, 'cancelled');
-    // The release goes through the gate like every purchase action, so it writes the missing row first.
+    // The release goes through the gate like every purchase action, so without its row it is refused, frees nothing and writes no row.
     w.h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(behind.operationId);
+    assert.deepEqual(await w.nextPrepare(other), released('uncertain', behind));
+    assert.deepEqual([w.asked.slice(before), w.row(behind), await stageOf(behind)], [[], undefined, 'prepared']);
+    saveRow(w.h, { operationId: behind.operationId, accountId: other.accountId, wallet: other.wallet });
     named(await w.prepareTool(other), 'record-unreadable', unread, id => `It cannot be read whether purchase ${id} reached the wallet`);
     assert.deepEqual(w.asked.slice(before), [behind.operationId], 'only the readable purchase is asked about');
     assert.equal(await stageOf(behind), 'denied-unsigned');
