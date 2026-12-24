@@ -26,6 +26,23 @@ const ADAPTER_IMPORTS = new Map([
     "import { ebTransmit, passHoldFor } from './effect-boundary.mjs';",
   ]],
 ]);
+// These buyer tests name the module of the same name in the pinned client package, not the portal's.
+// Require their exact lines, compared like the adapter imports.
+const PINNED_CLIENT_LINES = new Map([
+  ['stdio-mcp/buyer/test/buyer/counts-helper.test.mjs', [
+    "  const installed = new URL('./effect-boundary.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')), source = readFileSync(installed, 'utf8');",
+    "    writeFileSync(join(client, 'effect-boundary.mjs'), text);",
+  ]],
+  ['stdio-mcp/buyer/test/buyer/listing-real-protocol.test.mjs', [
+    "    names: ['./effect-boundary.mjs', './test-counts.mjs', '@kynesyslabs/dacs-client/node-wallet', 'module',",
+  ]],
+  ['stdio-mcp/buyer/test/helpers/counts-child.mjs', [
+    "  const [{createEffectBoundary}, {createEffectFence}, {createEffectHistory}] = await Promise.all(['./effect-boundary.mjs', './effect-fence.mjs', './effect-history.mjs'].map(boundaryPart));",
+  ]],
+  ['stdio-mcp/buyer/test/helpers/keystore-sign-hook.mjs', [
+    "const target = new URL('./effect-boundary.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')).href;",
+  ]],
+]);
 const GUARD_MESSAGE = 'Only the reviewed wallet adapters may import the effect modules.';
 
 function matchesUnwiredModule(file, source) {
@@ -36,7 +53,7 @@ function matchesUnwiredModule(file, source) {
 function assertUnwired(files) {
   const wired = [];
   for (const { file, source } of files) {
-    const expected = ADAPTER_IMPORTS.get(file);
+    const expected = ADAPTER_IMPORTS.get(file) ?? PINNED_CLIENT_LINES.get(file);
     if (expected) {
       const imports = source.split(/\r?\n/).filter((line) => matchesUnwiredModule(file, line));
       assert.deepEqual(imports, expected, `${GUARD_MESSAGE}\n${file}`);
@@ -47,7 +64,7 @@ function assertUnwired(files) {
 
 test('effect modules stay unwired in the tracked tree', () => {
   const files = execFileSync('git', ['-C', REPO_ROOT, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
-  for (const file of ADAPTER_IMPORTS.keys()) assert.ok(files.includes(file), file);
+  for (const file of [...ADAPTER_IMPORTS.keys(), ...PINNED_CLIENT_LINES.keys()]) assert.ok(files.includes(file), file);
   assertUnwired(files.map((file) => ({ file, source: readFileSync(path.join(REPO_ROOT, file), 'utf8') })));
 });
 
@@ -84,6 +101,22 @@ for (const [file, imports] of ADAPTER_IMPORTS) {
     for (const name of ['effect-boundary', 'effect-records']) {
       assert.throws(() => check([...imports, `await import('./${name}.mjs');`]), assert.AssertionError);
     }
+  });
+}
+
+for (const [file, expected] of PINNED_CLIENT_LINES) {
+  test(`${file} must name the pinned client's module in exactly the reviewed lines`, () => {
+    const check = (lines, name = file) => assertUnwired([{ file: name, source: lines.join('\n') }]);
+    check(['const other = 1;', ...expected]);
+    for (const [index, line] of expected.entries()) {
+      assert.throws(() => check(expected.filter((entry) => entry !== line)), assert.AssertionError);
+      assert.throws(() => check(expected.with(index, `${line} `)), assert.AssertionError);
+      assert.throws(() => check([...expected, line]), assert.AssertionError);
+    }
+    for (const name of ['effect-boundary', 'effect-records']) {
+      assert.throws(() => check([...expected, `const further = './${name}.mjs';`]), assert.AssertionError);
+    }
+    assert.throws(() => check(expected, 'stdio-mcp/buyer/test/helpers/fixture.mjs'), assert.AssertionError);
   });
 }
 
