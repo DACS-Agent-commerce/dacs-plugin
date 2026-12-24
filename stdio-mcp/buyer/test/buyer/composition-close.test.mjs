@@ -506,4 +506,21 @@ test('a step lets go of the renewals of its operation that were approved before 
   await assert.rejects(own.closer.close(), error => { assert.equal(error.cause, failure); return assert.deepEqual(error.details, {failed: ['approval']}) ?? true; });
   held();
   assert.deepEqual([cancels(), tries], [[1, 1, 1, 1], 2], 'the close revokes each one that is left, once');
+
+  for (const returned of [() => Promise.resolve(), () => Promise.reject(failure)]) {
+    const asyncOwn = setup({names: []});
+    let lateTries = 0;
+    const {handle, answer} = pageDouble({takeSelection() {}, cancel() { lateTries++; return returned(); }});
+    await trackPageApprovals({prepare() {}, prepareReapproval: async () => handle}, asyncOwn.closer).prepareReapproval({operationId: 'four'});
+    answer.resolve('approved');
+    await turn();
+    asyncOwn.closer.trackRenewal('four')();
+    await turn();
+    assert.equal(lateTries, 1);
+    await assert.rejects(asyncOwn.closer.close(), error => {
+      assert.deepEqual([error.code, error.details, error.cause.code, error.cause.details], ['purchase_close_incomplete', {failed: ['approval']}, 'purchase_composition_invalid', {field: 'cancel'}]);
+      return true;
+    });
+    assert.equal(lateTries, 2, 'a thenable cancel stays registered for the close');
+  }
 });

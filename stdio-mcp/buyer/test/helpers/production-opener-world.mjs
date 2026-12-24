@@ -41,7 +41,7 @@ export async function createProductionOpenerWorld(t, { inputs = {} } = {}) {
   const world = await createWalletForWorld(t), { opening: { node, ...opening } } = await world.rig.prepare(), signatures = await countSignatures(t);
   Object.assign(entry, { calls: [], compositions: [], passes: [], closed: [], opened: null, closing: null, asking: null });
   const LIMIT = paymentFeeCeilingOs(world.readOperation(PURCHASE), PAID_WRITE_FEE_CEILING_OS), fees = { calls: [], limitOs: LIMIT }, reads = [], trace = [], lane = { unbound: false };
-  const given = { ...opening, stopped: () => world.guards.effectsStopped(), clock: world.clock, closer: createCloser(), router: stepWallet.createStepBoundaryRouter(),
+  const given = { ...opening, stopped: () => world.guards.effectsStopped(), clock: world.clock, closer: createCloser({ exit: () => assert.fail('unexpected exit') }), router: stepWallet.createStepBoundaryRouter(),
     stepFeeCeilings(asked) { fees.calls.push(asked); return { sessionCeilingOs: fees.limitOs, passCeilingOs: fees.limitOs }; },
     readOperation(id) { reads.push(id); return world.readOperation(id); }, ...inputs };
   const open = stepWallet.createStepSessionOpener(given);

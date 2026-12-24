@@ -107,6 +107,8 @@ test('a payment step reads the saved purchase once and refuses a missing purchas
   for (const field of ['sessionCeilingOs', 'passCeilingOs']) for (const value of [undefined, '', '0', '01', '1.5', 4, 4n, over(PAID_WRITE_FEE_CEILING_OS)])
     assert.ok(names(field)((await attempt(paying, { limits: () => ({ sessionCeilingOs: '5', passCeilingOs: '5', [field]: value }) })).error), `${field} ${value}`);
   assert.ok(names('sessionCeilingOs')((await attempt(paying, { limits: async () => ({ sessionCeilingOs: '5', passCeilingOs: '5' }) })).error));
+  assert.ok(names('sessionCeilingOs')((await attempt(paying, { limits: () => Promise.reject(failure) })).error));
+  await new Promise(setImmediate);
   const coded = refusal('write-fee-cap'), plain = new Error('no code');
   assert.equal((await attempt(paying, { limits() { throw coded; } })).error, coded);
   assert.ok(names('stepFeeCeilings', plain)((await attempt(paying, { limits() { throw plain; } })).error));
@@ -456,7 +458,7 @@ test('the authority check runs fresh before each signature and a changed chain a
 test('a session stays registered until it has closed, also when its close fails', async t => {
   const failure = new Error('the session did not close');
   for (const fails of [false, true]) {
-    const real = createCloser(), order = [], closer = { ...real, trackStep(handle) { const release = real.trackStep(handle); return () => { order.push('let go'); release(); }; } };
+    const real = createCloser({ exit: () => assert.fail('unexpected exit') }), order = [], closer = { ...real, trackStep(handle) { const release = real.trackStep(handle); return () => { order.push('let go'); release(); }; } };
     const world = await createProductionOpenerWorld(t, { inputs: { closer } });
     entry.closing = async () => { await null; order.push('closing'); if (fails) throw failure; };
     await world.runLocked(async owner => {
@@ -473,7 +475,7 @@ test('a session stays registered until it has closed, also when its close fails'
 
 test('a running pass holds the close of the purchase until it ends, and no new pass starts while it closes', async t => {
   const timers = [], delay = (ms, signal) => new Promise(resolve => { timers.push(ms); signal.addEventListener('abort', resolve); });
-  const world = await createProductionOpenerWorld(t, { inputs: { closer: createCloser({ delay }) } }), { closer } = world.inputs;
+  const world = await createProductionOpenerWorld(t, { inputs: { closer: createCloser({ delay, exit: () => assert.fail('unexpected exit') }) } }), { closer } = world.inputs;
   await world.runLocked(async owner => {
     const { wallet } = await world.openStep(owner), going = Promise.withResolvers(), started = Promise.withResolvers();
     const running = wallet.runStep(async () => { started.resolve(); await going.promise; return entry.closed.length; });
@@ -487,6 +489,22 @@ test('a running pass holds the close of the purchase until it ends, and no new p
     await closing;
     assert.equal(entry.closed.length, 1);
   });
+  for (const closeBy of ['wallet', 'closer']) {
+    const fresh = await createProductionOpenerWorld(t);
+    await fresh.runLocked(async owner => {
+      const { wallet } = await fresh.openStep(owner), held = await fresh.owner.acquireConnectionFence();
+      const waiting = wallet.runStep(() => assert.fail(`a pass waiting on the fence runs nothing after ${closeBy} closes`));
+      const holdClose = closeBy === 'wallet' ? Promise.withResolvers() : null;
+      if (holdClose) entry.closing = () => holdClose.promise;
+      const closing = closeBy === 'wallet' ? wallet.close() : fresh.inputs.closer.close();
+      held.release();
+      await assert.rejects(inTime(waiting, `${closeBy} close stops a waiting pass`), CLOSED);
+      holdClose?.resolve();
+      await closing;
+      entry.closing = null;
+      assert.equal(entry.passes.length, 0);
+    });
+  }
 });
 
 /** A world with one renewal that the buyer approved on the real page. `cancels` counts how often that page's own link was cancelled. */
@@ -551,6 +569,15 @@ test('an approved renewal is let go when the keystore does not open and when the
     await assert.rejects(wallet.runStep(async () => { throw failure; }), error => error === failure);
     await wallet.close();
     assert.equal(thrown.cancels[PURCHASE], 1);
+  });
+  const closeFailed = await renewedWorld(t), third = await closeFailed.approve(PURCHASE);
+  await closeFailed.runLocked(async owner => {
+    const wallet = await closeFailed.openRenewal(owner, third);
+    entry.closing = async () => { throw failure; };
+    await assert.rejects(wallet.close(), error => error === failure);
+    assert.equal(closeFailed.cancels[PURCHASE], 1, 'let go even when the session close fails');
+    entry.closing = null;
+    await entry.compositions[0].close();
   });
 });
 

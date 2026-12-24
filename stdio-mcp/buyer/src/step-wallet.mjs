@@ -73,14 +73,16 @@ function limitsOf({stepFeeCeilings, readOperation}, {purchaseId, operationId, pr
 
 /**
  * Creates `openStepSession(lockOwner, step)`, which opens the wallet of one step and resolves its frozen {request, runStep, close,
- * preparePaidWrite, authorizePaidWrite}. The three wallet functions are the client's own.
+ * preparePaidWrite, authorizePaidWrite}. The three wallet functions are the client's own. `closer` must provide `trackRenewal` along with
+ * `trackStep`, `enterPass` and `closing`.
  * - A missing or malformed input throws purchase_composition_invalid with `details.field` before the keystore is read. So does a payment step
  *   without its saved purchase, and a fee limit above the installed one. A refusal of the client passes unchanged.
  * - runStep(work, {feeCeilingOs}) runs `work` in one pass, alone on the connection and at most PURCHASE_PASS_WINDOW_MS after it got it, under
  *   the step's fee limit or a lower one. Right before each signature and each send the chain, the stop and the step's two checks are asked again.
  * - close() resolves once the session has closed, and is one close however often it is called. Later passes, and an opening or a pass while the
  *   purchase closes, refuse purchase_composition_closed.
- * An approved renewal of the operation is let go on every way out of its step.
+ * An approved renewal of the operation is let go on every way out of its step once `openStepSession` runs; the caller still cancels an
+ * approved renewal itself when the step is refused before the opener runs.
  */
 export function createStepSessionOpener(inputs = {}) {
   const {owner, durableJournal, keystore, chain, stopped, clock, closer, router, stepFeeCeilings, readOperation} = inputs;
