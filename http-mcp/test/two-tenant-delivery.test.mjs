@@ -76,7 +76,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     assert.deepEqual(rows(), []);
     const send = async (action, address) => said(await act(h, mine.id, action, { token: mine.token, address }));
     // This purchase has no staged Start, so that route refuses it for every wallet.
-    for (const [action, code] of [['intent/start', 'intent_unsupported'], ['agreement/identity', 'wrong_wallet']]) {
+    for (const [action, code] of [['intent/start', 'intent_unsupported'], ['agreement/identity', 'wrong_wallet'], ['challenge', 'wrong_wallet']]) {
       // Refused before anything is saved and before the node is read.
       const asked = (address) => withoutEffect(h, counters, action, () => send(action, address)), foreign = await asked(b.address);
       assert.deepEqual([foreign.status, foreign.body.error], [409, code], action);
@@ -103,7 +103,8 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
       const [own, foreign] = await Promise.all([act(h, mine.id, action, { token: mine.token, start: first.id }), act(h, yours.id, action, { token: yours.token, start: first.id })]);
       assert.deepEqual(said(foreign), unknown, `${action}: beside the owner's request`);
       // The owner's Start is known: its purchase is at another step.
-      assert.notEqual(own.body.message, unknown.body.message, action);
+      assert.equal(own.status, 409, action);
+      assert.notEqual(own.body.error, 'intent_refused', action);
     }
   });
 });
