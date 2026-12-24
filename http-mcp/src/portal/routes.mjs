@@ -31,7 +31,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { EARLIER_VERSION_TEXT, WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNFETCHED_REQUEST_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { EARLIER_VERSION_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -492,17 +492,24 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     resume?.taken();
     return result;
   }));
+  // What a withdrawal says about an Agreement that is not recorded yet. Nothing is said of a record that cannot be read, and the withdrawal stays saved.
+  const withdrawalNote = ({ id: operationId, accountId, state }, held) => {
+    if (state?.protocol?.agreement) return '';
+    try {
+      const saved = createDelivery?.releaseRecord?.({ accountId, operationId }), pathHeld = purchasePathHeld();
+      if (saved?.complete && saved.delivery?.state === 'issued') return withdrawnUnfetchedText({ pathHeld, held });
+      const onlyBound = createDelivery?.onlyBound?.(operationId);
+      return [createDelivery?.signedCreate?.(operationId)?.mayBeSigned && !onlyBound && WITHDRAWN_SIGNED_CREATE_TEXT,
+        createDelivery?.wasFetched?.(operationId) && withdrawnFetchedText({ recordMayCome: !onlyBound && !pathHeld && !held })].filter(Boolean).join(' ');
+    } catch { return ''; }
+  };
   // Only takes an approval back, so it also answers while the purchase path is held.
   const withdrawApproval = createApprovalWithdrawal({ db, now });
   router.post('/portal/api/purchase/:id/withdraw-approval', json, api(async (req) => {
-    const operation = purchases.portalOperation(req.params.id, req.body?.token);
+    const operation = purchases.portalOperation(req.params.id, req.body?.token), held = isRecoveryHeld(operation);
     const note = transaction(db, () => {
       withdrawApproval(operation.id, operation.accountId);
-      // The sentences are about an Agreement that is not recorded yet, and a request no wallet fetched is not signed.
-      if (operation.state?.protocol?.agreement) return '';
-      if (createDelivery?.forOperation?.(operation.id)?.state === 'issued') return WITHDRAWN_UNFETCHED_REQUEST_TEXT;
-      return [createDelivery?.signedCreate?.(operation.id)?.mayBeSigned && !createDelivery.onlyBound?.(operation.id) && WITHDRAWN_SIGNED_CREATE_TEXT,
-        createDelivery?.wasFetched?.(operation.id) && WITHDRAWN_FETCHED_REQUEST_TEXT].filter(Boolean).join(' ');
+      return withdrawalNote(operation, held);
     });
     return { withdrawn: true, ...(note ? { note } : {}) };
   }));

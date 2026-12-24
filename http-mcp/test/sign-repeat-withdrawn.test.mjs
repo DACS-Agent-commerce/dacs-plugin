@@ -13,7 +13,7 @@ const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admi
 const { fetchRequest, openPurchase, releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 
 const OVER = ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.'];
-const UNFETCHED = 'This purchase cannot go on. No wallet fetched its request. Check the purchase again, or say No on its page: that ends it and frees the wallet.';
+const UNFETCHED = 'This purchase cannot go on. No wallet fetched its request. Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.';
 const asked = w => w.submits.length + w.rechecks.length;
 const WAYS = { 'sign step': ACTIONS['sign step'], 'clicked Start': ACTIONS['clicked Start'], 're-check': w => w.recheck(), 'clicked re-check': ACTIONS['clicked re-check'], 'step-by-step sign': w => w.post('agreement/sign') };
 const UNFETCHED_STATES = { 'the request waits for the wallet': w => w.clickStart(), 'an older Start holds the request': challenged };

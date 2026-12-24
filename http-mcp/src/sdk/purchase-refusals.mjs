@@ -40,10 +40,11 @@ export const deliveryOpenText = (id, { place = 'on this page', held = false } = 
 
 /** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
-/** Fixed sentence when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. */
-export const WITHDRAWN_FETCHED_REQUEST_TEXT = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it until its order record is found on the chain.';
-/** Fixed sentence when a withdrawal comes while the saved Agreement request was fetched by no wallet. */
-export const WITHDRAWN_UNFETCHED_REQUEST_TEXT = 'This purchase cannot go on. No wallet fetched its request. Check the purchase again, or say No on its page: that ends it and frees the wallet.';
+/** The text when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. `recordMayCome`: its order record can still be found by a check. */
+export const withdrawnFetchedText = ({ recordMayCome }) => `This purchase cannot go on, and the wallet that fetched its request stays locked for it.${recordMayCome ? ' If its order record is on the chain, cancel the purchase and check it again: that frees the wallet.' : ''}`;
+/** The text when a withdrawal comes while no wallet fetched the saved Agreement request. It names only the steps that are open. */
+export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase cannot go on. No wallet fetched its request.${pathHeld ? '' : held ? ' Say No on its page: that ends it.'
+  : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
 export function purchaseEndedText({ state, page }) {
