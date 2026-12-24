@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { loadConfig } from '../../dist/config.js';
-import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor } from '../../src/runtime.mjs';
+import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, paymentReadsFrom } from '../../src/runtime.mjs';
 import { ADMISSION_REFUSED, DEC16_TESTNET, DEC16_BLOCK_ONE_HASH, NetworkBindingError,
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
 import { createCloser } from '../../src/composition-close.mjs';
@@ -674,6 +674,41 @@ test('a wallet journal file without a recorded identity refuses reconciliation r
   assert.equal(readFileSync(h.key + '.wallet-journal.sqlite', 'utf8'), 'orphan');
   assert.ok(!readdirSync(h.dir).includes('buyer.keystore.purchase-lock'));
   await factory.close();
+});
+
+test('the reads that confirm a payment come from the wallet source on the same node and chain, and only with its signed copy', async () => {
+  const { network, chainIdentity } = TP1_APPROVED_IDENTITY_RECORD, pins = { endpoint: 'https://rpc.example/', network, chainIdentity };
+  const chain = { network: 'testnet', rpcOrigin: 'https://rpc.example', pinnedIdentity: chainIdentity }, state = { closing: false, simulated: false, seen: null };
+  const source = Object.fromEntries(['observeTransfer', 'observePurchaseTransfer', 'getTransaction', 'getAddressNonce', 'observePassiveTransfer'].map(name => [name, async (...given) => state.seen ?? { name, given }]));
+  const passiveChain = { observePassiveTransfer: async (...given) => ({ name: 'observePassiveTransfer', given }) };
+  const readsFrom = more => paymentReadsFrom({ chain, passiveChain, sourceCapability: { pins, chainReader: () => source }, isClosing: () => state.closing, isSimulated: () => state.simulated, ...more });
+  const reads = readsFrom();
+  assert.deepEqual(Object.keys(reads).sort(), ['getTransaction', 'observePassiveTransfer', 'observePurchaseTransfer', 'observeTransfer']);
+  for (const [name, read] of Object.entries(reads)) assert.deepEqual(await read('hash', { signal: 1 }), { name, given: ['hash', { signal: 1 }] });
+
+  // An included payment counts with the source's comparison to its signed copy, and is unavailable without one.
+  for (const sourceDisposition of ['included', 'failed']) {
+    state.seen = { status: 'included', sourceDisposition };
+    assert.equal(await reads.observePurchaseTransfer('hash'), state.seen);
+  }
+  state.seen = { status: 'included' };
+  assert.equal((await reads.observePurchaseTransfer('hash')).status, 'unavailable');
+  assert.equal(await reads.observeTransfer('hash'), state.seen);
+  state.seen = { status: 'pending' };
+  assert.equal(await reads.observePurchaseTransfer('hash'), state.seen);
+
+  for (const [name, code] of [['simulated', 'network_identity_mismatch'], ['closing', 'purchase_composition_closed']]) {
+    state[name] = true;
+    for (const read of Object.values(reads)) await assert.rejects(read('hash'), { code });
+    state[name] = false;
+  }
+  for (const change of [{ endpoint: 'https://other.example/' }, { network: 'testnet' }, { chainIdentity: 'f'.repeat(64) }]) {
+    assert.throws(() => readsFrom({ sourceCapability: { pins: { ...pins, ...change }, chainReader: () => source } }), { code: 'purchase_composition_invalid', details: { field: 'sourceCapability.pins' } });
+  }
+  for (const name of ['observeTransfer', 'observePurchaseTransfer', 'getTransaction']) {
+    assert.throws(() => readsFrom({ sourceCapability: { pins, chainReader: () => ({ ...source, [name]: undefined }) } }), { code: 'purchase_composition_invalid', details: { field: `chain.${name}` } });
+  }
+  assert.throws(() => readsFrom({ passiveChain: undefined }), { code: 'purchase_composition_invalid', details: { field: 'chain.observePassiveTransfer' } }, 'the passive read never falls back to the source');
 });
 
 test('listingPortFor shares one port per config object, validates transport inputs, and closes idempotently', async t => {
