@@ -7,7 +7,7 @@ import { assertSaysKept, atDispatch, BOTH, coded, ONE_CREATE, NOTHING, sentOf } 
 import { begun, lostAnswer, lostRecord, repeated, saveStatus } from '../helpers/start-repeat.mjs';
 import { startResumeCalls } from '../helpers/start-resume-parts.mjs';
 import { HOUR } from '../helpers/start-world.mjs';
-import { assertBuysNext, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
+import { assertBuysNext, FAULTS, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
 
 const cleanups = () => startResumeCalls.at(-1).calls;
 
@@ -110,6 +110,30 @@ test('a repeat after the saved time finishes the ending of an order record that 
   const bytes = readFileSync(world.journalFile, 'utf8'), again = await repeated(run);
   assert.deepEqual([again.view, await standing(world, id), readFileSync(world.journalFile, 'utf8') === bytes], [view, ended, true]);
   await assertBuysNext(world, id);
+});
+
+test('a repeat after the saved time that ends a purchase says that its amounts are kept while they are', async t => {
+  await t.test('an order record that was never given out, and the amounts can only be freed later', async t => {
+    // The page of the order record closes without an answer.
+    const run = await begun(t, { answer: ({ kind }) => { if (kind === 'anchor') throw coded('page_closed'); return 'approve'; } }), { world, id, first } = run;
+    assert.deepEqual([first.view.status, first.saved.held, world.pages.length], ['agreement_pending', BOTH, 2]);
+    world.on('lane.releaseUnsentStart', () => { throw coded('ledger_locked'); });
+    const { view, saved } = await repeated(run);
+    assert.deepEqual([view.status, view.next, saved.held, saved.approval1.closed], ['expired', 'none', BOTH, true]);
+    assertSaysKept(view);
+    world.on('lane.releaseUnsentStart', null);
+    const later = await repeated(run);
+    assert.deepEqual([later.view.status, later.saved.held, world.readers.operation(id).status], ['expired', [], 'expired']);
+    assert.doesNotMatch(later.view.message, /still counts/);
+  });
+  await t.test('an order record that was claimed and never sent, and the client rejected the Agreement', async t => {
+    const run = await begun(t, { ...REAL, before: FAULTS.deadline }), { world, id, first } = run;
+    assert.deepEqual([first.view.status, await standing(world, id)], ['agreement_rejected', released('agreement_rejected')]);
+    assertSaysKept(first.view);
+    const { view } = await repeated(run);
+    assert.deepEqual([view.status, view.next, await standing(world, id)], ['agreement_rejected', 'none', released('agreement_rejected')]);
+    assertSaysKept(view);
+  });
 });
 
 test('a repeat after the saved time shows an unmatched purchase as held and changes nothing', async t => {

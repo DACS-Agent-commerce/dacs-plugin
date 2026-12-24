@@ -758,7 +758,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
         // Only a yes reserves an amount, so a purchase that has one in the ledger, freed or not, shows how it ended.
         const isEnded = ['cancelled', 'expired'].includes(operation.status), view = (isEnded && !hasDebit(id, () => true) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
-        return isEnded && isKept(id) ? withKept(view) : view;
+        return ENDED.includes(operation.status) && isKept(id) ? withKept(view) : view;
       }
       let answer;
       try {
