@@ -3,10 +3,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createStartWorld, CEILING_OS, HOUR, PRICE_OS } from '../helpers/start-world.mjs';
-import { assertSaysKept, assertUnsent, BOTH, finished, REFUSAL, runStart } from '../helpers/start-checks.mjs';
+import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, REFUSAL, runStart } from '../helpers/start-checks.mjs';
+import { connectTools } from '../helpers/tool-client.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client');
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
+const { SELLER_DATA_LABEL } = await import('../../src/seller-output.mjs');
+const { createBuyerServer } = await import('../../src/server.mjs');
 
 const ONE_PURCHASE_OS = PRICE_OS + BigInt(CREATE_STORAGE_RESERVE_OS) + 2n * BigInt(CEILING_OS);
 
@@ -81,5 +84,102 @@ test('a declined or expired order-record answer tells the buyer in plain words t
     assert.match(run.view.message, /not sent/i);
     assert.doesNotMatch(run.view.message, /still counts/i);
     assertNoPaidClaim(run.view.message);
+  });
+});
+
+test('registered buy leaves Start step fixed sentences unwrapped for their view states and keeps a seller copy of approval_declined wrapped', async t => {
+  const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
+  const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
+  const DECLINED = 'You declined the order record. It was not sent to the network. Nothing was paid.';
+  const EXPIRED = 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.';
+  const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+
+  const registerBuyer = async (sub, buyer) => connectTools(sub, createBuyerServer({
+    buyer,
+    directoryClient: { search: async () => ({ listings: [] }) },
+    getListing: async () => ({}),
+    projectListing: async r => r,
+  }));
+
+  const buyRegistered = async (sub, { onAnchor = () => 'approve', before = () => {} } = {}) => {
+    const world = await createStartWorld(sub, { answer: (page, given) => page.kind === 'start' ? 'approve' : onAnchor(given, page) });
+    await before(world);
+    const call = await registerBuyer(sub, world.buyer);
+    const res = await call('dacs_buy', { ...world.requestOf(), new_purchase: false });
+    assert.equal(res.isError, false);
+    assert.deepEqual(res.content, [{ type: 'text', text: JSON.stringify(res.structuredContent) }]);
+    return res.structuredContent;
+  };
+
+  await t.test('recorded order', async sub => {
+    const view = await buyRegistered(sub, { onAnchor: () => 'approve' });
+    assert.equal(view.status, 'awaiting_approval');
+    assert.equal(view.outcome.class, 'progress');
+    assert.equal(view.message, ORDER_RECORDED);
+  });
+
+  await t.test('declined order-record page', async sub => {
+    const view = await buyRegistered(sub, { onAnchor: () => 'deny' });
+    assert.equal(view.status, 'cancelled');
+    assert.deepEqual([view.outcome.class, view.outcome.code, view.outcome.retry], ['refused', 'approval_declined', 'explicit-new']);
+    assert.equal(view.message, `${DECLINED} ${KEPT}`);
+  });
+
+  await t.test('expired order-record page', async sub => {
+    const view = await buyRegistered(sub, { onAnchor: world => { world.advance(300_001); return 'leave'; } });
+    assert.equal(view.status, 'cancelled');
+    assert.deepEqual([view.outcome.class, view.outcome.code, view.outcome.retry], ['refused', 'approval_expired', 'explicit-new']);
+    assert.equal(view.message, `${EXPIRED} ${KEPT}`);
+  });
+
+  await t.test('closed order-record page', async sub => {
+    const view = await buyRegistered(sub, { onAnchor: (world, page) => { page.handle.cancel(); return 'leave'; } });
+    assert.equal(view.status, 'agreement_pending');
+    assert.deepEqual([view.outcome.class, view.outcome.code], ['unknown', 'buyer_operation_refused']);
+    assert.equal(view.message, `${PAGE_ENDED} ${KEPT}`);
+  });
+
+  await t.test('seller copy of approval_declined never emits raw You declined text and stays wrapped when carried in a view', async sub => {
+    const sellerRefused = await buyRegistered(sub, {
+      before(world) { world.seller.refuse('begin', { status: 409, error: 'approval_declined', message: DECLINED }); },
+    });
+    assert.equal(sellerRefused.status, 'cancelled');
+    assert.deepEqual([sellerRefused.outcome.class, sellerRefused.outcome.code, sellerRefused.outcome.retry], ['refused', 'approval_declined', 'none']);
+    assert.equal(sellerRefused.message, UNSENT_ENDED);
+    assert.doesNotMatch(JSON.stringify(sellerRefused), /You declined/);
+
+    // Even if a non-local view carries the exact local declined sentence with approval_declined (or a mismatched view state),
+    // the registered tool keeps it wrapped as untrusted seller data.
+    const pid = 'pur_' + 'c'.repeat(16);
+    const network = 'genesis ' + 'd'.repeat(64);
+    const sellerViews = [
+      {
+        name: 'seller refusal view with retry none',
+        view: { purchaseId: pid, status: 'cancelled', stage: 'identity', approvals: { 1: 'approved', 2: 'none' }, labels: { network, status: 'The approval window expired before approval. Prepare a new purchase.' }, outcome: { class: 'refused', code: 'approval_declined', retry: 'none', transportInvoked: true }, next: 'none', message: DECLINED },
+      },
+      {
+        name: 'unmarked view with approval_declined and retry explicit-new',
+        view: { purchaseId: pid, status: 'cancelled', stage: 'agreement-signing', approvals: { 1: 'approved', 2: 'none' }, labels: { network, status: 'The approval window expired before approval. Prepare a new purchase.' }, outcome: { class: 'refused', code: 'approval_declined', retry: 'explicit-new', transportInvoked: true }, next: 'none', message: DECLINED },
+      },
+      {
+        name: 'ORDER_RECORDED in pre-create agreement_pending state',
+        view: { purchaseId: pid, status: 'agreement_pending', stage: 'identity', approvals: { 1: 'approved', 2: 'none' }, labels: { network, status: 'The approval window expired before approval. Prepare a new purchase.' }, outcome: { class: 'progress', code: 'awaiting_approval', retry: 'resume', transportInvoked: true }, next: 'resume', message: ORDER_RECORDED },
+      },
+      {
+        name: 'PAGE_ENDED in post-create agreement-anchored state',
+        view: { purchaseId: pid, status: 'awaiting_approval', stage: 'agreement-anchored', approvals: { 1: 'approved', 2: 'open' }, labels: { network, status: 'The approval window expired before approval. Prepare a new purchase.' }, outcome: { class: 'unknown', code: 'buyer_operation_refused', retry: 'resume', transportInvoked: null }, next: 'resume', message: PAGE_ENDED },
+      },
+    ];
+    let currentView;
+    const call = await registerBuyer(sub, { buy: async () => currentView, resume: async () => currentView, status: async () => currentView });
+    const req = { listingId: 'fixture-report', version: 1, seller: 'did:demos:agent:' + 'a'.repeat(64), new_purchase: false };
+    for (const { name, view } of sellerViews) {
+      currentView = view;
+      const res = await call('dacs_buy', req);
+      assert.equal(res.isError, false, name);
+      assert.equal(typeof res.structuredContent.message, 'object', name);
+      assert.equal(res.structuredContent.message.label, SELLER_DATA_LABEL, name);
+      assert.equal(res.structuredContent.message.truncated, false, name);
+    }
   });
 });

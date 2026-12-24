@@ -141,8 +141,18 @@ const roles = {
   /** End the first approval in the way that `job.how` names. */
   async unanswered(world) {
     const { clock, chainState } = world.fixture, { how } = world.job, late = value => { clock.advance(31 * MINUTE); return value; };
+    let movedAfterBegin = false;
+    const expiredClock = { now() {
+      if (!movedAfterBegin && world.db.prepare("SELECT 1 FROM operation_events WHERE type = 'protocol_seller_session_begin_requested' LIMIT 1").get()) {
+        movedAfterBegin = true;
+        clock.advance(31 * MINUTE);
+      }
+      return clock.now();
+    } };
     const b = openBuyer(world, {
       declined: { answer: person.deny }, expired: { answer: async link => late(await person.leave(link)) },
+      // The clock moves past the saved deadline between askFirst's first check and showDecisionPage's check, once agreementBeginRequest has run.
+      expiredDuringBegin: { ports: { clock: expiredClock } },
       // Only the time of the page is over, and the client still cancels the purchase.
       pageExpired: { answer: async link => { const seen = await person.leave(link); clock.advance(5 * MINUTE + 1); return seen; } },
       // The person says no, and the time runs out before the answer is handled.

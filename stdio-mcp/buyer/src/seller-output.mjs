@@ -138,9 +138,11 @@ function projectView(toolName, value, ownTexts) {
   const allowedKeys = toolName === 'dacs_purchase_status' ? STATUS_ROOT : BUY_KEYS, purchaseId = isPid(value.purchaseId) ? value.purchaseId : null;
   const rawOut = isPlain(value.outcome) ? value.outcome : null, outCode = rawOut && (hasOutward(rawOut.code) || OUTCOME_CODES.has(rawOut.code)) ? rawOut.code : null;
   const outCause = rawOut && OUTCOME_CAUSES.has(rawOut.cause) ? rawOut.cause : null, stage = STAGES.has(value.stage) ? value.stage : null;
+  const outClass = rawOut && OUTCOME_CLASSES.has(rawOut.class) ? rawOut.class : null, outRetry = rawOut && RETRIES.has(rawOut.retry) ? rawOut.retry : null;
+  const status = STATUS_KEYS.has(value.status) ? value.status : null;
   const blockingPurchaseId = outCode === 'purchase_wallet_blocked' && isPid(value.blockingPurchaseId) ? value.blockingPurchaseId : null;
   const ending = ENDINGS.has(outCode) ? outCode : null, isPostCreate = POST_CREATE_STAGES.has(stage) || ending === 'order_recorded_never_paid' || ending === 'ended_record_unknown';
-  const own = typeof ownTexts === 'function' ? ownTexts({ code: outCode, purchaseId, blockingPurchaseId, view: { cause: outCause, ending, stage, isPostCreate } }) : [];
+  const own = typeof ownTexts === 'function' ? ownTexts({ code: outCode, purchaseId, blockingPurchaseId, view: { cause: outCause, ending, stage, isPostCreate, status, outcomeClass: outClass, retry: outRetry }, source: value }) : [];
   const out = {};
   for (const k of Object.keys(value)) {
     if (!allowedKeys.has(k) || value[k] === undefined) continue;
@@ -237,6 +239,7 @@ function viewDisallowsWholeCall(value) {
  * Seller answers and post-Approval-1 / post-Start views can never be marked. Returns `value`.
  */
 export function markRefusalProof(value, proof) {
+  // Second guard: fixedRefusalText re-checks viewDisallowsWholeCall when reading.
   if (value !== null && typeof value === 'object' && PROOF_LEVELS.has(proof) && !isSellerAnswer(value) && !viewDisallowsWholeCall(value)) {
     PROOFS.set(value, proof);
   }
@@ -261,6 +264,7 @@ export function fixedRefusalText(code, provenance) {
   const text = OUTWARD_REFUSALS[code];
   if (text === null || isSellerAnswer(provenance)) return null;
   if (STEP_SAFE.has(code)) return text;
+  // Second guard: markRefusalProof also checks viewDisallowsWholeCall before storing a proof.
   if (provenance === null || typeof provenance !== 'object' || viewDisallowsWholeCall(provenance)) return null;
   const proof = PROOFS.get(provenance);
   if (BEFORE_APPROVAL.has(code)) return proof === 'before-approval' ? text : null;

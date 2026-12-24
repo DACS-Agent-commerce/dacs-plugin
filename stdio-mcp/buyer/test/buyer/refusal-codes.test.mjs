@@ -5,9 +5,13 @@ import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { OperationError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { assertDailyLimit } from '../../src/daily-limit.mjs';
 import { limitRefusal, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
 import { PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
-import { walletBlockedText } from '../../src/purchase-gates.mjs';
+import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
+import { assertPurchaseRuntime } from '../../src/purchase-store.mjs';
+import { assertPurchaseRpcEndpoint } from '../../src/rpc-binding.mjs';
+import { createPurchaseFactory } from '../../src/runtime.mjs';
 import * as sellerOutput from '../../src/seller-output.mjs';
 const { noteRefusal, OUTWARD_REFUSALS, toToolError, toToolResult } = sellerOutput;
 import { createBuyerServer } from '../../src/server.mjs';
@@ -713,4 +717,50 @@ test('whole-call sentences never leave after Start, after Approval 1, or on a se
   behavior = () => { throw localOutdated; };
   expectResult(await call('dacs_buy', COORDS), { code: 'purchase_ledger_outdated', message: OUTWARD_REFUSALS.purchase_ledger_outdated }, true);
   assert.deepEqual(toToolError('dacs_buy', localOutdated).structuredContent, { code: 'purchase_ledger_outdated', message: OUTWARD_REFUSALS.purchase_ledger_outdated });
+
+  // A seller's 409 carrying purchase_wallet_blocked (with or without valid blocking details) through
+  // dacs_search or dacs_get_listing is caught by blockedCatchResult's seller check and leaves as buyer_operation_refused.
+  const blockedDetails = { blockingPurchaseId: PID, stage: 'payment', paying: false };
+  const sellerBlockedForms = [
+    ['SellerRefusedError(details)', Object.assign(new SellerRefusedError('purchase_wallet_blocked', 'seller ' + LINK, 409), { details: blockedDetails })],
+    ['SellerRefusedError(bare)', new SellerRefusedError('purchase_wallet_blocked', 'seller ' + LINK, 409)],
+    ['OperationError(status:409,details)', new OperationError('purchase_wallet_blocked', 'seller ' + LINK, { ...blockedDetails, status: 409 })],
+    ['SellerUnavailableError(details)', Object.assign(new SellerUnavailableError('seller ' + LINK, 'status-4xx', { answerClass: 'definite' }), { code: 'purchase_wallet_blocked', details: blockedDetails })],
+  ];
+  for (const [label, err] of sellerBlockedForms) {
+    behavior = () => { throw err; };
+    for (const [tool, args] of [['dacs_search', {}], ['dacs_get_listing', COORDS]]) {
+      const res = await call(tool, args);
+      expectResult(res, { code: 'buyer_operation_refused' }, true);
+      assert.doesNotMatch(res.content[0].text, /purchase_wallet_blocked|This wallet is blocked|Nothing was signed/, `seller ${label} via ${tool}`);
+    }
+  }
+});
+
+test('local setup and gate refusals carry their proof mark and emit their fixed outward sentence', async () => {
+  const expectMarked = (fn, code) => {
+    let caught;
+    assert.throws(fn, err => { caught = err; return true; });
+    assert.deepEqual(toToolError('dacs_buy', caught).structuredContent, { code, message: OUTWARD_REFUSALS[code] }, code);
+  };
+  expectMarked(() => assertPurchaseRpcEndpoint('http://127.0.0.1:8545'), 'purchase_https_required');
+  expectMarked(() => assertPurchaseRpcEndpoint('not-a-url'), 'rpc_endpoint_mismatch');
+  expectMarked(() => assertDailyLimit({ keystorePath: '/k', dailyCapOs: -1n }), 'purchase_limit_invalid');
+
+  const noop = () => {};
+  const gates = createPurchaseGates({ service: { prepare: noop }, journal: { withLock: noop, read: noop }, assertPayeeAllowed: noop });
+  expectMarked(() => gates.agreement({}), 'agreement_mode_required');
+
+  const factory = createPurchaseFactory({}, { nodeVersion: 'v20.19.0' });
+  let runtimeErr;
+  await assert.rejects(() => factory.get(), err => { runtimeErr = err; return true; });
+  assert.deepEqual(toToolError('dacs_buy', runtimeErr).structuredContent, { code: 'runtime_unsupported', message: OUTWARD_REFUSALS.runtime_unsupported });
+
+  const original = Object.getOwnPropertyDescriptor(process, 'version');
+  Object.defineProperty(process, 'version', { value: 'v20.19.0', configurable: true });
+  try {
+    expectMarked(() => assertPurchaseRuntime(), 'runtime_unsupported');
+  } finally {
+    Object.defineProperty(process, 'version', original);
+  }
 });
