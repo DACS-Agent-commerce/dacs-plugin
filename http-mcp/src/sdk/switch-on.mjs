@@ -59,7 +59,7 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createDelegatedPurchaseApprovalReader, createListingVerifier } from '@kynesyslabs/dacs-client';
 import { admitTp1Authority, createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { ConfigError } from '../config.mjs';
-import { purchaseStore } from '../store/database.mjs';
+import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
@@ -707,7 +707,7 @@ function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
 // Re-read the stored row for a plan check: a diagnostic snapshot omits private state.
 // Neither reader waits for the hold. The lane read opens a buyer session, also for a purchase held after a restart, and
 // only reads through it. The page's recheck can continue a signed Agreement in a buyer session, so while the path is
-// held, and for a held purchase, it gets the passive reader and opens none; otherwise the recovery gate reserves the
+// held, and for a held purchase, it gets the passive reader and opens none; otherwise the recovery gate admits the
 // purchase first and the seller gate runs the call as a recheck. A held purchase's status, evidence and plan come from
 // the passive reader, and its status says so.
 // `present()` says whether the process reader is really there: it can be built and has every passive member.
@@ -933,6 +933,15 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       throw new OperationError(tp1Code(error), 'the TP-1 authority of this purchase session was not admitted', undefined, { cause: error });
     }
   }
+  // The operation store of one buyer session: a purchase it creates is saved together with its recovery row, or not at all when the
+  // session is no longer current. A repeated prepare gets the saved purchase and writes no row, also when that one has none.
+  const preparingOps = ({ accountId, wallet, key }) => Object.create(ops, { createIdempotent: { enumerable: true, value: (input) => transaction(db, () => {
+    const saved = ops.createIdempotent(input);
+    if (!saved.created) return saved;
+    if (!key.current()) throw notFound();
+    rows.create({ operationId: saved.operation.id, accountId, wallet, accounts, currentBindingDigest });
+    return saved;
+  }) } });
   // Whether a session still has the binding and node connection it was admitted with; true while it is being built.
   function stillAdmitted({ bound }) {
     if (!bound) return true;
@@ -1003,7 +1012,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain: sessionChain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
-      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
+      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
@@ -1309,7 +1318,11 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
     endPurchase,
-    shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, accountId, operationId, status, now }),
+    // `earlierVersion` marks a purchase held for its missing recovery row, except one whose payment is known.
+    shownPurchase({ accountId, operationId, status }) {
+      const shown = shownPurchase({ ops, delivery, accountId, operationId, status, now });
+      return held.get(operationId) === 'recovery_row_missing' && !shown.deliveryOpen ? { ...shown, earlierVersion: true } : shown;
+    },
     /**
      * Returns the frozen evidence ports `{ delivery, starts, purchases, readPurchase, recorder, chain, journal }`, the
      * process's own members by reference. `readPurchase(operationId, token)` is the purchase its handoff token

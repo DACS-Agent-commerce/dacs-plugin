@@ -72,8 +72,11 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
   });
 
   await t.test('the buyer\'s own token does not carry another wallet', async () => {
-    const rows = () => h.app.db.prepare('SELECT operation_id, account_id, wallet FROM purchase_session_recovery').all().map((row) => ({ ...row }));
-    assert.deepEqual(rows(), []);
+    const rows = () => h.app.db.prepare('SELECT * FROM purchase_session_recovery ORDER BY rowid').all().map((row) => ({ ...row }));
+    // Each purchase was saved with its own recovery row, and no request here changes one.
+    const saved = rows();
+    assert.deepEqual(saved.map(({ operation_id: id, account_id: accountId, wallet, state, revision }) => [id, accountId, wallet, state, revision]),
+      [[mine.id, a.accountId, a.address, 'active', 1], [yours.id, b.accountId, b.address, 'active', 1]]);
     const send = async (action, address) => said(await act(h, mine.id, action, { token: mine.token, address }));
     // This purchase has no staged Start, so that route refuses it for every wallet.
     for (const [action, code] of [['intent/start', 'intent_unsupported'], ['agreement/identity', 'wrong_wallet'], ['challenge', 'wrong_wallet']]) {
@@ -82,11 +85,12 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
       assert.deepEqual([foreign.status, foreign.body.error], [409, code], action);
       assert.deepEqual(await asked(`0x${'ee'.repeat(32)}`), foreign, `${action}: a wallet of nobody`);
     }
-    assert.deepEqual(rows(), []);
-    // The purchase's own wallet passes that check: its recovery row is saved, and nothing is sent.
+    assert.deepEqual(rows(), saved);
+    // The purchase's own wallet passes that check and the recovery gate behind it, and nothing is sent.
     const sends = node.writes.length, own = await send('agreement/identity', a.address);
-    assert.notEqual(own.body.error, 'wrong_wallet');
-    assert.deepEqual(rows(), [{ operation_id: mine.id, account_id: a.accountId, wallet: a.address }]);
+    // This session's client has no signing step to offer yet, which it says only behind both.
+    assert.deepEqual([own.status, own.body.error], [409, 'invalid_state']);
+    assert.deepEqual(rows(), saved);
     assert.equal(node.writes.length, sends);
   });
 

@@ -16,7 +16,7 @@ const { linkedUser, tool, toolRaw } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
 const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, outsideRecovery, postJson, prepareArgs, purchaseArgs, recordingClient,
-  recoveryRow, recoveryWorld, seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+  recoveryRow, recoveryWorld, saveRow, seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
 
@@ -224,6 +224,7 @@ test("a restart in the middle of a purchase recovers by readback only: the saved
   const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
   const world = await recoveryWorld(t), { h, entries, effects, node, accountId, wallet } = world;
   const { args, send } = await signingPurchase(world), { operationId } = args;
+  world.reserve(args);
   const before = effects();
   await h.app.services.purchases.prepareHandoff(args).catch(() => {});
   assert.equal(entries.length, 1);
@@ -382,10 +383,12 @@ async function readerApp(t, { env, ...overrides } = {}) {
   const { purchases, ops } = h.app.services;
   const accountId = accountOf(h, user), wallet = user.wallet.address;
   const unlink = () => h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(wallet);
-  const save = (options = {}, change = {}) => {
+  // A purchase of the linked wallet gets its recovery row as `prepare` saves it, unless `row` is false.
+  const save = (options = {}, change = {}, { row = true } = {}) => {
     const input = purchaseArgs(h, user, { at: clock.value, ...options });
     const { operation, handoffToken: token } = ops.createIdempotent({ ...input, ...change });
     const operationId = operation.id;
+    if (row && operation.kind === 'purchase' && operation.terms.buyer.wallet === wallet) saveRow(h, { operationId, accountId, wallet });
     return { operation, operationId, token, lane: { operationId, token, key: 'lane' },
       portal: route => postJson(h, '/portal/api/purchase/' + operationId + '/' + route, { token }),
       raw: (name, args = {}) => toolRaw(h, user, name, { operationId, ...args }) };
@@ -565,12 +568,12 @@ function committedState(h, user) {
 
 async function revokeDuringBinding(t, page, expire) {
   const { h, user, purchases, save, calls, node, unlink, clock, accountId } = await readerApp(t);
-  const { lane, operationId } = save({}, page ? { state: committedState(h, user) } : {});
+  const { lane, operationId } = save({}, page ? { state: committedState(h, user) } : {}, { row: page });
   node.reset();
   node.mode = 'gated';
   const work = page ? purchases.verifyDeal({ operationId, accountId, attachOnly: true }) : purchases.nativePaymentLaneRead(lane);
   await Promise.race([node.requested, work]);
-  // The page reserves the purchase before it opens the session; the lane read reserves nothing.
+  // The page's purchase has its row before the session opens; the lane read writes none.
   const reserved = recoveryRow(h, operationId);
   assert.deepEqual(page ? [reserved?.state, reserved?.revision] : reserved, page ? ['active', 1] : undefined);
   if (expire) clock.value += 7 * DAY_MS;
@@ -762,7 +765,8 @@ test('evidence and planRunning answer only for a purchase an authenticated call 
 
 test('after restart a cold reader rejects old objects and authenticates the stored purchase again', async t => {
   const { h, node, purchases, save, accountId, factories } = await readerApp(t);
-  const { operationId, token, lane } = save();
+  // Without a recovery row the restart itself writes nothing, so every write would be the reader's.
+  const { operationId, token, lane } = save({}, {}, { row: false });
   const old = purchases.portalOperation(operationId, token);
   await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'native_payment_lane_held' });
   const rows = databaseRows(h.app.db);
@@ -829,7 +833,7 @@ test('verify_deal always reads from the passive service and never starts, approv
   const sent = origins.length;
   for (const warm of [false, true]) {
     if (warm) {
-      // The action that opens the session reserves its recovery ids; nothing else changes and verify_deal adds no row.
+      // The action that opens the session finds its saved recovery ids; nothing changes and verify_deal adds no row.
       assert.equal(databaseRows(h.app.db), rows);
       const others = outsideRecovery(h);
       await purchases.prepareHandoff({ operationId: signed.operationId, token: signed.token });
@@ -980,7 +984,7 @@ test('the composed client service refuses a second unpaid purchase for the same 
 
 test('a session opened by the payment lane reader cannot authorize native relay calls', async t => {
   const { h, purchases, save } = await readerApp(t, { session: { nativePaymentLaneRead: async () => ({}) } });
-  const { operationId, lane } = save();
+  const { operationId, lane } = save({}, {}, { row: false });
   const { relayAccess, routeInputs } = h.app.services.switchOn;
   const { capability } = relayAccess.mint({ operationId, phases: ['rpc'] });
   const admit = () => relayAccess.admit({ presented: capability, phase: 'rpc', wallet: null });

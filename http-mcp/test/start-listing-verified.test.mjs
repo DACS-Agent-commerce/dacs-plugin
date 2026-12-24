@@ -19,7 +19,7 @@ const { linkedUser, tool } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
 const { DEM_AND_UNKNOWN_RAIL, noncedNode } = await import('./helpers/purchase-hold-world.mjs');
-const { NODE_ORIGIN, accountOf, capturedClient, clientAction, outsideRecovery, postJson, publishListing: publish, purchaseArgs, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, accountOf, capturedClient, clientAction, outsideRecovery, postJson, publishListing: publish, purchaseArgs, saveRow, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { LISTING, SELLER, admittedSessionWorld, sellerVerifier } = await import('./helpers/admitted-session.mjs');
 
 const BUYER_NONCE = 7;
@@ -203,7 +203,8 @@ test('with the passive reader there, a verified new purchase passes the reader c
   const opened = purchases.portalOperation(operation.id, token);
   assert.equal(opened.id, operation.id);
   assert.equal(typeof purchases.portalEvidence(opened), 'object');
-  assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM purchase_session_recovery').get().n, 0, 'preparing reserves nothing');
+  assert.deepEqual(h.app.db.prepare('SELECT operation_id AS id, state, revision FROM purchase_session_recovery').all().map((row) => ({ ...row })), [{ id: operation.id, state: 'active', revision: 1 }],
+    'preparing saves the one recovery row of this purchase');
 });
 
 for (const present of [true, false]) test(`prepare replays a retained purchase and its own link before verification, while MCP ${present ? 'shows it through the passive reader' : 'refuses without the passive reader'}`, async t => {
@@ -225,6 +226,7 @@ for (const present of [true, false]) test(`prepare replays a retained purchase a
     terms: { ...terms, seller: { ...terms.seller, claim: seller.claim }, protocol: { ...terms.protocol, transportBinding: { source: DEVNET_SOURCE } } },
     state: { protocol: { stage: 'identity', listing: verified.listing } } });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, operation.id);
+  saveRow(h, { operationId: operation.id, accountId, wallet });
   const rows = databaseRows(h.app.db);
   const args = { ...request, idempotencyKey };
   const replay = await purchases.prepare({ accountId, ...args });
@@ -246,7 +248,7 @@ for (const present of [true, false]) test(`prepare replays a retained purchase a
   }
   assert.equal(switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
-  // Start is a new order step: the seller gate's fresh check of the saved Listing refuses it before the client. No Start is issued and only the admission is reserved.
+  // Start is a new order step: the seller gate's fresh check of the saved Listing refuses it before the client. No Start is issued and nothing is saved.
   const others = outsideRecovery(h);
   const answer = await postJson(h, '/portal/api/purchase/' + operation.id + '/intent/start', { token, address: wallet });
   assert.deepEqual([answer.status, answer.body.error], [409, 'listing_not_transactable']);

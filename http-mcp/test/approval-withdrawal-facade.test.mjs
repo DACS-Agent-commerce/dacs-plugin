@@ -7,7 +7,7 @@ import './helpers/lift-purchase-hold.mjs';
 const { contentHash } = await import('@kynesyslabs/dacs');
 const installedClient = await import('@kynesyslabs/dacs-client');
 const { LISTING, SELLER_ENDPOINT, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
-const { postJson, purchaseArgs, recordingClient } = await import('./helpers/switch-on-world.mjs');
+const { postJson, purchaseArgs, recordingClient, saveRow } = await import('./helpers/switch-on-world.mjs');
 const { createApprovalWithdrawal } = await import('../src/sdk/approval-withdrawal.mjs');
 const { openDatabase } = await import('../src/store/database.mjs');
 
@@ -39,9 +39,14 @@ test('the shipped facade refuses approval and payment of a withdrawn purchase', 
   const elsewhere = openDatabase(world.h.config.databasePath), commit = createApprovalWithdrawal({ db: elsewhere, now: Date.now });
   t.after(() => { if (elsewhere.isOpen) elsewhere.close(); });
   withdraw = (id) => commit(id, accountId);
+  const seed = async (status) => {
+    const seeded = await world.seedPurchase({ ...buyer, status });
+    saveRow(world.h, { operationId: seeded.operationId, accountId, wallet: buyer.wallet });
+    return seeded;
+  };
 
   await t.test('one withdrawn before the call is refused before a buyer session opens', async () => {
-    const early = await world.seedPurchase({ ...buyer, status: 'awaiting_approval' });
+    const early = await seed('awaiting_approval');
     assert.deepEqual((await post(world, early, 'withdraw-approval')).body, { withdrawn: true });
     const before = stored(world, early);
     for (const route of ['approve', 'handoff']) {
@@ -53,7 +58,7 @@ test('the shipped facade refuses approval and payment of a withdrawn purchase', 
 
   for (const [route, status, name] of [['approve', 'awaiting_approval', 'approve'], ['handoff', 'approved', 'prepareHandoff']]) {
     await t.test(`one withdrawn during ${route} is refused the same way, with nothing saved`, async () => {
-      const late = await world.seedPurchase({ ...buyer, status }), [[operation]] = stored(world, late);
+      const late = await seed(status), [[operation]] = stored(world, late);
       const answer = await post(world, late, route), [[row], ...written] = stored(world, late);
       assert.deepEqual([answer.status, answer.body.error, answer.body.payload], [409, 'approval_withdrawn', undefined]);
       assert.deepEqual([lost.pop(), row, written], [name, { ...operation, withdrawn_at: row.withdrawn_at }, [[], [], []]]);
@@ -73,6 +78,7 @@ test('a shipped buyer session takes a seller step only up to the deadline its pu
     args.state.protocol.listing = LISTING;
     args.terms.protocol.sellerAgent = SELLER_ENDPOINT;
     const { operation: { id, terms }, handoffToken: token } = ops.createIdempotent({ ...args, termsHash: contentHash(args.terms) });
+    saveRow(world.h, { operationId: id, accountId: buyer.accountId, wallet: buyer.wallet });
     listingAnswer = { transactable: true, checks: [], ...terms.listing, seller: terms.seller.claim, listing: LISTING };
     return { operationId: id, token };
   };

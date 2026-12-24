@@ -8,7 +8,7 @@ import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-hist
 import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
-import { createRecoveryRows } from './purchase-recovery.mjs';
+import { createRecoveryRows, rowMissing } from './purchase-recovery.mjs';
 
 /** For one start: how many purchases are read, the pause before each, and the time after which no further one is begun. */
 export const RESTART_BOUNDS = Object.freeze({ purchases: 20, pauseMs: 1_000, totalMs: 60_000 });
@@ -291,94 +291,104 @@ export function startRestartReadback({ due, check, close, drain, logger, now, bo
   return () => { control.abort(); return running.then(drain); };
 }
 
-const CANCELLABLE_STATUSES = new Set(['agreement_pending', 'awaiting_approval', 'approved']);
-const CANCELLABLE_STAGES = new Set(['prepared', 'identity', 'agreement-planning', 'agreement-signing']);
-const BLOCKING_EVENTS = new Set(['protocol_wallet_anchor_intent', 'payment_handoff', 'broadcast_reported', 'settled_verified', DELIVERY_STARTED]);
-const CANCELLABLE_CAUSES = new Set(['recovery_readback_only', 'recovery_row_missing']);
-const BLOCKING_PROTOCOL = [
-  ['agreement', 'an Agreement is already recorded'],
-  ['signatures', 'Agreement signatures are already recorded'],
-  ['walletAnchorClaimed', 'an Agreement anchor was already claimed'],
-  ['paymentEvidence', 'payment evidence is already recorded'],
-  ['delivery', 'delivery state is already recorded'],
-  ['bundle', 'a completion bundle is already recorded'],
-];
-const BLOCKING_TABLES = [
-  ['write_coordinates', 'payment coordinates exist for this purchase'],
-  ['purchase_wallet_reports', 'a wallet report exists for this purchase'],
-  ['relay_capabilities', 'a wallet relay capability was issued for this purchase'],
+// The state `prepare` saves and nothing later: one status, one stage, these members and the one event.
+const PREPARED = Object.freeze({ status: 'agreement_pending', stage: 'identity' });
+const PREPARED_STATE = new Set(['preparedVerification', 'protocol', 'sellerDisplayName']);
+const PREPARED_PROTOCOL = new Set(['stage', 'listing', 'attempts', 'anchorWrite']);
+const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
+const BLOCKING_ROWS = [
+  ['SELECT 1 FROM approvals WHERE operation_id = ?', 'an approval is already recorded'],
+  ['SELECT 1 FROM challenges WHERE consumed_by = ?', 'an approval challenge was already claimed'],
+  ["SELECT 1 FROM challenges WHERE CASE WHEN json_valid(binding) THEN json_extract(binding, '$.operation') = ? ELSE 1 END", 'a signature was already asked for'],
+  ['SELECT 1 FROM agreement_create_deliveries WHERE operation_id = ?', 'an Agreement CREATE delivery exists for this purchase'],
+  ['SELECT 1 FROM write_coordinates WHERE operation_id = ?', 'payment coordinates exist for this purchase'],
+  ['SELECT 1 FROM purchase_wallet_reports WHERE operation_id = ?', 'a wallet report exists for this purchase'],
+  ['SELECT 1 FROM relay_capabilities WHERE operation_id = ?', 'a wallet relay capability was issued for this purchase'],
 ];
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// The client's own journal lock of one purchase's Agreement submission.
+const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
 
 /**
- * Cancels a purchase held after a restart when its saved state, read under the purchase's own SQLite write lock,
- * proves that nothing was signed, claimed, issued or sent (no Agreement, hold, payment or delivery). Kills any
- * saved approval (`withdrawn_at`) and marks any recovery row `terminal` in the same transaction.
+ * Cancels a purchase held after a restart when its saved state is exactly what `prepare` leaves: its recovery row with an unchanged
+ * context, the prepared status, stage and members, and no challenge, signature, session, delivery, grant or payment. Everything is
+ * read in the transaction that cancels; anything missing or unreadable refuses. Kills any saved approval (`withdrawn_at`) and marks
+ * the recovery row `terminal` in the same transaction.
+ *
+ * The wallet journal is read, and the purchase is cancelled, under the purchase's own Agreement lock of the journal. The client holds
+ * that lock for a whole submission and reads the purchase again under it. A plan is therefore written before this read, which sees
+ * it, or not at all, since the submission then finds the purchase cancelled.
  */
 export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now }) {
   const pausedRow = db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id IN (?, '*') LIMIT 1");
-  const rawOp = db.prepare("SELECT status, terms, state FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
-  const recoveryRow = db.prepare('SELECT account_id, wallet, binding_generation, startup_binding_digest FROM purchase_session_recovery WHERE operation_id = ?');
-  const deliveryRow = db.prepare('SELECT state FROM agreement_create_deliveries WHERE operation_id = ? LIMIT 1');
-  const tableChecks = BLOCKING_TABLES.map(([table, detail]) => [db.prepare(`SELECT 1 FROM ${table} WHERE operation_id = ? LIMIT 1`), detail]);
-  const opEvents = db.prepare('SELECT type FROM operation_events WHERE operation_id = ? ORDER BY seq');
+  const rawOp = db.prepare("SELECT status, terms, state, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
+  const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
+  const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
+  const opEvents = db.prepare('SELECT type, data FROM operation_events WHERE operation_id = ? ORDER BY seq');
   const withdraw = db.prepare('UPDATE operations SET withdrawn_at = COALESCE(withdrawn_at, ?) WHERE id = ?');
   const finishRecovery = db.prepare("UPDATE purchase_session_recovery SET state = 'terminal', revision = revision + 1, updated_at = ? WHERE operation_id = ? AND state <> 'terminal'");
 
   return async function cancelHeld({ accountId, operationId, wallet }) {
     if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
     const cause = held.get(operationId);
+    if (cause === 'recovery_row_missing') throw rowMissing();
     const refuse = (detail) => { throw new OperationError('recovery_held', `${detail}, so this purchase was not cancelled`, { cause }); };
-    if (!CANCELLABLE_CAUSES.has(cause)) refuse(`purchase hold (${cause ?? 'unknown'}) cannot be cancelled`);
-    const preview = rawOp.get(operationId, accountId);
-    if (!preview) throw new OperationError('not_found', 'operation not found');
-    let previewJobId = null;
-    try { previewJobId = JSON.parse(preview.terms)?.protocol?.jobId ?? null; } catch { refuse('the saved purchase terms are unreadable'); }
+    if (cause !== 'recovery_readback_only') refuse(`purchase hold (${cause ?? 'unknown'}) cannot be cancelled`);
     const journal = journalOf?.();
-    if (journal && previewJobId) {
-      let entries;
-      try { entries = await journal.entries(); } catch { refuse('the wallet journal is unreadable'); }
-      const target = `dacs3:agreement:${previewJobId}`;
-      if (entries.some(([, value]) => value?.logicalAddress === target || value?.approved?.logicalAddress === target)) {
-        refuse('a wallet journal record exists for this purchase');
-      }
-    }
-    const result = transaction(db, () => {
+    if (!journal) refuse('the wallet journal is missing');
+
+    function cancelUnder(entries) {
       if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
       if (pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'writes for this purchase are suspended, so it was not cancelled');
       if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
-      const row = rawOp.get(operationId, accountId);
+      const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
       if (!row) throw new OperationError('not_found', 'operation not found');
-      if (row.status === 'cancelled') return { operation: ops.get(accountId, operationId), cancelled: true };
-      if (!CANCELLABLE_STATUSES.has(row.status)) refuse(`purchase status ${row.status} does not prove nothing was signed, claimed, issued or sent`);
       let terms, state;
       try { terms = JSON.parse(row.terms); state = JSON.parse(row.state); } catch { refuse('the saved purchase state is unreadable'); }
-      if (!plainObject(terms) || !plainObject(state) || terms.buyer?.wallet !== wallet || !plainObject(terms.protocol)) {
+      if (!plainObject(terms) || !plainObject(state) || terms.buyer?.wallet !== wallet || !plainObject(terms.protocol) || !plainObject(state.protocol)) {
         refuse('the saved purchase state is incomplete or unreadable');
       }
       const rec = recoveryRow.get(operationId);
-      if (rec && (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)
-        || rec.startup_binding_digest !== currentBindingDigest())) refuse('the saved recovery context changed');
-      const p = state.protocol;
-      if (p !== undefined && !plainObject(p)) refuse('the saved protocol state is unreadable');
-      for (const [key, detail] of BLOCKING_PROTOCOL) if (p?.[key]) refuse(detail);
-      if (Array.isArray(p?.attempts) && p.attempts.length > 0) refuse('a write attempt is already recorded');
-      if (p?.stage && !CANCELLABLE_STAGES.has(p.stage)) refuse(`protocol stage ${p.stage} does not prove nothing was signed or sent`);
-      const del = deliveryRow.get(operationId);
-      if (del) refuse(`an Agreement CREATE delivery (${del.state}) exists for this purchase`);
-      for (const [stmt, detail] of tableChecks) if (stmt.get(operationId)) refuse(detail);
-      if (hasSignedRelayGrant(db, operationId)) refuse('a signed relay grant exists for this purchase');
-      if (opEvents.all(operationId).some(({ type }) => BLOCKING_EVENTS.has(type))) {
-        refuse('a wallet hold, payment or delivery event exists for this purchase');
+      if (!rec) throw rowMissing();
+      if (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)
+        || rec.startup_binding_digest !== currentBindingDigest()) refuse('the saved recovery context changed');
+      if (row.status === 'cancelled') {
+        // Only the record this function wrote: its reason, the withdrawn approval and the ended recovery row.
+        const { type, data } = events.at(-1) ?? {};
+        if (type !== 'cancelled' || data !== JSON.stringify({ reason: CANCEL_REASON }) || !row.withdrawn_at || rec.state !== 'terminal') refuse('the saved record does not show this cancel');
+        return { operation: ops.get(accountId, operationId), cancelled: true };
       }
+      if (rec.state !== 'recovered') refuse(`the recovery row is ${rec.state}`);
+      const { jobId } = terms.protocol, p = state.protocol;
+      if (typeof jobId !== 'string' || !jobId) refuse('the job id of this purchase is unknown');
+      if (entries.some((entry) => [jobId, operationId].some((id) => JSON.stringify(entry).includes(id)))) refuse('a wallet journal record exists for this purchase');
+      if (row.status !== PREPARED.status || p.stage !== PREPARED.stage) refuse(`the purchase is at ${row.status}/${p.stage}, later than prepared`);
+      const later = [...Object.keys(state).filter((key) => !PREPARED_STATE.has(key)), ...Object.keys(p).filter((key) => !PREPARED_PROTOCOL.has(key))];
+      if (later.length > 0) refuse(`the purchase already holds ${later.join(', ')}`);
+      if (!Array.isArray(p.attempts) || p.attempts.length > 0) refuse('a write attempt is already recorded');
+      for (const [stmt, detail] of blockingRows) if (stmt.get(operationId)) refuse(detail);
+      if (hasSignedRelayGrant(db, operationId)) refuse('a signed relay grant exists for this purchase');
+      if (events.length !== 1 || events[0].type !== 'created') refuse('the saved history is not that of a prepared purchase');
       const at = now();
       if (!Number.isSafeInteger(at)) refuse('the server clock is unreadable');
       const iso = new Date(at).toISOString();
-      ops.transition(operationId, row.status, 'cancelled', { data: { reason: 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent' } });
+      ops.transition(operationId, row.status, 'cancelled', { data: { reason: CANCEL_REASON } });
       withdraw.run(iso, operationId);
       finishRecovery.run(iso, operationId);
       return { operation: ops.get(accountId, operationId), cancelled: true, message: `Cancelled ${operationId}. Nothing was signed, claimed, issued or sent.` };
-    });
+    }
+
+    let result;
+    try {
+      await journal.withWalletLock(agreementLock(operationId), async () => {
+        const entries = await journal.entries().catch(() => refuse('the wallet journal is unreadable'));
+        result = transaction(db, () => cancelUnder(entries));
+      });
+    } catch (error) {
+      // Once the cancel is saved, a lock that is released badly doesn't change it.
+      if (!result && String(error?.code).startsWith('journal-')) refuse('the wallet journal is unreadable or in use');
+      if (!result) throw error;
+    }
     held.delete(operationId);
     starts?.revoke?.(operationId);
     return result;

@@ -15,7 +15,7 @@ import { walletLane } from '../../src/portal/agreement-create-lane.mjs';
 import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { fixtureIdentityBundle } from '../fixtures/listings.mjs';
 import { startHarness } from './harness.mjs';
-import { switchedOn, routedFetch, tp1Node } from './switch-on-world.mjs';
+import { switchedOn, routedFetch, saveRow, tp1Node } from './switch-on-world.mjs';
 import { BUYER, HOUR, testClock } from './relay-world.mjs';
 import { deliveryWorld, UNREACHABLE_SELLER } from './create-delivery-world.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
@@ -51,7 +51,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const plan = { contentHash: sha256Hex(jobId), envelopeHash: sha256Hex(id), logicalAddress: `dacs3:agreement:${jobId}` };
   const value = request ?? { ...plan, kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
     owner: `did:demos:agent:${address.slice(2)}`, jobId, network, transaction: { content: { nonce, chainIdentity } } };
-  h.app.services.switchOn.reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementSubmit' });
+  saveRow(h, { operationId: id, accountId, wallet: address });
   const wallet = delivery.walletFactoryFor(id)();
   if (issue) record = await issue({ id, jobId });
   else assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');

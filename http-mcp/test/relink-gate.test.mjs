@@ -11,7 +11,7 @@ const { canonicalize } = await import('@kynesyslabs/dacs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { anchorRequest } = await import('./helpers/dacs-storage-anchor-wallet-fixture.mjs');
 const { BINDING_PATH, mountedRelay, retainCreate } = await import('./helpers/relay-world.mjs');
-const { purchaseArgs, recordingClient, recoveryRow } = await import('./helpers/switch-on-world.mjs');
+const { purchaseArgs, recordingClient, recoveryRow, saveRow } = await import('./helpers/switch-on-world.mjs');
 
 const SELLER_ORIGIN = 'https://seller.example';
 
@@ -50,6 +50,7 @@ test("a recheck held in its Listing check stops when the same wallet is linked a
   args.state.protocol.listing = { seller: { publicEndpoint: SELLER_ORIGIN } };
   args.terms.protocol.sellerAgent = SELLER_ORIGIN;
   const { operation, handoffToken: token } = ops.createIdempotent(args), { id: operationId, terms } = operation;
+  saveRow(w.h, { operationId, accountId, wallet });
   listingAnswer = { transactable: true, checks: [], ...terms.listing, seller: terms.seller.claim, listing: args.state.protocol.listing };
   await retainCreate(w.h, operationId, create);
   const capability = w.mint(operationId, ['readback']);

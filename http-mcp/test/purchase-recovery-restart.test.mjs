@@ -30,18 +30,19 @@ async function unchanged({ h, node, effects }) {
   };
 }
 
-test("the recovery row is written before the first admitted effect and is still there after a restart", async t => {
-  const { h, seed, entries, accountId, wallet } = await recoveryWorld(t);
+test("the recovery row saved with the purchase is there before the first admitted effect, unchanged by it, and still there after a restart", async t => {
+  const { h, seed, reserve, entries, accountId, wallet } = await recoveryWorld(t);
   const { ops, switchOn } = h.app.services, args = seed();
-  const row = () => recoveryRow(h, args.operationId);
+  reserve(args);
+  const row = () => recoveryRow(h, args.operationId), saved = row();
   const get = ops.getByHandoff, lookups = [];
   t.mock.method(ops, 'getByHandoff', (...input) => { lookups.push(row()); return get(...input); });
   await admit(h, args);
-  assert.equal(lookups[0], undefined);
+  assert.deepEqual(lookups[0], saved);
   assert.ok(lookups.length);
   assert.equal(entries.length, 1);
-  const saved = entries[0].row;
   assert.ok(saved, 'the reservation must exist at client entry before restart');
+  assert.deepEqual(entries[0].row, saved);
   const generation = h.app.db.prepare('SELECT link_challenge_id AS id FROM wallets').get().id;
   assert.deepEqual([saved.account_id, saved.wallet, saved.binding_generation, saved.startup_binding_digest, saved.state, saved.revision],
     [accountId, wallet, generation, switchOn.currentBindingDigest(), 'active', 1]);
@@ -53,8 +54,9 @@ test("the recovery row is written before the first admitted effect and is still 
 
 async function changedContext(t, cause, change) {
   const settings = {}, world = await recoveryWorld(t, ['prepareHandoff'], settings);
-  const { h, seed, entries } = world, other = await linkedUser(h);
+  const { h, seed, reserve, entries } = world, other = await linkedUser(h);
   const args = seed();
+  reserve(args);
   await admit(h, args);
   const saved = recoveryRow(h, args.operationId);
   change({ ...world, settings, other, db: h.app.db, accounts: h.app.services.accounts });
@@ -211,11 +213,12 @@ test("one purchase whose recovery is refused does not stop the recovery of the o
 });
 
 test("a purchase created after startup is not held, and one that existed at startup stays held for the whole run", async t => {
-  const { h, seed, entries } = await recoveryWorld(t);
+  const { h, seed, reserve, entries } = await recoveryWorld(t);
   const old = seed();
   await h.restart();
   await assert.rejects(handoff(h, old), held('recovery_row_missing'));
   const fresh = seed('fresh');
+  reserve(fresh);
   await admit(h, fresh);
   assert.equal(recoveryRow(h, fresh.operationId).state, 'active');
   await assert.rejects(handoff(h, old), held('recovery_row_missing'));
@@ -236,9 +239,10 @@ test("a second restart reads a recovered purchase back again and leaves it read-
 
 test("after a restart a settled purchase that is not completed and a cancelled purchase are read back and held, and a completed purchase is not held and ends terminal", async t => {
   const world = await recoveryWorld(t, ['completionRequest', 'reportWalletResult']);
-  const { h, seed, entries } = world;
+  const { h, seed, reserve, entries } = world;
   const cases = ['awaiting-countersignature', 'cancelled', 'completed'].map(stage => ({ ...seed(stage), stage }));
   for (const args of cases) {
+    reserve(args);
     await admit(h, args);
     h.app.services.ops.transition(args.operationId, 'awaiting_approval', args.stage === 'cancelled' ? 'cancelled' : 'settled_verified',
       { state: { protocol: { stage: args.stage, bundle: { buyerCopyReadBack: args.stage === 'completed' } } } });
@@ -262,11 +266,12 @@ test("after a restart an unresolved payment stays held and prevents a new purcha
     // The purchase that opens a session is refused for its Listing, and later for the unresolved payment.
     const { clientOf } = await agreementParts(t), refused = ({ code }) => ['listing_not_transactable', 'unresolved_payment'].includes(code);
     const world = await recoveryWorld(t, ['prepare', 'reportWalletResult'], {}, sellerVerifier, { node: noncedNode(), clientOf, refused });
-    const { h, seed, wallet, entries, effects, node } = world;
+    const { h, seed, reserve, wallet, entries, effects, node } = world;
     const prepare = verifiedPrepare(world, SELLER.claim);
     await world.openService();
     assert.equal((await prepare('before')).operation.status, 'agreement_pending');
     const args = seed('payment', new Date(Date.now() + 14_400_000).toISOString()), { operationId } = args, txHash = 'ab'.repeat(32);
+    reserve(args);
     await admit(h, args);
     const { coordinates, ops } = h.app.services;
     coordinates.save({ operationId, kind: 'dem-transfer', network: 'demos-testnet', from: wallet, nonceFence: 0, expectedNonce: 1,
@@ -284,7 +289,7 @@ test("after a restart an unresolved payment stays held and prevents a new purcha
       const row = recoveryRow(h, operationId), reads = node.reads.length, snapshot = databaseRows(h.app.db);
       assert.equal(row.state, 'recovered');
       assert.deepEqual(fixed(row), fixed(saved));
-      assert.equal(readbacks(h).at(-1).outcome.status, status);
+      assert.equal(readbacks(h).findLast(e => e.operationId === operationId).outcome.status, status);
       const n = entries.length;
       await assert.rejects(h.app.services.purchases.reportWalletResult({ ...args, txHash }), held());
       assert.equal(entries.length, n);

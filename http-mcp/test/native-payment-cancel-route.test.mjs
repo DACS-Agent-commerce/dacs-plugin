@@ -13,7 +13,7 @@ const { sha256Hex } = await import('../src/util/ids.mjs');
 const { PURPOSES } = await import('../src/wallet/challenges.mjs');
 const { SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { postJson } = await import('./helpers/switch-on-world.mjs');
+const { postJson, saveRow } = await import('./helpers/switch-on-world.mjs');
 
 // The two members that make a saved Agreement purchase one with a native payment.
 const NATIVE_PAYMENT = { nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment', sellerAgreementProjection: 'public-signed-create' };
@@ -22,6 +22,7 @@ const NATIVE_PAYMENT = { nativePayment: 'native-dem-once-after-public-agreement-
 async function handedOutPurchase(world, { user, accountId, wallet }) {
   const { db, services: { ops, coordinates, challenges } } = world.h.app;
   const { operationId, handoffToken } = await world.seedPurchase({ accountId, wallet, status: 'payment_handoff' });
+  saveRow(world.h, { operationId, accountId, wallet });
   const { terms } = ops.get(accountId, operationId);
   assert.equal(terms.domain, undefined, 'the saved terms name no chain');
   Object.assign(terms.protocol, NATIVE_PAYMENT);
