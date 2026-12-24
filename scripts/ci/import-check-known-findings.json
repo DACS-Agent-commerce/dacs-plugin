@@ -35,14 +35,6 @@
     },
     {
       "plugin": "stdio-mcp",
-      "rule": "local-protocol-primitive",
-      "file": "buyer/src/engine.mjs",
-      "detail": "payment-state:createBuyer",
-      "cause": "payment-state: local buyer orchestration engine in buyer/src/engine.mjs exports createBuyer",
-      "removal": "Delegate buyer purchase orchestration to @kynesyslabs/dacs-client and remove the local state machine"
-    },
-    {
-      "plugin": "stdio-mcp",
       "rule": "local-dacs-module",
       "file": "src/dacs/agreement.ts",
       "cause": "local-dacs-module: legacy local agreement module under forbidden directory src/dacs/ imported by src/server.ts",
@@ -273,6 +265,12 @@
     },
     {
       "plugin": "http-mcp",
+      "file": "src/sdk/native-session-capabilities.mjs",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "http-mcp",
       "file": "src/sdk/purchase-refusals.mjs",
       "kind": "computed-member-call",
       "count": 1
@@ -293,11 +291,17 @@
       "plugin": "http-mcp",
       "file": "src/sdk/switch-on.mjs",
       "kind": "computed-member-call",
-      "count": 5
+      "count": 6
     },
     {
       "plugin": "http-mcp",
       "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/unsent-agreement.mjs",
       "kind": "computed-member-read",
       "count": 1
     },
@@ -353,6 +357,25 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member",
       "count": 7
@@ -373,13 +396,6 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/directory.mjs",
       "kind": "computed-member-read",
-      "count": 1
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/engine.mjs",
-      "kind": "unresolved-import",
-      "detail": "../dist/amount.js",
       "count": 1
     },
     {
@@ -409,16 +425,21 @@
     },
     {
       "plugin": "stdio-mcp",
-      "file": "buyer/src/offline-start.mjs",
+      "file": "buyer/src/outcomes.mjs",
       "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member",
       "count": 1
     },
     {
       "plugin": "stdio-mcp",
-      "file": "buyer/src/offline-start.mjs",
-      "kind": "unresolved-import",
-      "detail": "../dist/storage_tx.js",
-      "count": 1
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member-read",
+      "count": 5
     },
     {
       "plugin": "stdio-mcp",
@@ -436,9 +457,47 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/confirm-text.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member-read",
+      "count": 3
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-store.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-store.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/reservation-lane.mjs",
       "kind": "computed-member-read",
-      "count": 16
+      "count": 17
     },
     {
       "plugin": "stdio-mcp",
@@ -450,15 +509,7 @@
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/server.mjs",
-      "kind": "unresolved-import",
-      "detail": "../dist/config.js",
-      "count": 1
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/server.mjs",
-      "kind": "unresolved-import",
-      "detail": "../dist/mandates.js",
+      "kind": "computed-member-call",
       "count": 1
     },
     {
@@ -486,27 +537,6 @@
       "file": "buyer/src/wallet-seam.mjs",
       "kind": "unresolved-import",
       "detail": "../dist/spend.js",
-      "count": 1
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/wallet.mjs",
-      "kind": "unresolved-import",
-      "detail": "../dist/amount.js",
-      "count": 1
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/wallet.mjs",
-      "kind": "unresolved-import",
-      "detail": "../dist/storage_tx.js",
-      "count": 1
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/write-fee.mjs",
-      "kind": "unresolved-import",
-      "detail": "../dist/amount.js",
       "count": 1
     },
     {
@@ -584,8 +614,14 @@
     {
       "plugin": "stdio-mcp",
       "file": "src/spend.ts",
+      "kind": "computed-member",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
       "kind": "computed-member-read",
-      "count": 9
+      "count": 10
     }
   ]
 }
