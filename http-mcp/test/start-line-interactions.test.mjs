@@ -1079,6 +1079,21 @@ test('kept signature: another approval revision or an ended deadline sends nothi
   assert.deepEqual([next.dialogs.length, next.sent(begin), late.signed.length, late.kinds(begin)], [1, [], 1, FIRST_SEND]);
 });
 
+test('kept signature: a Reject in this Start sends nothing, and an approval in the next one sends it', async (t) => {
+  // The first is asked for in the step 1 dialog, the second in the step 2 dialog.
+  for (const at of KEPT_STEPS.slice(0, 2)) {
+    const k = await keptWorld(t), page = await k.page({ net: (path, go) => (path === at.route ? lost() : go()) });
+    await assert.rejects(page.run());
+    const signed = k.signed.length, rejected = await k.page({ dialog: () => 'rejected' });
+    await assert.rejects(rejected.run(), { code: 'not_approved_in_time' }, at.step);
+    assert.deepEqual([rejected.dialogs.length, rejected.sent(at), k.signed.length, k.kinds(at)], [1, [], signed, FIRST_SEND], at.step);
+    const next = await k.page();
+    k.finished(await next.run());
+    assert.deepEqual([next.sent(at), k.kinds(at)], [page.sent(at), SENT_AGAIN], at.step);
+    t.mock.restoreAll();
+  }
+});
+
 test('kept signature: the step 1 dialog of a second send says that nothing new is signed', async (t) => {
   const k = await keptWorld(t), page = await k.page({ net: (path, go) => (path === 'begin' ? lost() : go()) }), says = /Your wallet already signed this proof\. It sends that signature once more and signs nothing new\./;
   await assert.rejects(page.run());
