@@ -296,7 +296,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   function recordLease({ access, leaseId }) {
     requireRelay(typeof leaseId === 'string' && /^[a-f0-9]{32}$/.test(leaseId));
     transaction(db, () => {
-      const { grant } = transaction(db, () => live(access, true, true));
+      const { grant } = live(access, true);
       requireRelay(hasPhase(grant, 'signature'));
       requireRelay(db.prepare('UPDATE signed_relay_grants SET lease_hash=? WHERE capability_hash=? AND lease_hash IS NULL')
         .run(sha256Hex(leaseId), grant.capability_hash).changes === 1);

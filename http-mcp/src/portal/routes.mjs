@@ -395,11 +395,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const withdrawApproval = createApprovalWithdrawal({ db, now });
   router.post('/portal/api/purchase/:id/withdraw-approval', json, api(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token);
-    const signedCreate = transaction(db, () => {
+    const mayBeSigned = transaction(db, () => {
       withdrawApproval(operation.id, operation.accountId);
-      return createDelivery?.signedCreate?.(operation.id) === true;
+      return createDelivery?.signedCreate?.(operation.id)?.mayBeSigned === true;
     });
-    return { withdrawn: true, ...(signedCreate ? { note: WITHDRAWN_SIGNED_CREATE_TEXT } : {}) };
+    return { withdrawn: true, ...(mayBeSigned ? { note: WITHDRAWN_SIGNED_CREATE_TEXT } : {}) };
   }));
   // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
   // that already signed gets neither and answers signed_relay_recovery_unavailable.

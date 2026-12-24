@@ -24,13 +24,15 @@ export const stoppedByLock = event => event?.type === ANCHOR_NOT_ISSUED && event
 /** Whether the last anchor event is an intent that no later event took back. */
 export const anchorStands = event => event?.type === ANCHOR_INTENT;
 
-// The wallet's purchases that may hold it, newest first. One the lock itself stopped made no plan.
-function* plannedPurchases({ ops, accountId, wallet }) {
+// The wallet's purchases that may hold it, newest anchor event first (unanchored first on a tie). One the lock itself stopped made no plan.
+function plannedPurchases({ ops, accountId, wallet }) {
+  const planned = [];
   for (const operation of ops.list(accountId, NEWEST)) {
     if (operation.kind !== 'purchase' || operation.terms.buyer?.wallet !== wallet) continue;
     const event = lastAnchorEvent(ops, operation.id);
-    if (event && !stoppedByLock(event)) yield { operation, event };
+    if (event && !stoppedByLock(event)) planned.push({ operation, event });
   }
+  return planned.sort((a, b) => Date.parse(b.event.at) - Date.parse(a.event.at) || Number(isAnchored(a.operation)) - Number(isAnchored(b.operation)));
 }
 
 /** Returns the id of the purchase that holds the wallet by the app's own records, or null when they do not name one. */

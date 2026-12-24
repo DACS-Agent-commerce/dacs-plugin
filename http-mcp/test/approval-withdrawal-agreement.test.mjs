@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import http from 'node:http';
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
@@ -20,7 +21,7 @@ const { endAgreement } = await import('../src/sdk/unsent-agreement.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { signedClaim, signedHistory, SIGNED_HASH } = await import('./helpers/create-delivery-world.mjs');
 const { createRequest, issuedCreate, issue, lane, routes, signedWorld } = await import('./helpers/signed-relay-world.mjs');
-const { openPurchase, releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
+const { releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 
 const count = (db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
 const deliveryRow = (db, operationId = 'purchase') => db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?').get(operationId);
@@ -145,24 +146,51 @@ test('withdrawal before request, bind, claim, pass and grant refuses with approv
 });
 
 test('two-connection race of withdrawal and claim: exactly one wins in both orders', async (t) => {
-  await t.test('withdrawal wins over claim on a second connection', async (t) => {
+  const workerUrl = new URL('./helpers/two-conn-race-worker.mjs', import.meta.url);
+  const runWorker = (workerData) => new Promise((resolve, reject) => {
+    const worker = new Worker(workerUrl, { workerData });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+  });
+
+  await t.test('withdrawal holds write lock on a second connection while claim starts: withdrawal wins and claim is refused', async (t) => {
     const s = await signedWorld(t), { start } = await issuedCreate(s);
-    const other = openDatabase(s.w.db.location());
-    t.after(() => { if (other.isOpen) other.close(); });
-    assert.equal(withdrawDirect(other, s.clock.now), true);
+    const sab = new SharedArrayBuffer(8), gate = new Int32Array(sab);
+    const workerPromise = runWorker({
+      databasePath: s.w.db.location(), action: 'withdraw-hold', operationId: 'purchase',
+      accountId: s.w.load().accountId, nowMs: s.clock.now(), sab, holdMs: 40,
+    });
+    // Wait until the second connection is inside withdrawApproval's BEGIN IMMEDIATE transaction.
+    assert.notEqual(Atomics.wait(gate, 0, 0, 5000), 'timed-out');
     let minted = 0;
+    // claim() enters BEGIN IMMEDIATE and blocks on SQLite's write lock until the worker commits.
     assert.throws(() => s.w.delivery.claim({ operationId: 'purchase', start, consume() {}, mintRelay: () => { minted++; return issue(s.w, 'create', start.expiresAt); } }), { code: 'approval_withdrawn' });
+    const workerResult = await workerPromise;
+    assert.deepEqual(workerResult, { ok: true, result: true });
     assert.deepEqual([minted, deliveryRow(s.w.db).state, count(s.w.db, 'relay_capabilities'), count(s.w.db, 'signed_relay_grants')], [0, 'issued', 0, 0]);
   });
 
-  await t.test('claim wins over withdrawal on a second connection; row stays claimed, readable and held', async (t) => {
+  await t.test('claim holds write lock while withdrawal starts on a second connection: claim wins, withdrawal commits after, row stays claimed and held', async (t) => {
     const s = await signedWorld(t), { start } = await issuedCreate(s);
-    const other = openDatabase(s.w.db.location());
-    t.after(() => { if (other.isOpen) other.close(); });
-    const claimed = s.w.delivery.claim({ operationId: 'purchase', start, consume() {}, mintRelay: () => issue(s.w, 'create', start.expiresAt) });
+    const sab = new SharedArrayBuffer(8), gate = new Int32Array(sab);
+    const workerPromise = runWorker({
+      databasePath: s.w.db.location(), action: 'withdraw-wait', operationId: 'purchase',
+      accountId: s.w.load().accountId, nowMs: s.clock.now(), sab,
+    });
+    const claimed = s.w.delivery.claim({
+      operationId: 'purchase', start,
+      consume() {
+        // Release the second connection while claim() holds BEGIN IMMEDIATE, then hold briefly so withdrawApproval blocks on the write lock.
+        Atomics.store(gate, 0, 1);
+        Atomics.notify(gate, 0);
+        Atomics.wait(gate, 1, 0, 40);
+      },
+      mintRelay: () => issue(s.w, 'create', start.expiresAt),
+    });
     assert.equal(claimed.delivery.state, 'claimed');
     assert.equal(typeof claimed.request, 'string');
-    assert.equal(withdrawDirect(other, s.clock.now), true);
+    const workerResult = await workerPromise;
+    assert.deepEqual(workerResult, { ok: true, result: true });
     assert.equal(deliveryRow(s.w.db).state, 'claimed');
     assert.equal(s.w.delivery.forOperation('purchase')?.state, 'claimed');
     assert.equal(s.w.delivery.admitJournal({ operationId: 'purchase', presented: claimed.journalCapability }).state, 'claimed');
@@ -186,8 +214,9 @@ test('a withdrawn purchase that nobody fetched still ends and frees its wallet',
   assert.deepEqual([declinedRes.status, declined.status, declined.ended?.state, declined.walletRelease],
     [200, 'cancelled', 'ended', { state: 'free', purchaseId: stranded.operationId }]);
   assert.equal((await stranded.plan())?.stage, 'denied-unsigned');
-  // Next purchase can now plan its Agreement.
-  assert.equal(await openPurchase(w, buyer).then(p => Boolean(p.operationId)), true);
+  // Next purchase can now plan its Agreement (would fail wallet-fenced if the wallet were still held).
+  const next = await strandedAgreement(w, buyer, { read: null });
+  assert.equal((await next.plan())?.stage, 'handoff-issued');
 });
 
 test('database triggers alone refuse delivery insert and issued->claimed update for a withdrawn purchase, while allowing other updates', async (t) => {

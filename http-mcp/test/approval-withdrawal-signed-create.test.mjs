@@ -1,5 +1,5 @@
 // A CREATE transaction already admitted as signed before approval withdrawal may finish confirming and broadcasting once
-// for that exact hash under its existing grant, while no new signature, grant, pass or payment is allowed and readback stays open.
+// for that exact hash under its existing grant, while no new signature, lease, grant, pass or payment is allowed and readback stays open.
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,22 +8,23 @@ import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import * as clientNamespace from '@kynesyslabs/dacs-client';
 
-const { createApprovalWithdrawal } = await import('../src/sdk/approval-withdrawal.mjs');
+const { createApprovalWithdrawal, withWithdrawalGuard } = await import('../src/sdk/approval-withdrawal.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { createWalletRpcRouter } = await import('../src/portal/wallet-rpc.mjs');
 const { createSignedRelayAdmission } = await import('../src/wallet/signed-relay-admission.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { PUBLIC_ORIGIN, recordingLogger } = await import('./helpers/relay-world.mjs');
-const { createFlow, fee, finish, lane, readCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
+const { approvePayment, confirm, createFlow, fee, finish, lane, readCreate, signedWorld, storeRecord } = await import('./helpers/signed-relay-world.mjs');
 
-const EXPECTED_NOTE = 'The order record may still be written and cost its network fee; no payment follows.';
+const EXPECTED_NOTE = 'The order record may still be written and cost its storage and network fees; no payment follows.';
 const count = (db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
-async function withdrawViaRoute(t, s) {
+async function withdrawViaRoute(t, s, delivery = s.w.delivery) {
   const { w } = s;
   const server = http.createServer(express().use(createPortalRouter({
     config: { publicOrigin: PUBLIC_ORIGIN }, db: w.db, purchases: w.purchases, logger: recordingLogger(),
-    relayAccess: w.relayAccess, createDelivery: w.delivery, timeline: { record() {} },
+    relayAccess: w.relayAccess, createDelivery: delivery, timeline: { record() {} },
     nativeTransportFor: async () => { throw new RelayAccessError(); }, nativeProfile: {},
     signedAdmission: w.admission, signedTransport: w.nativeTransport, now: s.clock.now,
   })));
@@ -62,6 +63,36 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
   });
 
+  await t.test('signature admitted, withdrawal commits during node wait, then recordLease: refused, 0 leases/signatures, read back only', async (t) => {
+    const s = await signedWorld(t), f = await createFlow(s);
+    const bound = await f.steps.bind();
+    assert.equal(bound.status, 200);
+    let withdrew = false;
+    s.node.during = async () => {
+      if (!withdrew) {
+        withdrew = true;
+        assert.equal(createApprovalWithdrawal({ db: s.w.db, now: s.clock.now })('purchase', s.w.load().accountId), true);
+      }
+    };
+    const leased = await f.steps.signature(bound.body.binding);
+    s.node.during = null;
+    assert.equal(withdrew, true);
+    assert.equal(leased.status, 403);
+    assert.equal(leased.body?.leaseId, undefined);
+    const grantRow = s.w.db.prepare('SELECT lane_stage, lease_hash, confirmed_hash FROM signed_relay_grants').get();
+    assert.deepEqual({ ...grantRow }, { lane_stage: 'signed', lease_hash: null, confirmed_hash: null });
+    assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
+    // Direct recordLease after withdrawal is refused with approval_withdrawn.
+    const access = s.w.relayAccess.admit({ presented: f.relay.capability, wallet: s.wallet.address, phase: 'signature' });
+    assert.throws(() => s.w.admission.recordLease({ access, leaseId: 'a'.repeat(32) }),
+      error => error instanceof RelayAccessError && error.causeCode === 'approval_withdrawn');
+    assert.equal(s.w.db.prepare('SELECT lease_hash FROM signed_relay_grants').get().lease_hash, null);
+    // No confirmation or broadcast can proceed without a lease; record remains readable.
+    assert.equal((await f.steps.confirm(f.tx)).status, 403);
+    assert.equal(s.w.delivery.forOperation('purchase')?.state, 'claimed');
+    assert.equal(s.w.delivery.releaseRecord({ accountId: s.w.load().accountId, operationId: 'purchase' }).delivery?.state, 'claimed');
+  });
+
   await t.test('directly after signature lease: exact tx confirms and broadcasts once, while payment and seller steps stay blocked', async (t) => {
     const s = await signedWorld(t), f = await createFlow(s);
     f.leaseId = await f.steps.lease();
@@ -79,9 +110,23 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     assert.equal((await f.steps.broadcast(confirmed.body)).status, 403);
     assert.equal((await f.steps.bind()).status, 403);
     assert.equal(s.node.broadcasts.length, 1);
-    // Payment grant stays refused after withdrawal.
-    const payRelay = s.w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES });
-    assert.throws(() => s.w.admission.grantPayment({ operationId: 'purchase', relay: payRelay }), RelayAccessError);
+
+    // Withdrawal blocks a seller/payment step guard and refuses a payment grant specifically on approval_withdrawn.
+    const accountId = s.w.load().accountId;
+    let entered = 0;
+    await assert.rejects(withWithdrawalGuard({ db: s.w.db, accountId, operationId: 'purchase', invoke: () => { entered += 1; } }), { code: 'approval_withdrawn' });
+    assert.equal(entered, 0);
+    // Even with a complete payment handoff row present, only the withdrawal check blocks grantPayment.
+    const sPay = await signedWorld(t), fPay = await createFlow(sPay);
+    fPay.leaseId = await fPay.steps.lease();
+    await finish(fPay);
+    storeRecord(sPay, fPay);
+    approvePayment(sPay.w);
+    sPay.w.db.prepare("UPDATE operations SET withdrawn_at = ? WHERE id = 'purchase'").run(new Date(sPay.clock.now()).toISOString());
+    const payRelay = sPay.w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES });
+    assert.throws(() => sPay.w.admission.grantPayment({ operationId: 'purchase', relay: payRelay }),
+      error => error instanceof RelayAccessError && error.causeCode === 'approval_withdrawn');
+    assert.equal(count(sPay.w.db, 'signed_relay_grants', "kind='pay'"), 0);
   });
 });
 
@@ -113,23 +158,44 @@ test('lost broadcast answer after withdrawal, then restart and read back, with o
 });
 
 test('after withdrawal on a signed create: another hash, a second grant and a recovery pass are each refused', async (t) => {
+  // First: confirm f.tx via admitExecute without releasing it to the node, so a second confirm is only blocked
+  // by the fixed confirmed_hash/canonical check, proving another hash is refused while the same hash is still recognized.
   const s = await signedWorld(t), f = await createFlow(s);
   f.leaseId = await f.steps.lease();
-  const confirmed = await f.steps.confirm(f.tx);
-  assert.equal(confirmed.status, 200);
   const withdrawn = await withdrawViaRoute(t, s);
   assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: EXPECTED_NOTE }]);
 
+  const confirmBody = confirm(f.tx);
+  const access1 = s.w.relayAccess.admit({ presented: f.relay.capability, wallet: s.wallet.address, phase: 'rpc' });
+  const admitted = s.w.admission.admitExecute({ access: access1, rawBody: Buffer.from(JSON.stringify(confirmBody)), body: confirmBody, headers: s.header() });
+  // Register as not-released so requireFirst would still allow a re-confirmation.
+  s.w.admission.currentAuthorization({ access: access1, requestHash: admitted.requestHash, nativeTransport: s.w.nativeTransport });
   const otherTx = s.signTx({ ...f.content, transaction_fee: fee('2000000000') });
   assert.notEqual(otherTx.hash, f.tx.hash);
+  // Another hash is refused on confirm (even while requireFirst allows re-confirm), on claim, and on broadcast.
   assert.equal((await f.steps.confirm(otherTx)).status, 403);
   assert.equal((await f.steps.claim(f.leaseId, otherTx.hash)).status, 403);
   assert.equal((await f.steps.broadcast({ result: 200, response: { data: { valid: true, message: 'accepted', gas_operation: null, transaction: otherTx } } })).status, 403);
+  // Confirming the original tx hash still succeeds once and broadcasts once.
+  const confirmed = await f.steps.confirm(f.tx);
+  assert.equal(confirmed.status, 200);
 
+  // Second grant on the signed lane is refused with signed_relay_recovery_unavailable;
+  // on an unsigned withdrawn lane (where signedLane would allow it), grantCreate is refused specifically with approval_withdrawn.
   const extraRelay = s.w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES });
-  assert.throws(() => s.w.admission.grantCreate({ operationId: 'purchase', relay: extraRelay, issuer: 'claim' }), RelayAccessError);
+  assert.throws(() => s.w.admission.grantCreate({ operationId: 'purchase', relay: extraRelay, issuer: 'claim' }),
+    error => error instanceof RelayAccessError && error.causeCode === 'signed_relay_recovery_unavailable');
   assert.equal(count(s.w.db, 'signed_relay_grants'), 1);
 
+  const sUnsigned = await signedWorld(t);
+  await createFlow(sUnsigned);
+  assert.equal(createApprovalWithdrawal({ db: sUnsigned.w.db, now: sUnsigned.clock.now })('purchase', sUnsigned.w.load().accountId), true);
+  const extraUnsigned = sUnsigned.w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES });
+  assert.throws(() => sUnsigned.w.admission.grantCreate({ operationId: 'purchase', relay: extraUnsigned, issuer: 'claim' }),
+    error => error instanceof RelayAccessError && error.causeCode === 'approval_withdrawn');
+  assert.equal(count(sUnsigned.w.db, 'signed_relay_grants'), 1);
+
+  // Recovery pass is refused specifically with approval_withdrawn (checked before signedLane).
   const prevGet = s.w.starts.get, prevCurrent = s.w.starts.current;
   try {
     const body = passBody(s.w, f.tx.hash);
@@ -143,19 +209,29 @@ test('after withdrawal on a signed create: another hash, a second grant and a re
   assert.deepEqual([s.node.broadcasts.length, s.node.applied.has(f.tx.hash)], [1, true]);
 });
 
-test('an unreadable lane state allows nothing new after withdrawal, only reading back', async (t) => {
+test('an unreadable lane state carries the withdrawal note, gives no authority, and keeps reading back open', async (t) => {
   const s = await signedWorld(t), f = await createFlow(s);
   f.leaseId = await f.steps.lease();
   const confirmed = await f.steps.confirm(f.tx);
   assert.equal(confirmed.status, 200);
-  assert.equal(createApprovalWithdrawal({ db: s.w.db, now: s.clock.now })('purchase', s.w.load().accountId), true);
 
-  const unreadableLane = () => { throw new Error('TEST lane unreadable'); };
+  let laneReads = 0;
+  const unreadableLane = () => { laneReads += 1; throw new Error('TEST lane unreadable'); };
   const brokenDelivery = createAgreementCreateDelivery({
     db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: unreadableLane,
     gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
   });
-  assert.equal(brokenDelivery.effectAuthority('purchase').ok, false);
+  // One read gives two meanings: no authority (provenSigned: false), still warn (mayBeSigned: true).
+  laneReads = 0;
+  assert.deepEqual(brokenDelivery.signedCreate('purchase'), { provenSigned: false, mayBeSigned: true });
+  assert.equal(laneReads, 1);
+
+  // Withdrawal with a failing lane read still carries the fixed note.
+  const withdrawn = await withdrawViaRoute(t, s, brokenDelivery);
+  assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: EXPECTED_NOTE }]);
+
+  // A failed lane read never gives authority.
+  assert.deepEqual(brokenDelivery.effectAuthority('purchase'), { ok: false, reason: 'approval_withdrawn' });
   for (const delivery of [brokenDelivery, s.w.delivery]) {
     const brokenAdmission = createSignedRelayAdmission({
       db: s.w.db, relayAccess: s.w.relayAccess, accounts: s.w.accounts, delivery,
@@ -171,10 +247,46 @@ test('an unreadable lane state allows nothing new after withdrawal, only reading
   }
   assert.equal(s.node.broadcasts.length, 0);
 
-  // Reading back a broadcast transaction stays open even when the lane state is unreadable.
+  // Reading back a broadcast transaction stays open when the lane reader itself throws.
   const s2 = await signedWorld(t), f2 = await createFlow(s2);
   f2.leaseId = await f2.steps.lease();
   await finish(f2);
-  assert.equal(createApprovalWithdrawal({ db: s2.w.db, now: s2.clock.now })('purchase', s2.w.load().accountId), true);
+  storeRecord(s2, f2);
+  const unreadable2 = () => { throw new Error('TEST lane unreadable during readback'); };
+  const brokenDelivery2 = createAgreementCreateDelivery({
+    db: s2.w.db, starts: s2.w.starts, now: s2.clock.now, signedLane: unreadable2,
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
+  });
+  const withdrawn2 = await withdrawViaRoute(t, s2, brokenDelivery2);
+  assert.deepEqual([withdrawn2.status, withdrawn2.body], [200, { withdrawn: true, note: EXPECTED_NOTE }]);
+  assert.deepEqual(brokenDelivery2.effectAuthority('purchase'), { ok: false, reason: 'approval_withdrawn' });
+  const accountId2 = s2.w.load().accountId;
+  assert.equal(brokenDelivery2.forOperation('purchase')?.state, 'claimed');
+  assert.equal(brokenDelivery2.releaseRecord({ accountId: accountId2, operationId: 'purchase' }).delivery?.state, 'claimed');
+  // Mount the wallet RPC router using unreadableLane for signedAdmission while keeping passive readback open.
+  const brokenAdmission2 = createSignedRelayAdmission({
+    db: s2.w.db, relayAccess: s2.w.relayAccess, accounts: s2.w.accounts, delivery: brokenDelivery2,
+    signedLane: unreadable2, registeredNativeTransport: s2.w.nativeTransport,
+    currentBinding: () => ({ current: true, binding: s2.w.binding }), stopped: () => false,
+    clientNamespace, feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS, now: s2.clock.now,
+  });
+  const rbServer = http.createServer(express().use(createWalletRpcRouter({
+    config: { publicOrigin: PUBLIC_ORIGIN }, logger: recordingLogger(), relayAccess: s2.w.relayAccess,
+    nativeProfile: {}, signedAdmission: brokenAdmission2, signedTransport: s2.w.nativeTransport,
+    nativeTransportFor: async (_access, request) => {
+      if (request.phase !== 'readback') throw new RelayAccessError();
+      Object.assign(request, { check: () => request.admit(), close() {} });
+      return s2.w.nativeTransport;
+    },
+  })));
+  await new Promise(resolve => rbServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { rbServer.close(resolve); rbServer.closeAllConnections(); }));
+  const rbRes = await fetch(`http://127.0.0.1:${rbServer.address().port}/portal/api/devnet-native-wallet-binding`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: PUBLIC_ORIGIN, 'x-dacs-relay-access': f2.relay.capability, ...s2.header() },
+    body: JSON.stringify({ phase: 'readback', address: s2.wallet.address, hash: f2.tx.hash }),
+  });
+  const rbBody = await rbRes.json();
+  assert.deepEqual([rbRes.status, rbBody.disposition, rbBody.receipt?.hash, rbBody.noResend], [200, 'included', f2.tx.hash, true]);
   await readCreate(s2, f2);
 });

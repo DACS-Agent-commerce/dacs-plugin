@@ -144,9 +144,9 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
   function signedCreate(operationId) {
-    if (!signedLane) return false;
-    try { return signedLane({ operationId, kind: 'create' }) === 'signed'; }
-    catch { return false; }
+    if (!signedLane) return { provenSigned: false, mayBeSigned: false };
+    try { const state = signedLane({ operationId, kind: 'create' }); if (state === 'signed' || state === 'unsigned') return { provenSigned: state === 'signed', mayBeSigned: state === 'signed' }; } catch {}
+    return { provenSigned: false, mayBeSigned: true };
   }
   function effectAuthority(operationId) {
     const refusal = gate();
@@ -155,7 +155,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     const row = stored.get(operationId), operation = purchase.get(operationId);
     const pass = row && events(row.delivery_id).findLast(event => event.kind === 'pass');
     const start = row && starts.get(pass?.body.startRecordId ?? row.start_record_id);
-    const withdrawn = isWithdrawn(operation) && !signedCreate(operationId);
+    const withdrawn = isWithdrawn(operation) && !signedCreate(operationId).provenSigned;
     const reason = withdrawn ? APPROVAL_WITHDRAWN : row?.state !== 'claimed' ? 'not_claimed' : closed(operation) ? 'closed'
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };

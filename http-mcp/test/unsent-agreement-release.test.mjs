@@ -7,7 +7,9 @@ import './helpers/lift-purchase-hold.mjs';
 import { WALLET_RELEASE_STATES, purchaseEndedText, walletReleaseText } from '../src/sdk/purchase-refusals.mjs';
 
 const { toolRaw } = await import('./helpers/flows.mjs');
+const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
+const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
 const { ANCHOR_NOT_ISSUED, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
 
 const PAST = -1;
@@ -108,17 +110,25 @@ test('an Agreement that was handed to the wallet stays locked, and cancel and pr
   });
 
   await t.test('a newer purchase that made no plan does not hide the older one that holds the wallet', async () => {
-    const other = await w.linkBuyer(), order = await openPurchase(w, other, { expiresAt: Date.now() + PAST });
-    const newer = await strandedAgreement(w, other, { read: 'plan' }), older = await strandedAgreement(w, other, { purchase: order }), seen = w.asked.length;
+    const other = await w.linkBuyer(), base = Date.now(), order = await openPurchase(w, other, { expiresAt: base + PAST });
+    w.clock.at = base + 1000;
+    const newer = await strandedAgreement(w, other, { read: 'plan' });
+    w.clock.at = base;
+    const older = await strandedAgreement(w, other, { purchase: order }), seen = w.asked.length;
+    w.clock.at = null;
     w.end(other, newer, 'cancelled');
     assert.deepEqual(await w.nextPrepare(other), released('free', older));
     assert.deepEqual(w.asked.slice(seen), [newer.operationId, older.operationId]);
     assert.equal(await stageOf(older), 'denied-unsigned');
 
-    const second = await openPurchase(w, other, { expiresAt: Date.now() + PAST }), unread = await strandedAgreement(w, other, { read: 'plan' });
+    const secondBase = Date.now(), second = await openPurchase(w, other, { expiresAt: secondBase + PAST });
+    w.clock.at = secondBase + 1000;
+    const unread = await strandedAgreement(w, other, { read: 'plan' });
     await storeRequest(w, other, unread);
     w.h.app.db.prepare("UPDATE agreement_create_deliveries SET request_bytes = x'7b' WHERE operation_id = ?").run(unread.operationId);
+    w.clock.at = secondBase;
     const behind = await strandedAgreement(w, other, { purchase: second }), before = w.asked.length;
+    w.clock.at = null;
     w.end(other, unread, 'cancelled');
     // The release goes through the gate like every purchase action, so it writes the missing row first.
     w.h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(behind.operationId);
@@ -204,10 +214,62 @@ test('a purchase stopped because its wallet is locked names the purchase that ho
   assert.ok((await next(buyer.user, stopped)).includes(unknown), 'neither the freed purchase nor the stopped one is named');
 
   await t.test('no older purchase is named past a newer one that may still hold the wallet', async () => {
-    const other = await w.linkBuyer(), order = await openPurchase(w, other), newer = await strandedAgreement(w, other);
+    const other = await w.linkBuyer(), base = Date.now(), order = await openPurchase(w, other);
+    w.clock.at = base + 1000;
+    const newer = await strandedAgreement(w, other);
     w.end(other, newer, 'cancelled');
     await w.retire(other, newer);
-    const older = await strandedAgreement(w, other, { purchase: order }), late = await strandedAgreement(w, other, { fenced: true }), text = await next(other.user, late);
+    w.clock.at = base;
+    const older = await strandedAgreement(w, other, { purchase: order });
+    w.clock.at = null;
+    const late = await strandedAgreement(w, other, { fenced: true }), text = await next(other.user, late);
     assert.ok(text.includes(unknown) && !text.includes(older.operationId), text);
+  });
+});
+
+test('plannedPurchases and walletHolder walk by last anchor event time newest first, unanchored first on a tie, with limit 2 unpaid purchases', async t => {
+  const w = await releaseWorld(t, { settings: { purchaseLimits: { ...PURCHASE_LIMITS, maxStartsPerHour: 1000, maxUnpaidPerAccount: 2, maxUnpaidPerWallet: 2 } } });
+  const anchorOnChain = ({ operationId }) => w.h.app.db.prepare(
+    "UPDATE operations SET status = 'awaiting_approval', state = json_set(state, '$.protocol.agreement', json('{\"hash\":\"TEST\"}')) WHERE id = ?").run(operationId);
+
+  await t.test('open A, open B, B anchored on chain, then start A and decline it before wallet fetch: A wallet is freed', async () => {
+    const buyer = await w.linkBuyer();
+    const aOrder = await openPurchase(w, buyer);
+    const b = await strandedAgreement(w, buyer, { read: 'plan' });
+    anchorOnChain(b);
+    const a = await strandedAgreement(w, buyer, { purchase: aOrder });
+    assert.equal(walletHolder({ ops: w.h.app.services.ops, accountId: buyer.accountId, wallet: buyer.wallet }), a.operationId);
+    const decline = await fetch(`${w.h.origin}/portal/api/purchase/${a.operationId}/decline`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: a.token, page: 'agreement' }),
+    });
+    const body = await decline.json();
+    assert.deepEqual([decline.status, body.status, body.ended?.state, body.walletRelease], [200, 'cancelled', 'ended', released('free', a)]);
+    assert.equal(await stageOf(a), 'denied-unsigned');
+  });
+
+  await t.test('B asked for the wallet after A and is on the chain: nothing is asked about A', async () => {
+    const buyer = await w.linkBuyer();
+    const a = await strandedAgreement(w, buyer);
+    w.end(buyer, a, 'cancelled');
+    const b = await strandedAgreement(w, buyer, { read: 'plan' });
+    anchorOnChain(b);
+    const seen = w.asked.length;
+    assert.equal(await w.nextPrepare(buyer), undefined);
+    assert.deepEqual(w.asked.slice(seen), []);
+    assert.equal(await stageOf(a), 'prepared');
+  });
+
+  await t.test('at the exact same anchor event time, an unanchored purchase comes before an anchored one', async () => {
+    const buyer = await w.linkBuyer();
+    const aOrder = await openPurchase(w, buyer);
+    const b = await strandedAgreement(w, buyer, { read: 'plan' });
+    anchorOnChain(b);
+    const a = await strandedAgreement(w, buyer, { purchase: aOrder });
+    const sameAt = w.events(b, 'protocol_wallet_anchor_intent').at(-1).at;
+    w.h.app.db.prepare("UPDATE operation_events SET at = ? WHERE operation_id IN (?, ?) AND type = 'protocol_wallet_anchor_intent'").run(sameAt, a.operationId, b.operationId);
+    assert.equal(walletHolder({ ops: w.h.app.services.ops, accountId: buyer.accountId, wallet: buyer.wallet }), a.operationId);
+    w.end(buyer, a, 'cancelled');
+    assert.deepEqual(await w.nextPrepare(buyer), released('free', a));
+    assert.equal(await stageOf(a), 'denied-unsigned');
   });
 });

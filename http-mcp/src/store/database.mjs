@@ -203,7 +203,7 @@ class UnsupportedStateSchemaVersionError extends Error {
   }
 }
 
-// The stored version is the exact text this build writes; "3.0", " 3" or "0x3" are other versions.
+// The stored version is the exact text this build writes; "4.0", " 4" or "0x4" are other versions.
 const isCurrentVersion = (stored) => stored === String(SCHEMA_VERSION);
 // Settings stored in the file header that a new file leaves at SQLite's defaults.
 const HEADER_PRAGMAS = ['user_version', 'application_id'];
@@ -325,7 +325,7 @@ const isAbsentOrEmpty = (path) => !existsSync(path) || statSync(path).size === 0
 /**
  * Opens the app database at `path` (or ':memory:') for read and write: WAL, synchronous FULL, foreign keys on.
  * An absent, empty or schema-less file is created from the client's schema and the plugin's tables. Any other
- * file is read through a read-only connection first and opened only if its stored version text is exactly "3" and
+ * file is read through a read-only connection first and opened only if its stored version text is exactly "4" and
  * its schema (SQL text, columns, indexes, PRAGMA user_version and application_id) equals the one a new file gets;
  * nothing is written, repaired or checkpointed before that, and no -wal or -shm file is created for a file that has none.
  * Throws an error with code `unsupported_state_schema_version` for another version (no migration), an error with
