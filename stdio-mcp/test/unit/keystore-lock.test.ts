@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import fs, { existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -17,7 +17,7 @@ import ts from 'typescript';
 import { Demos } from '@kynesyslabs/demosdk/websdk';
 import { Identities } from '@kynesyslabs/demosdk/abstraction';
 import { DemosChain, type Wallet } from '../../src/chain.js';
-import { writeBlocker } from '../../src/config.js';
+import { keystoreLinked, writeBlocker } from '../../src/config.js';
 import { encryptMnemonic, writeKeystore } from '../../src/keystore.js';
 import { createLegacyWalletOpener } from '../../src/wallet-policy.js';
 import { harness, keypair, readLedgerFile, ADDR_B, MNEMONIC, MockWallet, PASSPHRASE, type Harness } from '../helpers.js';
@@ -73,7 +73,7 @@ async function approved(h: Harness, name = 'demos_tx_prepare', args: Record<stri
 const submit = async (h: Harness, name?: string, args?: Record<string, unknown>) => h.call('demos_tx_submit', await approved(h, name, args));
 
 /** Replaces one `node:fs` function in every module until the test ends or `restore` is called. */
-function replaceFs(t: TestContext, method: 'openSync' | 'closeSync' | 'unlinkSync' | 'fsyncSync' | 'lstatSync' | 'readFileSync' | 'writeFileSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
+function replaceFs(t: TestContext, method: 'openSync' | 'closeSync' | 'unlinkSync' | 'fsyncSync' | 'lstatSync' | 'statSync' | 'readFileSync' | 'writeFileSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
   const original = fs[method] as (...args: any[]) => any;
   const mock = t.mock.method(fs, method, (...args: any[]) => replacement(original, ...args));
   syncBuiltinESMExports();
@@ -488,6 +488,26 @@ test('a keystore reached through a linked folder is one keystore with one lock',
   const waiting = await approved(h);
   writeFileSync(h.lock, 'the other server');
   assert.match((await h.call('demos_tx_submit', waiting)).text, IN_USE);
+});
+
+test('a keystore with a second hard link, or with a count that cannot be read, takes no lock and signs nothing', async (t) => {
+  const h = await locked(t), real = realpathSync(h.key), second = join(h.config.stateDir, 'second.json');
+  const approval = await approved(h);
+  const refused = async (what: string) => {
+    const r = await h.call('demos_tx_submit', approval);
+    assert.equal(r.isError, true, `${what}: ${r.text}`);
+    assert.ok(r.text.includes(keystoreLinked(real)), `${what}: ${r.text}`);
+    assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false], what);
+  };
+  linkSync(h.key, second);
+  await refused('two names');
+  unlinkSync(second);
+  for (const [what, count] of [['a failed read', () => { throw Object.assign(new Error('synthetic refusal'), { code: 'EIO' }); }], ['no count', () => ({})], ['zero', () => ({ nlink: 0 })]] as const) {
+    const restore = replaceFs(t, 'statSync', (stat, path, ...rest) => (path === real ? count() : stat(path, ...rest)));
+    await refused(what);
+    restore();
+  }
+  assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'with one name the same approval still works');
 });
 
 /** What a server that was started while the lock was taken must say for as long as it runs. */

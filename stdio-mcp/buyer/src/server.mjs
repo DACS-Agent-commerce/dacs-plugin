@@ -219,6 +219,6 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // A person has to act on a wallet lock that is taken or can't be made, and on a journal of an earlier version. None of the texts holds a secret.
-  const shown = error => ['journal_locked', 'journal_folder_not_writable'].includes(error?.code) || error?.earlierVersion;
+  const shown = error => ['journal_locked', 'journal_folder_not_writable', 'keystore_hard_linked'].includes(error?.code) || error?.earlierVersion;
   main().catch(error => { console.error('Buyer startup refused' + (shown(error) ? ': ' + error.message : '')); process.exitCode = 1; });
 }

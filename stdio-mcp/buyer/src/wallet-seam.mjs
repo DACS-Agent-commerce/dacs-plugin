@@ -3,7 +3,7 @@ import {dirname,isAbsolute} from 'node:path';
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {SpendLedger} from '../dist/spend.js';
 import {demToOs,osToDem,parseOs} from '../dist/amount.js';
-import {walletInUse} from '../dist/config.js';
+import {keystoreLinked, walletInUse} from '../dist/config.js';
 import {STDIO_PURCHASE_ACTIVATION} from './activation.mjs';
 import {reservationParts} from './fees.mjs';
 import {createGuards} from './guards.mjs';
@@ -112,6 +112,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   try { await journal.open({whileLocked}); } catch(error) {
     if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together, with ${keyPath}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${keyPath}.purchase-only in place: it stops the other server from signing with this keystore.`;
     if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
+    if(error.code==='keystore_hard_linked') error.message=keystoreLinked(keyPath);
     if(error.code==='journal_folder_not_writable') error.message='The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.';
     throw error;
   }

@@ -197,6 +197,26 @@ test('withLock: O_EXCL, released after the callback, never stolen on age; in-pro
   assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes);
 });
 
+test('a keystore with a second hard link, or with a count that cannot be read, takes no lock and changes nothing', async t => {
+  const h = setup(t), second = join(h.dir, 'second.json'), linked = {code: 'keystore_hard_linked'};
+  await h.journal.open();
+  const refusesAll = async (journal, what) => {
+    const before = readdirSync(h.dir).sort(), bytes = readFileSync(h.paths.journal, 'utf8');
+    for (const run of [() => journal.open(), () => journal.update(assert.fail), () => journal.withLock(assert.fail)]) await assert.rejects(run(), linked, what);
+    assert.deepEqual([readdirSync(h.dir).sort(), readFileSync(h.paths.journal, 'utf8')], [before, bytes], what);
+  };
+  fs.linkSync(h.keystorePath, second);
+  await refusesAll(h.journal, 'the first name');
+  await refusesAll(createPurchaseJournal({keystorePath: second}), 'the second name');
+  assert.equal((await h.journal.read()).revision, 0, 'a read takes no lock');
+  rmSync(second);
+  assert.equal(await h.journal.withLock(() => 'done'), 'done', 'one name takes the lock');
+
+  const counted = change => h.another({...fs, statSync: (path, ...rest) => path === realpathSync(h.keystorePath) ? change() : fs.statSync(path, ...rest)});
+  for (const [what, change] of [['a failed read', () => { throw Object.assign(new Error('injected EIO'), {code: 'EIO'}); }], ['no count', () => ({})], ['zero', () => ({nlink: 0})], ['a text', () => ({nlink: '1'})]])
+    await refusesAll(counted(change), what);
+});
+
 test('a lock file that took the place of this one is left alone and refuses the next caller', async t => {
   const h = setup(t); await h.journal.open();
   const other = '{"pid":1}';

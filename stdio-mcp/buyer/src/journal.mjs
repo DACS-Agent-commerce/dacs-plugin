@@ -415,7 +415,12 @@ function isOpenFile(fs, fd, path) {
   } catch { return false; }
 }
 
-async function withWalletLock(fs, lockPath, fn) {
+/** Whether the keystore has exactly one hard link. A second name has a wallet lock of its own. Without a clear answer it has not. */
+function hasOneName(fs, keystore) {
+  try { return fs.statSync(keystore).nlink === 1; } catch { return false; }
+}
+
+async function withWalletLock(fs, {lock: lockPath, keystore}, fn) {
   // Only open() comes here from inside a held lock. Without whileLocked its work is synchronous, so it ends before the release.
   if (holding(lockPath)) return fn();
   const previous = queues.get(lockPath) ?? Promise.resolve();
@@ -424,6 +429,7 @@ async function withWalletLock(fs, lockPath, fn) {
   queues.set(lockPath, tail);
   await previous;
   try {
+    if (!hasOneName(fs, keystore)) throw journalError('keystore_hard_linked');
     let fd;
     try { fd = fs.openSync(lockPath, 'wx', 0o600); } catch (cause) {
       if (cause.code === 'EEXIST') throw journalError('journal_locked', cause);
@@ -495,7 +501,7 @@ async function withWalletLock(fs, lockPath, fn) {
  * needs refuses purchase_history_full, and so does a further renewal of it.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
  * updates until a read has fsynced the journal and its directory and read the actual revision.
- * Refusals: journal_locked, journal_folder_not_writable, journal_update_not_locked, purchase_journal_unreadable,
+ * Refusals: keystore_hard_linked, journal_locked, journal_folder_not_writable, journal_update_not_locked, purchase_journal_unreadable,
  * purchase_journal_missing_reconciliation_required and the validateJournal codes.
  * `fsImpl` replaces node:fs for fault injection.
  */
@@ -507,7 +513,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (paths) return paths;
     let base;
     try { base = fs.realpathSync(keystorePath); } catch (cause) { throw journalError(INVALID, cause); }
-    paths = {journal: `${base}.purchases.json`, approvals: `${base}.purchase-approvals.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
+    paths = {keystore: base, journal: `${base}.purchases.json`, approvals: `${base}.purchase-approvals.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
     return paths;
   }
   function readDocument(p) {
@@ -568,7 +574,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
 
   async function open({whileLocked} = {}) {
     const p = resolvePaths();
-    return withWalletLock(fs, p.lock, async () => {
+    return withWalletLock(fs, p, async () => {
       if (uncertain) settle(p);
       const document = remember(fs.existsSync(p.journal) || fs.existsSync(p.marker) ? readDocument(p) : initialise(p));
       if (whileLocked) await whileLocked();
@@ -594,7 +600,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
 
     const p = resolvePaths();
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
-    return withWalletLock(fs, p.lock, async () => {
+    return withWalletLock(fs, p, async () => {
       if (uncertain) throw journalError(UNCERTAIN);
       const next = readDocument(p);
       if (expectedRevision === null || next.revision !== expectedRevision) throw journalError('purchase_journal_conflict');
@@ -740,7 +746,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     const p = resolvePaths();
     // A nested callback that nobody awaits would keep running after the outer call removed the lock.
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
-    return withWalletLock(fs, p.lock, async () => {
+    return withWalletLock(fs, p, async () => {
       if (uncertain) settle(p);
       if (!fs.existsSync(p.journal) && !fs.existsSync(p.marker)) return fn();
       const view = viewOf(readDocument(p));

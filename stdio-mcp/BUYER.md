@@ -30,8 +30,9 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
   extra-field request with `buyer_operation_refused`. On a startup refusal the server prints only
   `Buyer startup refused` to stderr, with no error code, and exits with code `1`.
   It adds a message when `<keystore>.purchase-lock` is taken, when the folder of the
-  keystore must be writable because the lock can't be made there, or when
-  `<keystore>.purchases.json` is of an earlier version.
+  keystore must be writable because the lock can't be made there, when the keystore
+  file has more than one name (hard link), or when `<keystore>.purchases.json` is of
+  an earlier version.
 - **Testnet only.** Setting `DACS_BUYER_NETWORK` to any value other than
   `demos-testnet` refuses startup. In keystore mode, setting
   `DEMOS_NETWORK=mainnet` or turning on `DEMOS_ALLOW_MAINNET` also refuses

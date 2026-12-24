@@ -148,6 +148,7 @@
         "journal_folder_not_writable",
         "journal_locked",
         "journal_update_not_locked",
+        "keystore_hard_linked",
         "locked",
         "native_completion_held",
         "native_confirmation_required",
