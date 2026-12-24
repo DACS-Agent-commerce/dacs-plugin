@@ -1,8 +1,16 @@
 // How a purchase start ends on a seller refusal or declined anchor page, and issued or unknown anchor states that keep both stages held.
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
 import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { startChild } from '../helpers/start-child.mjs';
+import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
+
+const { OperationError } = await import('@kynesyslabs/dacs-client'), { createStartResume } = await import('../../src/start-resume.mjs');
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 /** The seller does not take up the first request, so the start ends right after its reservation. */
@@ -109,6 +117,110 @@ test('a purchase whose records do not match is shown as held at each end of its 
       assertHold(run);
     },
   });
+});
+
+const CLOSED = 'keystore_unlock_failed', closedWallet = (code = CLOSED) => () => { throw new OperationError(code, code); };
+/** Nothing of a wallet or a seller was touched, and the person saw the first page only. */
+const assertOnlyApproved = ({ world, effects }) => assert.deepEqual([effects.messages, effects.sellerRequests, sentOf(effects), world.pages.length], [0, 0, NOTHING, 1]);
+/** The Start that sent nothing stays as it is: the view has no next step and names the kept amount. */
+function assertWaits(run, code, counts) {
+  assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.next, run.saved.held], [null, code, 'none', BOTH], run.answer.message);
+  assertSaysKept(run.view);
+  assertOnlyApproved(run);
+  assert.deepEqual(['service.cancel', 'guard.closeBinding', 'lane.releaseUnsentStart'].map(run.world.count), counts);
+}
+
+test('a wallet that does not open after the first approval ends the Start and frees both reserved stages', async t => {
+  const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); } }), { world, view, id, saved } = run;
+  assertUnsent(run, CLOSED, { attempted: false });
+  assertOnlyApproved(run);
+  assert.deepEqual([view.purchaseId, view.outcome.retry, view.outcome.transportInvoked, world.count('adapter.walletFor')], [id, 'explicit-new', false, 1]);
+  assert.ok(saved.debits.length === 2 && saved.debits.every(row => row.released && row.settlements.length === 1));
+  assert.deepEqual(world.names('service.cancel', 'guard.closeBinding', 'lane.releaseUnsentStart'), ['service.cancel', 'guard.closeBinding', 'lane.releaseUnsentStart']);
+
+  await t.test('the same buy again shows the ended purchase, and a new purchase starts', async () => {
+    const again = await world.buy();
+    assert.deepEqual([again.value?.purchaseId, again.value?.outcome.code, again.value?.status, again.value?.next], [id, 'cancelled_unpaid', 'cancelled', 'none'], again.message);
+    assert.doesNotMatch(again.value.message, /still counts/);
+    assert.deepEqual([world.pages.length, world.count('adapter.walletFor'), world.count('lane.releaseUnsentStart')], [1, 1, 1], 'nobody is asked and nothing is freed again');
+    world.on('adapter.walletFor', null);
+    const next = await finished(world, await world.buy(undefined, { newPurchase: true }));
+    assert.deepEqual([next.view?.status, next.id === id, next.saved.held], ['awaiting_approval', false, BOTH], next.answer.message);
+  });
+});
+
+test('a wallet that does not open keeps both reserved stages when the Start may not be ended, and the view says so', async t => {
+  await each(t, {
+    async 'a stop while the wallet opens'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', run => { world.stop('kill'); return run(); }); } });
+      assertWaits(run, 'writes_stopped', [0, 0, 0]);
+      assert.deepEqual([run.operation.status, run.saved.approval1.closed === true], ['agreement_pending', false]);
+    },
+    async 'a stop that is over when the step ends'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet('writes_stopped')); } });
+      assertWaits(run, 'writes_stopped', [0, 0, 0]);
+    },
+    async 'a failure without a code'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', () => { throw new Error('private words'); }); } });
+      assertWaits(run, 'buyer_operation_refused', [0, 0, 0]);
+      assert.ok(!JSON.stringify(run.view).includes('private words'));
+    },
+    async 'the first proof fails'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('journal.approvalView', (run, owner) => { const view = run(owner); return { ...view, useIntents: { [world.newest().id]: { '1:anchor-create': { writeState: 'issued' } } } }; }); } });
+      assertWaits(run, CLOSED, [0, 0, 0]);
+      assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
+    },
+    async 'the cancel is not saved'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('service.cancel', () => { throw coded('store_busy'); }); } });
+      assertWaits(run, CLOSED, [1, 0, 0]);
+      assert.equal(run.operation.status, 'agreement_pending');
+    },
+    async 'the close of Approval 1 is not saved'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('guard.closeBinding', () => { throw coded('purchase_journal_commit_uncertain'); }); } });
+      assertWaits(run, 'cancelled_unpaid', [1, 1, 0]);
+    },
+    async 'the step fails while it closes'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('guard.beginStep', run => { const step = run(); return { ...step, end() { step.end(); throw coded('step_close_failed'); } }; }); } });
+      assertWaits(run, CLOSED, [0, 0, 0]);
+    },
+    async 'the records do not match'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('reconciliation.heldStep', () => 'unmatched-reservation'); } });
+      assert.deepEqual([run.view?.outcome.code, run.view?.next, run.view?.message, run.saved.held, run.world.count('service.cancel')], ['purchase_held_unmatched', 'none', OUTWARD_REFUSALS.purchase_held_unmatched, BOTH, 0], run.answer.message);
+    },
+    async 'the release is not saved'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('lane.releaseUnsentStart', () => { throw coded('purchase_journal_commit_uncertain'); }); } });
+      assert.deepEqual([run.view?.outcome.code, run.view?.next, run.view?.diagnostics.reservation, run.operation.status, run.saved.held], [CLOSED, 'none', 'purchase_journal_commit_uncertain', 'cancelled', BOTH], run.answer.message);
+      assertSaysKept(run.view);
+      // The saved purchase is over, and its amount is not free yet.
+      const again = await run.world.buy();
+      assert.deepEqual([again.value?.outcome.code, again.value?.next], ['cancelled_unpaid', 'none'], again.message);
+      assertSaysKept(again.value);
+    },
+  });
+});
+
+test('a process that ends between the cancel and the release frees both stages once when the ending is repeated', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'start-endings-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { signal, log } = await startChild(t, { home, walletCode: CLOSED, killAt: { name: 'lane.releaseUnsentStart', when: 'before' } }).ended;
+  assert.equal(signal, 'SIGKILL', log);
+  rmSync(join(home, readdirSync(home, { recursive: true }).find(name => name.endsWith('.purchase-lock'))));
+
+  const world = await createStartWorld(t, { home, startAt: START + HOUR, realReconciliation: true }), { id, status } = world.newest(), before = await world.saved(id);
+  assert.deepEqual([status, before.approval1.closed, before.held], ['cancelled', true, BOTH]);
+  const shown = await world.buy();
+  assert.deepEqual([shown.value?.purchaseId, shown.value?.outcome.code, shown.value?.next], [id, 'cancelled_unpaid', 'none'], shown.message);
+  assertSaysKept(shown.value);
+
+  const finish = createStartResume(lastStartResumeParts()), scope = { purchaseId: id, operationId: id, stage: 'cleanup' };
+  for (const time of ['once', 'again']) {
+    const ended = await finish(scope), { held, debits } = await world.saved(id);
+    assert.deepEqual([ended.diagnostics.reservation, held, debits.map(row => row.settlements.length)], ['released', [], [1, 1]], time);
+  }
+  const last = await world.buy();
+  assert.deepEqual([last.value?.outcome.code, last.value?.next], ['cancelled_unpaid', 'none'], last.message);
+  assert.doesNotMatch(last.value.message, /still counts/);
+  assertOnlyApproved({ world: { pages: [null] }, effects: world.effects() });
 });
 
 test('a Start whose anchor CREATE was issued or may have been keeps both reserved stages held', async t => {

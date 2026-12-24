@@ -11,6 +11,7 @@ const SELF = fileURLToPath(import.meta.url), TIMEOUT_MS = 600_000;
  * - killAt ends the process with SIGKILL at a named call of the world, `{name, when: 'before' | 'after', phase?}`, or `{name: 'sent'}`, where
  *   the node took the CREATE and its answer is not read yet.
  * - holdAt keeps the process at a named call, or at `{name: 'open'}` before it buys, until `go()`. `held` resolves when it is there.
+ * - walletCode is the code with which the wallet of the step refuses to open.
  * - refuseBegin lets the seller refuse the first request, reserveOs replaces the client's storage reserve, startAt and buy are passed on.
  * - answer names what the person does on a page, by its kind. Without it every page is approved.
  * `ended` resolves `{code, signal, result}`. `result` is what the child answered, and undefined when it was stopped.
@@ -46,6 +47,7 @@ async function main(job) {
     answer: page => job.answer?.[page.kind] ?? 'approve',
   });
   if (job.refuseBegin) world.seller.refuse('begin', REFUSAL);
+  if (job.walletCode) world.on('adapter.walletFor', () => { throw Object.assign(new Error(job.walletCode), { code: job.walletCode }); });
   const { killAt, holdAt } = job;
   if (killAt?.name === 'sent') world.node.afterApplied = leave;
   else if (killAt?.name === 'ledger.settle') {

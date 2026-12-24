@@ -600,6 +600,15 @@ for (const [name, { isDefaultKeystore = false, fileOf, settings, put = (file, te
   });
 }
 
+/** The wallet did not open after the first approval: the purchase ended, and the ledger freed both of its stages. */
+function assertEndedUnopened(w, answer, code) {
+  const view = answer.value;
+  assert.deepEqual([answer.code, view?.outcome, view?.status, view?.next], [null, { class: 'refused', code, retry: 'explicit-new', transportInvoked: false }, 'cancelled', 'none'], inspect(answer));
+  const debits = w.budgetLedger().keyedAll().filter(row => row.purchaseId === view.purchaseId);
+  assert.deepEqual(debits.map(row => [row.stage, row.released]).sort(), [['anchor', true], ['payment', true]]);
+  assert.doesNotMatch(view.message, /still counts/);
+}
+
 test('a factory keeps no password: when the file goes away during the approval, the next wallet does not open', async t => {
   let file;
   const w = await createFactoryWorld(t, {
@@ -611,7 +620,7 @@ test('a factory keeps no password: when the file goes away during the approval, 
   assert.ok(signed > 0, `the first wallet opened: ${inspect(first)}`);
   const second = await settle(adapter.buy({ ...w.request, newPurchase: true }));
   await Promise.allSettled(w.visits);
-  assert.equal(second.code, NO_PASSWORD.code, inspect(second));
+  assertEndedUnopened(w, second, NO_PASSWORD.code);
   assert.deepEqual([w.links.length, w.sigs.messages, w.sigs.transactions], [3, signed, 0], 'the second purchase was approved and signed nothing');
 });
 
@@ -625,12 +634,13 @@ test('with both sources set the setting is used, right or wrong, as the other se
     await Promise.allSettled(w.visits);
     await w.factory.close();
     t.mock.restoreAll();
-    return { code: answer.code, signed: w.sigs.transactions, text: inspect(answer, { depth: Infinity }) };
+    return { w, answer, code: answer.code, signed: w.sigs.transactions, text: inspect(answer, { depth: Infinity }) };
   };
   const right = await buy(both(PASSPHRASE, 'TEST-another-password'));
   assert.deepEqual([right.code, right.signed], [null, 1]);
   const wrong = await buy(both('TEST-another-password', PASSPHRASE));
-  assert.deepEqual([wrong.code, wrong.signed], ['keystore_unlock_failed', 0]);
+  assertEndedUnopened(wrong.w, wrong.answer, 'keystore_unlock_failed');
+  assert.deepEqual([wrong.w.links.length, wrong.signed, wrong.w.sigs.messages, wrong.w.seller.requests], [1, 0, 0, []], 'one approval, and nothing was signed or sent');
   for (const { text } of [right, wrong]) for (const secret of [PASSPHRASE, 'TEST-another-password']) assert.ok(!text.includes(secret));
 });
 
