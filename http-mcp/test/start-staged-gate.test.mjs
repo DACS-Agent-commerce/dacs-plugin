@@ -291,7 +291,7 @@ test('one wallet consent stays valid through two refreshes and signer tail, perm
   assert.equal(postSignSubmits, 0);
 });
 
-const NOT_KEPT = 'Your wallet already signed this step once, but the server has not kept the signature. The wallet does not sign or send it again, so this purchase cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 
 function IntentMismatchErrorOrSuperseded(err) {
   return err && err.name === 'IntentMismatch';
@@ -345,7 +345,7 @@ test('a kept signature without a saved answer goes out once more unsigned; answe
       assert.match(laneErr.message, /check purchase .* status before starting again/i, `${label}: advises status check`);
       assert.doesNotMatch(laneErr.message, /nothing was (signed|sent|paid)/i, `${label}: never claims nothing was signed/sent/paid`);
     } else {
-      // The wallet's own record of exactly this step: the server asks for it again, so it did not keep the signature.
+      // The wallet's own record of exactly this step: the server asks for it again, so it had no signature when this Start began.
       assert.deepEqual([laneErr.message, laneErr.outcomeUnknown], [NOT_KEPT, undefined], label);
     }
     assert.deepEqual(w.sessionCalls.map((c) => c.method), ['readEffectHistory'], `${label}: no session call after read`);

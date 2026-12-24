@@ -123,8 +123,9 @@ Start sends the kept signature once more: at most one in each Start, before the
 message's own deadline, and while the wallet's lane has room for it. The server
 takes a copy of a signature it saved meanwhile as the same step. A payment, an
 Agreement CREATE and its claim are never sent again this way. In every other case
-the page says that the server did not keep the signature, and the buyer ends this
-purchase and prepares a new one. A stopped CREATE is different: the broker
+the page says that the server did not have the signature when this Start began,
+and the buyer ends this purchase and prepares a new one. Any 5xx answer after a
+signature is an unknown outcome, not a refusal. A stopped CREATE is different: the broker
 has already handed it to the wallet, and the broker records any wallet
 refusal at that point as final. The wallet reports it with the reason it
 stopped (`superseded`, `expiry` or `wallet`; "Nothing was sent"), and the

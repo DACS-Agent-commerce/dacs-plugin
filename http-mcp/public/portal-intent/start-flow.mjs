@@ -93,8 +93,8 @@ function decodeError(status, json, sellerTextLine) {
   return Object.assign(new Error(clean), { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
 }
 
-// Once a signature was made, the server's advice to do the step again and its word that nothing was signed no longer hold.
-const OVERTAKEN = /\b(?:again|nothing|prepare)\b/i;
+// Once a signature was made, the server's advice to go on or do the step again and its word that nothing was signed no longer hold.
+const OVERTAKEN = /\b(?:again|continue|nothing|prepare)\b/i;
 function refusedAfterSignature(status, json, sellerTextLine, keptSent) {
   const reason = sellerTextLine(json.message).split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part)).join(' ').replace(/[\s.;]+$/, '');
   return Object.assign(new Error(`The server refused this step (${json.error})${reason && `: ${reason}`}. ${keptSent ? 'Your wallet sent the signature it already had, and it does not sign or send it again in this start' : 'Your wallet already made a signature in this start, and it does not sign or send it again'}. Nothing was paid. End this purchase and prepare a new one.`),
@@ -161,7 +161,7 @@ export async function runStart({
       throw signedSend ? signedUnknown(stage, err) : err;
     }
     if (isErrorStatus(reply.status)) {
-      if (signatureMade && reply.status !== 500) throw refusedAfterSignature(reply.status, reply.json, sellerTextLine, keptSent);
+      if (signatureMade && reply.status < 500) throw refusedAfterSignature(reply.status, reply.json, sellerTextLine, keptSent);
       const refusal = decodeError(reply.status, reply.json, sellerTextLine);
       throw signatureMade ? signedUnknown(stage, refusal, 'The server failed') : refusal;
     }

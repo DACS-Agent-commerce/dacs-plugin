@@ -563,7 +563,7 @@ test('4: follow one Start from the first page through all six routes to the sign
   }
 });
 
-const NOT_KEPT = 'Your wallet already signed this step once, but the server has not kept the signature. The wallet does not sign or send it again, so this purchase cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const WAY_OUT = 'Your wallet already made a signature in this start, and it does not sign or send it again. Nothing was paid. End this purchase and prepare a new one.';
 const RETRY_OR_UNSIGNED = /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)/i;
 const ENDED = /This purchase has ended\./;
@@ -912,6 +912,11 @@ async function keptWorld(t, options = {}) {
   };
   k.lane = ({ index, purpose }) => JSON.stringify(['msg', k.w.id, purpose, sha256Hex(k.signed[index])]);
   k.kinds = (at) => k.idb.committedRecords(k.lane(at)).map(({ kind }) => kind);
+  /** Adds sends that were held back until the lane holds `count` records. */
+  k.fill = async (at, count) => {
+    const store = createDurableRecordStore({ indexedDB: k.idb, locks: k.locks }), lane = k.lane(at), rows = k.idb.committedRecords(lane), { operationId, pinVersion, approvalRevision } = rows[0];
+    for (let revision = rows.length; revision < count; revision++) await store.append(lane, revision, { operationId, lane, pinVersion, approvalRevision, passId: 'TEST', kind: 'signed-held', stage: 'dispatch' });
+  };
   /** The purchase reached its signed Agreement with one signature for each message and one question to the seller for each step. */
   k.finished = (view) => {
     assert.equal(view.id, k.w.id);
@@ -1032,14 +1037,29 @@ test('kept signature: it goes out while its lane has room for the send and its o
   for (const [records, sends] of [[62, 1], [63, 0]]) {
     const k = await keptWorld(t), at = KEPT_STEPS[0], page = await k.page({ net: (path, go) => (path === 'begin' ? lost() : go()) });
     await assert.rejects(page.run());
-    const store = createDurableRecordStore({ indexedDB: k.idb, locks: k.locks }), lane = k.lane(at), { operationId, pinVersion, approvalRevision } = k.idb.committedRecords(lane)[0];
-    for (let revision = 3; revision < records; revision++) await store.append(lane, revision, { operationId, lane, pinVersion, approvalRevision, passId: 'TEST', kind: 'signed-held', stage: 'dispatch' });
+    await k.fill(at, records);
     const next = await k.page();
     if (sends) k.finished(await next.run());
     else await assert.rejects(next.run(), { message: NOT_KEPT });
     assert.deepEqual([next.sent(at).length, k.kinds(at).length], [sends, sends ? 64 : 63]);
     t.mock.restoreAll();
   }
+});
+
+test('kept signature: while the older request still runs, a Start that may not send it says only what the server had, and the next one goes on', async (t) => {
+  const k = await keptWorld(t), at = KEPT_STEPS[0], reached = later(), go = later(), done = later();
+  k.w.before[at.action] = async () => { delete k.w.before[at.action]; reached.resolve(); await go.promise; };
+  const first = await k.page({ net: (path, send) => { if (path !== at.route) return send(); send().then(done.resolve); return reached.promise.then(lost); } });
+  await assert.rejects(first.run(), { outcomeUnknown: true });
+  await k.fill(at, 63);
+  const during = await (await k.page()).run().then(() => null, (error) => error);
+  assert.equal(during?.message, NOT_KEPT);
+  assert.doesNotMatch(during.message, /not kept|did not keep|purchase cannot go on/i);
+  go.resolve();
+  await done.promise;
+  const next = await k.page();
+  k.finished(await next.run());
+  assert.deepEqual(next.sent(at), [], 'the older request saved the signature meanwhile');
 });
 
 test('kept signature: another approval revision or an ended deadline sends nothing', async (t) => {

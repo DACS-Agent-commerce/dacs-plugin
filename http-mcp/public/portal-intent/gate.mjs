@@ -60,7 +60,7 @@ const START_STEPS = ['begin', 'delegation', 'identity', 'agreement'];
 // holds 64 records (effect-records.mjs MAX_LANE_RECORDS), and a send needs two of them.
 const SEND_AGAIN = ['signed', 'signed-held', 'dispatch-withheld', 'dispatch-started', 'dispatch-unknown'];
 const LANE_ROOM = 62;
-const NOT_KEPT = 'Your wallet already signed this step once, but the server has not kept the signature. The wallet does not sign or send it again, so this purchase cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const JOB_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
