@@ -179,8 +179,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {
-      if (saved(operation).bootstrapEnd || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed'
-        || (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now())))) throw refused('the purchase ended or moved on');
+      if (saved(operation).bootstrapEnd || operation.status !== 'agreement_pending' || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed'
+        || !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now()))) throw refused('the purchase ended or moved on');
       return operation;
     }
     // The body and the purchase hold come before any read of the purchase.
