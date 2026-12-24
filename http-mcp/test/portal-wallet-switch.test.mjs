@@ -84,7 +84,7 @@ function setWallet(h, { provider, source = 'embedded', address = BUYER }) {
 
 /** Opens a native-payment purchase page backed by a single-handoff server double. */
 function openNative({ auto = false, initial = 'approved', shared = tabStorage(), storage = tabStorage(), locks = gatedLocks(shared),
-  wallet = embeddedWallet(), capability = 'TEST-relay-cap', onReport, serverState, during = () => {}, onView = () => {}, changePayment = (payment) => payment, changeTerms = (terms) => terms } = {}) {
+  wallet = embeddedWallet(), capability = 'TEST-relay-cap', onReport, serverState, during = () => {}, onView = () => {}, onCheck = () => undefined, changePayment = (payment) => payment, changeTerms = (terms) => terms } = {}) {
   const state = serverState ?? { handed: false, status: initial, reportedTxHash: null };
   // The harness answers /view from this object, so it follows the server state.
   const h = portalHarness({ get status() { onView(); return state.status; }, get evidence() { return { ...NATIVE.evidence, ...state.evidence }; },
@@ -109,7 +109,7 @@ function openNative({ auto = false, initial = 'approved', shared = tabStorage(),
       return { ok: true, data: enrich({ status: state.status, ...NATIVE, ...(state.reportedTxHash ? { evidence: { ...NATIVE.evidence, reportedTxHash: state.reportedTxHash } } : {}) }) };
     }
     if (path.endsWith('/auto/recheck') || path.endsWith('/protocol/recheck')) {
-      return { ok: true, data: enrich({ status: state.status, ...NATIVE, poll: { pending: false, afterMs: 1000 } }) };
+      return onCheck() ?? { ok: true, data: enrich({ status: state.status, ...NATIVE, poll: { pending: false, afterMs: 1000 } }) };
     }
     return { ok: true, data: enrich({ status: state.status, ...NATIVE }) };
   }, { auto, domain: DOMAIN, profile: PINNED, shared, storage, locks });
@@ -805,4 +805,42 @@ test('automatic page: the next check of a purchase cancelled elsewhere removes t
   assert.ok(!h.text().includes(CHANGED), h.text());
   assert.deepEqual([...wallet.calls, ...ext.calls], []);
   h.destroy();
+});
+
+test('automatic page: after a dropped and a refused check a kept payment is not sent, and Re-check DACS steps reads the purchase once', async () => {
+  const first = embeddedWallet(), right = embeddedWallet(), ext = extensionWallet();
+  const refusedCheck = (error) => () => ({ ok: false, status: 409, data: { error, message: `TEST ${error}` } });
+  // The first check of a paused purchase is refused, and the page reads the saved state with its pause.
+  const checks = [refusedCheck('writes_suspended'), () => { throw new Error('TEST connection down'); }, refusedCheck('payment_recovery_uncertain')];
+  const h = openNative({ auto: true, wallet: first, onCheck: () => checks.shift()?.() });
+  const flowButton = (label) => h.document.getElementById('flow').querySelectorAll('button').find((b) => b.text === label);
+  try {
+    await h.start();
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    h.state.pause = { id: 'TEST-pause' };
+    while (checks.length) await h.clock.advance(Math.min(...[...h.clock.timers.values()].map((timer) => timer.ms)));
+    assert.ok(h.log().includes('TEST payment_recovery_uncertain'), h.log());
+    assert.deepEqual(h.buttons(), [SEND_LABEL, RECHECK_LABEL]);
+
+    setWallet(h, { provider: right.provider });
+    const before = h.requests.length, sent = () => h.requests.slice(before).map((r) => r.path.split('/').slice(5).join('/'));
+    await h.click(SEND_LABEL);
+    await h.clock.advance(60_000);
+    assert.deepEqual(sent(), []);
+    assert.deepEqual([...first.calls, ...right.calls, ...ext.calls], []);
+    assert.equal(flowButton(SEND_LABEL).disabled, true);
+    assert.notEqual(flowButton(RECHECK_LABEL).disabled, true);
+
+    h.state.pause = null;
+    await h.click(RECHECK_LABEL);
+    assert.deepEqual(sent(), ['protocol/recheck']);
+    assert.deepEqual([...first.calls, ...right.calls, ...ext.calls], []);
+
+    // The purchase was read again, so the kept payment can be sent, once.
+    assert.ok(h.text().includes(CHANGED), h.text());
+    await h.click(SEND_LABEL);
+    assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
+    assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
+    assert.equal(h.handoffs(), 1);
+  } finally { h.destroy(); }
 });

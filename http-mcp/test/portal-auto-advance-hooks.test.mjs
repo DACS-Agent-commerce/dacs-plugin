@@ -232,6 +232,70 @@ test('an ambiguous conflict at identity or plan still reads the saved state back
   }
 });
 
+// The codes that a check of the purchase can also be refused with, by the stop file, the purchase path, the saved
+// payment or the buyer's session, and the refusals that have another status.
+const CHECK_CODES=['payment_recovery_uncertain','native_lane_unresolved','stale_readback','passive_reader_unavailable','writes_stopped','stop_check_failed','stop_check_invalid','stop_check_timeout',
+  'sdk_purchases_off','profile_not_admitted','tp1_authority_timeout','recovery_gate_missing','recovery_row_missing','seller_refused','seller_listing_unverified','seller_session_policy_missing',
+  'seller_session_policy_invalid','session_key_expired','session_signer_unsupported','session_gone_reapprove'];
+const CHECK_REFUSALS=[...[...FINAL_CODES,...CHECK_CODES].map(code=>[409,code]),[404,'not_found'],[500,'server_error'],[503,'not_configured'],[503,'seller_unavailable']];
+const HASH='a'.repeat(64),DOWN=()=>{throw new Error('TEST connection down');};
+const button=(h,id)=>h.document.getElementById('flow').querySelector(`button[id="${id}"]`);
+const nextCheck=h=>h.clock.advance(Math.min(...[...h.clock.timers.values()].map(timer=>timer.ms)));
+const routes=(h,from)=>h.requests.slice(from).map(r=>r.path.split('/').slice(5).join('/'));
+
+for(const [status,code] of CHECK_REFUSALS)test(`after a dropped check, a check refused with ${status} ${code} leaves Re-check DACS steps usable and the payment warning in the log`,async()=>{
+  const reported={status:'broadcast_reported',evidence:{reportedTxHash:HASH,protocol:{stage:'agreement-anchored'}}},message=`TEST refused ${code}`;
+  const checks=[DOWN,()=>({ok:false,status,data:{error:code,message}})];
+  const h=portalHarness({status:'approved'},async(path,_body,enrich)=>path.endsWith('/auto/recheck')&&checks.length?checks.shift()()
+    :{ok:true,data:path.endsWith('/handoff')?{...enrich({status:'payment_handoff'}),payload:enrich.payment()}:enrich(reported)});
+  h.context.fakeProvider.request=async req=>{h.wallet.push(req);return{success:false,data:{hash:HASH},error:{code:'outcome_unknown',message:'TEST unknown'}};};
+  const log=()=>h.document.getElementById('log').text,warned=()=>log().includes(HASH)&&log().includes('Do not start another payment');
+  try{
+    await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
+    assert.ok(warned(),log());
+    await nextCheck(h);assert.equal(checks.length,1);assert.ok(!log().includes(message));
+    await nextCheck(h);assert.equal(checks.length,0);assert.ok(log().includes(message),log());
+    const before=h.requests.length,asked=h.wallet.length;
+    await h.clock.advance(60000);
+    assert.deepEqual(routes(h,before),[],'nothing leaves the page by itself');assert.equal(h.clock.timers.size,0);
+    assert.deepEqual(buttons(h),['dacs-recheck']);assert.notEqual(button(h,'dacs-recheck').disabled,true,'Re-check stays usable');
+    await button(h,'dacs-recheck').fire('click');await flush();await h.clock.advance(60000);
+    assert.deepEqual(routes(h,before),['auto/recheck'],'one click sends one check');
+    assert.equal(h.wallet.length,asked);assert.equal(h.wallet.filter(r=>r.method==='sendTransaction').length,1);
+    assert.ok(warned(),log());assert.notEqual(button(h,'dacs-recheck').disabled,true);
+  }finally{h.destroy();}
+});
+
+test('after a dropped Agreement step and a refused check only Re-check DACS steps works, until a read succeeds',async()=>{
+  const view={...HELD,canDecline:true},others=['dacs-sign-agreement','dacs-decline'];let answer=DOWN;
+  const h=portalHarness(view,async(path,_body,enrich)=>path.endsWith('/agreement/identity')?DOWN():answer(enrich)),scripted=h.context.fetch;
+  let down=false;h.context.fetch=(path,options)=>down?(h.requests.push({path}),Promise.reject(new Error('TEST connection down'))):scripted(path,options);
+  const onlyRecheck=async label=>{
+    assert.notEqual(button(h,'dacs-recheck').disabled,true,`${label}: Re-check stays usable`);
+    const before=h.requests.length;
+    for(const id of others){assert.equal(button(h,id).disabled,true,`${label}: ${id} is locked`);await button(h,id).fire('click');await flush();}
+    assert.deepEqual(routes(h,before),[],`${label}: the other buttons send nothing`);assert.deepEqual(h.wallet,[],label);assert.equal(h.clock.timers.size,0,label);
+  };
+  try{
+    await h.start();assert.deepEqual(buttons(h),['dacs-sign-agreement','dacs-recheck','dacs-decline']);
+    await button(h,'dacs-sign-agreement').fire('click');await flush();
+    await nextCheck(h);
+    answer=()=>({ok:false,status:409,data:{error:'payment_recovery_uncertain',message:'TEST refused'}});
+    await nextCheck(h);assert.ok(h.document.getElementById('log').text.includes('TEST refused'));
+    await onlyRecheck('after the refusal');
+
+    down=true;const before=h.requests.length;
+    await button(h,'dacs-recheck').fire('click');await flush();
+    assert.deepEqual(routes(h,before),['auto/recheck','view']);
+    await onlyRecheck('after a click whose reads are dropped');
+
+    down=false;answer=enrich=>({ok:true,data:enrich(view)});const again=h.requests.length;
+    await button(h,'dacs-recheck').fire('click');await flush();
+    assert.deepEqual(routes(h,again),['auto/recheck']);assert.deepEqual(h.wallet,[]);
+    for(const id of [...others,'dacs-recheck'])assert.notEqual(button(h,id).disabled,true,`${id} works on the purchase just read`);
+  }finally{h.destroy();}
+});
+
 // An unreadable balance is a transient chain
 // read failure, not the buyer's to act on. The page shows the server's text,
 // keeps reading and stays usable; it never asks the wallet again by itself.
