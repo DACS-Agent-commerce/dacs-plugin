@@ -1176,3 +1176,33 @@ test('each enrollment reader closes once', async t => {
   assert.notEqual(await discover(), null);
   assert.deepEqual(opened, [], 'a closed factory opens no reader');
 });
+
+test('closing the factory cancels the active approval before returning', async t => {
+  // The page itself ends only after `gate`, so until then only the handle of the open approval can end its link.
+  const gate = Promise.withResolvers(), cancels = [];
+  let ended = null;
+  const w = await createFactoryWorld(t, {
+    around: {
+      createPageApproval(make, given) { const page = make(given); return { ...page, close: async () => { await gate.promise; return page.close(); } }; },
+      trackPageApprovals: (make, page, closer) => make({ ...page, async prepare(input) {
+        const handle = await page.prepare(input);
+        return { ...handle, cancel() { cancels.push(input.card.headline); return handle.cancel(); } };
+      } }, closer),
+    },
+    async answer({ link }) {
+      const first = w.factory.close(), now = [...cancels], second = w.factory.close();
+      const late = await nativeFetch(`${link}/approve`, { method: 'POST', headers: { origin: new URL(link).origin } }).then(({ status }) => status, () => null);
+      gate.resolve();
+      ended = { now, late, isOne: first === second, close: await settle(first) };
+      return 'leave';
+    },
+  });
+  const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+  assert.equal(parts.made.trackPageApprovals.count, 1);
+  assert.equal(parts.made.createBuyerAdapter.given[0].page, parts.made.trackPageApprovals.value, 'the adapter shows its pages through the closer');
+  assert.deepEqual([ended.now.length, ended.isOne, ended.close.code], [1, true, null], 'the link ended in the turn of the call');
+  assert.ok(answer.code, 'the purchase is refused');
+  assert.notEqual(ended.late, 200, 'the old link accepts no yes');
+  assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.budgetLedger().keyedAll()], [{ messages: 0, logins: 0, transactions: 0 }, 0, 0, [], []], 'nothing was signed, sent or reserved');
+});
