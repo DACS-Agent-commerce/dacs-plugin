@@ -2,11 +2,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../helpers/start-resume-parts.mjs';
-import { anchorPages, coded, finished, ONE_CREATE, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, BOTH, coded, finished, NOTHING, ONE_CREATE, REFUSAL, sentOf } from '../helpers/start-checks.mjs';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { createStartWorld } from '../helpers/start-world.mjs';
 
+const { OperationError } = await import('@kynesyslabs/dacs-client');
+const { sellerSessionDelegationSigningBytes } = await import('@kynesyslabs/dacs/wire');
+const { createPageApproval } = await import('../../src/page.mjs');
 const { createStartResume } = await import('../../src/start-resume.mjs');
+
+async function recordRenewal(world, id) {
+  const op = world.readers.operation(id);
+  const payload = { ...op.state.protocol.sessionDelegation.payload, sessionPublicKey: '3'.repeat(64) };
+  const { currentLocal } = await world.rig.prepare();
+  const message = (await sellerSessionDelegationSigningBytes(payload, world.binding, currentLocal())).toString('utf8');
+  const expiresAt = Date.parse(op.expiresAt);
+  const renewalPage = createPageApproval({ now: world.clock.now });
+  try {
+    const handle = await renewalPage.prepareReapproval({ purchaseId: id, operationId: id, payload, message, expiresAt, stopped: () => false });
+    handle.activate();
+    const res = await fetch(`${handle.url}/approve`, { method: 'POST', headers: { origin: new URL(handle.url).origin } });
+    assert.equal(res.status, 200);
+    assert.equal(await handle.decision, 'approved');
+    const approvedSelection = handle.takeSelection();
+    await world.journal.withLock(owner => world.guard.recordReapproval(owner, { purchaseId: id, operationId: id, payload, message, expiresAt, approvedSelection }));
+  } finally {
+    await renewalPage.close();
+  }
+}
 
 test('each Start stage continues at its own call and repeats no earlier seller request or signature', async t => {
   const STAGES = [
@@ -52,5 +75,118 @@ test('each Start stage continues at its own call and repeats no earlier seller r
     await createStartWorld(t, { realReconciliation: true });
     const parts = lastStartResumeParts();
     assert.throws(() => parts.startWork({ purchaseId: 'pur_' + 'a'.repeat(16), operationId: 'pur_' + 'a'.repeat(16), approval: 1, stage: 'unknownStage' }), { code: 'invalid_state' });
+  });
+});
+
+test('a renewed approval never ends the purchase on a fresh Agreement signature refusal and never enters agreementSubmit or anchorPermit', async t => {
+  for (const [label, stage, stopHook] of [
+    ['agreementContextAccept without Agreement signature', 'agreementContextAccept', 'service.agreementContextAccept'],
+    ['agreementSubmit with saved unsigned plan', 'agreementSubmit', 'guard.expect'],
+  ]) await t.test(label, async t => {
+    const world = await createStartWorld(t, { realReconciliation: true });
+    world.on(stopHook, (run, ...args) => {
+      if (stopHook === 'guard.expect' && args[1]?.kind !== 'agreement-signature') return run();
+      world.stop('pause');
+      throw coded('writes_stopped');
+    });
+    const first = await finished(world, await world.buy());
+    const id = first.id;
+    assert.equal(first.operation.status, 'agreement_pending');
+    if (stage === 'agreementSubmit') assert.ok(first.operation.state.protocol.planned && !first.operation.state.protocol.signatures?.agreement);
+    world.stop(null);
+    world.on(stopHook, null);
+    await recordRenewal(world, id);
+
+    const rs = createStartResume(lastStartResumeParts());
+    const held = await rs({ purchaseId: id, operationId: id, stage, approval: 'R' });
+    const saved = await world.saved(id);
+    assert.deepEqual([held.status, saved.approval1.closed === true, saved.held, sentOf(world.effects())], ['agreement_pending', false, BOTH, NOTHING]);
+    assert.deepEqual([world.count('service.cancel'), world.count('guard.closeBinding'), world.count('lane.releaseUnsentStart'), world.count('service.agreementSubmit')], [0, 0, 0, 0]);
+    if (stage === 'agreementSubmit') {
+      const parts = lastStartResumeParts();
+      const op = world.readers.operation(id);
+      const direct = await parts.runStepFrame({ purchaseId: id, operationId: id, priceOs: BigInt(op.terms.price.amountOs), stages: ['anchor'], deadlineAt: Date.parse(op.expiresAt), approval: 'R',
+        record: async () => ({ operation: world.readers.operation(id) }), work: parts.startWork({ purchaseId: id, operationId: id, approval: 'R', stage: 'agreementSubmit' }) });
+      assert.equal(direct.isUnsent, false);
+    }
+  });
+
+  await t.test('agreementSubmit under renewed approval with kept Agreement signature skips agreementSubmit and anchorPermit.withStep', async t => {
+    const world = await createStartWorld(t, { realReconciliation: true, answer: page => page.kind === 'start' ? 'approve' : (page.handle.cancel(), 'leave') });
+    const first = await finished(world, await world.buy());
+    const id = first.id;
+    assert.ok(first.operation.state.protocol.signatures?.agreement);
+    await recordRenewal(world, id);
+
+    const beforeSubmit = world.count('service.agreementSubmit'), beforeWithStep = world.count('anchorPermit.withStep'), beforePages = world.pages.length;
+    const held = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementSubmit', approval: 'R' });
+    const saved = await world.saved(id);
+    assert.deepEqual([held.status, saved.approval1.closed === true, saved.held], ['agreement_pending', false, BOTH]);
+    assert.deepEqual([world.count('service.agreementSubmit'), world.count('anchorPermit.withStep'), world.pages.length, sentOf(world.effects())], [beforeSubmit, beforeWithStep, beforePages, NOTHING]);
+  });
+});
+
+test('a resumed step ends only after a declined or expired page or a signed seller refusal and holds in every other case', async t => {
+  await t.test('holds when balance cannot be read (buyer_balance_unavailable) after an unanswered seller request', async t => {
+    const world = await createStartWorld(t, { realReconciliation: true });
+    world.on('service.agreementContextAccept', () => { throw coded('seller_timeout'); });
+    const first = await finished(world, await world.buy());
+    const id = first.id;
+    assert.equal(first.operation.status, 'agreement_pending');
+    world.on('service.agreementContextAccept', null);
+    world.on('service.agreementPlan', async () => { throw new OperationError('buyer_balance_unavailable', 'balance read failed'); });
+
+    const held = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementContextAccept', approval: 1 });
+    const saved = await world.saved(id);
+    assert.deepEqual([held.status, saved.approval1.closed === true, saved.held, sentOf(world.effects())], ['agreement_pending', false, BOTH, NOTHING]);
+    assert.deepEqual([world.count('service.cancel'), world.count('guard.closeBinding'), world.count('lane.releaseUnsentStart')], [0, 0, 0]);
+  });
+
+  await t.test('holds when the resumed stage does not fit (invalid_state before ask and inside ask)', async t => {
+    for (const [label, stage, hook] of [
+      ['before ask (missing identity-presentation slot for agreementPlan)', 'agreementPlan', null],
+      ['inside ask (service throws invalid_state)', 'agreementBeginAccept', 'service.agreementBeginAccept'],
+    ]) await t.test(label, async t => {
+      const world = await createStartWorld(t, { realReconciliation: true });
+      world.on('service.agreementBeginAccept', () => { throw coded('seller_timeout'); });
+      const first = await finished(world, await world.buy());
+      const id = first.id;
+      assert.equal(first.operation.status, 'agreement_pending');
+      world.on('service.agreementBeginAccept', hook ? async () => { throw new OperationError('invalid_state', 'invalid_state'); } : null);
+
+      const held = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage, approval: 1 });
+      const saved = await world.saved(id);
+      assert.deepEqual([held.status, saved.approval1.closed === true, saved.held, sentOf(world.effects())], ['agreement_pending', false, BOTH, NOTHING]);
+      assert.deepEqual([world.count('service.cancel'), world.count('guard.closeBinding'), world.count('lane.releaseUnsentStart')], [0, 0, 0]);
+    });
+  });
+
+  await t.test('ends on an expired anchor page or a signed seller refusal in a resumed step', async t => {
+    await t.test('expired anchor page', async t => {
+      const world = await createStartWorld(t, { realReconciliation: true, answer: (page, given) => page.kind === 'start' ? 'approve' : page.number === 1 ? (page.handle.cancel(), 'leave') : (given.advance(300_001), 'leave') });
+      const first = await finished(world, await world.buy());
+      const id = first.id;
+      const ended = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementSubmit', approval: 1 });
+      const saved = await world.saved(id);
+      assert.deepEqual([ended.status, saved.approval1.closed, ended.diagnostics], ['cancelled', true, { ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }]);
+    });
+
+    await t.test('signed seller refusal on resumed first request', async t => {
+      const world = await createStartWorld(t, { realReconciliation: true });
+      let seen = 0;
+      world.on('service.agreementBeginRequest', run => {
+        if (++seen === 1) return run();
+        world.stop('pause');
+        throw coded('writes_stopped');
+      });
+      const first = await finished(world, await world.buy());
+      const id = first.id;
+      world.stop(null);
+      world.on('service.agreementBeginRequest', null);
+      world.seller.refuse('begin', REFUSAL);
+      const ended = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementBeginRequest', approval: 1 });
+      const saved = await world.saved(id);
+      assert.deepEqual([ended.status, saved.approval1.closed, saved.held, ended.diagnostics], ['cancelled', true, [], { ended: true, plan: 'none', reservation: 'released' }]);
+    });
   });
 });
