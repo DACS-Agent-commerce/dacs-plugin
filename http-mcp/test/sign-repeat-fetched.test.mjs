@@ -187,6 +187,8 @@ test('a record that the purchase client would not take for this request is only 
     'no approved transaction': { approved: without('transaction') },
     'another approved transaction': { approved: { ...approved, transaction: { content: { ...approved.transaction.content, timestamp: 1 } } } },
     'nothing approved': { approved: undefined },
+    'no stage': { stage: undefined },
+    'another stage': { stage: 'signed' },
     'no transaction': { signedTransaction: undefined },
     'another hash': { signedTransaction: { ...signed, hash: '0'.repeat(64) } },
     'another content': { signedTransaction: { ...signed, content: { ...signed.content, timestamp: 1 } } },
@@ -206,6 +208,25 @@ test('a record that the purchase client would not take for this request is only 
   assert.equal(asked(w), calls, 'the client was never asked');
   await w.recheck({ resume: true });
   assert.deepEqual([asked(w), w.purchase.status(), w.attempt()], [calls + 1, 'agreement_pending', UNSEEN], 'the record itself is taken');
+});
+
+test('a record is taken in each of the three stages that the purchase client reads back', async t => {
+  const w = await installedStart(t), claim = await fetched(w), record = await w.signRequest(claim.request), { journal } = w.opened, key = laneKey(w, claim);
+  const answer = async stage => {
+    await journal.put(key, { ...record, stage });
+    return w.delivery.askClient({ operationId: w.purchase.id, journal, ask: () => 'asked', readBack: () => 'read' });
+  };
+  const answers = [];
+  for (const stage of ['broadcast-started', 'sr2-readback-pending', 'broadcast-accepted', 'signed']) answers.push(await answer(stage));
+  assert.deepEqual(answers, ['asked', 'asked', 'asked', 'read']);
+});
+
+test('the running call of one purchase does not hold up the fetch of another', async t => {
+  const w = await installedStart(t), held = Promise.withResolvers();
+  await w.clickStart();
+  const running = w.delivery.askClient({ operationId: w.second.id, journal: w.opened.journal, ask: () => held.promise, readBack: () => 'read' });
+  try { assert.deepEqual((await w.fetchRequest()).delivery?.state, 'claimed'); } finally { held.resolve('asked'); }
+  assert.equal(await running, 'asked');
 });
 
 test('a purchase whose CREATE is settled goes on after a later CREATE of the wallet', async t => {

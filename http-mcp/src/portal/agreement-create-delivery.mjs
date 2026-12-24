@@ -315,8 +315,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (held() || gates.recoveryHeld?.(operationId) || row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
     try {
       const request = JSON.parse(Buffer.from(row.request_bytes)), { content } = request.transaction;
-      const { nonce, hash, approved, signedTransaction: signed } = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));
-      return !(nonce > content.nonce || (['owner', 'logicalAddress', 'contentHash', 'envelopeHash', 'artifactKind'].every(key => approved[key] === request[key])
+      const { nonce, stage, hash, approved, signedTransaction: signed } = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));
+      return !(nonce > content.nonce || (['broadcast-started', 'sr2-readback-pending', 'broadcast-accepted'].includes(stage) && ['owner', 'logicalAddress', 'contentHash', 'envelopeHash', 'artifactKind'].every(key => approved[key] === request[key])
         && canonicalize(approved.transaction.content) === canonicalize(content) && signed.hash === hash && sha256Hex(JSON.stringify(signed.content)) === hash
         && signed.signature.type === 'ed25519' && verifyDemosSignature({ address: row.wallet, message: hash, signature: signed.signature.data })));
     } catch { return true; }
