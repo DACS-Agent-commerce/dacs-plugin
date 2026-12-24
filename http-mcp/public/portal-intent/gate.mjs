@@ -57,7 +57,7 @@ const BEGIN_ROUTE = '/dacs/v1/sessions/begin';
 // The steps a new Start asks for again while the server holds no signature for them.
 const START_STEPS = ['begin', 'delegation', 'identity', 'agreement'];
 // The last record of a kept signature that may be sent once more: none of them says that the server answered. A wallet lane
-// holds 64 records (effect-records.mjs MAX_LANE_RECORDS), and a send needs two of them.
+// holds 64 records (MAX_LANE_RECORDS), and a send needs two of them.
 const SEND_AGAIN = ['signed', 'signed-held', 'dispatch-withheld', 'dispatch-started', 'dispatch-unknown'];
 const LANE_ROOM = 62;
 const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
