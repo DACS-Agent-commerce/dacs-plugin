@@ -102,6 +102,12 @@ const allowed = {
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
   'test/buyer/purchase-gates.test.mjs': {replaces: "the client's RPC endpoint rule, for the network name check only",
     names: ['/rpc-binding.mjs?rule', '@kynesyslabs/dacs-client/rpc-endpoint', 'data:text/javascript,*'], preloads: []},
+  'test/helpers/keystore-sign-hook.mjs': {replaces: "one line of the installed client's signing gate, to count ordinary messages",
+    names: ['./effect-boundary.mjs', './test-counts.mjs', '@kynesyslabs/dacs-client/node-wallet', 'module',
+      'signature = await signer.sign(bytes, { signal });', 'utf8'], preloads: []},
+  // The last preload is a copy of the signature hook beside another client.
+  'test/buyer/counts-helper.test.mjs': {replaces: 'nothing itself: it starts children with the node hook and the signature hook',
+    names: [], preloads: ['../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', 'keystore-sign-hook.mjs']},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
   // It names the scanned words and starts the children below.
   [self]: {replaces: 'nothing'},

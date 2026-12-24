@@ -56,6 +56,7 @@
     "src/purchase-gates.mjs",
     "src/purchase-id.mjs",
     "src/purchase-record.mjs",
+    "src/purchase-settings.mjs",
     "src/purchase-store.mjs",
     "src/reconcile.mjs",
     "src/reservation-lane.mjs",

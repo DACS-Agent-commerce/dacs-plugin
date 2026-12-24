@@ -3,7 +3,7 @@
 import { client, createWorld, MODE, prepare } from './purchase-world.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -707,12 +707,19 @@ test('a purchase needs an HTTPS node address and a set daily limit', t => {
   assert.equal(thrown(() => assertPurchaseRpcEndpoint()).code, mismatch);
   assert.equal(requests.mock.callCount(), 0);
 
-  const stateDir = join(tmpdir(), 'no-such-state'), keystorePath = join(stateDir, 'no-such-keystore'), limits = more => ({ stateDir, keystorePath, dailyCapOs: 10n ** 9n, ...more });
-  for (const dailyCapOs of [0n, 1n, 10n ** 30n]) assert.equal(assertDailyLimit(limits({ dailyCapOs }), new Date()), undefined);
-  assert.equal(assertDailyLimit({ dailyCapOs: 1n, keystorePath }), undefined);
-  const refuses = (input, code) => { const error = thrown(() => assertDailyLimit(input, new Date())); assert.deepEqual([error.code, error.message], [code, code]); };
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), 'gates-daily-')));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const keystorePath = join(stateDir, 'buyer.keystore');
+  writeFileSync(keystorePath, JSON.stringify({ version: 1 }));
+  writeFileSync(join(stateDir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(10n ** 30n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
+  const limits = more => ({ stateDir, keystorePath, dailyCapOs: 10n ** 9n, ...more });
+  const now = () => new Date(1_700_000_000_000);
+  for (const dailyCapOs of [1n, 10n ** 30n]) assert.equal(assertDailyLimit(limits({ dailyCapOs }), now), undefined);
+  const refuses = (input, code) => { const error = thrown(() => assertDailyLimit(input, now)); assert.deepEqual([error.code, error.message], [code, code]); };
+  refuses(limits({ dailyCapOs: 0n }), 'purchase_budget_cap_exceeded');
   for (const dailyCapOs of [undefined, null, -1n, 0, 1000000000, '1000000000', NaN]) refuses(limits({ dailyCapOs, keystorePath: undefined }), 'purchase_limit_invalid');
   for (const wrong of [undefined, null, '', 7, new URL('file:///keystore')]) refuses(limits({ keystorePath: wrong }), 'keystore_path_required');
+  for (const badState of [undefined, null, '', 'state', './state']) refuses(limits({ stateDir: badState }), 'purchase_limit_invalid');
   refuses(undefined, 'purchase_limit_invalid');
 });
 
@@ -727,28 +734,35 @@ test("the client's own address rule gets the origin and the network, and its ref
   const hook = registerHooks({ resolve: (specifier, context, next) => context.parentURL?.endsWith('/rpc-binding.mjs?rule') && specifier === '@kynesyslabs/dacs-client/rpc-endpoint'
     ? { url, shortCircuit: true } : next(specifier, context) });
   t.after(() => hook.deregister());
-  const [{ assertPurchaseRpcEndpoint: check }, { seen }] = await Promise.all([import('../../src/rpc-binding.mjs?rule'), import(url)]), root = 'https://node.example.com/';
+  const [{ assertPurchaseRpcEndpoint: check, assertApprovedRpcEndpoint: checkRead }, { seen }] = await Promise.all([import('../../src/rpc-binding.mjs?rule'), import(url)]), root = 'https://node.example.com/';
   for (const network of ['testnet', 'mainnet']) assert.equal(check('https://node.example.com', { network }), root);
   for (const network of ['demos-testnet', '', undefined]) {
     const { code, message, cause } = thrown(() => check(root, { network }));
     assert.deepEqual([code, message, cause.code], ['rpc_endpoint_mismatch', 'rpc_endpoint_mismatch', 'rpc_endpoint_invalid'], String(network));
   }
   assert.deepEqual(seen, ['testnet', 'mainnet', 'demos-testnet', '', undefined].map(network => ({ rpcUrl: root, network })));
+  assert.equal(checkRead('https://node.example.com', { network: 'testnet', chainIdentity: 'a'.repeat(64) }), root);
+  assert.deepEqual(seen.at(-1), { rpcUrl: root, network: 'testnet', chainIdentity: 'a'.repeat(64) });
 });
 
-test('the address check and the limit check read no file, clock or setting', async () => {
+test('the address check reads no file, clock or setting and the limit check reads no env, clock or network on early refusals', async () => {
   const child = `
     import fs from 'node:fs';
     import {syncBuiltinESMExports} from 'node:module';
-    const {assertPurchaseRpcEndpoint} = await import(process.env.RPC_BINDING), {assertDailyLimit} = await import(process.env.DAILY_LIMIT);
+    const {assertPurchaseRpcEndpoint, assertApprovedRpcEndpoint} = await import(process.env.RPC_BINDING), {assertDailyLimit} = await import(process.env.DAILY_LIMIT);
     const touched = [], watch = (owner, label) => { for (const name of Object.keys(owner)) if (typeof owner[name] === 'function' && !/^[A-Z_]/.test(name)) owner[name] = () => { touched.push(label + name); }; };
     const write = process.stdout.write.bind(process.stdout);
     watch(fs, 'fs.'); watch(fs.promises, 'fs.promises.'); syncBuiltinESMExports();
     Date.now = () => { touched.push('Date.now'); };
     process.env = new Proxy({}, {get(_, name) { touched.push('env ' + String(name)); }, has() { touched.push('env'); return false; }});
     globalThis.fetch = () => { touched.push('fetch'); };
-    for (const url of ['https://node.example.com', 'http://node.example.com', 'wss://node.example.com', '']) try { assertPurchaseRpcEndpoint(url, {network: 'testnet'}); } catch {}
-    for (const dailyCapOs of [1n, undefined]) for (const keystorePath of ['/none', '']) try { assertDailyLimit({stateDir: '/none', keystorePath, dailyCapOs}, new Date(0)); } catch {}
+    for (const url of ['https://node.example.com', 'http://node.example.com', 'wss://node.example.com', '']) {
+      try { assertPurchaseRpcEndpoint(url, {network: 'testnet'}); } catch {}
+      try { assertApprovedRpcEndpoint(url, {network: 'testnet'}); } catch {}
+    }
+    for (const bad of [{stateDir: 'relative', keystorePath: '/none', dailyCapOs: 1n}, {stateDir: '/none', keystorePath: '', dailyCapOs: 1n}, {stateDir: '/none', keystorePath: '/none', dailyCapOs: undefined}]) {
+      try { assertDailyLimit(bad, () => new Date(0)); } catch {}
+    }
     write(JSON.stringify(touched));`;
   const at = name => new URL(`../../src/${name}`, import.meta.url).href;
   const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', child], { env: { ...process.env, RPC_BINDING: at('rpc-binding.mjs'), DAILY_LIMIT: at('daily-limit.mjs') }, timeout: 60_000 });

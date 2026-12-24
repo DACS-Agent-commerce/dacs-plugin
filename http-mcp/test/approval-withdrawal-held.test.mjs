@@ -1,6 +1,8 @@
 // The withdrawal route on the shipped server, whose purchase path is held: it only takes an approval back, so it answers there.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { canonicalize } from '@kynesyslabs/dacs';
+import { agreementRequestHash } from '@kynesyslabs/dacs-client';
 import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
@@ -32,6 +34,17 @@ test('a buyer can withdraw an approval while purchases are held', async (t) => {
     }
   }
   assert.deepEqual([world.captured.protocols.length, world.counters.walletRequests, world.counters.sellerRequests, world.counters.writes], [0, 0, 0, {}], 'no buyer session, wallet request, seller request or node write');
+});
+
+test('while purchases are held, the answer names no step that the hold refuses', async (t) => {
+  const world = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } }), { h } = world, buyer = await world.linkBuyer();
+  for (const [state, note] of [['issued', 'This purchase cannot go on. No wallet fetched its request.'], ['claimed', 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.']]) {
+    const { operationId, handoffToken } = await world.seedPurchase({ ...buyer, status: 'agreement_pending' }), { account_id: account, terms_hash: terms } = rowOf(h, operationId);
+    const request = { artifactKind: 'Agreement', network: 'demos-testnet', logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: [state] } };
+    h.app.db.prepare(`INSERT INTO agreement_create_deliveries (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
+      VALUES (?, ?, ?, ?, ?, 'TEST', ?, ?, '1', ?, ?)`).run(`TEST-${state}`, operationId, account, buyer.wallet, terms, Buffer.from(canonicalize(request)), agreementRequestHash(request), state, new Date().toISOString());
+    assert.deepEqual((await post(h, operationId, 'withdraw-approval', handoffToken)).body, { withdrawn: true, note });
+  }
 });
 
 test('a server without an approval to read withdraws nothing', async (t) => {

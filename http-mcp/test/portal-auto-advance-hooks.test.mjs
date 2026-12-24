@@ -300,6 +300,35 @@ test('after a dropped Agreement step and a refused check only Re-check DACS step
   }finally{h.destroy();}
 });
 
+test('on a paused purchase, a click on Re-check DACS steps that is refused reads the purchase, so the other buttons work again',async()=>{
+  const view={...HELD,canDecline:true,writesSuspended:true},others=['dacs-sign-agreement','dacs-decline'],closed=()=>({ok:false,status:409,data:CLOSED});
+  const refusal=(code,status=409)=>()=>({ok:false,status,data:{error:code,message:`TEST refused ${code}`}});
+  for(const [name,resume,down,reads,free] of [
+    ['a final refusal',refusal('payment_recovery_uncertain'),false,['protocol/recheck','view'],true],
+    ['a server error',refusal('server_error',500),false,['protocol/recheck','view'],true],
+    ['a stop, which the page reads once',refusal('writes_stopped'),false,['protocol/recheck','view'],true],
+    ['a dropped read after it',refusal('payment_recovery_uncertain'),true,['protocol/recheck','view'],false],
+    ['closed buyer access, which leaves only Re-check',closed,false,['protocol/recheck'],null],
+  ]){
+    const h=portalHarness(view,async(path,_body,enrich)=>path.endsWith('/auto/recheck')?refusal('seller_refused')():path.endsWith('/protocol/recheck')?resume():{ok:true,data:enrich(view)}),scripted=h.context.fetch;
+    let dropped=false;h.context.fetch=(path,options)=>dropped&&path.endsWith('/view')?(h.requests.push({path}),Promise.reject(new Error('TEST connection down'))):scripted(path,options);
+    try{
+      await h.start();
+      // A refused check ends the automatic checks and locks the buttons, as one can while a stop is there.
+      vm.runInContext('purchaseAuto.check()',h.context);await flush();
+      for(const id of others)assert.equal(button(h,id).disabled,true,`${name}: ${id} is locked after the refused check`);
+      dropped=down;const before=h.requests.length;
+      await button(h,'dacs-recheck').fire('click');await flush();
+      assert.deepEqual(routes(h,before),reads,name);
+      const text=['log','flow'].map(id=>h.document.getElementById(id).text).join(' '),given=resume().data.message;
+      assert.equal(text.split(given).length,2,`${name}: the refusal is shown once`);assert.ok(!text.includes('TEST connection down'),name);
+      if(free===null)assert.deepEqual(buttons(h),['dacs-recheck'],name);
+      else for(const id of others)assert.equal(button(h,id).disabled!==true,free,`${name}: ${id}`);
+      assert.notEqual(button(h,'dacs-recheck').disabled,true,name);assert.deepEqual(h.wallet,[],name);assert.equal(h.clock.timers.size,0,name);
+    }finally{h.destroy();}
+  }
+});
+
 test('once the automatic checks have ended and the purchase was read, a dropped check locks no button',async()=>{
   const view={...HELD,canDecline:true},all=['dacs-sign-agreement','dacs-recheck','dacs-decline'];
   const h=portalHarness(view,async()=>({ok:false,status:409,data:{error:'payment_recovery_uncertain',message:'TEST refused'}})),scripted=h.context.fetch;
@@ -338,15 +367,20 @@ const OPEN_VIEWS=[
   ['settled_verified, bundle to counter-sign',bundle({bundle:{counterSigned:false}},true)],
   ['settled_verified, bundle asked in this tab',bundle({bundle:{counterSigned:false}},true),{asked:'bundle'}],
   ['settled_verified, bundle counter-signed',bundle({bundle:{counterSigned:true}},false)],
+  // The first check that fails is the refused one. A kept payment is one whose wallet was locked while it was handed out.
+  ['agreement_pending at agreement-anchored',{...agreement({stage:'agreement-anchored'},false),canDecline:true},{dropped:false}],
+  ['a kept payment',{status:'approved'},{dropped:false,kept:true}],
+  ['a kept payment whose note another tab changes',{status:'approved'},{dropped:false,kept:true,redrawn:true}],
 ];
 
-for(const [name,view,{unanswered,asked,noted,broker}={}] of OPEN_VIEWS)test(`after a dropped and a finally refused check the page offers Re-check DACS steps once and locks every other button: ${name}`,async()=>{
-  const storage=tabStorage(),shared=tabStorage();
+for(const [name,row,{unanswered,asked,noted,broker,dropped=true,kept,redrawn}={}] of OPEN_VIEWS)test(`after a ${dropped?'dropped and a ':''}finally refused check the page offers Re-check DACS steps once and locks every other button: ${name}`,async()=>{
+  const storage=tabStorage(),shared=tabStorage(),view={...row};
   if(asked)storage.setItem(`dacs:auto:TEST:${asked}`,'asked');
   if(noted)shared.setItem('dacs:payment:TEST',JSON.stringify({nonce:7,txHash:null}));
   const refusedCheck=()=>({ok:false,status:409,data:{error:'payment_recovery_uncertain',message:'TEST refused'}});
   let down=unanswered===true,answer=refusedCheck;
-  const h=portalHarness(view,async(_path,_body,enrich)=>answer(enrich),{storage,shared}),scripted=h.context.fetch;
+  const handOut=enrich=>{view.status='payment_handoff';vm.runInContext('onEmbeddedState({locked:true})',h.context);return{ok:true,data:{...enrich(view),payload:enrich.payment()}};};
+  const h=portalHarness(view,async(path,_body,enrich)=>kept&&path.endsWith('/handoff')?handOut(enrich):answer(enrich),{storage,shared}),scripted=h.context.fetch;
   h.context.fetch=(path,options)=>down?(h.requests.push({path}),Promise.reject(new Error('TEST connection down'))):scripted(path,options);
   h.context.fakeProvider.request=async req=>{h.wallet.push(req);return{success:true,data:{records:[]}};};
   if(broker){h.context.fakeBroker={authenticate:DOWN,approveOne:DOWN};vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);}
@@ -361,18 +395,23 @@ for(const [name,view,{unanswered,asked,noted,broker}={}] of OPEN_VIEWS)test(`aft
   };
   try{
     await h.start();await flush();
+    if(kept){await all()[0].fire('click');await flush();}
     const drawn=buttons(h);
-    // The dropped request is the first read, an automatic check or the click on the view's own button.
-    down=true;
-    if(!unanswered){if(h.clock.timers.size)await nextCheck(h);else await all()[0].fire('click');await flush();}
-    assert.equal(h.clock.timers.size,1,'the page checks again by itself');
-    const checking=h.requests.length,shown=h.wallet.length;
-    for(const b of all()){await b.fire('click');await flush();}
-    assert.deepEqual(routes(h,checking),[],'every button waits for the next check');assert.equal(h.wallet.length,shown);
-    assert.deepEqual(buttons(h),drawn,'Re-check is added only when the automatic checks have ended');
+    if(dropped){
+      // The dropped request is the first read, an automatic check or the click on the view's own button.
+      down=true;
+      if(!unanswered){if(h.clock.timers.size)await nextCheck(h);else await all()[0].fire('click');await flush();}
+      assert.equal(h.clock.timers.size,1,'the page checks again by itself');
+      const checking=h.requests.length,shown=h.wallet.length;
+      for(const b of all()){await b.fire('click');await flush();}
+      assert.deepEqual(routes(h,checking),[],'every button waits for the next check');assert.equal(h.wallet.length,shown);
+      assert.deepEqual(buttons(h),drawn,'Re-check is added only when the automatic checks have ended');
+    }
+    if(kept)assert.deepEqual(drawn,['Send payment from wallet']);
     down=false;await nextCheck(h);
     assert.ok(h.document.getElementById('log').text.includes('TEST refused'));
     await onlyRecheck('after the refusal');
+    if(redrawn){await h.window.fire('storage',{key:'dacs:payment:TEST',storageArea:shared});await flush();await onlyRecheck('after another tab changed the note');}
 
     down=true;await button(h,'dacs-recheck').fire('click');await flush();
     await onlyRecheck('after a click whose reads are dropped');
@@ -383,6 +422,23 @@ for(const [name,view,{unanswered,asked,noted,broker}={}] of OPEN_VIEWS)test(`aft
     assert.deepEqual(routes(h,before),['auto/recheck']);assert.equal(h.wallet.length,wallet);
     assert.deepEqual(buttons(h),unanswered?['Approve exact terms']:drawn,'the page shows the purchase it read');
     for(const b of all())assert.notEqual(b.disabled,true,`${b.text} works on the purchase just read`);
+  }finally{h.destroy();}
+});
+
+test('while a click on Re-check DACS steps still runs, a refused check keeps every button locked, and Re-check works again after it',async()=>{
+  const view={...agreement({stage:'agreement-anchored'},false),canDecline:true},all=['dacs-recheck','dacs-decline'];
+  const h=portalHarness(view,async()=>({ok:false,status:409,data:{error:'payment_recovery_uncertain',message:'TEST refused'}})),scripted=h.context.fetch;
+  let reading=null;h.context.fetch=(path,options)=>reading&&path.endsWith('/view')?(h.requests.push({path}),reading.promise):scripted(path,options);
+  try{
+    await h.start();await flush();await nextCheck(h);
+    assert.deepEqual(buttons(h),all);assert.notEqual(button(h,'dacs-recheck').disabled,true);
+    reading=Promise.withResolvers();const before=h.requests.length;
+    const click=button(h,'dacs-recheck').fire('click');await flush();
+    assert.deepEqual(routes(h,before),['auto/recheck','view'],'the click waits for its second read');
+    for(const id of all){assert.equal(button(h,id).disabled,true,`${id} waits for the click`);await button(h,id).fire('click');}
+    assert.deepEqual(routes(h,before),['auto/recheck','view']);
+    reading.reject(new Error('TEST connection down'));await click;
+    assert.notEqual(button(h,'dacs-recheck').disabled,true);assert.equal(button(h,'dacs-decline').disabled,true);
   }finally{h.destroy();}
 });
 

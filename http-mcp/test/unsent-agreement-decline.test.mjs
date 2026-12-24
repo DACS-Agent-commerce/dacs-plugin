@@ -234,7 +234,7 @@ test('a stop file that appears while a pass ends older purchases leaves the next
     assert.deepEqual(w.asked.slice(asked), [newer.operationId], 'the client is not asked about the older purchase');
     assert.equal(w.stored(buyer, newer).status, 'expired', 'the write before the stop stays');
     assert.deepEqual([w.stored(buyer, older).status, w.row(older), text(older) === before, await stageOf(older)], [open ? 'agreement_pending' : 'cancelled', row, true, 'prepared'], 'the older purchase stays as it was');
-    if (route === 'view') assert.deepEqual([answer.http, answer.status, answer.walletRelease], [200, 'expired', released(open ? 'try-again' : 'uncertain', older)], 'the read answers, and says that the wallet is not free yet');
+    if (route === 'view') assert.deepEqual([answer.http, answer.status, answer.walletRelease], [200, 'expired', released('try-again', older)], 'the read answers, and says that the wallet is not free yet');
     else assert.deepEqual([answer.http, answer.error], [409, 'writes_stopped']);
 
     rmSync(kill, { force: true });

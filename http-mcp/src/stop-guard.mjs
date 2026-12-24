@@ -7,6 +7,7 @@ import { closeSync, constants, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from './operations.mjs';
 import { transaction } from './store/database.mjs';
+import { handoffExpiry } from './wallet/relay-access.mjs';
 
 const MARKER_NAME = 'KILL.unrecorded';
 const MAX_BODY_BYTES = 64 * 1024;
@@ -19,6 +20,24 @@ export class WritesStopped extends OperationError {
   constructor(code = 'writes_stopped', details) {
     super(code, MESSAGES[code] ?? MESSAGES.writes_stopped, details);
   }
+}
+
+/**
+ * Returns the `authorize(req, token)` of a guard's middleware: the id of the request's purchase when the open token is its own and its
+ * wallet is still linked to its account, else null. Without a configured purchase service the saved purchase in `operations` decides.
+ */
+export function createStopOwner({ purchases, operations = null, accounts, now = () => Date.now() }) {
+  const saved = (id, token) => {
+    const operation = operations?.getByHandoff(id, token);
+    return operation?.kind === 'purchase' && handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now()) ? operation : null;
+  };
+  return ({ params: { id } }, token) => {
+    try {
+      let operation;
+      try { operation = purchases.portalOperation(id, token); } catch (error) { operation = error?.code === 'not_configured' ? saved(id, token) : null; }
+      return operation?.id === id && (!accounts || accounts.walletOwner(operation.terms?.buyer?.wallet) === operation.accountId) ? id : null;
+    } catch { return null; }
+  };
 }
 
 export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), logger }) {
@@ -91,11 +110,13 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   }
   // Refuses while stopped and leaves the row. `taken()` removes it, unless a stop was seen since; `kept()` has it there again
   // after a refusal, a failure or a call that only read. Neither writes anything for a purchase that was not suspended.
+  // `still()`, for a click that waits, refuses once a pause of this purchase was saved since; an older one does not count.
   function beginResume({ operationId, route }) {
     afterAuthorization({ operationId, route });
-    const suspended = isSuspended(operationId), seen = stopsSeen, opSeen = observed.get(operationId) ?? 0;
+    const count = () => observed.get(operationId) ?? 0, suspended = isSuspended(operationId), seen = stopsSeen, opSeen = count();
     return Object.freeze({
-      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && (observed.get(operationId) ?? 0) === opSeen) deleteRow.run(operationId); },
+      still() { if (count() !== opSeen) throw new WritesStopped('writes_suspended', { operationId, route }); },
+      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && count() === opSeen) deleteRow.run(operationId); },
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });
   }

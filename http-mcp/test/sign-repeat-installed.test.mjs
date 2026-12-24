@@ -43,6 +43,48 @@ async function lostAnswer(t) {
   return w;
 }
 
+/** A click on Start whose sign step is held inside the client before a request is saved, and then `asks` of the same purchase. Resolves to all answers. */
+async function askedDuringSign(w, asks) {
+  const inside = Promise.withResolvers(), arrived = Promise.withResolvers(), held = Promise.withResolvers(), { askClient } = w.delivery;
+  let calls = 0;
+  w.delivery.askClient = args => { calls += 1; if (calls === 1 + asks.length) arrived.resolve(); return askClient(args); };
+  w.beforeSellerAnswer = () => { inside.resolve(); return held.promise; };
+  const first = w.clickStart();
+  try {
+    await Promise.race([inside.promise, first]);
+    assert.deepEqual([w.submits.length, w.saved()], [1, []], 'the client works on the sign step');
+    const others = asks.map(ask => ask());
+    await Promise.race([arrived.promise, Promise.all(others)]);
+    held.resolve();
+    return await Promise.all([first, ...others]);
+  } finally { held.resolve(); }
+}
+
+test('a re-check and a step-by-step sign asked while the first sign step runs are answered from the request it saves', async t => {
+  const w = await installedStart(t), answers = await askedDuringSign(w, [() => w.recheck({ resume: true }), () => w.post('agreement/sign', { resume: true })]);
+  assert.deepEqual(answers.map(({ status, delivery }) => [status, delivery?.state]), Array(3).fill(['agreement_pending', 'issued']), w.attempt());
+  assertWaiting(w, 'after all three');
+  assert.deepEqual([w.submits.length, w.rechecks.length], [1, 0], 'the client was asked once');
+  await assertGoesOn(w);
+});
+
+test('a sign step asked while a step-by-step sign with the same signature runs is answered from the request it saves', async t => {
+  const w = await installedStart(t), inside = Promise.withResolvers(), held = Promise.withResolvers(), { askClient } = w.delivery;
+  let stepByStep;
+  // The step-by-step route gets the page's signature first, and the client is held at its fee read, before it saves the signature.
+  w.beforeSign = async agreementSignature => {
+    w.fees.once.push({ then(resolve) { inside.resolve(); held.promise.then(() => resolve(w.fees.networkFeeOs)); } });
+    stepByStep = w.post('agreement/sign', { agreementSignature });
+    await Promise.race([inside.promise, stepByStep]);
+    w.delivery.askClient = args => { setImmediate(held.resolve); return askClient(args); };
+  };
+  const answers = [];
+  try { answers.push(await w.clickStart(), await stepByStep); } finally { held.resolve(); }
+  assert.deepEqual(answers.map(({ status, delivery }) => [status, delivery?.state]), Array(2).fill(['agreement_pending', 'issued']), w.attempt());
+  assert.deepEqual([w.submits.length, w.rechecks.length], [1, 0], 'the client was asked once');
+  await assertGoesOn(w);
+});
+
 test('after a stop right behind the saved delivery, a click on Start goes on with the same purchase and its one delivery', async t => {
   const w = await stoppedAfterSave(t), view = await w.clickStart();
   assert.deepEqual([view.id, view.status, view.delivery.state], [w.purchase.id, 'agreement_pending', 'issued'], w.attempt());
