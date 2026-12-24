@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import express from 'express';
 import { autoAdvancePortalSource } from '../src/portal/auto-advance-assets.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { approvalMessage } from './helpers/approved-record.mjs';
 import { portalHarness, tabLocks, tabStorage } from './helpers/portal-auto-harness.mjs';
 
 const BUYER = `0x${'1'.repeat(64)}`;
@@ -818,24 +819,33 @@ const JOURNALED_STEPS = [
     signed: ['TEST-identity'], held: ['agreement-plan-presentation'], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
   { name: 'the completed bundle', status: 'settled_verified', stage: 'awaiting-countersignature', button: 'Counter-sign completed bundle', route: '/completion/request',
     signed: [], held: [], signs: ['TEST-bundle', 'TEST-bundle-anchor'], journal: ['bundle'] },
+  // The approval is bound to the address and the network, so another wallet with the same address may sign it.
+  { name: 'the purchase approval', status: 'awaiting_approval', stage: 'agreement-anchored', button: APPROVE_LABEL, route: '/challenge',
+    signed: [], held: [], signs: ['TEST-approval'], journal: ['approval'], accepts: 'another wallet has the same address',
+    says: /Nothing was signed or sent\.|Your wallet was not asked for the payment this time\./ },
 ];
 
 for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while ${step.route} is answered is not asked for ${step.name}, the step is not journaled, and after switching back one click signs once`, async () => {
   const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
-  for (const [name, change] of CHANGES) {
+  for (const [name, change] of CHANGES.filter(([changed]) => changed !== step.accepts)) {
     const first = embeddedWallet({ profile }), other = embeddedWallet({ profile }), ext = extensionWallet();
     const view = { status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
-    let changing = true;
+    let changing = true, approval = null;
     const h = portalHarness(view, async (path, _body, enrich) => {
       if (path.endsWith('/agreement/plan')) view.evidence.protocol.stage = 'agreement-signing';
       if (changing && path.endsWith(step.route)) { changing = false; change(h, { first, other, ext }); }
+      if (path.endsWith('/challenge')) {
+        approval = approvalMessage({ id: 'TEST', ...enrich(view), address: BUYER });
+        return { ok: true, data: { challengeId: 'TEST-challenge', message: approval } };
+      }
+      if (path.endsWith('/approve')) return { ok: true, data: enrich({ status: 'approved' }) };
       const signRequest = path.endsWith('/agreement/identity') ? { message: 'TEST-identity' }
         : path.endsWith('/agreement/plan') ? { agreementHash: 'TEST-hash', summary: SUMMARY, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' }
           : path.endsWith('/completion/request') ? { bundleHash: 'TEST-hash', bundleMessage: 'TEST-bundle', anchorMessage: 'TEST-bundle-anchor' } : null;
       if (signRequest) return { ok: true, data: { signRequest } };
       return { ok: true, data: enrich(path.endsWith('/agreement/sign') ? { status: 'awaiting_approval' } : path.endsWith('/completion/countersign') ? { status: 'settled_verified', evidence: { protocol: { stage: 'completed' } } } : view) };
     }, { profile });
-    const messages = () => first.calls.map((call) => call.params[0]), journal = () => h.storage.keys().filter((key) => key.startsWith('dacs:auto:')).map((key) => key.replace('dacs:auto:TEST:', ''));
+    const messages = () => first.calls.map((call) => (approval !== null && call.params[0] === approval ? 'TEST-approval' : call.params[0])), journal = () => h.storage.keys().filter((key) => key.startsWith('dacs:auto:')).map((key) => key.replace('dacs:auto:TEST:', ''));
     const button = () => h.document.getElementById('flow').querySelectorAll('button').find((b) => b.text === step.button);
     try {
       setWallet(h, { provider: first.provider });
@@ -846,7 +856,7 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
       assert.deepEqual(messages(), step.signed, name);
       assert.deepEqual(journal(), step.held, name);
       const log = h.document.getElementById('log').text;
-      assert.ok(log.includes(step.signed.length ? NEXT_SIGNATURE : CHANGED), `${name}: ${log}`);
+      assert.ok(step.says ? step.says.test(log) : log.includes(step.signed.length ? NEXT_SIGNATURE : CHANGED), `${name}: ${log}`);
       assert.doesNotMatch(log, /already made in this tab/, name);
 
       setWallet(h, { provider: first.provider });
@@ -855,7 +865,7 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
       assert.deepEqual(messages(), [...step.signed, ...step.signs], name);
       assert.deepEqual(journal(), step.journal, name);
       assert.deepEqual([...other.calls, ...ext.calls], [], name);
-      assert.equal(h.requests.filter((r) => /\/(?:agreement\/sign|completion\/countersign)$/.test(r.path)).length, 1, name);
+      assert.equal(h.requests.filter((r) => /\/(?:agreement\/sign|completion\/countersign|approve)$/.test(r.path)).length, 1, name);
     } finally { h.destroy(); }
   }
 });
@@ -1033,4 +1043,80 @@ test('automatic page: after a dropped and a refused check a kept payment is not 
     assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
     assert.equal(h.handoffs(), 1);
   } finally { h.destroy(); }
+});
+
+/**
+ * A purchase page with a kept payment and the embedded wallet as the page opens it: a lock reports back at once, and an
+ * unlock hands the page a provider, which the buyer then connects. The next automatic check is refused for good.
+ */
+async function refusedWithWallet() {
+  const wallet = embeddedWallet({ answer: async ({ method }) => ({ success: true, data: method === 'connect' ? BUYER : { hash: HASH, nonce: 7 } }) });
+  const refused = () => ({ ok: false, status: 500, data: { error: 'server_error', message: 'TEST server error' } }), checks = [refused];
+  const h = openNative({ auto: true, wallet, onCheck: () => checks.shift()?.() });
+  let locked = false, locks = 0;
+  h.context.__opened = { getPublicState: () => ({ locked }), lock() { locked = true; locks += 1; vm.runInContext('onEmbeddedState({ locked: true })', h.context); } };
+  h.context.__unlocked = wallet.provider;
+  vm.runInContext('embedded = __opened', h.context);
+  const page = { ...h, checks, refused, locks: () => locks, locked: () => locked,
+    asked: () => wallet.calls.map((c) => c.method).filter((method) => method !== 'connect'),
+    connected: () => vm.runInContext('provider === __unlocked && address !== null', h.context),
+    async unlock() {
+      locked = false;
+      vm.runInContext('onEmbeddedProvider(__unlocked)', h.context);
+      if (!locked) await h.document.getElementById('connect').fire('click');
+    } };
+  await h.start();
+  await refuseOnce(h, () => h.context.__opened.lock());
+  await page.unlock();
+  assert.equal(page.connected(), true);
+  const before = locks;
+  await h.clock.advance(Math.min(...[...h.clock.timers.values()].map((timer) => timer.ms)));
+  assert.equal(checks.length, 0);
+  assert.ok(h.log().includes('TEST server error'), h.log());
+  assert.deepEqual([locks - before, locked, page.connected()], [1, true, false], 'the refused check locks the wallet once');
+  return page;
+}
+
+for (const [name, steps] of [
+  ['Re-check DACS steps and an unlock', async (h) => { await h.click(RECHECK_LABEL); await h.unlock(); }],
+  // This click is refused as well, and the page then reads the saved purchase.
+  ['an unlock and a refused Re-check DACS steps', async (h) => { await h.unlock(); h.checks.push(h.refused); await h.click(RECHECK_LABEL); }],
+]) test(`automatic page: after a finally refused check, ${name}, the wallet stays unlocked and a kept payment is sent once`, async () => {
+  const h = await refusedWithWallet(), locks = h.locks();
+  try {
+    await steps(h);
+    assert.equal(h.checks.length, 0);
+    assert.ok(h.text().includes(CHANGED), h.text());
+    assert.deepEqual([h.locked(), h.connected(), h.locks()], [false, true, locks]);
+    await h.clock.advance(200_000);
+    assert.deepEqual([h.locked(), h.connected(), h.locks()], [false, true, locks]);
+    assert.deepEqual(h.asked(), []);
+
+    await h.click(SEND_LABEL);
+    assert.deepEqual(h.asked(), ['sendTransaction']);
+    assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
+    assert.ok(!h.buttons().includes(SEND_LABEL), JSON.stringify(h.buttons()));
+    await h.clock.advance(60_000);
+    assert.deepEqual([h.asked(), h.handoffs()], [['sendTransaction'], 1]);
+  } finally { h.destroy(); }
+});
+
+test('automatic page: a wallet unlocked after a finally refused check is locked after five minutes without input, and for good when the purchase ends, buyer access is closed or the page closes', async () => {
+  for (const [name, final, end] of [
+    ['five minutes without input', false, async (h) => { await h.clock.advance(299_999); assert.equal(h.locked(), false); await h.clock.advance(1); }],
+    ['the purchase ends', true, async (h) => { h.state.status = 'cancelled'; await h.click(RECHECK_LABEL); }],
+    ['buyer access is closed', true, async (h) => { h.checks.push(() => ({ ok: false, status: 409, data: { error: 'buyer_access_closed', message: 'TEST access closed' } })); await h.click(RECHECK_LABEL); assert.equal(h.checks.length, 0); }],
+    ['the page closes', true, (h) => h.window.fire('pagehide')],
+  ]) {
+    const h = await refusedWithWallet();
+    try {
+      await h.unlock();
+      assert.deepEqual([h.locked(), h.connected()], [false, true], name);
+      await end(h);
+      assert.deepEqual([h.locked(), h.connected()], [true, false], name);
+      await h.unlock();
+      assert.deepEqual([h.locked(), h.connected()], [final, !final], name);
+      assert.deepEqual(h.asked(), [], name);
+    } finally { h.destroy(); }
+  }
 });

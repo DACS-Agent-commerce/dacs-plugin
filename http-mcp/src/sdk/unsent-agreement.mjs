@@ -10,12 +10,16 @@ const ENDED = new Set(['cancelled', 'expired', 'agreement_rejected']);
 // The release state of each refusal of the client; any other one is uncertain.
 const REFUSED = new Map([['agreement_handoff_issued', 'may-have-been-sent'], ['agreement_signed_record_present', 'may-have-been-sent'],
   ['agreement_anchor_unproven', 'may-have-been-sent'], ['agreement_delivery_unproven', 'record-unreadable'], ['agreement_handoff_unproven', 'cannot-be-proven'],
-  ['agreement_lane_held', 'held-by-another'], ['journal-busy', 'try-again'], ['journal-reentrant', 'try-again']]);
+  ['agreement_lane_held', 'held-by-another'], ['journal-busy', 'try-again'], ['journal-reentrant', 'try-again'],
+  // The stop is asked before a release starts.
+  ['writes_stopped', 'try-again'], ['stop_check_failed', 'try-again'], ['stop_check_invalid', 'try-again']]);
 
 const isPast = ({ expiresAt }, now) => Date.parse(expiresAt) <= Math.max(now(), Date.now());
 const elapsed = (operation, now) => operation.status === 'agreement_pending' && isPast(operation, now);
+/** Whether a purchase is saved as ended unpaid. */
+export const hasEnded = ({ status }) => ENDED.has(status);
 /** Whether a purchase has ended unpaid, or its time has passed and nobody saved that yet. */
-export const hasRunOut = (operation, now) => ENDED.has(operation.status) || elapsed(operation, now);
+export const hasRunOut = (operation, now) => hasEnded(operation) || elapsed(operation, now);
 const isAnchored = operation => Boolean(operation.state.protocol?.agreement);
 // A paid purchase's stages with nothing more to ask the seller for; the client's own text stands for them.
 const DELIVERY_OVER = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed']);
@@ -76,8 +80,9 @@ export function shownPurchase({ ops, delivery, accountId, operationId, status, n
 
 /**
  * Ends one purchase whose request no wallet fetched, in one write transaction, so a signature, a stored request or a fetch of the
- * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, or `expired`.
- * Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what the purchase's own store throws.
+ * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, `expired`, or
+ * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what
+ * the purchase's own store throws.
  */
 export function endAgreement({ db, ops, delivery, accountId, operationId, why, now }) {
   return transaction(db, () => {
@@ -91,7 +96,7 @@ export function endAgreement({ db, ops, delivery, accountId, operationId, why, n
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'expired' && !elapsed(operation, now)) return answer('not-pending');
     ops.transition(operationId, 'agreement_pending', why === 'expired' ? 'expired' : 'cancelled',
-      { data: { reason: why === 'expired' ? 'approval window elapsed' : 'the buyer declined; no wallet fetched the Agreement request' } });
+      { data: { reason: why === 'expired' ? 'approval window elapsed' : `the buyer ${why === 'withdrawn' ? 'withdrew the approval' : 'declined'}; no wallet fetched the Agreement request` } });
     return answer('ended');
   });
 }

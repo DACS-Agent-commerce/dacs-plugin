@@ -42,6 +42,7 @@ test('a saved request waits for its wallet only while the purchase, its claim an
     ...Object.fromEntries([...CLOSED_PURCHASE_STATUSES, 'awaiting_approval'].map(status => [`the purchase is ${status}`, operation('status', status)])),
     'the time to approve is over': operation('expires_at', past),
     'the approval link is over': operation('handoff_expires_at', past),
+    'the approval was withdrawn': operation('withdrawn_at', past),
     'the purchase is at another step': protocol({ stage: 'agreement' }),
     'no Agreement signature is saved': protocol({ signatures: null }),
     'the client saved no claim mark': protocol({ walletAnchorClaimed: false }),

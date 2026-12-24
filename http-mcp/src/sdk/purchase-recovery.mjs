@@ -6,7 +6,8 @@ import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
 import { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } from './activation-seams.mjs';
-import { EARLIER_VERSION_TEXT } from './purchase-refusals.mjs';
+import { purchasePathHeld } from './purchase-hold.mjs';
+import { RESTART_HELD_TEXT, earlierVersionText } from './purchase-refusals.mjs';
 
 /** The durable states of a purchase reservation, including the final write fence. */
 export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered', 'terminal']);
@@ -21,7 +22,7 @@ const text = value => typeof value === 'string' && value.length > 0;
 export function validRecoveryId(id) { return text(id) && id.length <= MAX_OPERATION_ID; }
 const operationOf = row => ({ status: row.status, terms: JSON.parse(row.terms), state: JSON.parse(row.state) });
 /** Returns the refusal of a purchase without a recovery row. Only `prepare` writes a row, so such a purchase is older than that. */
-export const rowMissing = () => new OperationError('recovery_held', EARLIER_VERSION_TEXT, { cause: 'recovery_row_missing' });
+export const rowMissing = () => new OperationError('recovery_held', earlierVersionText({ held: purchasePathHeld() }), { cause: 'recovery_row_missing' });
 
 /** Returns a digest stable across connections. Invalid binding fields fail canonicalization. */
 export function bindingDigestOf({ profile, recordDigest, local: { endpoint, transportAuthority } }) {
@@ -131,7 +132,7 @@ export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
   return args => {
     const cause = held.get(args?.operationId);
     if (cause === 'recovery_row_missing') throw rowMissing();
-    if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) fail('recovery_held', cause);
+    if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) throw new OperationError('recovery_held', RESTART_HELD_TEXT, { cause });
     return descriptor.reserveEffectIds(args);
   };
 }

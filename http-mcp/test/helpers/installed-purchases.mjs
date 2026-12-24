@@ -70,11 +70,12 @@ function signedPayment(buyer, { content: draft }) {
  * `stop.atSigned` turns it on once the transport has recorded a signed payment, before the node is asked to confirm it, and
  * `stop.atSend` between the transport's record of a payment and its last check before the send. `node.fail = { message, after }` lets `after` more
  * requests with that message through and fails the rest. While `node.hide` is true the node accepts a broadcast and shows it nowhere
- * until `node.show()`. `sellerAnswered()` runs before each answer of the seller leaves it.
+ * until `node.show()`. `sellerAnswered()` runs before each answer of the seller leaves it. With `savedApproval` the client reads the
+ * buyer's approval from the saved purchase before each seller request, as in the server, and so meets a withdrawal.
  * `service.prepare` starts another purchase from the seller's Listing; only the Listing's own chain and directory checks are left out.
  * `calls` lists, in order, what the service asked of the chain reader and the Listing verifier. `sellerRequests` lists the seller's.
  */
-export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, sellerAnswered = null } = {}) {
+export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, savedApproval = false, sellerAnswered = null } = {}) {
   // The client checks an approval link against the real time too, so the test clock starts there, on a whole second as block times are.
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), storage = createStorageNode(clock), buyer = createEphemeralWallet();
   const node = { ...storage, fail: null, reads: [], hide: false, hidden: [], show() { node.hide = false; for (const signed of node.hidden.splice(0)) storage.include(signed); } }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
@@ -110,7 +111,8 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   function open(mode) {
     const world = deliveryWorld({ path: join(dir, 'purchases.db'), seed: false, clock, network }), journal = openDurableWalletJournal({ path: join(dir, 'wallet.db'), mode });
     const { db, ops } = world, coordinates = client.createCoordinateStore({ db }), store = client.createSqlitePurchaseStore();
-    const { listingVerifier, service: kind, sellerTransport } = serviceParts(world, held, SELLER_ENDPOINT);
+    const approvalFor = savedApproval ? ({ accountId: owner, id }) => client.createDelegatedPurchaseApprovalReader({ db, accountId: owner, purchaseId: id, binding: held.admission.binding }) : null;
+    const { listingVerifier, service: kind, sellerTransport } = serviceParts(world, held, SELLER_ENDPOINT, approvalFor);
     const keep = options => {
       const wallet = limitKeepingWallet((walletFactory ?? page.factory)(options), { signer: buyer, feesOs: () => fees.networkFeeOs });
       wallets.push(wallet);
@@ -137,6 +139,10 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   async function save(jobId) {
     const seeded = await seedDelegatedPurchase(opened.world, held, seller, { wallet: buyer, jobId, accountId,
       protocolTerms: payable.terms, ...serviceParts(opened.world, held, SELLER_ENDPOINT) });
+    if (savedApproval) {
+      const { terms, expiresAt } = seeded.read();
+      opened.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify({ ...terms, approvalExpiresAt: expiresAt }), seeded.id);
+    }
     const { id, token } = seeded, owned = { accountId, operationId: id }, handoff = { operationId: id, token }, read = () => opened.ops.get(accountId, id);
     return { id, token, jobId, read, status: () => read().status,
       history: type => opened.ops.history(id).filter(event => event.type === type).map(event => event.data),
