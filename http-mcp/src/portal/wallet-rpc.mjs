@@ -239,7 +239,8 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   // before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
   async function signedRelayed(req, res, { wallet, phase }, admitSigned, send) {
     if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
-    if (isStopped()) throw new RelayStopped();
+    // Asked once before the queue, on the RPC path before the body is read, and again at the turn.
+    if (req.writesStopped ?? isStopped()) throw new RelayStopped();
     if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
     const headers = { identity: req.get('identity'), timestamp: req.get('timestamp'), signature: req.get('signature') };
     const admit = () => {
@@ -303,10 +304,11 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   });
   // Passive pre-parse check for DEVNET_NATIVE_RPC_PATH: larger limit applies only to a live Agreement CREATE grant
   // owned by this request's account and wallet. Uses up, admits and saves nothing; full checks run after parsing.
-  // While writes are stopped it reads no account and answers false.
+  // While writes are stopped it reads no account and answers false. signedRelayed takes this answer of the stop.
   async function allowsLargeCreateRpc(req, res) {
-    if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function'
-      || purchasePathHeld() || isStopped() || req.get('origin') !== config.publicOrigin) return false;
+    if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function' || purchasePathHeld()) return false;
+    req.writesStopped = isStopped();
+    if (req.writesStopped || req.get('origin') !== config.publicOrigin) return false;
     const identity = req.get('identity');
     if (typeof identity !== 'string' || !/^ed25519:/i.test(identity)) return false;
     try {
