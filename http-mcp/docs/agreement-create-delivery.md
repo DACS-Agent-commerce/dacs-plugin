@@ -77,7 +77,10 @@ requires its original `wallet-journal.sqlite` on startup.
 
 Schema version 4 requires the two delivery tables with the delivery's fee limit,
 `purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, and the
-two triggers that keep a withdrawn purchase from an approval or a payment handoff. There is no migration.
+five triggers: four that keep a withdrawn purchase from an approval (`withdrawn_before_approval`),
+a payment handoff (`withdrawn_before_handoff`), a delivery insert (`withdrawn_before_delivery`), or
+a delivery claim (`withdrawn_before_claim`), and one that forbids deleting a delivery row
+(`agreement_create_deliveries_no_delete`). There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
@@ -105,8 +108,11 @@ and writes no event; if the result lock cannot be taken in time, the route
 answers `journal_locked` (503). Only a nonce above the planned value closes
 the delivery. A failed read leaves it pending. Retry the same request to check again.
 
-The response gives `retirement.state`. Both `pending-retirement` and `retired`
-block new browser stages and recovery passes. Reads and result reports remain
-available. A retry after `retired` returns that state without another nonce read
-or result check, even after a late result report.
+The response gives `retirement.state`. Retirement is refused with `readback_only`
+when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
+the signed relay lane is `signed` or cannot be read. Both `pending-retirement` and
+`retired` block effect authority (new browser stages, recovery passes, signed relay
+grants, admissions, leases and sends). Reads and result reports remain available.
+A retry after `retired` returns that state without another nonce read or result check,
+even after a late result report.
 The client wallet fence remains. A new CREATE on that wallet can still be refused.

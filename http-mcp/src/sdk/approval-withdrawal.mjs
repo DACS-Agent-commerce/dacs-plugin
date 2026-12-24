@@ -10,7 +10,13 @@ const BEFORE_HANDOFF = new Set(['agreement_pending', 'awaiting_approval', 'appro
 const SQLITE_CONSTRAINT_TRIGGER = 1811;
 const TRIGGER_MESSAGE = 'dacs_approval_withdrawn';
 
-const withdrawn = (cause) => new OperationError('approval_withdrawn', 'the approval of this purchase was withdrawn', undefined, { cause });
+/** Refusal code for a purchase whose approval was withdrawn. */
+export const APPROVAL_WITHDRAWN = 'approval_withdrawn';
+/** Whether a saved operations row has a committed withdrawal. */
+export const isWithdrawn = (operation) => operation?.withdrawn_at != null;
+/** Returns an OperationError for a withdrawn purchase approval. */
+export const approvalWithdrawnError = (cause) => new OperationError(APPROVAL_WITHDRAWN, 'the approval of this purchase was withdrawn', undefined, { cause });
+const withdrawn = approvalWithdrawnError;
 const notFound = () => new OperationError('not_found', 'operation not found');
 
 /**
