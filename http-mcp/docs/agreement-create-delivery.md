@@ -103,7 +103,10 @@ history. With no browser stage or pass, the app reads the wallet nonce on the
 retained request's pinned testnet. Only a nonce above the planned value closes
 the delivery. A failed read leaves it pending. Retry the same request to check again.
 
-The response gives `retirement.state`. Both `pending-retirement` and `retired`
-block new browser stages and recovery passes. Reads and result reports remain
-available. A retry after `retired` returns that state without another nonce read.
+The response gives `retirement.state`. Retirement is refused with `readback_only`
+when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
+the signed relay lane is `signed` or cannot be read. Both `pending-retirement` and
+`retired` block effect authority (new browser stages, recovery passes, signed relay
+grants, admissions, leases and sends). Reads and result reports remain available.
+A retry after `retired` returns that state without another nonce read.
 The client wallet fence remains. A new CREATE on that wallet can still be refused.

@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1021 (verbatim 388, edited 242, changed here 105, added 286).
+Files: 1022 (verbatim 388, edited 242, changed here 105, added 287).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -142,7 +142,7 @@ Files: 1021 (verbatim 388, edited 242, changed here 105, added 286).
 | `http-mcp/docs/TESTING.md` | `2646ac1de6ff44b0227cc138335a29c63420e5cd` | edited: a "state of this repository" note; install directory corrected; then changed here: the mention of the provenance file says "source checkout"; then changed here: SDK pin for keyless purchases |
 | `http-mcp/docs/WALLET-EXTENSION-PROBE.md` | `fe3e9432d64faa61b3c64f617163e8c65f50350b` | edited: public wording: internal process and layout references removed or reworded; further public wording |
 | `http-mcp/docs/WALLET-WRITE-BATCH.md` | `0853b7ee0a6a46510f99bedcae97ddf03fc7c65a` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
-| `http-mcp/docs/agreement-create-delivery.md` | `0d154cfe3c3e1cea452a4125cb978a3a0e2c9592` | added: Agreement CREATE delivery, claim, recovery pass, journal and retirement; then changed here: note that the constant purchase hold answers `purchase_path_held` before `recovery_held` and signed relay grant refusals; then changed here: say what to settle, keep and copy before starting a fresh data directory; then changed here: name all five schema version 4 triggers |
+| `http-mcp/docs/agreement-create-delivery.md` | `0decf41826f973fb4f96cff6acac9ee27fc4e978` | added: Agreement CREATE delivery, claim, recovery pass, journal and retirement; then changed here: note that the constant purchase hold answers `purchase_path_held` before `recovery_held` and signed relay grant refusals; then changed here: say what to settle, keep and copy before starting a fresh data directory; then changed here: name all five schema version 4 triggers; then changed here: document retire refusals on result events and signed or unreadable relay lanes, and that retirement blocks effect authority |
 | `http-mcp/docs/commit-on-signature.md` | `723174576d87f2895fccbc37b9a722896737f3c8` | edited: issue-number reference replaced by a description (its test changes in step) |
 | `http-mcp/docs/delivery-deadline-watch.md` | `18c9f8a42e457fa61b47f0ce203e1b4bbc60f79c` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/devnet-agreement-transport.md` | `fed5b6822197427e15873cd064ef13b08b9d544b` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: SDK startup with purchases off |
@@ -186,6 +186,7 @@ Files: 1021 (verbatim 388, edited 242, changed here 105, added 286).
 | `http-mcp/src/sdk/approval-withdrawal.mjs` | `fe7d32c29ebdaf2d311a90678682770dbb9b1e94` | added: save a withdrawn purchase approval and refuse its approval and payment; then changed here: export shared APPROVAL_WITHDRAWN, isWithdrawn, and approvalWithdrawnError helpers |
 | `http-mcp/src/sdk/native-session-capabilities.mjs` | `ba05382c52b204c94286567fb2dfbb7564786f1f` | added: makes, checks and closes the native purchase inputs of one buyer session; then changed here: a session may have no seller transport; then changed here: a missing client function is matched by its part and name |
 | `http-mcp/src/sdk/seller-transport-inputs.mjs` | `f0553f933f1303366b462d0bc836dac015a68ccd` | added: the seller session policy of a buyer session and the refused endpoint proof |
+| `http-mcp/test/agreement-create-retirement-blocks.test.mjs` | `84bd35072f3732c9547d6e82bc98f23df54d9759` | added: tests of closed Agreement request retirement blocking relay writes and grants while preserving readback and wallet hold |
 | `http-mcp/test/approval-withdrawal-agreement.test.mjs` | `0e004f7f10cadfe8c2e755ded44846a03f9df11a` | added: tests of approval withdrawal covering the Agreement CREATE delivery record, two-connection races, and database triggers; then changed here: use concurrent two-connection races and plan the next purchase after wallet release |
 | `http-mcp/test/approval-withdrawal-facade.test.mjs` | `a6eb3b678fa95c357f2edfbf852ab16c0a1c842d` | added: check the withdrawal and the seller session policy in the shipped composition |
 | `http-mcp/test/approval-withdrawal-held.test.mjs` | `dcb7bc1f61405330c95f3802ae0b1f0bfe474442` | added: check the withdrawal while purchases are held or off |

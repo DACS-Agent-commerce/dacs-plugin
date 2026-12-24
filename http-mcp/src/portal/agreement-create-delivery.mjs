@@ -152,11 +152,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     const refusal = gate();
     if (refusal) return { ok: false, reason: refusal };
     if (gates.recoveryHeld?.(operationId)) return { ok: false, reason: 'recovery_held' };
-    const row = stored.get(operationId), operation = purchase.get(operationId);
-    const pass = row && events(row.delivery_id).findLast(event => event.kind === 'pass');
+    const row = stored.get(operationId), operation = purchase.get(operationId), retained = row ? events(row.delivery_id) : [];
+    const pass = retained.findLast(event => event.kind === 'pass');
     const start = row && starts.get(pass?.body.startRecordId ?? row.start_record_id);
     const withdrawn = isWithdrawn(operation) && !signedCreate(operationId).provenSigned;
-    const reason = withdrawn ? APPROVAL_WITHDRAWN : row?.state !== 'claimed' ? 'not_claimed' : closed(operation) ? 'closed'
+    const reason = withdrawn ? APPROVAL_WITHDRAWN : row?.state !== 'claimed' ? 'not_claimed' : retirementBlocks(retained) ? 'evidence_conflict' : closed(operation) ? 'closed'
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };
   }
@@ -288,7 +288,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       const retained = events(row.delivery_id), latest = latestRetirement(retained);
       // A concurrent request can finish while this one waits for the node.
       if (latest?.state === 'retired') return { state: 'retired' };
-      if (retained.some(({ kind, body }) => kind === 'browser-stage' && body.stage === 'broadcast-accepted')
+      if (signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');
+      if (retained.some(({ kind, body }) => kind === 'result' || (kind === 'browser-stage' && body.stage === 'broadcast-accepted'))
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
         || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
         || (hash !== null && !safeSignedHistory(history))) fail('readback_only');
