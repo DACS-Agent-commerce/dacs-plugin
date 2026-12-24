@@ -1101,10 +1101,11 @@ for (const [name, steps] of [
   } finally { h.destroy(); }
 });
 
-test('automatic page: a wallet unlocked after a finally refused check is locked after five minutes without input, and for good when the purchase ends or the page closes', async () => {
+test('automatic page: a wallet unlocked after a finally refused check is locked after five minutes without input, and for good when the purchase ends, buyer access is closed or the page closes', async () => {
   for (const [name, final, end] of [
     ['five minutes without input', false, async (h) => { await h.clock.advance(299_999); assert.equal(h.locked(), false); await h.clock.advance(1); }],
     ['the purchase ends', true, async (h) => { h.state.status = 'cancelled'; await h.click(RECHECK_LABEL); }],
+    ['buyer access is closed', true, async (h) => { h.checks.push(() => ({ ok: false, status: 409, data: { error: 'buyer_access_closed', message: 'TEST access closed' } })); await h.click(RECHECK_LABEL); assert.equal(h.checks.length, 0); }],
     ['the page closes', true, (h) => h.window.fire('pagehide')],
   ]) {
     const h = await refusedWithWallet();

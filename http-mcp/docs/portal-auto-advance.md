@@ -35,7 +35,7 @@ triggers nothing: every other refusal (an insufficient balance and its funding s
 purchase limits, wallet, signature, seller delegation, Agreement context or
 terms, network identity, an unavailable protocol) is final for the buyer and
 the page logs the server's text, as the manual page does. When a check itself is
-refused this way, automatic reads end and every button except “Re-check DACS
+refused this way, automatic reads end and every purchase button except “Re-check DACS
 steps” is locked until a read of the purchase succeeds; the page adds that
 button where the view has none and keeps it when the view is drawn again. Automatic reads
 continue only where the purchase is in a readback stage or this tab already

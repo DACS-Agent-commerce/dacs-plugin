@@ -68,8 +68,10 @@ export function autoAdvancePortalSource(source){
   if(pollStart<0||pollEnd<pollStart)throw new Error('portal recheck helper drift');
   // A check that ends after teardown, or finds the page closed, renders
   // nothing and makes no fallback /view read. A click on a purchase paused by a
-  // stop resumes it; every other check, and every automatic one, only reads.
-  purchase=purchase.slice(0,pollStart)+'  let paused=false;\n  async function recheckUntilSettled(){\n    const resume=explicitRecheck&&paused;explicitRecheck=false;\n    const next=resume?await recheckPurchase(id,token,{resume,resumeSuspensionId:lastSuspensionId,onPending:()=>purchaseAuto.live()}):await purchaseAuto.check();\n    purchaseAuto.live();return next ?? await api(`/portal/api/purchase/${id}/view`,{token});\n  }\n'+purchase.slice(pollEnd);
+  // stop resumes it; every other check, and every automatic one, only reads. A
+  // refused resume reads the purchase like a refused check. After a stop the
+  // click itself reads it, and closed buyer access is not asked again.
+  purchase=purchase.slice(0,pollStart)+'  let paused=false;\n  async function recheckUntilSettled(){\n    const resume=explicitRecheck&&paused;explicitRecheck=false;\n    const next=resume?await recheckPurchase(id,token,{resume,resumeSuspensionId:lastSuspensionId,onPending:()=>purchaseAuto.live()}).catch(async error=>{\n      if(error.code!=="buyer_access_closed"&&!STOP_REFUSALS.has(error.code)){const view=await api(`/portal/api/purchase/${id}/view`,{token}).catch(()=>null);purchaseAuto.live();if(view)render(view);}\n      throw error;\n    }):await purchaseAuto.check();\n    purchaseAuto.live();return next ?? await api(`/portal/api/purchase/${id}/view`,{token});\n  }\n'+purchase.slice(pollEnd);
   edit("    let txHash = null;", "    let txHash = null,walletAsked=false;");
   edit("      txHash = await walletSend(view.payload, { effect: { operationId: id } });", "      txHash = await walletSend(view.payload, { effect: { operationId: id }, beforeAsk() { if(!purchaseAuto.markWrite())throw Object.assign(new Error('This payment remains readback-only.'),{code:'outcome_unknown',notAsked:true}); walletAsked=true; } });\n      purchaseAuto.rememberHash(txHash);");
   // A page closed before the payment request asked the wallet nothing, so it
