@@ -514,10 +514,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const handoutMarks = createHandoutMarks({ db, now });
   // Before calling the client, ask signed admission for an in-process single-use proof that this purchase has no handoff
   // without a grant. It saves the mark that its grant names later; a signed or unknown lane refuses here before the client
-  // runs. Without signed admission a server with SDK purchases on gives no payment out; any other one has nothing to save yet.
+  // runs. Without signed admission a server with SDK purchases on gives no payment out: it refuses a purchase that it can read
+  // here, and leaves any other one to the client call, whose own refusal then is the answer, a failed startup binding's included.
+  const withoutAccess = !signedAdmission && config.sdkPurchases === 'on';
+  const assertPaymentAccess = () => {
+    if (withoutAccess) throw new OperationError('not_configured', 'this server cannot give payment access to a wallet, so it gives no payment out', { part: 'signedAdmission' });
+  };
   const paymentProof = (req, name) => {
     if (!signedAdmission) {
-      if (config.sdkPurchases === 'on') throw new OperationError('not_configured', 'this server cannot give payment access to a wallet, so it gives no payment out', { part: 'signedAdmission' });
+      if (withoutAccess && actionPurchase(req)) assertPaymentAccess();
       return null;
     }
     const operation = actionPurchase(req);
@@ -532,6 +537,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
   // that already signed gets neither and answers signed_relay_recovery_unavailable.
   const paymentRelay = (operationId, proof) => {
+    assertPaymentAccess();
     // Before a payment leaves without a grant, save that no mark speaks for it any more.
     if (!signedAdmission) return transaction(db, () => {
       if (!handoutMarks.ungranted(operationId)) throw paymentAccessRefused();

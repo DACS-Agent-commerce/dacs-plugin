@@ -157,6 +157,17 @@ test('with SDK purchases on, a server without a signed admission gives no paymen
   assert.deepEqual([(await own.post('handoff')).status, relayRows(w, order)], [200, ONE]);
 });
 
+test('with SDK purchases on, a server that can neither read the purchase nor grant leaves the first answer to the client call and still gives no payment out', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await approved(w, 'unread'), asked = [];
+  const refusal = Object.assign(new Error('refused'), { code: 'TEST-client-refusal' });
+  const settings = { signedAdmission: null, signedTransport: null, purchasesOn: true, readable: false };
+  const refusing = await ownPortal(t, w, order, { ...settings, asked: () => { asked.push('refused'); throw refusal; } });
+  assert.notEqual((await refusing.post('handoff')).body.error, 'not_configured', 'the refusal of the client call is the answer');
+  assert.deepEqual([asked, w.status(order)], [['refused'], 'approved']);
+  const { status, body } = await (await ownPortal(t, w, order, settings)).post('handoff');
+  assert.deepEqual([status, body.error, body.payload, body.relayAccess, relayRows(w, order), typesOf(w, order)], [503, 'not_configured', undefined, undefined, NONE, ['payment_handoff']]);
+});
+
 test('the reader takes only one handout after a mark, with its saved payment, for an unsigned one', async (t) => {
   const w = await declinedPaymentWorld(t), { db, services: { ops } } = w.h.app, marks = createHandoutMarks({ db, now: Date.now });
   const order = await handOutWithoutGrant(w, 'reader'), lane = () => laneOf(w, order), handed = ops.history(order.id).find(({ type }) => type === 'payment_handoff');

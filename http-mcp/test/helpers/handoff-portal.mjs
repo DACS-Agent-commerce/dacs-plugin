@@ -12,14 +12,15 @@ import { PUBLIC_ORIGIN, recordingLogger } from './relay-world.mjs';
 /**
  * Serves the portal routes of `order` (`id`, `token`, `payload`, `nonceFence`, `expectedNonce`) over `db` with the given
  * `relayAccess` and `signedAdmission` (null: the portal gives payments out without a grant, or refuses them with
- * `purchasesOn`, the setting of a server with SDK purchases on). `asked` runs when the client is asked, `handedOut` once its transaction is saved, and `answering` when the whole answer is ready and none of it is sent.
+ * `purchasesOn`, the setting of a server with SDK purchases on). With `readable` false the portal cannot read the purchase itself. `asked` runs when the client is asked, `handedOut` once its transaction is saved, and `answering` when the whole answer is ready and none of it is sent.
  * Returns `post(action, body)`, which resolves `{ status, body }`, and `close()`.
  */
-export async function handoffPortal({ db, ops, accounts, order, now, relayAccess, signedAdmission, signedTransport, purchasesOn = false, asked, handedOut, answering }) {
+export async function handoffPortal({ db, ops, accounts, order, now, relayAccess, signedAdmission, signedTransport, purchasesOn = false, readable = true, asked, handedOut, answering }) {
   const coordinates = client.createCoordinateStore({ db, now });
   const read = () => ops.get(db.prepare('SELECT account_id FROM operations WHERE id=?').get(order.id).account_id, order.id);
   const purchases = {
     portalOperation(id, token) {
+      if (!readable) throw Object.assign(new Error('not configured'), { code: 'not_configured' });
       if (id !== order.id || token !== order.token) throw Object.assign(new Error('not found'), { code: 'not_found' });
       return read();
     },
