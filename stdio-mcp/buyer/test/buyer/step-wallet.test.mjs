@@ -153,7 +153,7 @@ test("the step wallet is the keystore view with exactly five members, three of t
 
 test('an opened wallet that lacks request is refused and its session is closed', async t => {
   const world = await createProductionOpenerWorld(t);
-  entry.wallet = wallet => { const { request: _, ...withoutRequest } = wallet; return withoutRequest; };
+  entry.wallet = wallet => changed(wallet, ['request'], undefined);
   await world.runLocked(async owner => {
     await assert.rejects(world.openStep(owner), names('wallet'));
     assert.deepEqual([entry.calls.length, entry.closed.length], [1, 1], 'the opened session is closed');
