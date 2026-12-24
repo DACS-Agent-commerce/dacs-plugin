@@ -13,7 +13,7 @@ import * as client from '@kynesyslabs/dacs-client';
 import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import {nativeWalletLaneKey} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {createPurchaseJournal, readWalletJournalIdentity, recordWalletJournalIdentity} from '../../src/journal.mjs';
-import {createRecoveryReaders, openWalletJournal} from '../../src/wallet-journal.mjs';
+import {createRecoveryReaders, createWalletRecords, openWalletJournal} from '../../src/wallet-journal.mjs';
 
 import {createKeystoreWalletActions} from '../../src/wallet.mjs';
 import {writeBlocker} from '../../dist/config.js';
@@ -612,6 +612,16 @@ test('the history port and the passive verification port call the installed SDK 
   // Another object with the same members is not the client's service, and its own verifyDeal is not asked instead.
   const lookalike = {...service, verifyDeal: () => assert.fail('verifyDeal'), verifyDealPassive: () => ({status: 'verified', stage: 'payment', operationId: id})};
   await assert.rejects(createRecoveryReaders({...inputs, service: lookalike}).passiveVerification('mine', 'payment'), {message: 'passive_service_invalid'});
+});
+
+test('the reader of a wallet answers the records of all its passes and purchases, and none of another lane', async t => {
+  const w = await sendWorld(t), journal = await w.open(), walletIdentity = {network, chainIdentity, address: ADDRESS}, records = createWalletRecords({durableJournal: journal, walletIdentity});
+  assert.deepEqual(await records(), []);
+  const rows = [await appendRow(journal, purchase('one')), await appendRow(journal, 'a-pass-of-its-own', {artifactHash: 'e'.repeat(64)})];
+  await appendRow(journal, purchase('one'), {lane: nativeWalletLaneKey({network, chainIdentity}, '0x' + 'c'.repeat(64))});
+  assert.deepEqual(await records(), rows);
+  journal.close();
+  await assert.rejects(records());
 });
 
 test('recovery readers need every input and both functions of the installed client', async t => {

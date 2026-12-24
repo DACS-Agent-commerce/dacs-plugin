@@ -27,6 +27,7 @@ const { createPurchaseJournal } = await import('../../src/journal.mjs');
 const { consumeApprovedSelection, createPageApproval } = await import('../../src/page.mjs');
 const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = await import('../../src/purchase-store.mjs');
 const { createReconciliation, createSettlementEvidence } = await import('../../src/reconcile.mjs');
+const { createWalletRecords } = await import('../../src/wallet-journal.mjs');
 const { createReservationLane } = await import('../../src/reservation-lane.mjs');
 const { createWalletFor } = await import('../../src/wallet-for.mjs');
 const { nativeWalletLaneKey, withCheckedOperationHistory } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
@@ -256,7 +257,8 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   doubles.change = (name, made) => made;
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
   // Without `realReconciliation` nothing is read back or held at the start. The end of a step still releases through the real one.
-  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId });
+  const walletRecords = realHistoryPort ? createWalletRecords({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : async () => [];
+  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, walletRecords });
   const gate = realReconciliation ? reconciliation : { ...reconciliation, requireReconciled() {}, heldStep: () => null };
   if (realReconciliation && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
   const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
@@ -279,7 +281,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
 
   const world = {
     home: dir, journalFile: `${keystorePath}.purchases.json`, clock, guards, node, rig, seller, listings, journal, ledger, lane, guard, service, protocol, reconciliation: gate, settlementEvidence, readers, savedPurchases, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridges, bridgeWallets,
-    anchorPermit, options, requestOf, names, close, durableJournal, accountId: built.accountId,
+    anchorPermit, options, requestOf, names, close, durableJournal, walletLane: laneKey, accountId: built.accountId,
     buyer: adapter.createBuyerAdapter(options),
     advance, stop: reason => { stopReason = reason; }, closePages: () => real.close(),
     /** Change what is saved for the newest purchase, as another writer of the store would. */

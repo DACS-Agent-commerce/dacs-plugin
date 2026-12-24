@@ -5,7 +5,7 @@ import test from 'node:test';
 import { NOTHING, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
-import { assertBlocksNext, assertBuysNext, newHome, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { assertBlocksNext, assertBuysNext, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const CLAIM = 'guard.claimPreparedWrite', SENDING = { name: 'guard.startSending', phase: 'confirmTx' }, SAVE = 'saves.updateApprovals';
 const PLAN = { name: 'plans.put', stage: 'denied-unsigned' };
@@ -23,7 +23,6 @@ const assertSentNothing = world => assert.deepEqual([sentOf(world.effects()), wo
 /** Each stop, what the step meets, and whether a next purchase runs too: once per kind of plan that the client can have left behind. */
 const CUTS = {
   'after the claim': [{ name: CLAIM, when: 'after' }, undefined, true],
-  'after the signature, before the first request is saved': [{ ...SENDING, when: 'before' }, undefined, true],
   'before the closing mark': [{ name: SAVE, call: 1, when: 'before' }, 'connection'],
   'after the closing mark': [{ name: SAVE, call: 1, when: 'after' }, 'connection'],
   'after the purchase ended': [{ name: 'service.cancel', when: 'after' }, 'connection'],
@@ -50,6 +49,14 @@ test('a process that stops before the claim leaves an unclaimed order record, wh
   const { world, id } = await restart(t, { name: CLAIM, when: 'before' });
   assertSentNothing(world);
   assert.deepEqual(await standing(world, id), stillHeld({ writeState: 'approved' }));
+});
+
+test('a process that stops after the signature, when its first request may have started, keeps the wallet held', async t => {
+  const { world, id } = await restart(t, { ...SENDING, when: 'before' });
+  assertSentNothing(world);
+  assert.deepEqual((await orderRecords(world)).map(({ state }) => state), ['signed', 'confirm-started']);
+  assert.deepEqual(await standing(world, id), stillHeld({ writeState: 'claimed', heldStep: 'anchor-readback-unavailable' }));
+  await assertBlocksNext(world, id);
 });
 
 test('a process that stops after its first request was saved as started keeps the wallet held', async t => {

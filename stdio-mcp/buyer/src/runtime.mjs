@@ -321,7 +321,7 @@ export function createPurchaseFactory(config, seams = {}) {
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
       { openPurchaseStore, buildPurchaseService, createAuthorityJobLookup }, { readWalletJournalIdentity, recordWalletJournalIdentity },
-      { openWalletJournal, createRecoveryReaders }, { createSettlementEvidence, createReconciliation, withSettlementHistory },
+      { openWalletJournal, createRecoveryReaders, createWalletRecords }, { createSettlementEvidence, createReconciliation, withSettlementHistory },
       { openStdioEnrollmentSource }, { createStdioAuthoritySources }, { operationIsOver }, dacsClient, nodeWallet, demosSub, { createReadOnlyListingVerifier }] = await Promise.all([
       import('./composition-close.mjs'), import('./keystore-address.mjs'), import('./listing-terms.mjs'), import('./wallet-seam.mjs'),
       import('./purchase-store.mjs'), import('./journal.mjs'), import('./wallet-journal.mjs'), import('./reconcile.mjs'),
@@ -425,8 +425,9 @@ export function createPurchaseFactory(config, seams = {}) {
       if (builtService.accountId !== accountId) throw invalid('accountId');
       const { service, protocol, readers } = builtService;
       for (const name of ['operation', 'operationByKey', 'history', 'token']) if (!isFn(readers?.[name])) throw invalid(`readers.${name}`);
-      const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity: { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address }, service, accountId, closeSignal });
-      reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service, accountId });
+      const walletIdentity = { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address };
+      const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
+      reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service, accountId, walletRecords: createWalletRecords({ durableJournal, walletIdentity }) });
       await journal.withLock(async lockOwner => { boundReaders = recoveryReaders; await reconciliation.run(lockOwner); });
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed });
       await ownResource(closer, 'guard', () => guard.close());

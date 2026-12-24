@@ -1,5 +1,6 @@
 // What the tests of a claimed order record that was never sent share: where such a purchase stands, and whether the wallet can buy again.
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, cpSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +42,24 @@ export async function assertBlocksNext(world, id) {
   const { code, message, sent } = await buyNext(world);
   assert.deepEqual([code, sent], ['purchase_wallet_blocked', { signatures: 0, confirms: 0, broadcasts: 0 }], message);
   assert.ok(message.includes(id));
+}
+
+/** The records of order records on the wallet's lane, as the client filed them. */
+export const orderRecords = async world => (await world.durableJournal.entries()).map(([, record]) => record).filter(record => record?.kind === 'create' && record.state);
+/**
+ * File records of an order record as the client does: on the wallet's lane, under the ID of a pass that names no purchase, and with the signed
+ * bytes in the record `signed`. `states` are `pass:state` texts. `change(content)` makes it another one than the one saved for `id`.
+ */
+export async function fileRecords(world, id, states, { change = () => {}, bytes } = {}) {
+  const transaction = JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction, lane = world.walletLane;
+  change(transaction.content);
+  const signed = bytes ?? Buffer.from(JSON.stringify(transaction)).toString('base64'), artifactHash = createHash('sha256').update(signed).digest('hex'), operationId = randomUUID();
+  for (const [passId, state] of states.map(each => each.split(':')))
+    await appendRecord(world, { operationId, lane, kind: 'create', paidWrite: true, debitOs: '0', artifactHash, passId, state, ...(state === 'signed' && { bytes: signed }) });
+}
+export async function appendRecord({ durableJournal }, record) {
+  const { lane, artifactHash, passId, state } = record;
+  await durableJournal.withOwnedOrAcquiredLane(lane, () => durableJournal.appendUnderLock(lane, `eb/${encodeURIComponent(lane)}/${artifactHash}/${passId}/${state}`, record));
 }
 
 /** What can happen after the claim of an order record and before its first request, each once. */
