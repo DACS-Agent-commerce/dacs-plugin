@@ -758,7 +758,7 @@ test('a closed unsent Start releases both stages only on durable proof', async t
     'a gapped history': p => { p.history[1].seq = 3; },
     'a history without its creation': p => { p.history[0].type = 'status'; },
     'an anchor intent': p => { p.history.push(anchorIntent(3)); },
-    'an anchor intent answered not issued': p => { p.history.push(anchorIntent(3), notIssued(4)); },
+    'an anchor intent answered not issued, both without an address and an Agreement hash': p => { p.history.push(anchorIntent(3), notIssued(4)); },
     'an orphan answer': p => { p.history.push(notIssued(3)); },
     'an anchored agreement': p => { Object.assign(p.operation.state.protocol, {stage: 'agreement-anchored', agreement: {hash: 'a'}}); },
     'an anchored attempt': p => { p.operation.state.protocol.attempts.push({step: 'agreement', outcome: 'anchored'}); },
