@@ -407,16 +407,36 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
         });
       },
       'open day move': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { settle: w.settle });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
         await w.journal.update(doc => {
           (doc.moves ??= []).push({ stage: 'payment', key: JSON.stringify([id, 'payment']), moveId: 'm1:payment', state: 'open' });
         });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'open settlement': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { settle: w.settle });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
         await w.journal.update(doc => {
           doc.settlementIntents.push(settled(id, 'payment', 'open'));
         });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'linked reservation without settlement': async (w, id) => {
         const finished = idOf(11);

@@ -45,7 +45,8 @@ const legacy = {
   // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
   // Fence-wait timeouts never prove nothing was sent, and an unknown-outcome view ends any unsent proof.
   // A payment_recovery_uncertain refusal on Re-check ends any live unsent proof and redraws the last view.
-  'portal.js': 'a2d89eafd87164d9c18c4fc91a1ba6316e77c92989f597d8fae54b5ffcebfffe',
+  // Shared endProof helper also covers /auto/recheck; pending wallet-error reports keep checking and stop refusals read /view once.
+  'portal.js': '5084dc4437e37e65a738fbb01c807add1d3d5f741de98976eb1f850e218e73fc',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

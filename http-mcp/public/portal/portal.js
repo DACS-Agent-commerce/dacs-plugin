@@ -805,10 +805,7 @@ async function purchaseFlow(id) {
   const recheckAction = () => action('Re-check DACS steps', async () => {
     explicitRecheck = true;
     try { render(await recheckUntilSettled()); } catch (error) {
-      if (error?.code === 'payment_recovery_uncertain' && typeof unsent === 'object' && unsent && !unsent.ended && lastView) {
-        unsent = { ended: true };
-        render(lastView);
-      }
+      endProof(error);
       throw error;
     } finally { explicitRecheck = false; }
   }, { cls: 'secondary', id: 'dacs-recheck' });
@@ -835,6 +832,11 @@ async function purchaseFlow(id) {
   const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
   const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
   let unsent = null, lastView = null;
+  const endProof = (error) => {
+    if (error?.code !== 'payment_recovery_uncertain' || typeof unsent !== 'object' || !unsent || unsent.ended || !lastView) return;
+    unsent = { ended: true };
+    render(lastView);
+  };
   const unsentText = (status) => {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
@@ -1036,6 +1038,18 @@ async function purchaseFlow(id) {
     await report({ walletError: error.message, ...(native && error.txHash ? { txHash: error.txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
     return latest;
   }
+  const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
+  async function followPendingReport(reported) {
+    if (!reported.poll?.pending) return;
+    try {
+      render(await recheckUntilSettled());
+    } catch (error) {
+      if (STOP_REFUSALS.has(error?.code)) {
+        try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the stop refusal. */ }
+      }
+      throw error;
+    }
+  }
   async function pay(view) {
     if (!view.payload) {
       render(view);
@@ -1079,13 +1093,14 @@ async function purchaseFlow(id) {
         throw new Error(`Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: ${id}.`);
       }
       render(reported);
+      await followPendingReport(reported);
       throw error;
     }
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
     log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
     // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
-    if (reported.poll?.pending) render(await recheckUntilSettled());
+    await followPendingReport(reported);
   }
   window.addEventListener('storage', (event) => {
     if (unsent && !unsent.ended && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);

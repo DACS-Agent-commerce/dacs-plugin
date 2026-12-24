@@ -304,11 +304,11 @@ async function pageWorld(t, portalAutoAdvance, page, { beforeVerify = async () =
   });
   const server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
   t.after(() => server.close());
-  async function open(p, { noted = false, onSend = () => {}, reply = { success: true, data: { hash: HASH_1 } } } = {}) {
+  async function open(p, { noted = false, onSend = () => {}, onRoute = () => {}, reply = { success: true, data: { hash: HASH_1 } } } = {}) {
     const { status, terms, termsHash } = world.ops.get(p.accountId, p.id), sent = [], shared = tabStorage();
     if (noted) shared.setItem(`dacs:payment:${p.id}`, JSON.stringify({ nonce: 7, txHash: HASH_1 }));
     const h = portalHarness({ status }, null, { page, shared, token: p.token, profile: PINNED, fixture: { id: p.id, terms, termsHash, address: BUYER },
-      transport: (path, options) => { sent.push([path.split('/').slice(5).join('/'), JSON.parse(options.body)]); return fetch(`${server.origin}${path}`, options); } });
+      transport: (path, options) => { const route = path.split('/').slice(5).join('/'); sent.push([route, JSON.parse(options.body)]); onRoute(route, path, options); return fetch(`${server.origin}${path}`, options); } });
     h.context.fakeProvider.request = async (request) => {
       h.wallet.push(request);
       if (request.method === 'readEffectHistory') return { success: true, data: { lane: request.params[0].lane, hash: null, records: [] } };
@@ -528,3 +528,93 @@ for (const [page, portalAutoAdvance] of PAGES) {
     assert.equal(w.world.stopGuard.isSuspended(p.id), true);
   });
 }
+
+for (const trigger of ['automatic', 'click']) {
+  test(`auto-advance page (not paused): a payment_recovery_uncertain refusal on /auto/recheck (${trigger}) ends the unsent proof and never offers a payment`, async (t) => {
+    let w;
+    w = await pageWorld(t, 'on', 'auto-advance', {
+      activeReport: async (args) => ({ operation: w.world.purchases.portalOperation(args.operationId, args.token), verification: { outcome: 'no_transaction_reported' } }),
+      beforeVerify: async () => { throw new OperationError('payment_recovery_uncertain', 'TEST journal unreadable'); },
+    });
+    const p = w.seed(`auto-uncertain-${trigger}`, 'approved');
+    const { h, sent, text, labels, click } = await w.open(p, {
+      reply: { success: false, data: null, error: { code: 'user_rejected', message: 'TEST rejected' } },
+    });
+    const logText = () => h.document.getElementById('log').text;
+    await click('Send payment from wallet');
+    assert.equal(sent.at(-1)[0], 'report');
+    assert.ok(text().includes(`Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
+    assert.deepEqual(labels(), [RECHECK]);
+    assert.equal(w.world.stopGuard.isSuspended(p.id), false);
+
+    if (trigger === 'automatic') {
+      await h.clock.advance(500);
+      for (let i = 0; i < 200 && !logText().includes('It is not known'); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    } else {
+      await click(RECHECK);
+    }
+
+    assert.ok(sent.some(([route]) => route === 'auto/recheck'), JSON.stringify(sent));
+    assert.ok(!sent.some(([route]) => route === 'protocol/recheck'), JSON.stringify(sent));
+    assert.ok(logText().includes('It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.'), logText());
+    assert.ok(!text().includes('Nothing was sent') && !text().includes('Nothing was paid'), text());
+    assert.ok(text().includes('Payment status: unknown. Do not pay again.'), text());
+    assert.doesNotMatch(text(), /Send payment from wallet|Approve exact terms/);
+    assert.deepEqual(labels(), [RECHECK]);
+    assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length, 1);
+    assert.equal(w.world.stopGuard.isSuspended(p.id), false);
+  });
+}
+
+test('plain page: after an unclear wallet answer with a hash, a pending report keeps checking until the settled payment appears without a reload', async (t) => {
+  let openGate, w;
+  const gate = new Promise((resolve) => { openGate = resolve; });
+  t.after(() => openGate());
+  w = await pageWorld(t, 'off', 'plain', {
+    activeReport: async (args) => {
+      w.world.db.prepare("UPDATE operations SET state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
+      await gate;
+      w.world.db.prepare("UPDATE operations SET status = 'settled_verified' WHERE id = ?").run(args.operationId);
+      return { operation: w.world.purchases.portalOperation(args.operationId, args.token), verification: { outcome: 'verified' } };
+    },
+  });
+  const p = w.seed('plain-unknown-pending', 'approved');
+  const { h, sent, text, click } = await w.open(p, {
+    reply: { success: false, data: { hash: HASH_1, nonce: 7 }, error: { code: 'outcome_unknown', message: 'TEST unknown' } },
+    onRoute: (route) => { if (route === 'protocol/recheck') openGate(); },
+  });
+  await click('Send payment from wallet');
+  const afterReport = sent.slice(sent.findIndex(([route]) => route === 'report') + 1).map(([route]) => route);
+  assert.deepEqual(afterReport, ['protocol/recheck']);
+  assert.ok(text().includes('settled_verified') && text().includes(HASH_1), text());
+  assert.doesNotMatch(text(), /Send payment from wallet|Approve exact terms/);
+  assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length, 1);
+});
+
+test('plain page: when the follow-up check of a pending report is refused by the stop file, the page reads /view once, shows Re-check, asks the wallet nothing and does not loop', async (t) => {
+  let openGate, w;
+  const gate = new Promise((resolve) => { openGate = resolve; });
+  t.after(() => openGate());
+  w = await pageWorld(t, 'off', 'plain', {
+    activeReport: async (args) => {
+      w.world.db.prepare("UPDATE operations SET state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
+      await gate;
+      return { operation: w.world.purchases.portalOperation(args.operationId, args.token), verification: { outcome: 'unavailable' } };
+    },
+  });
+  const p = w.seed('plain-pending-stop', 'approved');
+  const { h, sent, text, labels, click } = await w.open(p, {
+    reply: { success: true, data: { hash: HASH_1 } },
+    onRoute: (route) => { if (route === 'protocol/recheck') w.stop(); },
+  });
+  await click('Send payment from wallet');
+  const afterReport = sent.slice(sent.findIndex(([route]) => route === 'report') + 1).map(([route]) => route);
+  assert.deepEqual(afterReport, ['protocol/recheck', 'view']);
+  assert.deepEqual(labels(), [RECHECK]);
+  assert.ok(text().includes('was paused while writes were stopped'), text());
+  assert.doesNotMatch(text(), /Send payment from wallet|Approve exact terms/);
+  assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length, 1);
+  assert.equal(h.clock.timers.size, 0);
+  assert.equal(w.world.stopGuard.isSuspended(p.id), true);
+  openGate();
+});
