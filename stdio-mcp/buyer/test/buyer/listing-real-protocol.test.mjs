@@ -68,6 +68,10 @@ const allowed = {
   // It keeps the parts that buyer-adapter.mjs hands to one function of the purchase server. The real function runs.
   'test/helpers/start-resume-parts.mjs': {replaces: 'nothing: it notes the parts and the calls of the start resume',
     names: ['*?observe=start-resume', './start-resume.mjs', '/buyer/src/buyer-adapter.mjs', '?observe=', 'module', 'start-resume'], preloads: []},
+  // It keeps the parts that the purchase factory makes. The real functions run, with a wrapper around one where a test gives it.
+  'test/helpers/factory-parts.mjs': {replaces: 'nothing by itself: it notes ten functions of eight modules as runtime.mjs imports them',
+    names: ['./approval-guard.mjs', './authority-sources.mjs', './buyer-adapter.mjs', './composition-close.mjs', './enrollment-source.mjs', './page.mjs',
+      './seller-client.mjs', './wallet-seam.mjs', '/buyer/src/runtime.mjs'], preloads: []},
   // It runs alone in a process that install-archive.test.mjs starts.
   'test/helpers/seller-held-entry.mjs': {replaces: "one function of the client's seller connector, and one text of its protocol code when the caller names a cut",
     names: ['* holds the replaced text once', 'dacs/*'], preloads: []},

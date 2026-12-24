@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { doubles } from '../helpers/purchase-doubles.mjs';
@@ -15,11 +16,11 @@ process.env.NODE_ENV = 'test';
 process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
 await import('../helpers/activation-hook.mjs');
 
-const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
+const { contentHash, fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
 const { composeNodeWalletSession, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
-const { DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
+const { assertTp1Authority, DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const { entropyToMnemonic } = await import('@scure/bip39');
 const { wordlist } = await import('@scure/bip39/wordlists/english.js');
 const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
@@ -32,6 +33,7 @@ const { noteRefusal, toToolResult } = await import('../../src/seller-output.mjs'
 const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
+const { parts } = await import('../helpers/factory-parts.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
 const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
@@ -113,7 +115,9 @@ async function countWalletSignatures(t, onMessageSigned) {
  * Stand up a real purchase factory with a scripted node, Directory and seller.
  * Every member of `dacsProtocol` is built by `createPurchaseFactory` itself.
  * `password({dir, stateDir})` returns the settings that say where the keystore's password is. With `isDefaultKeystore` the keystore lies where
- * the server looks for it when `DEMOS_KEYSTORE` is unset.
+ * the server looks for it when `DEMOS_KEYSTORE` is unset. `moreListings` are the IDs of further Listings of the same seller, `enroll(request)` may
+ * change the node's answer about a seller, `settings` are more settings of the purchase, and `around` wraps parts of the factory (factory-parts.mjs).
+ * `reopen()` closes the factory and builds a new one over the same files.
  */
 async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
@@ -125,7 +129,12 @@ async function createFactoryWorld(t, {
   onNodeRequest = null,
   wrapStopWithClient = null,
   nodeMode = 'answer',
+  moreListings = [],
+  enroll = null,
+  settings = {},
+  around = {},
 } = {}) {
+  parts.reset(around);
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-')));
   chmodSync(dir, 0o700);
   const stateDir = join(dir, 'state');
@@ -139,10 +148,15 @@ async function createFactoryWorld(t, {
   t.mock.method(Date, 'now', clock.now);
   new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
 
-  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: START });
-  const locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
-  const listingAnchor = { kind: 'storage-program', locator };
-  const listings = new Map([[LISTING_ID, listing]]);
+  const offers = [LISTING_ID, ...moreListings].map(listingId => ({ listing: signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START }),
+    locator: `stor-${sha256Hex(`${SELLER.claim} ${listingId} factory`).slice(0, 40)}` }));
+  const listings = new Map(offers.map(({ listing }) => [listing.listingId, listing]));
+  const summaryOf = ({ listing, locator }) => listingRow(listing, {
+    anchor: { kind: 'storage-program', locator },
+    catalogObservedAt: START - 3_600_000,
+    offering: { title: listing.offering.title },
+    pricing: { kind: 'fixed' },
+  });
   const blocks = [];
   const node = {
     nonce: 7,
@@ -168,7 +182,8 @@ async function createFactoryWorld(t, {
     const url = new URL(input?.url ?? input);
     const progLocator = url.pathname.split('/storage-program/')[1];
     if (progLocator) {
-      if (progLocator === locator) return reply(url, { success: true, storageAddress: locator, owner: SELLER.address, data: listing });
+      const offer = offers.find(({ locator }) => locator === progLocator);
+      if (offer) return reply(url, { success: true, storageAddress: progLocator, owner: SELLER.address, data: offer.listing });
       const prog = blocks.map(programOf).find(({ storageAddress }) => storageAddress === progLocator);
       return reply(url, prog ?? { success: false }, prog ? 200 : 404);
     }
@@ -227,14 +242,14 @@ async function createFactoryWorld(t, {
     if (message === 'getNetworkParameters') return reply(url, accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }));
     if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
     if (message === 'getStorageProgram') {
-      if (data?.storageAddress === locator) return reply(url, accepted({ storageAddress: locator, owner: SELLER.address, data: listing }));
-      return reply(url, accepted(null));
+      const offer = offers.find(({ locator }) => locator === data?.storageAddress);
+      return reply(url, accepted(offer ? { storageAddress: offer.locator, owner: SELLER.address, data: offer.listing } : null));
     }
     if (message === 'getParticipantEnrollmentProof') {
       const { version, ...request } = data;
       assert.equal(version, 1);
       node.proofs.push(request);
-      return reply(url, signEnrollmentAnswer({ request, block: ENROLL_BLOCK }));
+      return reply(url, signEnrollmentAnswer({ request, block: ENROLL_BLOCK, ...await enroll?.(request) }));
     }
     if (message === 'searchStoragePrograms') {
       const found = blocks.map(programOf).filter(({ programName }) => programName === data.query)
@@ -257,26 +272,11 @@ async function createFactoryWorld(t, {
   async function directoryFetch(input) {
     const url = new URL(input?.url ?? input);
     if (url.pathname === `/api/dacs/sellers/${encodeURIComponent(SELLER.claim)}`) {
-      const summary = listingRow(listing, {
-        anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
-        offering: { title: listing.offering.title },
-        pricing: { kind: 'fixed' },
-      });
-      return reply(url, { identity: listing.seller.identity, reputation: {}, deals: [], listings: [summary] });
+      return reply(url, { identity: offers[0].listing.seller.identity, reputation: {}, deals: [], listings: offers.map(summaryOf) });
     }
-    if (url.pathname === `/api/dacs/listings/${LISTING_ID}/1` && url.searchParams.get('seller') === SELLER.claim) {
-      return reply(url, listing);
-    }
-    if (url.pathname === '/api/dacs/listings') {
-      const summary = listingRow(listing, {
-        anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
-        offering: { title: listing.offering.title },
-        pricing: { kind: 'fixed' },
-      });
-      return reply(url, { listings: [summary] });
-    }
+    const offer = offers.find(({ listing }) => url.pathname === `/api/dacs/listings/${listing.listingId}/1`);
+    if (offer && url.searchParams.get('seller') === SELLER.claim) return reply(url, offer.listing);
+    if (url.pathname === '/api/dacs/listings') return reply(url, { listings: offers.map(summaryOf) });
     return reply(url, { error: 'not_found' }, 404);
   }
 
@@ -324,7 +324,7 @@ async function createFactoryWorld(t, {
   const runtimeDeps = {
     fetchImpl: nodeFetch,
     now: clock.now,
-    purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN },
+    purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN, ...settings },
   };
   const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
   /** The tools of the real server over the same files, node and Directory. */
@@ -347,20 +347,27 @@ async function createFactoryWorld(t, {
         }
       : stopWithClient;
 
-  const factory = createPurchaseFactory(purchaseConfig, {
-    fetchImpl: nodeFetch,
-    directoryFetchImpl: directoryFetch,
-    chainFetchImpl: nodeFetch,
-    clock,
-    stepFeeCeilings,
-    terminal,
-    disconnect,
-    stopWithClient: stopFn,
-    exit: () => assert.fail('unexpected exit'),
-  });
-  t.after(() => factory.close());
-
-  const port = listingPortFor(purchaseConfig, { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock });
+  function openFactory(config) {
+    const network = { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock };
+    const factory = createPurchaseFactory(config, {
+      ...network,
+      stepFeeCeilings,
+      terminal,
+      disconnect,
+      stopWithClient: stopFn,
+      exit: () => assert.fail('unexpected exit'),
+    });
+    t.after(() => factory.close());
+    return { factory, port: listingPortFor(config, network) };
+  }
+  const { factory, port } = openFactory(purchaseConfig);
+  let current = factory;
+  async function reopen() {
+    await current.close();
+    const next = openFactory(Object.freeze({ ...purchaseConfig }));
+    current = next.factory;
+    return { ...next, ...await current.get() };
+  }
   const { binding, owner: transportOwner } = await port.ready();
 
   const seller = createStartSeller({
@@ -397,7 +404,7 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, offers, factory, port, reopen, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
 }
 
 const NO_PASSWORD = {
@@ -804,4 +811,165 @@ test('runtime wires stopWithClient onto the approval page so a client disconnect
   assert.equal(w.node.confirms, 0);
   assert.equal(w.node.broadcasts, 0);
   assert.deepEqual(w.seller.requests, []);
+});
+
+const MISMATCH = 'tp1_participant_profile_mismatch';
+/** Buy once, up to the recorded Agreement, and answer the saved purchase with its job. */
+async function buyOnce(w) {
+  const { adapter, readers } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+  assert.equal(answer.value?.status, 'awaiting_approval', inspect(answer));
+  const { id, terms } = readers.operation(answer.value.purchaseId);
+  return { id, jobId: terms.protocol.jobId };
+}
+/**
+ * Writes the saved purchases beside the open factory. `copy(id, change)` saves a copy of one under its own ID and job, and `change(id, change)`
+ * rewrites one and answers a function that puts it back. Both give `change` the row with its terms and its state read.
+ */
+function savedRows(t, w) {
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`), read = id => db.prepare('SELECT * FROM operations WHERE id = ?').get(id);
+  t.after(() => db.close());
+  // Some rows are written while the node's answer is on its way, which has a time limit. So no write here waits for the disk.
+  for (const pragma of ['busy_timeout = 5000', 'synchronous = OFF']) db.exec(`PRAGMA ${pragma}`);
+  const changed = (row, change) => {
+    const next = { ...row, terms: JSON.parse(row.terms), state: JSON.parse(row.state) };
+    change(next);
+    return { ...next, terms: JSON.stringify(next.terms), state: JSON.stringify(next.state) };
+  };
+  const update = ({ id, ...row }) => db.prepare(`UPDATE operations SET ${Object.keys(row).map(name => name + ' = ?')} WHERE id = ?`).run(...Object.values(row), id);
+  let copies = 0;
+  return {
+    copy(id, change = () => {}) {
+      const row = read(id), end = 'ABCDEFGH'[copies++], ids = { [id]: id.slice(0, -1) + end, [row.job_id]: row.job_id.slice(0, -1) + end };
+      const renamed = JSON.parse(Object.entries(ids).reduce((json, [from, to]) => json.replaceAll(from, to), JSON.stringify(row)));
+      const saved = changed({ ...renamed, idempotency_key: 'copy ' + end, handoff_token_hash: sha256Hex('copy ' + end) }, change), names = Object.keys(saved);
+      db.prepare(`INSERT INTO operations (${names}) VALUES (${names.map(() => '?')})`).run(...Object.values(saved));
+      return { id: saved.id, jobId: saved.job_id };
+    },
+    change(id, change) {
+      const row = read(id);
+      update(changed(row, change));
+      return () => update(row);
+    },
+    addAccount(id) {
+      const row = { ...db.prepare('SELECT * FROM accounts LIMIT 1').get(), id, auth_subject: id };
+      db.prepare(`INSERT INTO accounts (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
+      return id;
+    },
+  };
+}
+/** Asks the factory's own reader whether this wallet and the seller may act in a job. Answers null, or the code of the refusal. */
+async function jobAuthority(w, { port } = w) {
+  const { binding, owner } = await port.ready(), own = 'did:demos:agent:' + w.address.slice(2);
+  return async jobId => (await settle(assertTp1Authority(binding, owner.currentLocal(), [own, SELLER.claim], jobId))).code;
+}
+const all = (admit, jobs) => Promise.all(jobs.map(({ jobId }) => admit(jobId)));
+
+test('a signed seller entry admits one open job for its Listing', async t => {
+  let atProof = null;
+  const w = await createFactoryWorld(t, { moreListings: ['fixture-second'], enroll: ({ listingPin }) => atProof?.(listingPin.listingId) });
+  const job = await buyOnce(w), rows = savedRows(t, w), signed = { ...w.sigs }, asked = [...w.seller.requests], [, { listing, locator }] = w.offers;
+  let admit = await jobAuthority(w);
+  const pins = async work => { const from = w.node.proofs.length; await work(); return w.node.proofs.slice(from).map(({ listingPin }) => listingPin); };
+  const firstPin = { listingId: LISTING_ID, version: 1, contentHash: contentHash(w.offers[0].listing) }, secondPin = { listingId: listing.listingId, version: 1, contentHash: contentHash(listing) };
+  assert.deepEqual(await pins(async () => assert.equal(await admit(job.jobId), null)), [firstPin], 'one open job needs one signed entry for its own Listing');
+
+  // Another Listing of the same seller. The job that is asked last is answered first.
+  const elsewhere = rows.copy(job.id, ({ terms, state }) => {
+    terms.listing = { ...secondPin, anchor: { kind: 'storage-program', locator } };
+    state.protocol.listing = listing;
+  }), answered = Promise.withResolvers();
+  atProof = listingId => listingId === LISTING_ID ? answered.promise : undefined;
+  assert.deepEqual(await pins(async () => {
+    const slow = admit(job.jobId);
+    assert.equal(await admit(elsewhere.jobId), null);
+    answered.resolve();
+    assert.equal(await slow, null);
+  }).then(list => list.sort((a, b) => a.listingId < b.listingId ? -1 : 1)), [firstPin, secondPin]);
+
+  // A second open job on the first Listing appears while the node's answer is on its way.
+  let rival = null;
+  atProof = listingId => { if (listingId === LISTING_ID) rival ??= rows.copy(job.id); };
+  assert.deepEqual(await all(admit, [job, elsewhere]), [MISMATCH, null]);
+  atProof = null;
+  assert.deepEqual(await all(admit, [job, rival, elsewhere]), [MISMATCH, MISMATCH, null], 'an entry without a job says nothing about which of two it is for');
+  admit = await jobAuthority(w, await w.reopen());
+  assert.deepEqual(await all(admit, [job, rival, elsewhere]), [MISMATCH, MISMATCH, null], 'the same after a new start');
+
+  // What the other purchase has to be so that it does not count, and what still counts.
+  const ends = { stage: 'completed', bundle: { buyerCopyReadBack: true } }, stranger = 'did:demos:agent:' + '7'.repeat(64), account = rows.addAccount('local:0x' + '7'.repeat(64));
+  const settled = protocol => row => { row.status = 'settled_verified'; Object.assign(row.state.protocol, protocol); };
+  for (const [name, [answer, change]] of Object.entries({
+    'a cancelled purchase': [null, row => { row.status = 'cancelled'; }],
+    'a finished purchase': [null, settled(ends)],
+    'a paid purchase whose last copy was not read back': [MISMATCH, settled({ ...ends, bundle: { buyerCopyReadBack: false } })],
+    'a paid purchase that the seller has not finished': [MISMATCH, settled({ stage: 'payment-settled' })],
+    'a purchase from another seller': [null, ({ terms, state }) => { terms.seller.claim = state.protocol.listing.seller.identity.presentedBy = stranger; }],
+    'a purchase of another account': [null, row => { row.account_id = account; }],
+    'a purchase of another Listing': [null, ({ terms }) => { terms.listing.listingId = 'fixture-third'; }],
+    'a purchase of another version': [null, ({ terms }) => { terms.listing.version = 2; }],
+    'a purchase of another content': [null, ({ terms }) => { terms.listing.contentHash = 'e'.repeat(64); }],
+    'a purchase that cannot be checked': [MISMATCH, ({ state }) => { state.protocol.listing = null; }],
+  })) {
+    const undo = rows.change(rival.id, change);
+    assert.equal(await admit(job.jobId), answer, name);
+    undo();
+  }
+  assert.equal(await admit(job.jobId), MISMATCH, 'the other purchase is open again');
+  assert.deepEqual([w.sigs, w.seller.requests, w.node.broadcasts], [signed, asked, 1], 'no answer signed, asked the seller or sent anything');
+});
+
+test('a job tag must match even when the seller and Listing agree', async t => {
+  // The signed entries of the node name no job. Here each is given the job that a row names, after the real reader has checked it.
+  let tags = [{}], afterRead = null, atProof = null;
+  const w = await createFactoryWorld(t, { enroll: () => atProof?.(), around: {
+    openStdioEnrollmentSource: (make, given) => ({ async openEnrollmentReader(...asked) {
+      const reader = await make(given).openEnrollmentReader(...asked);
+      return { close: () => reader.close(), entriesFor: async (...args) => (await reader.entriesFor(...args)).flatMap(entry => tags.map(tag => ({ ...entry, ...tag }))) };
+    } }),
+    createStdioAuthoritySources(make, given) {
+      const { participantImplementations: { entriesFor }, ...sources } = make(given);
+      return { ...sources, participantImplementations: { async entriesFor(...args) { const entries = await entriesFor(...args); afterRead?.(); return entries; } } };
+    },
+  } });
+  const job = await buyOnce(w), rows = savedRows(t, w), rival = rows.copy(job.id), signed = { ...w.sigs }, asked = [...w.seller.requests], admit = await jobAuthority(w);
+  const own = { jobId: job.jobId }, others = { jobId: rival.jobId };
+  for (const [name, given, answers] of [
+    ['an entry for each job', [own, others], [null, null]],
+    ['the entry of the other job is revoked', [own, { ...others, revoked: true }], [null, MISMATCH]],
+    ['only an entry for the other job', [others], [MISMATCH, null]],
+    ['an entry for no job', [{ jobId: null }], [MISMATCH, MISMATCH]],
+    ['two entries for one job', [own, own], [MISMATCH, MISMATCH]],
+    ['no entry names a job', [{}], [MISMATCH, MISMATCH]],
+  ]) {
+    tags = given;
+    assert.deepEqual(await all(admit, [job, rival]), answers, name);
+  }
+  const end = rows.change(rival.id, row => { row.status = 'cancelled'; });
+  tags = [others];
+  assert.equal(await admit(job.jobId), MISMATCH, 'an entry for another job is no entry, also when only one job is open');
+  tags = [{}];
+  assert.equal(await admit(job.jobId), null, 'the control: one open job and an entry without a job');
+
+  // The saved purchase changes while its entry is read, and right after the read.
+  const changes = { 'another content': ({ terms }) => { terms.listing.contentHash = 'e'.repeat(64); }, 'another seller': ({ terms }) => { terms.seller.claim = 'did:demos:agent:' + '7'.repeat(64); },
+    'no such job': row => { row.job_id = null; } };
+  for (const [name, change] of Object.entries({ ...changes, 'another state': ({ state }) => { state.protocol.revision += 1; } })) for (const when of ['during', 'after']) {
+    let undo = null;
+    const strike = () => { undo ??= rows.change(job.id, change); };
+    if (when === 'during') atProof = strike; else afterRead = strike;
+    assert.equal(await admit(job.jobId), when === 'during' && changes[name] ? 'authority_evidence_changed' : MISMATCH, `${name}, ${when} the read`);
+    atProof = afterRead = null;
+    undo();
+    assert.equal(await admit(job.jobId), null, name + ': the control, with the purchase as it was');
+  }
+  end();
+  assert.deepEqual([w.sigs, w.seller.requests, w.node.broadcasts], [signed, asked, 1], 'no answer signed, asked the seller or sent anything');
+
+  // The factory closes while the entry is read.
+  let closing = null;
+  tags = [own];
+  afterRead = () => { closing ??= w.factory.close(); };
+  assert.equal(await admit(job.jobId), MISMATCH, 'a factory that closed admits nobody');
+  await closing;
 });
