@@ -456,6 +456,10 @@ test('the purchase room is made for never counts as movable', async t => {
   const [beforeDoc] = parsed(dir);
   assert.equal(archivableStages(beforeDoc, target, target), null);
   assert.deepEqual(archivableStages(beforeDoc, target, NEW), ['anchor', 'payment']);
+  // A resolution that is not finished keeps the purchase out of the archive. A finished one, and one of another purchase, do not.
+  const resolving = (purchaseId, state) => archivableStages({...beforeDoc, resolutionAudit: [{purchaseId, state}]}, target, NEW);
+  assert.deepEqual([resolving(target, 'pending'), resolving(target, 'done'), resolving(NEW, 'pending')], [null, ['anchor', 'payment'], ['anchor', 'payment']]);
+  assert.equal(archivableStages({...beforeDoc, resolutionAudit: null}, target, NEW), null);
   assert.equal(await locked(w, owner => w.journal.archiveApprovals(owner, () => true, target)), others.length);
   const [afterDoc, {moved}] = parsed(dir);
   assert.ok(target in afterDoc.approvals);

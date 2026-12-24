@@ -2163,7 +2163,7 @@ const heldStatusView = id => ({
   labels: {network: networkIdentityLabel(STATUS_DOMAIN), status: PURCHASE_STATUS_HELP.awaiting_approval},
   next: 'none',
   message: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for '
-    + 'it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
+    + "it, and its reserved amount stays reserved. To resolve it, close this app, open a terminal in the plugin's stdio-mcp folder and run: npm run resolve:purchase -- followed by the purchase ID.",
 });
 
 test('an unmatched purchase stays held after a restart, a day change and a status call', async t => {

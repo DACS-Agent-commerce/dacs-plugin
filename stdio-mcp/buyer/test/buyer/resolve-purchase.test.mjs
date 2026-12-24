@@ -651,6 +651,118 @@ test('an unclear answer from the chain resolves nothing', async t => {
   assert.equal(reading, 2);
 });
 
+test("a started payment reservation beside a sent order record is given up on the payment's own records", async t => {
+  // Pay's own entry of the wallet stopped between the two debits: the order record has its amount, the payment has none.
+  const w = await world(t), {reserveKeyed} = w.ledger;
+  w.ledger.reserveKeyed = function (key, ...rest) { return JSON.parse(key)[1] === 'payment' ? stopped() : reserveKeyed.call(this, key, ...rest); };
+  await assert.rejects(w.buy('half'), /stopped here/);
+  w.ledger.reserveKeyed = reserveKeyed;
+  const id = w.saved().active, rows = () => w.saved().reservations.map(row => [row.stage, row.state]), {operation, history} = w.ports;
+  await w.keepSlot(id, 'issued');
+  await w.records(id, 'anchor', SENT, {named: true});
+  assert.deepEqual([rows(), w.ledger.keyedAll().map(({stage}) => stage), w.entry(id).agreementAnchor, w.entry(id).payment], [[['anchor', 'open'], ['payment', 'open']], ['anchor'], 'done', 'approved']);
+  const view = change => given => ({...given, journal: {...given.journal, ...change(given.journal)}}), log = kind => async (asked, stage, work) => work({records: [], laneOwner: {}, readChecked: async () =>
+    [{artifactHash: 'a'.repeat(64), passId: 'p1', state: 'signed', kind}, {artifactHash: 'a'.repeat(64), passId: 'p2', state: 'dispatch-started', kind}]});
+  const cases = {
+    'a payment that the journal calls issued': {ports: view(journal => ({liveView: () => { const shown = structuredClone(journal.liveView()); shown.entries[id].payment = 'issued'; return shown; }}))},
+    'a payment that the journal calls done': {ports: view(journal => ({liveView: () => { const shown = structuredClone(journal.liveView()); shown.entries[id].payment = 'done'; return shown; }}))},
+    'a claimed payment slot of the journal': {ports: view(journal => ({approvalView: owner => { const shown = structuredClone(journal.approvalView(owner)); (shown.useIntents[id] ??= {})['2:payment'] = {writeState: 'issued'}; return shown; }}))},
+    'a payment that only the client calls issued': {cold: asked => ({...savedView(w, asked), status: 'payment_uncertain'}), operation: asked => ({...operation(asked), status: 'payment_uncertain'}), history: asked => [...history(asked), {type: 'payment_handoff'}]},
+    'a started dispatch of the payment': {effects: log('native')}, 'a started dispatch of an unknown kind': {effects: log('other')},
+  };
+  for (const [name, {ports, cold, effects = null, ...readers}] of Object.entries(cases)) {
+    noCall(await command(w, id, {ports, ...(cold && {cold}), open: async () => { Object.assign(w, {effects}); Object.assign(w.ports, readers); }}), name, {says: UNCLEAR});
+    w.effects = null;
+    Object.assign(w.ports, {operation, history});
+  }
+  const kept = w.record(id, 'anchor'), run = await command(w, id);
+  assert.equal(run.answer, 'resolved', run.shown);
+  for (const fact of ['Part: Payment to the seller', "A reservation was started for this part, but the spending file shows no amount for it. The wallet's own record shows that this payment was never sent."])
+    assert.ok(run.atPrompt[0].shown.split('\n').includes(fact), run.shown);
+  assert.deepEqual([run.calls.map(({kind, proof}) => [kind, proof.stage]), rows(), w.record(id, 'anchor'), w.record(id, 'payment')], [[['abandoned-no-write', 'payment']], [['anchor', 'open'], ['payment', 'abandoned-no-write']], kept, undefined]);
+});
+
+test('a settlement is repaired only on the kind of proof that its name asks for, and keeps no more than what is left', async t => {
+  const {w, id} = await lostPayment(t), mine = rows => rows.find(row => row.key === keyOf(id, 'payment')), whole = text(parts(PRICE, ceiling, 0n)), none = text(parts(0n, 0n, 0n));
+  w.answer = () => w.verified(id);
+  const named = (end, retained) => given => ({...given, journal: {...given.journal, liveView: () => {
+    const shown = structuredClone(given.journal.liveView());
+    Object.assign(mine(shown.settlementIntents), {settlementId: `${id}:payment:9${end}`, retained});
+    return shown;
+  }}});
+  const proven = outcome => given => ({...given, settlementEvidence: {acceptPassiveResult: () => outcome, acceptRevocation: () => outcome, isVerifiedEvidence: asked => asked === outcome}});
+  const executed = Object.freeze({kind: 'executed', feeOs: ceiling}), revoked = Object.freeze({kind: 'revoked', bindingClosedRevision: 1, clientOperation: 'cancelled'});
+  for (const [name, ...changes] of [
+    ['a cancelled write for an executed one', named(':executed', none), proven(revoked)], ['an executed write for a cancelled one', named(':revoked', whole), proven(executed)],
+    ['a failed write', named(':failed-unused', whole)], ['a held one', named(':held', whole)], ['a name without a kind', named('', whole)], ['a longer kind', named(':not-executed', whole)],
+  ]) noCall(await command(w, id, {ports: given => changes.reduce((ports, change) => change(ports), given)}), name, {says: UNCLEAR});
+  // An earlier settlement left less of one amount than this one would keep.
+  for (const amount of ['priceOs', 'networkFeeOs']) {
+    const less = ports => ({...ports, ledger: {keyedAll: () => { const rows = structuredClone(ports.ledger.keyedAll()); mine(rows).remaining[amount]--; return rows; }}});
+    noCall(await command(w, id, {ports: less}), `less left of ${amount}`, {says: UNCLEAR});
+  }
+  assert.deepEqual([w.charged(id, 'payment'), w.record(id, 'payment').settlements], [PRICE + ceiling, []]);
+  assert.equal((await command(w, id)).answer, 'resolved');
+});
+
+test('records that do not fit each other get no question, whichever of them it is', async t => {
+  const view = change => given => ({...given, journal: {...given.journal, liveView: () => { const shown = structuredClone(given.journal.liveView()); change(shown); return shown; }}});
+  const debits = change => given => ({...given, ledger: {keyedAll: () => { const rows = structuredClone(given.ledger.keyedAll()); return change(rows) ?? rows; }}});
+  async function refuses(w, id, cases) { for (const [name, change] of Object.entries(cases)) noCall(await command(w, id, {ports: change}), name, {says: name === 'an unreadable list of tries' ? UNCLEAR : CANNOT}); }
+  const mineOf = (id, stage) => rows => rows.find(row => row.key === keyOf(id, stage));
+  const tried = (id, more) => ({purchaseId: id, kind: 'replay-settlement', key: keyOf(id, 'payment'), stage: 'payment', operatorId: 'Bo', assertedAt: AT, state: 'pending', target: {settlementId: 'x'}, ...more});
+  const zero = text(parts(0n, 0n, 0n)), ended = (id, stage, more) => ({stage, key: keyOf(id, stage), purchaseId: id, intentId: 'early', settlementId: `${id}:${stage}:1:executed`, retained: zero, release: true, historySeq: 1, expectedRevision: 1, state: 'done', ...more});
+  const moved = (id, stage, more) => ({key: keyOf(id, stage), stage, moveId: `restart:x:${stage}`, state: 'done', ...more});
+
+  // A settlement that was started: its reservation, its debit and an earlier try have to be the ones that belong to it.
+  const paid = await lostPayment(t), {settlementId} = paid, mine = mineOf(paid.id, 'payment'), other = keyOf(paid.id, 'anchor'), again = (...more) => view(shown => { shown.resolutionAudit = more.map(change => tried(paid.id, {target: {settlementId}, ...change})); });
+  paid.w.answer = () => paid.w.verified(paid.id);
+  await refuses(paid.w, paid.id, {
+    'a reservation under the key of the other part': view(shown => { mine(shown.reservations).key = other; }), 'a try under the key of the other part': again({key: other}), 'a debit under the key of the other part': debits(rows => { mine(rows).key = other; }),
+    'a debit of another purchase under this key': debits(rows => { mine(rows).purchaseId = paid.other; }), 'a reservation under a key of another purchase': view(shown => { mine(shown.reservations).key = keyOf(paid.other, 'payment'); }),
+    'two tries': again({}, {operatorId: 'Cy'}), 'two debits': debits(rows => [...rows, mine(rows)]), 'a reservation that is only started': view(shown => { mine(shown.reservations).state = 'open'; }),
+    'no debit': debits(rows => rows.filter(row => row !== mine(rows))), 'a debit that is released': debits(rows => { mine(rows).released = true; }),
+    'a debit that has the settlement': debits(rows => { mine(rows).settlements.push({id: settlementId, released: true, retained: parts(PRICE, ceiling, 0n), prior: parts(PRICE, ceiling, 0n)}); }),
+    'a try of another kind': again({kind: 'link-ledger-only'}), 'a try for another settlement': again({target: {settlementId: 'x'}}), 'an unreadable list of tries': view(shown => { shown.resolutionAudit = null; }),
+  });
+  noCall(await command(paid.w, paid.id, {ports: again({}), lines: ['']}), 'its own earlier try', {asked: 1, says: 'The purchase ID was not typed. This command made no repair.'});
+  for (const [name, change] of Object.entries({'another purchase': {purchaseId: paid.other}, 'another status': {status: 'payment_reported'}}))
+    noCall(await command(paid.w, paid.id, {cold: asked => ({...savedView(paid.w, asked), ...change})}), `a first look at ${name}`, {says: 'The saved purchase changed while its records were opened. Start the command again.'});
+
+  // An amount that only the ledger knows: nothing may have happened to it before.
+  const w = await world(t), id = await w.buy('one'), own = mineOf(id, 'payment');
+  await w.edit(document => { document.reservations = document.reservations.filter(row => row.stage !== 'payment'); });
+  await refuses(w, id, {
+    'a try without its settlement': view(shown => { shown.resolutionAudit = [tried(id)]; }), 'a finished settlement of the journal': view(shown => { shown.settlementIntents.push(ended(id, 'payment')); }), 'a finished move of the journal': view(shown => { shown.moves.push(moved(id, 'payment')); }),
+    'a settlement of the ledger': debits(rows => { own(rows).settlements.push({id: 'early', released: false, retained: parts(0n, 0n, 0n), prior: parts(0n, 0n, 0n)}); }), 'a move of the ledger': debits(rows => { own(rows).moves.push({id: 'early'}); }), 'a released amount': debits(rows => { own(rows).released = true; }),
+  });
+  noCall(await command(w, id, {ports: view(shown => { shown.settlementIntents.push(ended(id, 'payment', {state: 'closed-refused', code: 'purchase_settlement_stale_evidence'})); }), lines: ['']}), 'a settlement that was refused', {asked: 1, says: 'No name was given.'});
+
+  // A reservation that was started alone: it is open, and nothing else is known about its part. Both parts are changed, because a part without a repair leaves the next one.
+  const lost = await lostDebits(t), both = change => view(shown => { for (const stage of ['anchor', 'payment']) change(shown, stage); }), unsent = names => view(shown => { shown.settlementIntents.push(ended(lost.id, 'payment', {state: 'open', ...names})); });
+  await refuses(lost.w, lost.id, {
+    'a linked reservation without its debit': both((shown, stage) => { mineOf(lost.id, stage)(shown.reservations).state = 'linked'; }), 'a finished settlement of it': both((shown, stage) => { shown.settlementIntents.push(ended(lost.id, stage)); }),
+    'a finished move of it': both((shown, stage) => { shown.moves.push(moved(lost.id, stage)); }),
+    'a release of an unsent Start, by its row': unsent({intentId: 'unsent:payment:1'}), 'a release of an unsent Start, by its settlement': unsent({settlementId: 'unsent:payment:1'}),
+    'an open move of the other part': view(shown => { shown.moves.push(moved(lost.id, 'payment', {state: 'open'})); }),
+  });
+  for (const world of [paid.w, w, lost.w]) assert.deepEqual(audits(world), []);
+});
+
+test('an ending that is gone in the locked read stops the command at once', async t => {
+  const {w, id} = await lostRelease(t, 'anchor'), seen = savedView(w, id), {status, state} = w.readers.operation(id);
+  assert.deepEqual([seen.status, seen.outcome.code], [status, 'cancelled_unpaid']);
+  // The same status and stage, and an entry of the history that takes the ending away.
+  let isGone = true;
+  const gone = given => ({...given, readers: {...given.readers, history: asked => [...given.readers.history(asked), ...(isGone ? [{seq: 99, type: 'broadcast_reported'}] : [])]}});
+  noCall(await command(w, id, {ports: gone}), 'before the screen', {says: 'The saved purchase changed while its records were opened. Start the command again.'});
+  isGone = false;
+  noCall(await command(w, id, {ports: gone, lines: [NAME, () => { isGone = true; return id; }]}), 'after the screen', {asked: 2, says: CHANGED});
+  // An ending that the first look did not show stops it too.
+  noCall(await command(w, id, {cold: () => ({purchaseId: id, status, stage: state.protocol.stage, outcome: {class: 'readback-only', code: status}})}), 'a new ending', {says: 'The saved purchase changed while its records were opened. Start the command again.'});
+  assert.deepEqual([w.charged(id, 'anchor'), audits(w)], [ceiling + STORAGE, []]);
+});
+
 test('a change between the screen and the answer stops the command', async t => {
   const {w, id, other} = await lostPayment(t), {operation} = w.ports, key = keyOf(id, 'payment');
   w.answer = () => w.verified(id);

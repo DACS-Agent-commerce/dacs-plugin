@@ -198,17 +198,19 @@ export function checkPurchaseRecord(record) {
 }
 const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry[key]));
 const holderOf = document => Object.keys(document.entries).filter(id => holds(document.entries[id]));
-/** Whether the journal itself shows an unfinished reservation, day move or settlement for purchase `id`. */
-function hasOpenAmount({reservations = [], moves = [], settlementIntents = []}, id) {
+/** Whether the journal itself shows an unfinished reservation, day move, settlement or resolution for purchase `id`. */
+function hasOpenAmount({reservations = [], moves = [], settlementIntents = [], resolutionAudit = []}, id) {
   const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
   const released = stage => settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true);
   return reservations.some(row => row.purchaseId === id && (row.state === 'open' || (row.state === 'linked' && !released(row.stage))))
     || moves.some(row => row.state === 'open' && keys.includes(row.key))
-    || settlementIntents.some(row => row.purchaseId === id && row.state === 'open');
+    || settlementIntents.some(row => row.purchaseId === id && row.state === 'open')
+    || !Array.isArray(resolutionAudit) || resolutionAudit.some(row => row.purchaseId === id && row.state === 'pending');
 }
 /**
  * The closed paid stages of purchase `id` that the journal itself allows to move to the archive, or null.
- * Keeps `except`, the active purchase, any entry holding an issued write, and any open or unreleased reservation, day move or settlement.
+ * Keeps `except`, the active purchase, any entry holding an issued write, any open or unreleased reservation, day move or settlement, and
+ * any unfinished resolution.
  */
 export function archivableStages(document, id, except) {
   if (id === except || document.active === id || holds(document.entries?.[id] ?? {}) || hasOpenAmount(document, id)) return null;

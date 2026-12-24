@@ -50,9 +50,13 @@ const TEXT = {
 };
 const SAYS = {
   [REPLAY]: 'A settlement was started for this part, but the spending file does not show it.',
-  [ABANDON]: "A reservation was started for this part, but the spending file shows no amount for it. The wallet's own record shows that nothing was sent for this purchase.",
+  [ABANDON]: "A reservation was started for this part, but the spending file shows no amount for it. The wallet's own record shows that ",
   [LINK]: 'An amount is reserved in the spending file, but the purchase file has no entry for it.',
 };
+/** What that record shows for a started reservation of each part. */
+const NOTHING_SENT = {anchor: 'nothing was sent for this purchase.', payment: 'this payment was never sent.'};
+/** What the first look at a purchase calls each ending that `endingOf` can prove. */
+const ENDINGS = ['order_recorded_never_paid', 'ended_record_unknown', 'cancelled_unpaid', 'expired_unpaid'];
 
 /** Ends a run with one of the fixed texts and the answer of the command. */
 class Ending extends Error {
@@ -158,32 +162,38 @@ function repairOf(view, records, purchaseId, stage) {
   return null;
 }
 
-/** Whether the client or the journal says that a write of this purchase left, which the wallet's history may not show. */
-function saysSent(journal, owner, purchaseId, operation, history) {
+/**
+ * Whether the client or the journal says that a write left, which the wallet's history may not show. The order record is written before the
+ * payment, so a payment counts against both parts and the order record only against itself.
+ */
+function saysSent(journal, owner, purchaseId, stage, operation, history) {
   const {entries} = journal.liveView(), {payment, agreementAnchor} = entries[purchaseId] ?? {}, slots = journal.approvalView(owner).useIntents[purchaseId] ?? {};
-  return operation.state?.protocol?.walletAnchorClaimed === true || paymentIssued(operation, history) || [payment, agreementAnchor].some(state => state === 'issued' || state === 'done')
-    || ['1:anchor-create', '2:payment'].some(name => Object.hasOwn(slots, name) && slots[name].writeState !== 'approved');
+  const isOut = (state, slot) => state === 'issued' || state === 'done' || (Object.hasOwn(slots, slot) && slots[slot].writeState !== 'approved');
+  return paymentIssued(operation, history) || isOut(payment, '2:payment')
+    || (stage === 'anchor' && (operation.state?.protocol?.walletAnchorClaimed === true || isOut(agreementAnchor, '1:anchor-create')));
 }
 
-/** Ends the run unless the complete checked history shows for every signed artifact that it was never sent. */
-async function requireNothingSent(readChecked) {
-  const records = await readChecked();
-  if (!Array.isArray(records) || Object.values(Object.groupBy(records, ({artifactHash}) => artifactHash)).some(group => classifyDispatchHistory(group).status !== 'never-transmitted')) throw new Ending(TEXT.unclear);
+/** Ends the run unless the checked history shows for every signed artifact that it was never sent. For the payment, a CREATE does not count. */
+async function requireNothingSent(readChecked, stage) {
+  const records = await readChecked(), own = Array.isArray(records) ? records.filter(({kind}) => stage === 'anchor' || kind !== 'create') : null;
+  if (!own || Object.values(Object.groupBy(own, ({artifactHash}) => artifactHash)).some(group => classifyDispatchHistory(group).status !== 'never-transmitted')) throw new Ending(TEXT.unclear);
 }
 
 /** The outcome that this wallet's evidence registers now for a started settlement. Without a decisive answer the run ends. */
 async function provenOutcome({settlementEvidence, readers}, {stage, settlement}, binding, readChecked) {
   let outcome;
-  if (settlement.settlementId.endsWith(':revoked')) {
+  // The name of a settlement ends with the kind of outcome that it was started for. No other kind can finish it.
+  const expected = /:(executed|revoked)$/.exec(settlement.settlementId)?.[1];
+  if (expected === 'revoked') {
     const records = await readChecked();
     outcome = settlementEvidence.acceptRevocation(binding, {records});
-  } else {
+  } else if (expected) {
     const before = await readChecked(), answer = await readers.passiveVerification(binding.purchaseId, stage), latest = await readChecked();
     // Only the answer about this very part is one. That another transaction used the nonce says nothing about it.
     if (!isDeepStrictEqual(latest, before) || answer?.status !== 'verified' || answer.stage !== stage || answer.operationId !== binding.operationId) throw new Ending(TEXT.unclear);
     outcome = settlementEvidence.acceptPassiveResult(answer, binding);
   }
-  if (settlementEvidence.isVerifiedEvidence(outcome, binding) !== true) throw new Ending(TEXT.unclear);
+  if (!expected || outcome.kind !== expected || settlementEvidence.isVerifiedEvidence(outcome, binding) !== true) throw new Ending(TEXT.unclear);
   return outcome;
 }
 
@@ -212,13 +222,13 @@ async function readRepair(ports, owner, purchaseId, use) {
   if (kind === LINK) return use(reading());
   return withSettlementHistory(owner, purchaseId, stage, async ({readChecked}) => {
     if (kind === ABANDON) {
-      if (saysSent(journal, owner, purchaseId, operation, history)) throw new Ending(TEXT.unclear);
-      await requireNothingSent(readChecked);
+      if (saysSent(journal, owner, purchaseId, stage, operation, history)) throw new Ending(TEXT.unclear);
+      await requireNothingSent(readChecked, stage);
       return use(reading());
     }
     const binding = {purchaseId, operationId: row.binding.operationId, stage, reservedWriteId: row.binding.reservedWriteId}, outcome = await provenOutcome(ports, repair, binding, readChecked);
     const retained = outcome.kind === 'revoked' ? ZERO : {...record.remaining, networkFeeOs: outcome.feeOs};
-    if (!sameAmounts(settlement.retained, retained)) throw new Ending(TEXT.unclear);
+    if (!sameAmounts(settlement.retained, retained) || Object.keys(ZERO).some(name => retained[name] > record.remaining[name])) throw new Ending(TEXT.unclear);
     return use(reading({binding, outcome, retained}), outcome);
   });
 }
@@ -228,7 +238,8 @@ function screenOf({purchaseId, saved, kind, stage, row, record, audit, outcome, 
   const {priceOs, networkFeeOs, storageFeeOs} = record?.remaining ?? asAmounts(row.parts), dem = amount => `${osToDem(amount)} DEM`;
   const amounts = `price ${dem(priceOs)}, network fee ${dem(networkFeeOs)}, storage ${dem(storageFeeOs)}.`;
   const lines = [`Purchase: ${purchaseId}`, `Saved status: ${saved.status}`, `Part: ${PARTS[stage]}`,
-    record ? `Reserved for this part: ${amounts} It counts on ${record.day}.` : `Planned for this part, charged on no day: ${amounts}`, SAYS[kind]];
+    record ? `Reserved for this part: ${amounts} It counts on ${record.day}.` : `Planned for this part, charged on no day: ${amounts}`,
+    kind === ABANDON ? SAYS[kind] + NOTHING_SENT[stage] : SAYS[kind]];
   if (kind === REPLAY) {
     lines.push(outcome.kind === 'revoked' ? "The wallet's own record shows that this was never sent, and the order was cancelled."
       : `The chain shows that this ${stage === 'payment' ? 'payment was made' : 'order record was written'}.`);
@@ -294,7 +305,8 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     if (interrupted) return 'stopped';
     const shown = await orEnd(() => deferSignals(() => ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, reading => reading))), TEXT.unclear), {saved, audit} = shown;
     if (interrupted) return 'stopped';
-    if (cold?.purchaseId !== purchaseId || cold.status !== saved.status || cold.stage !== saved.stage || (saved.ending && cold.outcome?.code !== saved.ending)) throw new Ending(TEXT.moved);
+    if (cold?.purchaseId !== purchaseId || cold.status !== saved.status || cold.stage !== saved.stage
+      || (ENDINGS.includes(cold.outcome?.code) ? cold.outcome.code : null) !== saved.ending) throw new Ending(TEXT.moved);
 
     say(screenOf(shown));
     const name = audit ? audit.operatorId : await ask(TEXT.askName);
