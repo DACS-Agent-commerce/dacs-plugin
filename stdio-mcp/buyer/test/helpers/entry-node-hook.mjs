@@ -55,7 +55,7 @@ function feeOf(value) {
 /** Names the part of a native payment that is not the scenario's, or returns undefined. Gas plus the signed fees may equal the limit. */
 function wrongPart({to, amount, data, transaction_fee: signed}) {
   const {payee, amountOs, feeCeilingOs} = scenario.payment, [kind, send] = Array.isArray(data) ? data : [], args = send?.args;
-  if (kind !== 'native' || send.nativeOperation !== 'send' || !Array.isArray(args) || args.length !== 2) return 'form';
+  if (kind !== 'native' || send?.nativeOperation !== 'send' || !Array.isArray(args) || args.length !== 2) return 'form';
   if (addressOf(to) !== payee || addressOf(args[0]) !== payee) return 'payee';
   if (amountOf(amount, args[1]) !== BigInt(amountOs)) return 'amount';
   const fees = ['network_fee', 'rpc_fee', 'additional_fee'].map(name => feeOf(signed?.[name]));

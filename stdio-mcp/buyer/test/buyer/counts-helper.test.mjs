@@ -58,8 +58,8 @@ async function runSteps(t, steps, {scenario = supportedScenario(), env = {}} = {
 }
 
 /** The signed content of the fixture payment. Its fees are 9 DEM, with the gas exactly the 10 DEM that are left. */
-const payment = ({to = PAYEE, amount = '1000000000', args = [PAYEE, '1000000000'], fees = {}, type = 'native'} = {}) => ({type, to, amount, nonce: 1,
-  data: ['native', {nativeOperation: 'send', args}], transaction_fee: {network_fee: '8000000000', rpc_fee: '1000000000', additional_fee: '0', rpc_address: null, ...fees}});
+const payment = ({to = PAYEE, amount = '1000000000', args = [PAYEE, '1000000000'], fees = {}, type = 'native', data = ['native', {nativeOperation: 'send', args}]} = {}) => ({
+  type, to, amount, nonce: 1, data, transaction_fee: {network_fee: '8000000000', rpc_fee: '1000000000', additional_fee: '0', rpc_address: null, ...fees}});
 const read = (message, data = {}) => ['send', {method: 'nodeCall', params: [{message, data}]}];
 const names = ({events}) => events.map(({name}) => name);
 
@@ -121,7 +121,8 @@ test('a payment with another payee, another amount or a fee above the limit is r
       {...whole, amount: 2}, {...whole, args: [PAYEE, 2]}, {...whole, amount: 2, args: [PAYEE, 2]}, {amount: '01000000000', args: [PAYEE, '01000000000']}, {amount: 1}],
     fee: [{fees: {network_fee: '8000000001'}}, {fees: {rpc_fee: '1000000001'}}, {fees: {additional_fee: '1'}}, {...whole, fees: {...whole.fees, additional_fee: 1}},
       {fees: {network_fee: '17000000000'}}, {fees: {network_fee: '01'}}, {fees: {network_fee: 0.5}}, {fees: {network_fee: -1}}, {fees: {rpc_fee: null}}],
-    form: [{args: [PAYEE]}, {args: [PAYEE, '1000000000', '1000000000']}, {type: 'other'}, {type: null}],
+    form: [{args: [PAYEE]}, {args: [PAYEE, '1000000000', '1000000000']}, {type: 'other'}, {type: null},
+      {data: ['native']}, {data: null}, {data: ['other', {nativeOperation: 'send', args: whole.args}]}, {data: ['native', {nativeOperation: 'other', args: whole.args}]}],
   };
   const pay = stage => change => ['pay', {stage, content: payment(change)}], wrong = Object.entries(refused).flatMap(([part, changes]) => changes.map(change => [part, change]));
   const steps = [...allowed.map(pay('confirmTx')), ...wrong.map(([, change]) => pay('confirmTx')(change)), pay('broadcastTx')({to: OTHER_PAYEE}), pay('broadcastTx')({})];
