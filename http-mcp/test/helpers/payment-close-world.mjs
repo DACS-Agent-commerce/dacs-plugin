@@ -102,7 +102,6 @@ function requests({ wallet, now, lane }) {
 
 /** Another buyer's purchase in the same store, in its payment handoff with a pay grant of its own. Its relay requests are real. */
 export async function otherBuyer({ db, id = OTHER_ID, accountId = OTHER_ACCOUNT, wallet = createEphemeralWallet(), now, network, admission = null }) {
-  const proof = admission?.preparePaymentGrant({ operationId: id });
   const at = new Date(now()).toISOString(), payee = '0x' + '7'.repeat(64), amountOs = '3000000000';
   seedPurchase(db, { operationId: id, accountId, wallet: wallet.address, handoffExpiresAt: now() + 60 * MINUTE });
   const terms = { buyer: { accountId, wallet: wallet.address }, seller: { payee }, price: { amountOs }, network }, termsHash = contentHash(terms);
@@ -113,6 +112,10 @@ export async function otherBuyer({ db, id = OTHER_ID, accountId = OTHER_ACCOUNT,
   run("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)", wallet.address, accountId, at, 'link-' + id);
   run("INSERT INTO challenges VALUES (?,?,'approve',null,'{}','approval',?,?,null,null)", 'approve-' + id, 'nonce-' + id, at, at);
   run('INSERT INTO approvals VALUES (?,?,?,?,?,?,?)', 'approval-' + id, id, 'approve-' + id, wallet.address, termsHash, 'fixture', at);
+  // As the handoff route does: the proof is taken for the saved purchase, just before its payment is handed out.
+  run("UPDATE operations SET status='approved' WHERE id=?", id);
+  const proof = admission?.preparePaymentGrant({ operationId: id });
+  run("UPDATE operations SET status='payment_handoff' WHERE id=?", id);
   run(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
     VALUES (?,'dem-transfer',?,?,0,1,?,?,?,?,?)`, id, network, wallet.address, payee, amountOs, payload, sha256Hex(canonicalize(JSON.parse(payload))), at);
   const transfer = { nonce: 1, to: payee, amountOs, payloadDigest: await nativePayloadDigest(content) };
