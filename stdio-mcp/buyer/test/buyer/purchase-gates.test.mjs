@@ -418,6 +418,21 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
           doc.settlementIntents.push(settled(id, 'payment', 'open'));
         });
       },
+      'linked reservation without settlement': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } }));
+      },
+      'linked reservation with non-releasing settlement': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } }));
+        await w.journal.update(doc => {
+          doc.settlementIntents.push({ ...settled(id, 'payment', 'done'), release: false });
+        });
+      },
+      'linked reservation with refused settlement': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } }));
+        await w.journal.update(doc => {
+          doc.settlementIntents.push(settled(id, 'payment', 'closed-refused'));
+        });
+      },
     };
     for (const [name, prepareCase] of Object.entries(cases)) await t.test(name, async st => {
       const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-kept-'));
