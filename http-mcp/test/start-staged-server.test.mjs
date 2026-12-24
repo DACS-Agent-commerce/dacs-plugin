@@ -322,6 +322,7 @@ test('a Start resumes from the last saved seller step', async (t) => {
     ['no nonce', { ...p('bundle'), challenge: undefined }], ['a foreign context nonce', { ...p('answer'), contextChallenge: { answer: { sessionNonce: '00'.repeat(32) } } }],
     ['a signed bundle in place of the unsigned one', { ...p('bundle'), identity: { ...p('bundle').identity, bundle: p('bundle').buyerBundle } }],
     ['an identity without a delegation signature', { ...p('challenge'), sessionDelegation: { payload: p('challenge').sessionDelegation.payload } }],
+    ['a delegation signature without its message', { ...p('signed'), delegationMessage: undefined }],
     ['a delegation without a claim', { ...p('draft'), sessionBegin: { ...p('draft').sessionBegin, claim: undefined } }],
     ['a delegation of another job', { ...p('draft'), sessionDelegation: { payload: { ...p('draft').sessionDelegation.payload, jobId: 'other' } } }],
     ['a context without its challenge answer', { ...p('resolved'), contextChallenge: undefined }], ['no begin at all', {}],

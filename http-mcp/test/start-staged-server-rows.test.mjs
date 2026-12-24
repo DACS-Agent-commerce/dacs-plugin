@@ -11,6 +11,7 @@ import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
 
 const { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } = await import('@kynesyslabs/dacs-client');
 const { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
+const { shownPurchase } = await import('../src/sdk/unsent-agreement.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
 const { createChallengeService } = await import('../src/wallet/challenges.mjs');
@@ -81,6 +82,21 @@ test('an enabled Start and sign answer carry the TP-1 view and call no passive r
   const named = await stagedWorld(t, { config: { sellerIdentities: 'on' }, routerOptions: { sellerIdentities: { cached: () => ({ name: 'TEST seller' }) } } });
   const answer = await named.start();
   assert.deepEqual([answer.status, answer.body.sellerIdentity], [200, { name: 'TEST seller' }]);
+
+  // answerView carries the shown status from shownPurchase on both Start and sign.
+  const unknown = await stagedWorld(t, { routerOptions: {
+    shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops: unknown.ops,
+      delivery: { releaseRecord: () => ({ complete: true, delivery: { state: 'claimed' } }) }, accountId, operationId, status, now: () => unknown.clock.at }),
+  } });
+  unknown.saveThrough('signatures');
+  unknown.delivery = claimed;
+  unknown.write({ status: 'expired' });
+  const recoveryView = await unknown.start();
+  assert.deepEqual([recoveryView.status, recoveryView.body.status, recoveryView.body.start.resume.kind], [200, 'agreement_pending', 'create-recovery']);
+  const signShown = await stagedWorld(t, { routerOptions: { shownPurchase: ({ status }) => ({ status: status === 'agreement_pending' ? 'shown_pending' : status }) } });
+  assert.equal((await signShown.start()).body.status, 'shown_pending');
+  await signShown.openStage('sign');
+  assert.equal((await own(signShown, 'sign')).body.status, 'shown_pending');
 });
 
 test('Start and sign take the buyer binding only from the admitted row and refuse a binding id in the request', async (t) => {
@@ -328,6 +344,17 @@ test('each stage route refuses a replaced, expired, closed, relinked or re-terme
     world.alters.agreementBeginRequest = alter;
     assert.deepEqual([refused(await world.start()), world.record(), world.nonces], [REFUSED, null, []], name);
   }
+  const alteredAnswers = [
+    ['begin', 'agreementBeginAccept', (result) => ({ ...result, claim: `did:demos:agent:${'99'.repeat(32)}` })],
+    ['begin', 'agreementIdentity', (result) => ({ ...result, delegation: { ...result.delegation, message: 'TEST other delegation' } })],
+    ['delegation', 'agreementDelegation', (result) => ({ ...result, message: 'TEST other identity' })],
+  ];
+  for (const [stage, action, alter] of alteredAnswers) {
+    const world = await stagedWorld(t), record = await world.openStage(stage);
+    world.alters[action] = alter;
+    assert.deepEqual(refused(await own(world, stage)), REFUSED, `${action}: altered answer`);
+    assert.deepEqual([world.record(), world.actions().at(-1)], [record, action], `${action}: altered answer moves nothing`);
+  }
 
   // The answer comes from the purchase as it stands after the last await.
   const world = await stagedWorld(t);
@@ -418,6 +445,15 @@ test('two unfinished requests cannot send twice', async (t) => {
   after.points.read = () => { if (after.record().stage === 'presentation') { delete after.points.read; after.unlink(); } };
   landed.gate.release();
   assert.deepEqual((await Promise.all([landed.first, landed.second])).map(({ status }) => status), [200, 409]);
+
+  // A purchase closed after the shared delegation landed still stops the request that joined it.
+  const closedAfter = await stagedWorld(t);
+  await closedAfter.openStage('delegation');
+  const shared = await joined(closedAfter);
+  closedAfter.points.read = () => { if (closedAfter.record().stage === 'presentation') { delete closedAfter.points.read; closedAfter.write({ status: 'cancelled' }); } };
+  shared.gate.release();
+  const [firstShared, secondShared] = await Promise.all([shared.first, shared.second]);
+  assert.deepEqual([firstShared.status, refused(secondShared)], [200, REFUSED]);
 
   for (const stage of ['begin', 'presentation', 'context', 'sign']) {
     const action = STEPS.find(([name]) => name === stage)[1], other = await stagedWorld(t), record = await other.openStage(stage), gate = other.hold(`${action}:entry`), body = other.signed[stage](), running = other.stage(stage, body);
