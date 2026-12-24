@@ -6,6 +6,7 @@
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
+import { WritesStopped } from '../stop-guard.mjs';
 import { CREATE_JOURNAL_HEADER, onlySigningStarted, retainedRetirementBinding, retirementStarted } from './agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from './agreement-create-lane.mjs';
 import { authenticate, readCanonicalBody } from './agreement-create-routes.mjs';
@@ -135,17 +136,23 @@ async function project(view, delivery, deliveryId, current, record) {
   return view.get(lane);
 }
 
-function requireAuthority(delivery, row) {
+function requireAuthority(delivery, row, stopGuard) {
   const authority = delivery.effectAuthority(row.operation_id);
-  if (!authority.ok) fail(authority.reason);
+  if (!authority.ok) {
+    if (authority.reason === 'writes_stopped') {
+      stopGuard?.commitObservation({ operationId: row.operation_id, route: 'agreement-create/journal', cause: 'stopped' });
+      throw new WritesStopped('writes_stopped');
+    }
+    fail(authority.reason);
+  }
 }
 
-async function journalRequest(delivery, view, row, { lane, record }, now, checkRead) {
+async function journalRequest(delivery, view, row, { lane, record }, now, checkRead, stopGuard) {
   const request = JSON.parse(Buffer.from(row.request_bytes).toString('utf8'));
   if (lane !== walletLane({ network: request.network, chainIdentity: request.transaction.content.chainIdentity, address: row.wallet })) fail('not_found');
   if (record?.stage === started && !delivery.events(row.id).some(event => event.kind === 'browser-stage')) {
     checkFirst(record, lane, request);
-    requireAuthority(delivery, row);
+    requireAuthority(delivery, row, stopGuard);
   }
   return view.withWalletLock(lane, async () => {
     const history = delivery.events(row.id);
@@ -162,9 +169,10 @@ async function journalRequest(delivery, view, row, { lane, record }, now, checkR
     if (stages.length === 0) {
       checkFirst(record, lane, request);
       if (current !== undefined && !canReplace(current, record, delivery, row.id)) fail('evidence_conflict');
-      requireAuthority(delivery, row);
+      requireAuthority(delivery, row, stopGuard);
       const pass = history.findLast(event => event.kind === 'pass');
       if (!((pass?.body.expiresAt ?? row.claim_expires_at) > now())) fail('expired');
+      stopGuard?.afterAuthorization({ operationId: row.operation_id, route: 'agreement-create/journal', automatic: true });
     }
     const { stage, hash, nonce } = record;
     delivery.appendEvent({ deliveryId: row.id, kind: 'browser-stage', body: { stage, hash, nonce, lane, record } });
@@ -189,7 +197,7 @@ async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) 
 }
 
 /** Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. */
-export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null,
+export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null, stopGuard = null,
   logger = null, now = () => Date.now(), readRetirementNonce = null }) {
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const view = journal && createLaneView({ journal });
@@ -208,7 +216,7 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
       const operation = checkRead();
       if (action === 'retire') return res.json({ retirement: await retireRequest(delivery, journal, recorder, operation.terms?.protocol?.jobId, row, body, readRetirementNonce) });
       if (action === 'result') return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
-      const answer = await journalRequest(delivery, view, row, body, now, checkRead);
+      const answer = await journalRequest(delivery, view, row, body, now, checkRead, stopGuard);
       if (body.op === 'get') checkRead();
       res.json(answer);
     });
@@ -223,7 +231,7 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
     if (error.code === 'journal-busy') return res.status(503).json({ error: 'journal_locked' });
     if (error instanceof OperationError) {
       const status = error.code === 'not_found' ? 404 : error.code === 'invalid_request' ? 400 : error.code === 'not_configured' ? 503 : 409;
-      return res.status(status).json({ error: error.code, message: status === 503 ? error.message : error.code });
+      return res.status(status).json({ error: error.code, message: status === 503 || error instanceof WritesStopped ? error.message : error.code });
     }
     logger?.error('agreement_create_error', { code: 'server_error', path: req.originalUrl.split('?')[0] });
     res.status(500).json({ error: 'server_error' });

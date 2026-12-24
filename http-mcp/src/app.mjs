@@ -404,7 +404,7 @@ async function assembleApp(options, cleanup) {
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
       agreementCreate: createDelivery
-        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, signedAdmission, logger, now })
+        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
         : null,
     });
     const portalRouter = routerFactories.portal(routeInputs.portal);
@@ -426,7 +426,7 @@ async function assembleApp(options, cleanup) {
         return Number.isSafeInteger(nonce) && nonce >= 0 ? { status: 'observed', nonce } : { status: 'unavailable' };
       } catch { return { status: 'unavailable' }; }
     };
-    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, logger, now, readRetirementNonce }));
+    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, stopGuard, logger, now, readRetirementNonce }));
   }
   if (routeInputs.agreementCreate) app.use(routerFactories.agreementCreate(routeInputs.agreementCreate));
 

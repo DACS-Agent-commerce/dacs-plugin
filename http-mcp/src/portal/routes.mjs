@@ -72,10 +72,11 @@ const TERMS_MEMBERS = ['profile', 'operation', 'network', 'rail', 'domain', 'buy
 const EVIDENCE_MEMBERS = ['listingMode', 'directoryMode', 'paymentMode', 'simulated', 'reportedTxHash', 'networkIdentity', 'commitment', 'receipt', 'next', 'actionable', 'protocol'];
 // Purchase routes whose handler reads the purchase through the passive reader before any purchase action.
 const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
-// Ordinary purchase effect routes guarded before body parsing and authentication while writes are stopped.
+// Purchase effect routes guarded before body parsing and authentication while writes are stopped.
 const GUARDED_EFFECT_ROUTES = ['challenge', 'approve', 'handoff', 'native-payment/lane',
   'agreement/identity', 'agreement/plan', 'agreement/sign',
-  'completion/request', 'completion/countersign', 'protocol/recheck'].map((route) => `/portal/api/purchase/:id/${route}`);
+  'completion/request', 'completion/countersign', 'protocol/recheck',
+  'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 const REPORTABLE_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
 const SDK_STOP_CODES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
 // Refusals under which nothing records a wallet report: purchases off, the client's purchase hold, or a TP-1 binding failure.
@@ -226,7 +227,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return { status, body };
   };
   const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError }) : (_req, _res, next) => next();
-  if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, stopMiddleware);
+  if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, (req, res, next) => (!startIntents && req.path.includes('/intent/') ? next() : stopMiddleware(req, res, next)));
   const guardAfterAuth = (req, route, { automatic = false } = {}) => {
     if (!stopGuard) return null;
     const operation = actionPurchase(req);
@@ -570,7 +571,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
 
   // One Start approval for the embedded wallet (switch on only).
-  startIntents?.mount(router, { api, json, answerView, address, ranOut });
+  startIntents?.mount(router, { api, json, answerView, address, ranOut, stopGuard });
 
   // ---- DACS protocol purchase steps (offline fixture builds only) ----
   // Each returns the exact messages the bound wallet signs next; the server

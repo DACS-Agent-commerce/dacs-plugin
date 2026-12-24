@@ -204,7 +204,7 @@ export const SURFACES = [
   ...[rpc, DEVNET_NATIVE_RPC_PATH].map(path => route('GET', path, 'relay')),
   ...[rpc, rpc + '/github-user', DEVNET_NATIVE_RPC_PATH, DEVNET_NATIVE_BINDING_PATH, '/portal/api/devnet-native-wallet-profile', '/portal/api/embedded-wallet/profile'].map(path => route('POST', path, 'relay')),
   ...['/', '/assets/tx-signature.mjs', '/nonce/:address', '/network'].map(path => route('GET', probe + path, 'relay')), route('USE', probe + '/assets', 'asset'),
-  ...words('challenge claim pass').map(action => route('POST', purchase + 'agreement-create/' + action, 'json')),
+  ...words('challenge claim pass resume').map(action => route('POST', purchase + 'agreement-create/' + action, 'json')),
 ];
 
 const binding = 'purchase startup binding', authority = 'testnet wallet pin';

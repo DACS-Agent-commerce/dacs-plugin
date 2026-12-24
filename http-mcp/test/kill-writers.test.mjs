@@ -38,8 +38,11 @@ const GUARDED_ORDINARY_ROUTES = [
   'agreement/identity', 'agreement/plan', 'agreement/sign',
   'completion/request', 'completion/countersign', 'protocol/recheck',
 ];
+const GUARDED_START_ROUTES = [
+  'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign',
+];
 const PASSIVE_ROUTES = ['view', 'native-payment/readback', 'withdraw-approval'];
-const SPECIAL_ROUTES = ['report', 'auto/recheck', ...START_ROUTES];
+const SPECIAL_ROUTES = ['report', 'auto/recheck'];
 
 function listenApp(app) {
   const server = http.createServer(app);
@@ -165,7 +168,7 @@ test('every guarded ordinary portal route refuses writes_stopped before body par
     endPurchase: async (args) => { declined.push(args); return { ended: { state: 'ended', page: args.why, buyerSigned: false }, walletRelease: null }; },
   });
   const routes = collectPurchaseRoutes(world.router);
-  const known = new Set([...GUARDED_ORDINARY_ROUTES, ...PASSIVE_ROUTES, ...SPECIAL_ROUTES]);
+  const known = new Set([...GUARDED_ORDINARY_ROUTES, ...GUARDED_START_ROUTES, ...PASSIVE_ROUTES, ...SPECIAL_ROUTES]);
   for (const route of routes) {
     assert.ok(known.has(route), `unclassified purchase route: ${route}`);
   }

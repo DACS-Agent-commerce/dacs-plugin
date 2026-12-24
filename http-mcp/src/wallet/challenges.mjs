@@ -79,7 +79,7 @@ export function createChallengeService({ db, origin, ttlSeconds, now = () => Dat
   // Verifies the signature against the stored message and that the stored
   // binding equals what the caller (server route) expects, then atomically
   // consumes the challenge. Any mismatch leaves the challenge unconsumed.
-  function verifyAndConsume({ challengeId, purpose, expectedBinding, signature, consumedBy }) {
+  function verifyAndConsume({ challengeId, purpose, expectedBinding, signature, consumedBy, beforeConsume = null }) {
     const row = select.get(challengeId);
     // For a caller that names its account, another account's challenge answers as one that does not exist, before any other check.
     if (!row || (expectedBinding.account !== undefined && JSON.parse(row.binding).account !== expectedBinding.account)) throw new ChallengeError('unknown_challenge', 'challenge not found');
@@ -93,6 +93,7 @@ export function createChallengeService({ db, origin, ttlSeconds, now = () => Dat
     if (!verifyDemosSignature({ address: stored.address, message: row.message, signature })) {
       throw new ChallengeError('bad_signature', 'wallet signature does not verify for this challenge');
     }
+    beforeConsume?.({ challengeId, address: stored.address, binding: stored, accountId: row.account_id });
     const result = consume.run(new Date(now()).toISOString(), consumedBy, challengeId, new Date(now()).toISOString());
     if (result.changes !== 1) throw new ChallengeError('challenge_replayed', 'challenge was already used or expired');
     return { challengeId, address: stored.address, binding: stored, message: row.message, accountId: row.account_id };
