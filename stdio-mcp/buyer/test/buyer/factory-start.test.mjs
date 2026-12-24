@@ -8,6 +8,7 @@ import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, read
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { runEntry } from '../helpers/entry-child.mjs';
@@ -787,6 +788,16 @@ test('runtime wires stopWithClient onto the approval page so a client disconnect
 const filesOf = dir => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
   .map(({ parentPath, name }) => join(parentPath, name)).sort().map(path => [path, readFileSync(path, 'base64')]));
 
+/** Copy the saved purchase `id` for another wallet, in the same store and until the test ends. Returns the number of the copy. */
+function saveForAnotherWallet(t, w, id) {
+  const db = new DatabaseSync(w.keystorePath + '.purchases.sqlite', { enableForeignKeyConstraints: false }), number = 'pur_' + 'b'.repeat(16);
+  const row = { ...db.prepare('SELECT * FROM operations WHERE id = ?').get(id), id: number, account_id: 'local:0x' + 'b'.repeat(64), job_id: null, handoff_token_hash: 'b'.repeat(64) };
+  const names = Object.keys(row);
+  db.prepare(`INSERT INTO operations (${names}) VALUES (${names.map(() => '?')})`).run(...Object.values(row));
+  t.after(() => { db.prepare('DELETE FROM operations WHERE id = ?').run(number); db.close(); });
+  return number;
+}
+
 test('through the real server a limit of 4000 DEM lets a purchase reach its first page, 10 DEM do not cover its fees, and without a limit setting nobody is asked', async t => {
   for (const [cap, code, pages] of [['4000', 'approval_declined', 1], ['10', 'purchase_budget_cap_exceeded', 0], [undefined, 'purchase_limit_invalid', 0], ['', 'purchase_limit_invalid', 0], ['${user_config.daily_cap_dem}', 'purchase_limit_invalid', 0]]) {
     const w = await createFactoryWorld(t, { settings: { DEMOS_DAILY_CAP_DEM: cap }, answer: () => 'deny' }), answer = await (await w.serverTools())('dacs_buy', w.request);
@@ -825,12 +836,32 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     cases.push(['no limit setting', invalid, { DEMOS_DAILY_CAP_DEM: undefined }]);
     const before = files(), rows = await w.inChild({ jobs: cases.map(([, , settings]) => ({ env: { ...w.env, ...settings }, calls: [...repeats, ...others].map(args => ['dacs_buy', args]) })) });
     for (const [index, [name, code]] of cases.entries()) for (const [at, { answer, databases, requests, links, opened }] of rows[index].entries()) {
-      const isRepeat = at < repeats.length, isNew = at === rows[index].length - 1;
-      expectResult(answer, isRepeat ? view : refusal(code), !isRepeat);
+      const isRepeat = at < repeats.length, isNew = at === rows[index].length - 1, { purchaseId: number } = [...repeats, ...others][at];
+      expectResult(answer, isRepeat ? view : number ? { code } : refusal(code), !isRepeat);
       assert.deepEqual([databases, requests, links], [isNew ? [] : [w.keystorePath + '.purchases.sqlite'], 0, 0], `${name} ${at}`);
       assert.deepEqual(opened.filter(path => /lock|wallet-journal/.test(path)), [], `${name} ${at}`);
     }
     assert.deepEqual([files(), effects()], [before, done]);
+  });
+
+  // The code, the file that brings it, and what is written into that file.
+  const spendFile = `${w.keystorePath}.purchase-budget/spend-ledger.json`, budgets = join(w.stateDir, 'purchase-budgets.json');
+  const faults = { ...Object.fromEntries(Object.entries(limits).map(([name, [code, text]]) => [name, [code, limitsFile, text]])),
+    'a damaged spend file': [invalid, spendFile, '{broken'], 'a damaged list of spend files': ['purchase_budget_reconciliation_required', budgets, '{broken'] };
+  /** The requests with a saved purchase, with a number that this wallet has not saved, and without a number. */
+  const asked = foreign => [...repeats.map(args => [args, () => view]), ...[foreign, 'pur_' + 'a'.repeat(16)].map(number => [{ purchaseId: number }, code => ({ code })]),
+    ...[{ ...w.request, version: 2 }, { ...w.request, new_purchase: true }].map(args => [args, code => OUTWARD_REFUSALS[code] ? refusal(code) : { code }])];
+
+  await t.test('and a number that this wallet has not saved gives the code alone', async t => {
+    const foreign = saveForAnotherWallet(t, w, purchaseId), call = await w.serverTools(), before = files();
+    for (const [name, [code, file, text]] of Object.entries(faults)) {
+      const kept = readFileSync(file, 'utf8');
+      try {
+        put(file, text);
+        for (const [args, expected] of asked(foreign)) expectResult(await call('dacs_buy', args), expected(code), !repeats.includes(args));
+      } finally { put(file, kept); }
+      assert.deepEqual([files(), effects()], [before, done], name);
+    }
   });
 
   await t.test('and with records that cannot be read it only names the limit', async t => {

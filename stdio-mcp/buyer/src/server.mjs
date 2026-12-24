@@ -171,12 +171,14 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
   const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
   const heldStep = id => factory?.heldStep(id) ?? null;
-  /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands, and while the records cannot be read it
-   * says nothing about a purchase. Both errors are noted. */
+  /** The code of `refusal` alone, as an error of its own. */
+  const codeOnly = refusal => Object.assign(Error(refusal.code), { code: refusal.code });
+  /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands. For a purchase number that this wallet
+   * has not saved, and while the records cannot be read, it says nothing about a purchase. Both errors are noted. */
   const startedOr = async (refusal, asked) => {
     const { startedPurchase } = await import('./cold-status.mjs');
     const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(refusal, 'before-signing'); });
-    if (!view) throw refusal;
+    if (!view) throw asked.purchaseId ? codeOnly(refusal) : refusal;
     noteRefusal('dacs_buy', refusal, 'call');
     return view;
   };

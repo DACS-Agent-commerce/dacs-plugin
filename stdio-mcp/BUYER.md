@@ -181,7 +181,8 @@ purpose). It is built around two separate local approvals, **Start** and **Pay**
   `purchaseId` or by its Listing, answers the saved view of that purchase, as
   `dacs_purchase_status` does. A Listing finds only the purchase that was started
   without `new_purchase`; any other one needs its `purchaseId`. If the saved records
-  cannot be read, the answer is the code of the limit.
+  cannot be read, or this wallet has no purchase with that `purchaseId`, the answer
+  is the code of the limit alone.
 
 When the wallet does not open after the first approval, for example because the
 password is wrong, nothing is signed or sent. The purchase ends and the amounts it
