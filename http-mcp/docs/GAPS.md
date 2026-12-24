@@ -59,8 +59,8 @@ request and never got a lease (`purchase-recovery.md`). These stay held after a 
 The server hands each buyer session's purchase client a closing action, `closePayment`, that
 finds only that session's own purchases. The installed
 client does not call it yet, so while the server runs, a cancel of a payment that a wallet
-request signed answers `payment_uncertain` and the wallet stays held until a restart. What
-is missing is in the client:
+request signed, and that nothing shows as failed, answers `payment_uncertain` and the wallet
+stays held until a restart. What is missing is in the client:
 
 - its cancel does not ask for the close when the lane reader answers `signed`;
 - its wallet source has no cancellation that depends on that close, so the cancel after a
@@ -84,9 +84,11 @@ and keeps its wallet:
 - **A payment on which the hash of another failed transaction was reported.** The proof for a
   payment that failed on the chain is its own transaction: read back as failed, and the one
   that the payment's grant confirmed. The grant saves that hash once. A payment that this
-  server broadcast settles when it lands and its own hash is reported. One that was confirmed
-  and not broadcast stays held, also when it is on the chain: the server keeps the signed copy
-  that a settlement compares with only when it broadcasts.
+  server broadcast settles when it lands and its own hash is reported. One that was not
+  confirmed yet stays held, because after a report no confirmation is taken for it.
+- **A payment that was confirmed and not broadcast.** It stays held, with or without a report,
+  also when it is on the chain: the server keeps the signed copy that a settlement compares
+  with only when it broadcasts.
 
 ## A purchase whose wallet was linked again
 

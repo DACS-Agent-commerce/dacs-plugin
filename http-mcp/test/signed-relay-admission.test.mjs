@@ -447,6 +447,18 @@ test('final authorization accepts only the registered transport a current bindin
   assert.equal(sends, 1);
 });
 
+test('no transaction is confirmed for a payment once a hash was reported on it', async t => {
+  const p = await purchase(t, await accepted(t)), { w, tx } = p, status = value => w.run('UPDATE operations SET status=? WHERE id=?', value, operationId);
+  for (const reported of ['broadcast_reported', 'payment_uncertain']) {
+    status(reported);
+    p.refuse(confirm(tx));
+    assert.equal(p.grant().confirmed_hash, null, reported);
+  }
+  status('payment_handoff');
+  p.send(confirm(tx));
+  assert.equal(p.grant().confirmed_hash, tx.hash);
+});
+
 test('grant and auth rows hold only hashes and bounded metadata', async t => {
   const p = await purchase(t, await accepted(t)), header = p.w.header(), body = confirm(p.tx);
   const result = p.send(body, header);

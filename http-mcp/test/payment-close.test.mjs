@@ -669,7 +669,7 @@ test('the store lets a native payment end as cancelled only with its proof', asy
   };
   for (const [note, ...statements] of [['another hash', confirmed(), failure(OTHER_HASH)], ['another state', confirmed(), failure(HASH, 'confirmed')], ['no state', confirmed(), failure(HASH, null)],
     ['a late hash alone', confirmed(), `UPDATE write_coordinates SET reported_tx_hash='${HASH}'`], ['an unreadable observation', confirmed(), `UPDATE write_coordinates SET reported_tx_hash='${HASH}', observation='{'`],
-    ['no confirmed hash', failure()], ['an empty confirmed hash', confirmed(''), failure()], ['another confirmed hash', confirmed(OTHER_HASH), failure()],
+    ['no confirmed hash', failure()], ['an empty confirmed hash', confirmed(''), failure()], ['another confirmed hash', confirmed(OTHER_HASH), failure()], ['a confirmed hash in capital letters', confirmed(HASH.toUpperCase()), failure()],
     ['the confirmed hash of its Agreement request alone', confirmed(HASH, 'create'), failure()], ['a verified settlement', confirmed(), failure(), "UPDATE write_coordinates SET verified_at='now'"]]) {
     refusedFrom(changed(...statements), `a failed payment with ${note}`);
   }
@@ -677,6 +677,9 @@ test('the store lets a native payment end as cancelled only with its proof', asy
   mark(named, 'payment_failure_checked');
   refusedFrom(named, 'a failed payment with an event in place of its confirmed hash');
   refusedFrom(changed(confirmed()), 'a confirmed payment that nobody reported');
+  const unsigned = fresh();
+  for (const sql of [confirmed(), failure()]) assert.equal(unsigned.run(sql).changes, 1, sql);
+  refusedFrom(unsigned, 'a failed payment with a confirmed hash on a grant that no request signed');
   passes(changed(confirmed(), failure()), 'a failed payment whose grant confirmed the reported transaction');
 
   // Purchases without a native payment, and other endings, are as before.

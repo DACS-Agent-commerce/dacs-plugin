@@ -245,6 +245,16 @@ test('any other refusal of the store during a cancel stays an error and changes 
   assert.deepEqual(await w.cancel(a), FREED);
 });
 
+test('a purchase without a payment is never answered as a payment that is held', async (t) => {
+  const w = await declinedPaymentWorld(t), { operation: { id } } = await w.prepare('first'), status = w.status({ id });
+  w.h.app.db.exec("CREATE TEMP TRIGGER test_refusal BEFORE UPDATE ON operations WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, 'native_payment_cancel_unproven'); END");
+  const answer = await cancelText(w, { id });
+  assert.deepEqual([answer.isError, answer.status, w.status({ id })], [true, undefined, status]);
+  assert.match(answer.text, /The server failed to complete this request/);
+  w.h.app.db.exec('DROP TRIGGER temp.test_refusal');
+  assert.deepEqual(await w.cancel({ id }), FREED);
+});
+
 test('one wallet\'s signature keeps no other buyer waiting for a cancel or a status, and a recheck of theirs works afterwards', async (t) => {
   const w = await declinedPaymentWorld(t), signing = await w.handedOut('first');
   const declined = await declinedPaymentWorld(t, { beside: w }), sent = await declinedPaymentWorld(t, { beside: w });
