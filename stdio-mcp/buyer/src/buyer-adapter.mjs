@@ -1,7 +1,7 @@
 // The buyer's purchase flow: a new purchase up to its first approval, the frame that every later step runs in, and the view of a saved
 // purchase. Only `buy` starts a purchase, and it refuses while purchases are held.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { canonicalize, CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS, readAnchorReservedWriteId } from '@kynesyslabs/dacs-client';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
@@ -9,7 +9,7 @@ import { projectBuyerListing } from './listing.mjs';
 import { earlierAttemptsOf, endingOf, isClientAnswer, limitRefusal, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
-import { isPurchaseId } from './purchase-id.mjs';
+import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
 import { PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
 import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 import { createStartResume } from './start-resume.mjs';
@@ -684,8 +684,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       const { newPurchase, ...request } = purchaseInput(args, 'newPurchase');
       if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') refuse('funded_purchase_unavailable');
       if (stopGuard(() => guards.effectsStopped())()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() });
-      const { listingId, version, seller } = request;
-      const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : `stdio-first:${createHash('sha256').update(JSON.stringify([listingId, version, seller])).digest('hex')}`;
+      const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : firstPurchaseKey(request);
       const isKnown = !newPurchase && readers.operationByKey(idempotencyKey) !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       if (!isKnown) {
         requirePassword();
