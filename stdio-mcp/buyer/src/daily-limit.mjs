@@ -1,11 +1,30 @@
-// The two wallet settings a purchase cannot start without. This only checks that they are set; the wallet's spend ledger does the counting.
-const refusal = code => Object.assign(new Error(code), {code});
+// The daily-limit check in front of the purchase factory: validates the cap, keystore path and state folder,
+// previews every counted spend ledger without taking a lock or writing, and refuses an effective zero limit.
+import {realpathSync} from 'node:fs';
+import {isAbsolute} from 'node:path';
+import {SpendLedger} from '../dist/spend.js';
+
+const refusal = (code, cause) => Object.assign(new Error(code, cause && {cause}), {code});
 
 /**
- * Throws `purchase_limit_invalid` unless `dailyCapOs` is a bigint of zero or more, in the smallest unit, and `keystore_path_required`
- * without a keystore path. There is no default limit. Other wallet options, such as `stateDir` and `now`, may be passed along; they are not used.
+ * Throws `purchase_limit_invalid` unless `dailyCapOs` is a non-negative bigint, `stateDir` is an absolute path, and every counted
+ * spend ledger is readable and well formed; `keystore_path_required` without a keystore path; `purchase_budget_cap_exceeded` when the
+ * onboarding limit is missing, malformed, exceeded or effectively zero. Preserves other typed ledger holds and real-path lookup errors.
+ * Takes no lock and creates no file or folder.
  */
-export function assertDailyLimit({keystorePath, dailyCapOs} = {}) {
+export function assertDailyLimit({stateDir, keystorePath, dailyCapOs} = {}, now = () => new Date()) {
   if (typeof dailyCapOs !== 'bigint' || dailyCapOs < 0n) throw refusal('purchase_limit_invalid');
   if (typeof keystorePath !== 'string' || !keystorePath) throw refusal('keystore_path_required');
+  if (typeof stateDir !== 'string' || !isAbsolute(stateDir)) throw refusal('purchase_limit_invalid');
+  const buyerDir = `${realpathSync(keystorePath)}.purchase-budget`;
+  try {
+    new SpendLedger(buyerDir, dailyCapOs, now, stateDir).checkPurchase(0n, 'purchase');
+  } catch (error) {
+    if (error?.code === 'purchase_budget_reconciliation_required' && error?.step === 'spend-ledger') {
+      throw refusal('purchase_limit_invalid', error);
+    }
+    if (typeof error?.code === 'string' && error.code) throw refusal(error.code, error);
+    throw error;
+  }
+  if (new SpendLedger(stateDir, dailyCapOs, now).capOs === 0n) throw refusal('purchase_budget_cap_exceeded');
 }

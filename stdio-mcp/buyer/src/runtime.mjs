@@ -62,6 +62,21 @@ export function createPayeeAllowlist(list) {
   const allowed = new Set(list);
   return payee => { try { if (typeof payee === 'string' && allowed.has(normalizeAddress(payee))) return; } catch {} throw refusal('purchase_payee_not_allowed'); };
 }
+/** Builds the frozen plain factory config from checked active settings, omitting unset optional fields. */
+export function purchaseConfigOf(settings) {
+  return Object.freeze({
+    stateDir: settings.stateDir, keystorePath: settings.keystorePath,
+    ...(settings.keystorePassphrase !== undefined && { keystorePassphrase: settings.keystorePassphrase }),
+    walletMode: settings.walletMode ?? 'keystore', network: settings.network, directoryOrigin: settings.directoryOrigin,
+    chainRpcUrl: settings.chainRpcUrl, expectedChainIdentity: settings.expectedChainIdentity ?? TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
+    ...(settings.dailyCapOs !== undefined && { dailyCapOs: settings.dailyCapOs }),
+    recipientAllowlist: settings.recipientAllowlist === null ? null : Array.isArray(settings.recipientAllowlist) ? Object.freeze([...settings.recipientAllowlist]) : settings.recipientAllowlist,
+    writesEnabled: settings.writesEnabled,
+    ...(settings.trustedNode !== undefined && { trustedNode: isPlain(settings.trustedNode) ? Object.freeze({ ...settings.trustedNode }) : settings.trustedNode }),
+    ...(settings.approvalOrigin !== undefined && { approvalOrigin: settings.approvalOrigin }),
+  });
+}
+
 function mergePurchaseConfig(base, overrides) {
   if (overrides === undefined) return Object.freeze(base);
   if (!isPlain(overrides)) throw invalid('purchaseConfig');
@@ -101,12 +116,12 @@ export async function createPurchaseRuntime(e = process.env, {
       {code: 'rpc_url_refused'});
   }
   const admission = call(createTestnetAdmission, undefined, {rpcUrl, fetchImpl, now, reader});
-  const purchaseConfig = mergePurchaseConfig({
+  const purchaseConfig = mergePurchaseConfig(purchaseConfigOf({
     stateDir: config.stateDir, keystorePath: config.keystorePath, keystorePassphrase: config.keystorePassphrase, walletMode: 'keystore',
     network: config.network, directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
     ...(env(e.DEMOS_DAILY_CAP_DEM) !== undefined && { dailyCapOs: config.dailyCapOs }),
-    recipientAllowlist: config.recipientAllowlist === null ? null : Object.freeze([...config.recipientAllowlist]), writesEnabled: config.writesEnabled,
-  }, overrides);
+    recipientAllowlist: config.recipientAllowlist, writesEnabled: config.writesEnabled,
+  }), overrides);
   return Object.freeze({config, directoryOrigin: origin, directory, admission, rpcUrl, fetchImpl, purchaseConfig});
 }
 
@@ -279,7 +294,7 @@ export function createPurchaseFactory(config, seams = {}) {
       stopWithClient: seams.stopWithClient === undefined || isFn(seams.stopWithClient), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
-    assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, clock.now());
+    assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
     const assertPayeeAllowed = createPayeeAllowlist(config.recipientAllowlist);
     requireAll({ stateDir: isText(config.stateDir) && isAbsolute(config.stateDir), keystorePath: isText(config.keystorePath) && isAbsolute(config.keystorePath),
       walletMode: config.walletMode === 'keystore', directoryOrigin: isOriginUrl(config.directoryOrigin),

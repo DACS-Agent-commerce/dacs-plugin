@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { loadConfig } from '../../dist/config.js';
-import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor } from '../../src/runtime.mjs';
+import { SpendLedger } from '../../dist/spend.js';
+import { assertDailyLimit } from '../../src/daily-limit.mjs';
+import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, purchaseConfigOf } from '../../src/runtime.mjs';
 import { ADMISSION_REFUSED, DEC16_TESTNET, DEC16_BLOCK_ONE_HASH, NetworkBindingError,
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
 import { createCloser } from '../../src/composition-close.mjs';
@@ -45,6 +47,7 @@ function setup(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const key = join(dir, 'buyer.keystore');
   writeFileSync(key, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+  writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
   const env = {
     DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key,
@@ -81,7 +84,7 @@ function setup(t) {
     exit: () => assert.fail('unexpected exit'), ...extra,
   });
   function untouched() {
-    assert.deepEqual(readdirSync(dir), ['buyer.keystore']);
+    assert.deepEqual(readdirSync(dir).sort(), ['buyer.keystore', 'limits.json']);
     assert.equal(JSON.parse(readFileSync(key, 'utf8')).address, BUYER_ADDRESS);
     assert.deepEqual(requests, []);
   }
@@ -263,7 +266,7 @@ test('admission refusals propagate unchanged with their cause and create no wall
     });
     assert.deepEqual(h.requests, h.node.failure ? [0] : [0, 1]);
     assert.equal(factory.built(), false);
-    assert.deepEqual(readdirSync(h.dir), ['buyer.keystore']);
+    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'limits.json']);
   }
 });
 
@@ -310,12 +313,12 @@ test('keystore runtime awaits wallet actions only after admission succeeds', asy
 
 test('the keystore runtime gives the wallet its configured state directory, and a relative one is refused', async t => {
   const h = setup(t), state = join(h.dir, 'state');
-  mkdirSync(state);
+  mkdirSync(state, { mode: 0o700 });
   const { purchaseConfig } = await h.run({ DEMOS_STATE_DIR: state }, { purchaseConfig: { trustedNode, approvalOrigin } });
   assert.equal(purchaseConfig.stateDir, state);
   const relConfig = (await h.run({ DEMOS_STATE_DIR: 'state' }, { purchaseConfig: { trustedNode, approvalOrigin } })).purchaseConfig;
   const factory = createPurchaseFactory(relConfig, h.factorySeams());
-  await assert.rejects(factory.get(), { code: 'purchase_composition_invalid', details: { field: 'stateDir' } });
+  await assert.rejects(factory.get(), { code: 'purchase_limit_invalid' });
   assert.deepEqual(h.requests, []);
 });
 
@@ -373,7 +376,7 @@ test('a refused journal open is never retried and a restart checks the lock agai
     await assert.rejects(factory.get(), { code: 'journal_locked' });
     assert.equal(factory.built(), false);
     assert.equal(readFileSync(lock, 'utf8'), '');
-    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'buyer.keystore.purchase-lock']);
+    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'buyer.keystore.purchase-lock', 'limits.json']);
   }
 });
 
@@ -690,4 +693,315 @@ test('listingPortFor shares one port per config object, validates transport inpu
     await badPort.close();
   }
   assert.deepEqual(h.requests, []);
+});
+
+function snapshotTree(root) {
+  const out = {};
+  for (const name of readdirSync(root).sort()) {
+    const full = join(root, name);
+    try { out[name] = readFileSync(full, 'base64'); } catch (e) { out[name] = `entry:${e.code}`; }
+  }
+  return out;
+}
+
+test('a missing, unreadable, malformed, zero or relative daily limit refuses every purchase and creates nothing', async t => {
+  const fixedMs = 1_700_000_000_000;
+  const fixedNow = () => new Date(fixedMs);
+  const limitJson = (dailyCapOs, extra = {}) => JSON.stringify({ version: 1, dailyCapOs: String(dailyCapOs), setAt: fixedNow().toISOString(), ...extra }) + '\n';
+  const freshDir = (prefix) => {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+    t.after(() => rmSync(d, { recursive: true, force: true }));
+    return d;
+  };
+  const assertNoPathLeak = (error, paths) => {
+    for (const p of paths) assert.ok(!error.message.includes(p), `refusal message leaked path ${p}: ${error.message}`);
+  };
+
+  // Missing, non-bigint or negative dailyCapOs, and missing/relative stateDir refuse purchase_limit_invalid and create nothing.
+  {
+    const h = setup(t), base = await h.factoryConfig();
+    const before = snapshotTree(h.dir);
+    for (const dailyCapOs of [undefined, '100', 100, -1n]) {
+      assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_limit_invalid');
+        assertNoPathLeak(error, [h.dir, h.key]);
+        return true;
+      });
+      await assert.rejects(createPurchaseFactory({ ...base, dailyCapOs }, h.factorySeams()).get(), { code: 'purchase_limit_invalid' });
+    }
+    for (const stateDir of [undefined, '', 'state', './state']) {
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_limit_invalid');
+        assert.equal(error.message, 'purchase_limit_invalid');
+        return true;
+      });
+    }
+    assert.deepEqual(snapshotTree(h.dir), before);
+    h.untouched();
+  }
+
+  // Absent spend files pass preview and create zero files, folders, locks or registrations; refusals also create nothing.
+  {
+    const stateDir = freshDir('daily-absent-state-'), ksDir = freshDir('daily-absent-ks-');
+    const keystorePath = join(ksDir, 'buyer.keystore');
+    writeFileSync(keystorePath, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(100n * 10n ** 9n));
+    const stateBefore = snapshotTree(stateDir), ksBefore = snapshotTree(ksDir);
+    assert.equal(assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 100n * 10n ** 9n }, fixedNow), undefined);
+    assert.deepEqual(snapshotTree(stateDir), stateBefore);
+    assert.deepEqual(snapshotTree(ksDir), ksBefore);
+    // Refusal (zero cap) also creates nothing.
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 0n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    assert.deepEqual(snapshotTree(stateDir), stateBefore);
+    assert.deepEqual(snapshotTree(ksDir), ksBefore);
+  }
+
+  // Missing, unreadable, malformed limits.json, malformed dailyPurchases, and effective zero limit (both configured 0 and limits.json 0).
+  {
+    const stateDir = freshDir('daily-limits-'), keystorePath = join(stateDir, 'buyer.keystore');
+    writeFileSync(keystorePath, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    // Missing limits.json.
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+      assert.equal(error.code, 'purchase_budget_cap_exceeded');
+      assertNoPathLeak(error, [stateDir]);
+      return true;
+    });
+    // Malformed JSON, unknown version, and malformed dailyPurchases.
+    for (const content of ['{bad json', JSON.stringify({ version: 2, dailyCapOs: '10', setAt: fixedNow().toISOString() }),
+      limitJson(10n ** 9n, { dailyPurchases: -1 }), limitJson(10n ** 9n, { dailyPurchases: '0' })]) {
+      writeFileSync(join(stateDir, 'limits.json'), content);
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_budget_cap_exceeded');
+        assertNoPathLeak(error, [stateDir]);
+        return true;
+      });
+    }
+    // Effective zero via limits.json = "0" with nonzero configured cap.
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(0n));
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    // Effective zero via configured dailyCapOs = 0n with nonzero limits.json.
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(10n ** 9n));
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 0n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    // Unreadable limits.json (when non-root).
+    if (process.getuid?.() !== 0) {
+      const limitsPath = join(stateDir, 'limits.json');
+      chmodSync(limitsPath, 0o000);
+      t.after(() => { try { chmodSync(limitsPath, 0o600); } catch {} });
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_budget_cap_exceeded');
+        assertNoPathLeak(error, [stateDir]);
+        return true;
+      });
+      chmodSync(limitsPath, 0o600);
+    }
+  }
+
+  // Corrupt, unknown-version, unreadable and broken-symlink spend ledgers (legacy, buyer and registered peer) refuse purchase_limit_invalid.
+  {
+    const h = setup(t), base = await h.factoryConfig();
+    const buyerDir = `${realpathSync(h.key)}.purchase-budget`;
+    const peerDir = join(h.dir, 'peer.keystore.purchase-budget');
+    mkdirSync(buyerDir, { mode: 0o700 });
+    mkdirSync(peerDir, { mode: 0o700 });
+    writeFileSync(join(h.dir, 'purchase-budgets.json'), JSON.stringify({ version: 1, directories: [peerDir] }));
+    const validLedger = JSON.stringify({ version: 1, days: {} });
+    const files = [join(h.dir, 'spend-ledger.json'), join(buyerDir, 'spend-ledger.json'), join(peerDir, 'spend-ledger.json')];
+    for (const target of files) {
+      for (const f of files) writeFileSync(f, validLedger);
+      // Malformed JSON and unknown version.
+      for (const corrupt of ['{broken', JSON.stringify({ version: 99, days: {} })]) {
+        writeFileSync(target, corrupt);
+        assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 0n }, fixedNow), error => {
+          // Preview runs before zero check so damaged spend file refuses purchase_limit_invalid even when dailyCapOs is 0n.
+          assert.equal(error.code, 'purchase_limit_invalid');
+          assertNoPathLeak(error, [h.dir, buyerDir, peerDir]);
+          return true;
+        });
+        await assert.rejects(createPurchaseFactory(base, h.factorySeams()).get(), { code: 'purchase_limit_invalid' });
+      }
+      // Broken symlink in place of spend file is unreadable, never absent.
+      rmSync(target);
+      symlinkSync(join(h.dir, 'does-not-exist-target'), target);
+      assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+      rmSync(target);
+      // Unreadable file (chmod 000) when non-root.
+      if (process.getuid?.() !== 0) {
+        writeFileSync(target, validLedger);
+        chmodSync(target, 0o000);
+        t.after(() => { try { chmodSync(target, 0o600); } catch {} });
+        assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+        chmodSync(target, 0o600);
+      }
+      writeFileSync(target, validLedger);
+    }
+    // Removing search right on buyer budget directory refuses purchase_limit_invalid.
+    if (process.getuid?.() !== 0) {
+      chmodSync(buyerDir, 0o600);
+      t.after(() => { try { chmodSync(buyerDir, 0o700); } catch {} });
+      assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+      chmodSync(buyerDir, 0o700);
+    }
+    assert.deepEqual(h.requests, []);
+  }
+
+  // Combined debits across legacy and buyer ledgers: exact limit passes, cap - 1 OS refuses, and factory forwards clock.now() as () => Date.
+  {
+    const h = setup(t);
+    const buyerDir = `${realpathSync(h.key)}.purchase-budget`;
+    const legacy = new SpendLedger(h.dir, 100n * 10n ** 9n, fixedNow);
+    const buyer = new SpendLedger(buyerDir, 100n * 10n ** 9n, fixedNow, h.dir);
+    legacy.reserve({ priceOs: 30n, networkFeeOs: 0n, storageFeeOs: 0n }, 'legacy-1');
+    buyer.reserveKeyed(JSON.stringify(['pur_1', 'payment']), { priceOs: 70n, networkFeeOs: 0n, storageFeeOs: 0n });
+    // Combined spent on 2023-11-14 is 100 OS. At cap 100n preview passes; at 99n it refuses.
+    assert.equal(assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 100n }, fixedNow), undefined);
+    assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 99n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    // Factory passes () => new Date(clock.now()) so the 2023-11-14 debit is caught even though wall clock is another day.
+    const cfg = { ...(await h.factoryConfig()), dailyCapOs: 99n };
+    await assert.rejects(createPurchaseFactory(cfg, h.factorySeams()).get(), { code: 'purchase_budget_cap_exceeded' });
+    assert.deepEqual(h.requests, []);
+  }
+
+  // Symlink keystore uses realpathSync: corrupt ledger beside target refuses, corrupt ledger beside link does not; dangling link propagates ENOENT.
+  {
+    const stateDir = freshDir('daily-sym-state-'), targetDir = freshDir('daily-sym-target-'), linkDir = freshDir('daily-sym-link-');
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(100n * 10n ** 9n));
+    const targetKs = join(targetDir, 'real.keystore'), linkKs = join(linkDir, 'alias.keystore');
+    writeFileSync(targetKs, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    symlinkSync(targetKs, linkKs);
+    // Corrupt ledger beside link only -> ignored (passes).
+    mkdirSync(`${linkKs}.purchase-budget`, { mode: 0o700 });
+    writeFileSync(join(`${linkKs}.purchase-budget`, 'spend-ledger.json'), '{corrupt');
+    assert.equal(assertDailyLimit({ stateDir, keystorePath: linkKs, dailyCapOs: 10n ** 9n }, fixedNow), undefined);
+    // Corrupt ledger beside real target -> refuses purchase_limit_invalid.
+    mkdirSync(`${targetKs}.purchase-budget`, { mode: 0o700 });
+    writeFileSync(join(`${targetKs}.purchase-budget`, 'spend-ledger.json'), '{corrupt');
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath: linkKs, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+    // Dangling keystore symlink propagates lookup failure (ENOENT) directly.
+    const danglingKs = join(linkDir, 'dangling.keystore');
+    symlinkSync(join(targetDir, 'missing.keystore'), danglingKs);
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath: danglingKs, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'ENOENT' });
+  }
+
+  // Damaged purchase-budgets.json preserves purchase_budget_reconciliation_required (never mapped to purchase_limit_invalid).
+  {
+    const stateDir = freshDir('daily-badlist-'), keystorePath = join(stateDir, 'buyer.keystore');
+    writeFileSync(keystorePath, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(100n * 10n ** 9n));
+    writeFileSync(join(stateDir, 'purchase-budgets.json'), '{broken-list');
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+      assert.equal(error.code, 'purchase_budget_reconciliation_required');
+      assert.equal(error.message, 'purchase_budget_reconciliation_required');
+      assertNoPathLeak(error, [stateDir]);
+      return true;
+    });
+  }
+
+  // Damaged legacy spend file after a factory is already open: an open ledger's proven release finishes, while a new factory open refuses.
+  {
+    const h = setup(t), cfg = await h.factoryConfig();
+    const factory = createPurchaseFactory(cfg, h.factorySeams());
+    await factory.get();
+    assert.equal(factory.built(), true);
+    const buyerDir = `${realpathSync(h.key)}.purchase-budget`;
+    const openLedger = new SpendLedger(buyerDir, 100n * 10n ** 9n, fixedNow, h.dir);
+    const key = JSON.stringify(['pur_rel', 'payment']);
+    openLedger.reserveKeyed(key, { priceOs: 50n, networkFeeOs: 0n, storageFeeOs: 0n });
+    writeFileSync(join(h.dir, 'spend-ledger.json'), '{damaged-legacy');
+    const released = openLedger.settle(key, 'rel_1', { priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n }, { release: true });
+    assert.equal(released.released, true);
+    const secondFactory = createPurchaseFactory(cfg, h.factorySeams());
+    await assert.rejects(secondFactory.get(), { code: 'purchase_limit_invalid' });
+    assert.equal(secondFactory.built(), false);
+    await factory.close();
+  }
+});
+
+test('createPurchaseFactory.get() refuses Node 23.3 in a fresh child before opening any purchase file or sqlite', async t => {
+  const probe = `
+    import fs from 'node:fs';
+    import {syncBuiltinESMExports} from 'node:module';
+    const [runtimeUrl, dir, reported] = process.argv.slice(1);
+    const vDesc = Object.getOwnPropertyDescriptor(process, 'version');
+    const nDesc = Object.getOwnPropertyDescriptor(process.versions, 'node');
+    if (reported) {
+      Object.defineProperty(process, 'version', {value: 'v' + reported, configurable: true});
+      Object.defineProperty(process.versions, 'node', {value: reported, configurable: true});
+    }
+    const touched = [];
+    for (const method of ['openSync', 'readFileSync', 'writeFileSync', 'realpathSync', 'statSync', 'lstatSync', 'mkdirSync', 'readdirSync', 'existsSync']) {
+      const original = fs[method];
+      fs[method] = (path, ...args) => {
+        if (String(path).startsWith(dir)) touched.push(method + ':' + String(path));
+        return original(path, ...args);
+      };
+    }
+    syncBuiltinESMExports();
+    const {createPurchaseFactory} = await import(runtimeUrl);
+    const {TP1_APPROVED_IDENTITY_RECORD} = await import('@kynesyslabs/dacs/wire');
+    const {trustedNode} = await import(new URL('../test/helpers/enrollment-proof-fixture.mjs', runtimeUrl).href);
+    const cfg = Object.freeze({
+      walletMode: 'keystore', stateDir: dir, keystorePath: dir + '/buyer.keystore', network: 'testnet',
+      directoryOrigin: 'https://directory.invalid', chainRpcUrl: 'https://rpc.invalid/',
+      expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, trustedNode,
+      dailyCapOs: 100_000_000_000n, writesEnabled: true, recipientAllowlist: null, approvalOrigin: 'https://stdio.invalid',
+    });
+    let netCalls = 0;
+    const factory = createPurchaseFactory(cfg, {
+      fetchImpl: async () => { netCalls++; throw Error('probe_reached_network'); },
+      clock: {now: () => 1_700_000_000_000},
+      stepFeeCeilings: () => ({sessionCeilingOs: '18000000000', passCeilingOs: '18000000000'}),
+      exit: () => { throw Error('unexpected_exit'); },
+    });
+    const outcome = await factory.get().then(() => ({ok: true}), ({code, message}) => ({code, message}));
+    await factory.close();
+    if (reported) {
+      Object.defineProperty(process, 'version', vDesc);
+      Object.defineProperty(process.versions, 'node', nDesc);
+    }
+    console.log(JSON.stringify({
+      ...outcome, built: factory.built(), touched, netCalls,
+      sqliteLoaded: process.moduleLoadList.some(entry => entry.includes('sqlite')),
+    }));`;
+  const runProbe = async (...reported) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-floor-')));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, 'buyer.keystore'), JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
+    const runtimeUrl = new URL('../../src/runtime.mjs', import.meta.url).href;
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', probe, runtimeUrl, dir, ...reported], { timeout: 60_000 });
+    return { ...JSON.parse(stdout), files: readdirSync(dir).sort() };
+  };
+  const refused = await runProbe('23.3.0');
+  assert.equal(refused.code, 'runtime_unsupported');
+  assert.match(refused.message, /23\.3\.0/);
+  assert.deepEqual({ built: refused.built, touched: refused.touched, netCalls: refused.netCalls, sqliteLoaded: refused.sqliteLoaded, files: refused.files },
+    { built: false, touched: [], netCalls: 0, sqliteLoaded: false, files: ['buyer.keystore', 'limits.json'] });
+
+  // Positive control on running Node 22.23.3: passes the floor and reaches limit reads + network admission.
+  const admitted = await runProbe();
+  assert.equal(admitted.code, ADMISSION_REFUSED);
+  assert.ok(admitted.touched.length > 0);
+  assert.ok(admitted.netCalls > 0);
+});
+
+test('purchaseConfigOf builds frozen factory config with optional trustedNode and approvalOrigin and omits unset optional fields', () => {
+  const full = purchaseConfigOf({
+    stateDir: '/tmp/s', keystorePath: '/tmp/s/ks', keystorePassphrase: 'pw', walletMode: 'keystore',
+    network: 'testnet', directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
+    dailyCapOs: 50n, recipientAllowlist: [OTHER_PAYEE], writesEnabled: true, trustedNode: { ...trustedNode }, approvalOrigin,
+  });
+  assert.ok(Object.isFrozen(full) && Object.isFrozen(full.trustedNode) && Object.isFrozen(full.recipientAllowlist));
+  assert.deepEqual(full.trustedNode, trustedNode);
+  assert.equal(full.approvalOrigin, approvalOrigin);
+  assert.equal(full.keystorePassphrase, 'pw');
+
+  const minimal = purchaseConfigOf({
+    stateDir: '/tmp/s', keystorePath: '/tmp/s/ks', network: 'testnet', directoryOrigin: origin,
+    chainRpcUrl: rpcUrl, recipientAllowlist: null, writesEnabled: false,
+  });
+  assert.equal(minimal.walletMode, 'keystore');
+  assert.equal(minimal.expectedChainIdentity, TP1_APPROVED_IDENTITY_RECORD.chainIdentity);
+  for (const omitted of ['keystorePassphrase', 'dailyCapOs', 'trustedNode', 'approvalOrigin']) {
+    assert.equal(Object.hasOwn(minimal, omitted), false, omitted);
+  }
 });
