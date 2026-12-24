@@ -177,7 +177,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
   }
 
   // `answerView(operation, extra, sellerIdentity?)` is the purchase as a Start answers it. `ranOut(operation)` ends a purchase that ran out and frees its wallet.
-  function mount(router, { api, json, answerView, address, ranOut = async () => {}, stopGuard = null }) {
+  // `awaitsFetch(operationId)` says whether its saved CREATE request still waits for the wallet.
+  function mount(router, { api, json, answerView, address, ranOut = async () => {}, awaitsFetch = () => false, stopGuard = null }) {
     // Of the six routes only a clicked `start` lifts a pause; the later ones refuse a paused purchase, also with a fresh signature.
     // With `automatic` false only the stop is asked: before a replaced or late request is refused, so that it saves the pause too.
     const guard = (operationId, action, automatic = true) => { stopGuard?.afterAuthorization({ operationId, route: `intent/${action}`, automatic }); };
@@ -356,11 +357,12 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }), checks('context')));
 
     router.post('/portal/api/purchase/:id/intent/sign', json, api((req) => staged(req, 'sign', async (step) => {
-      const { plan } = step.read();
+      const kept = step.read(), { plan } = kept;
       step.need(['accepted', 'signed'].includes(plan?.kind));
       step.signs(plan.kind === 'accepted');
       step.guard();
-      const { row, plan: reached } = await step.call('agreementSubmit', step.given);
+      // While the saved request waits for the wallet, the saved purchase is the answer and the client is not asked.
+      const { row, plan: reached } = plan.kind === 'signed' && awaitsFetch(kept.row.id) ? kept : await step.call('agreementSubmit', step.given);
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

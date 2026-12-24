@@ -594,7 +594,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
 
   // One Start approval for the embedded wallet (switch on only).
-  startIntents?.mount(router, { api, json, answerView, address, ranOut, stopGuard });
+  const awaitsFetch = (operationId) => createDelivery?.awaitsFetch?.(operationId) === true;
+  startIntents?.mount(router, { api, json, answerView, address, ranOut, awaitsFetch, stopGuard });
 
   // ---- DACS protocol purchase steps (offline fixture builds only) ----
   // Each returns the exact messages the bound wallet signs next; the server
@@ -644,6 +645,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
     const check = () => {
       if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
+      // While the saved request waits for the wallet there is nothing to submit: this reads the purchase and leaves a pause in place.
+      if (awaitsFetch(operation.id)) return { operation: purchases.portalOperation(operation.id, token(req)), verification: { outcome: 'readback_only' } };
       return purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) });
     };
     // The click's own call. The suspended row goes only when the client took it: a refusal, a failure or a mere read leaves the row.

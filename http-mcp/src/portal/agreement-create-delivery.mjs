@@ -119,6 +119,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     AND lane_stage = 'signed' AND confirmed_hash = ?`);
   const purchase = db.prepare("SELECT * FROM operations WHERE id = ? AND kind = 'purchase'");
   const byJob = db.prepare("SELECT id FROM operations WHERE job_id = ? AND kind = 'purchase'");
+  const createClaims = db.prepare("SELECT data FROM operation_events WHERE operation_id = ? AND type = 'protocol_wallet_anchor_claimed'");
   const insert = db.prepare(`INSERT INTO agreement_create_deliveries
     (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)`);
@@ -272,6 +273,25 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     catch (error) { if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error; }
     return row.account_id === accountId && hash === row.request_hash ? answer(true, { state: row.state, requestHash: row.request_hash }) : answer(false, null);
   }
+  /**
+   * Whether the purchase only waits for its wallet to fetch the one saved request. The purchase, the claim the client saved for
+   * this request and the request itself are read in the same tick and must agree: open and in time, the Agreement signed, no
+   * seller-side suspension, and no other Start holding the request. False for anything else, a failed read included.
+   */
+  function awaitsFetch(operationId) {
+    try {
+      const row = stored.get(operationId), operation = purchase.get(operationId);
+      if (row?.state !== 'issued' || operation?.status !== 'agreement_pending' || gate() || gates.recoveryHeld?.(operationId)) return false;
+      if (![operation.expires_at, operation.handoff_expires_at].every(at => Date.parse(at) > now())) return false;
+      const { protocol: p } = JSON.parse(operation.state), claims = createClaims.all(operationId);
+      return p.stage === 'agreement-signing' && Boolean(p.signatures) && p.walletAnchorClaimed === true
+        && !p.walletAnchorReceipt && !p.sellerSuspension && !p.bootstrapEnd
+        && row.wallet === JSON.parse(operation.terms).buyer.wallet && row.terms_hash === operation.terms_hash
+        && releaseRecord({ accountId: operation.account_id, operationId }).complete
+        && claims.length === 1 && JSON.parse(claims[0].data).requestHash === row.request_hash
+        && (row.start_record_id === null || (row.start_record_id === starts.current(operationId)?.id && row.claim_expires_at > now()));
+    } catch { return false; }
+  }
   /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
   function provenUnfetched(operationId) {
     const operation = purchase.get(operationId);
@@ -342,7 +362,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
+    forOperation, releaseRecord, awaitsFetch, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');
