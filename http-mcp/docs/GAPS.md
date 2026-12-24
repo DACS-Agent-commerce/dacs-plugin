@@ -67,6 +67,16 @@ is missing is in the client:
   transaction. The store refuses its cancellation of such a payment without that event;
 - a client package with these three has to be installed.
 
+## A purchase whose wallet was linked again
+
+A purchase keeps the wallet link it was prepared under. After a new link of the same wallet every
+action on it refuses with `recovery_generation_changed`, the Agreement CREATE routes included, and
+its status and evidence stay readable. The server has no route that unlinks a wallet. What is missing:
+
+- **Cancelling a purchase that never reached the wallet.** It ends with its approval window; an
+  approved one keeps the account's and the wallet's one open purchase.
+- **Checking the delivery of a paid purchase.** Its recheck refuses like every other action.
+
 ## Texts for an unknown outcome
 
 Text shown to the buyer on the purchase page for an unknown outcome:

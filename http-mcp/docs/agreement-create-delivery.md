@@ -21,8 +21,11 @@ Start. While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, it
 earlier check refuses (see `SWITCHES.md`). Once the purchase
 path is open, the buyer signs an `agreement-create-claim` challenge binding the
 purchase, terms, Agreement, Start, delivery, request hash and expiry; a recovery-held
-purchase refuses the claim with `recovery_held` (409) before consuming the challenge,
+purchase refuses the challenge with `recovery_held` (409), and the claim before consuming it,
 and so does a purchase that the purchase client works on, with `claim_conflict` (409).
+A purchase whose wallet was linked again since it was prepared, or that has no recovery row,
+refuses `challenge`, `claim` and `pass` with `recovery_generation_changed` (409) before
+anything is issued or used up. Reading it stays possible.
 Otherwise one app transaction consumes that challenge, changes `issued` to `claimed`,
 stores the capability hashes, and (with signed admission) records the CREATE relay
 grant; a grant refusal rolls the whole claim back (409

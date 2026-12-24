@@ -1186,7 +1186,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
-    recoveryHeld, followStart: rows.followStart, endPurchase,
+    recoveryHeld, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
     deliveryIdFor(id) {
       const row = rows.get(id);
       if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
