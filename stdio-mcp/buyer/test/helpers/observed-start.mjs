@@ -8,12 +8,15 @@ const { createFactoryWorld, settle } = await import('./factory-world.mjs');
 /** The client's own number: the fee limit that it bound to a request before it asked for the permit. */
 const { requestFeeCeilingOf } = await import(new URL('./wallet/signed-write-fees.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
 
-/** Notes each request to the world's seller by its short name: the session route, `description`, or the route inside a command. */
+/**
+ * Calls `note(name, given, answer)` for each request to the world's seller. `name` is short: the session route, `description`, or the route inside a
+ * command. When `note` resolves to an answer, the seller gives that one instead of its own, which `answer()` makes.
+ */
 export function noteSellerRequests(world, note) {
-  for (const [route, answer] of Object.entries(world.seller.routes)) world.seller.routes[route] = given => {
+  for (const [route, own] of Object.entries(world.seller.routes)) world.seller.routes[route] = async given => {
     const inner = route.endsWith('/commands') ? JSON.parse(Buffer.from(given.body).toString('utf8')).body.route : route.split(' ')[1];
-    note(route.startsWith('GET ') ? 'description' : inner.replace(/^\/dacs\/v1\//, '').replace(/^sessions\//, ''));
-    return answer(given);
+    const name = route.startsWith('GET ') ? 'description' : inner.replace(/^\/dacs\/v1\//, '').replace(/^sessions\//, ''), answer = () => own(given);
+    return await note(name, given, answer) ?? answer();
   };
 }
 
@@ -29,7 +32,7 @@ export async function observeStart(t, options = {}) {
   const note = (what, name) => { events.push({ what, name, pass: entry.running, isSaved: isSaved() }); };
   const w = await createFactoryWorld(t, { connector: 'real', ...options, chain(message, ...rest) { note('node', message); return options.chain?.(message, ...rest); },
     answer({ kind, html }) { note('page', kind); pages.push({ kind, html }); return 'approve'; } });
-  noteSellerRequests(w, name => note('seller', name));
+  noteSellerRequests(w, name => { note('seller', name); });
   options.onWorld?.(w);
   Object.assign(entry, { calls: [], compositions: [], passes: [], closed: [], asking: phase => note('key', phase), view(view, { anchorJournal } = {}) {
     journals.add(anchorJournal);

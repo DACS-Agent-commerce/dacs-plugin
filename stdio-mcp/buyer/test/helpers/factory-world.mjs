@@ -97,6 +97,9 @@ async function countWalletSignatures(t, onMessageSigned) {
   return counts;
 }
 
+/** The signed transaction in what a wallet sent, as `node.applied` has it. */
+const broadcastOf = data => data?.response?.data?.transaction ?? data;
+
 /**
  * Stand up a real purchase factory with a scripted node, Directory and seller.
  * Every member of `dacsProtocol` is built by `createPurchaseFactory` itself.
@@ -157,9 +160,13 @@ export async function createFactoryWorld(t, {
     broadcasts: 0,
     applied: [],
     proofs: [],
+    /** Put a transaction that the node took into the next block. The node does this itself, except while `mode` is `lost`. */
+    include(data = node.applied.at(-1)) {
+      node.height = Math.max(node.height + 1, FIRST_BLOCK);
+      blocks.push({ signed: structuredClone(broadcastOf(data)), number: node.height, timestamp: Math.floor(clock.now() / 1000) });
+    },
   };
 
-  const broadcastOf = data => data?.response?.data?.transaction ?? data;
   const programOf = ({ signed: { hash, content } }) => {
     const { data, metadata, programName, storageAddress } = content.data[1];
     return { success: true, storageAddress, programName, owner: content.from, data, metadata, createdByTx: hash, interactionTxs: [hash] };
@@ -186,11 +193,7 @@ export async function createFactoryWorld(t, {
         node.broadcasts++;
         node.applied.push(data);
         node.nonce++;
-        const number = Math.max(node.height + 1, FIRST_BLOCK);
-        if (node.mode !== 'lost') {
-          blocks.push({ signed: structuredClone(broadcastOf(data)), number, timestamp: Math.floor(clock.now() / 1000) });
-          node.height = number;
-        }
+        if (node.mode !== 'lost') node.include(data);
         onBroadcast?.(node);
         if (node.mode === 'lost') throw new TypeError('fetch failed');
       }

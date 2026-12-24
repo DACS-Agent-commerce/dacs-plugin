@@ -18,7 +18,7 @@ await import('../helpers/client-hold-hook.mjs');
 const { entry } = await import('../helpers/keystore-entry-hook.mjs');
 const { construction } = await import('../helpers/construction-observer-hook.mjs');
 const { createFactoryWorld, DEM, LISTING_ID, SELLER, SELLER_ORIGIN, settle } = await import('../helpers/factory-world.mjs');
-const { observeStart } = await import('../helpers/observed-start.mjs');
+const { noteSellerRequests, observeStart } = await import('../helpers/observed-start.mjs');
 const { countRequests, effectsOf, filesUnder } = await import('../helpers/world-effects.mjs');
 const { runInSecondProcess } = await import('../helpers/second-process.mjs');
 const { MARKER, MOST, shortenLimit } = await import('../helpers/bad-answer.mjs');
@@ -27,7 +27,7 @@ const { signedListing } = await import('../helpers/start-seller.mjs');
 const { expectResult } = await import('../helpers/tool-client.mjs');
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 const { canonicalize, fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
-const { DACS_SELLER_SESSION_PATHS } = await import('@kynesyslabs/dacs/wire');
+const { DACS_SELLER_HTTP_HEADER, DACS_SELLER_SESSION_PATHS } = await import('@kynesyslabs/dacs/wire');
 const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
 
 assert.equal(STDIO_PURCHASE_ACTIVATION, isHeld ? 'held' : 'testnet-tp1');
@@ -175,12 +175,17 @@ function assertStoppedAtDescription({ requests, begins, effects }) {
   assert.deepEqual(Object.keys(payload).sort(), ['buyer', 'expiresAt', 'jobId', 'listingPin', 'requestId', 'scopeHash', 'seller']);
   assert.deepEqual(Object.keys(challengeScope).sort(), ['buyer', 'generatedAt', 'jobId', 'listingPin', 'payee', 'price', 'rail', 'seller', 'source', 'wallet']);
 }
+/** The same signature with one changed byte. */
+function changeByte(signature) {
+  const bytes = Buffer.from(signature, 'base64url');
+  bytes[10] ^= 1;
+  return bytes.toString('base64url');
+}
 
 test('a seller description that cannot be checked stops the Start before the wallet signs a delegation', async t => {
   function changeSignature(answer) {
-    const { payload, signature } = JSON.parse(Buffer.from(answer.body).toString('utf8')), bytes = Buffer.from(signature, 'base64url');
-    bytes[10] ^= 1;
-    return { ...answer, body: Buffer.from(canonicalize({ payload, signature: bytes.toString('base64url') })) };
+    const { payload, signature } = JSON.parse(Buffer.from(answer.body).toString('utf8'));
+    return { ...answer, body: Buffer.from(canonicalize({ payload, signature: changeByte(signature) })) };
   }
   for (const [name, code, describe] of [
     ['another status', 'discovery_status_invalid', async answer => ({ ...await answer(), status: 503 })],
@@ -263,4 +268,101 @@ test('only a Listing that can be bought reaches the first approval', async t => 
   }
   market.show();
   await assertForSale(tools);
+});
+
+const SESSION_PROOF = 'x-dacs-session-answer';
+/** An answer whose proof has one changed byte in its signature. A session answer carries the proof as JSON, the answer to a command carries it encoded. */
+function changeProof(answer) {
+  const name = [SESSION_PROOF, DACS_SELLER_HTTP_HEADER].find(header => answer.headers[header]), encoding = name === SESSION_PROOF ? 'utf8' : 'base64url';
+  const proof = JSON.parse(Buffer.from(answer.headers[name], encoding).toString('utf8'));
+  return { ...answer, headers: { ...answer.headers, [name]: Buffer.from(canonicalize({ ...proof, signature: changeByte(proof.signature) })).toString(encoding) } };
+}
+/** A session answer that the seller signed once more, with these members in its proof. */
+function signAgain(answer, changes) {
+  const { signature: _, ...own } = JSON.parse(answer.headers[SESSION_PROOF]), proof = { ...own, ...changes };
+  const signature = SELLER.sign(`dacs-session-answer:v1:${canonicalize(proof)}`).toString('base64url');
+  return { ...answer, headers: { ...answer.headers, [SESSION_PROOF]: canonicalize({ ...proof, signature }) } };
+}
+
+/**
+ * Buys in a world of its own. `answers` has functions by the short names of the requests, and each gives the seller's answer to its request, made from
+ * `answer()`, the seller's own one, and `sent`, every request so far as `{name, body}`.
+ */
+async function buyWithAnswers(t, answers) {
+  const w = await sellerWorld(t), sent = [];
+  noteSellerRequests(w, (name, { body = '' }, answer) => { sent.push({ name, body: Buffer.from(body) }); return answers[name]?.(answer, sent); });
+  const { adapter, readers } = await w.factory.get(), { value: view, error } = await settle(adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+  assert.ok(view, error?.stack);
+  return { w, adapter, readers, view, sent };
+}
+/** The last request counts as sent: it is saved with its exact bytes and without an answer, both amounts are held, and buying again asks the seller nothing. */
+async function assertKeptAsSent({ w, adapter, readers, view, sent }, name) {
+  const { purchaseId } = view, last = network.requests.at(-1), count = network.requests.length, savedOf = () => Object.values(readers.operation(purchaseId).state.protocol.sellerRequests);
+  assert.deepEqual([view.status, view.outcome.class, view.outcome.retry], ['agreement_pending', 'unknown', 'none'], JSON.stringify(view));
+  assert.deepEqual([sent.at(-1).name, sent.filter(request => request.name === name).length, last.sent], [name, 1, true]);
+  const saved = savedOf(), own = saved.filter(({ bodyB64 }) => Buffer.from(bodyB64, 'base64url').equals(sent.at(-1).body));
+  assert.deepEqual(own.map(({ bodyHash, lastClass, answer }) => [bodyHash, lastClass, answer]), [[last.bodyHash, 'unknown', undefined]]);
+  assert.deepEqual([amountsOf(w), w.sigs.transactions, w.node.broadcasts], [BOTH_HELD, 0, 0]);
+
+  // Once more in this process, and then through the tool of a server that starts on the same files.
+  const { value: again } = await settle(adapter.buy(w.request));
+  assert.deepEqual([again?.purchaseId, again?.outcome.class, savedOf()], [purchaseId, 'unknown', saved]);
+  await w.factory.close();
+  const call = await w.serverTools(), { structuredContent: shown } = await call('dacs_buy', w.request);
+  assert.deepEqual([shown.purchaseId, shown.outcome?.class], [purchaseId, 'unknown'], JSON.stringify(shown));
+  assert.deepEqual([network.requests.length, w.links.length, amountsOf(w)], [count, 1, BOTH_HELD]);
+}
+
+test('a bad seller answer after a sent request keeps the purchase unknown with the request saved', async t => {
+  const invalid = 'seller_session_answer_invalid', broken = Buffer.from('{"request":'), changed = async answer => changeProof(await answer());
+  for (const [name, what, change, code, cause] of [
+    ['bootstrap', 'a changed signature', changed, invalid],
+    ['bootstrap', 'a signature over another request', async (answer, [first]) => signAgain(await answer(), { requestHash: sha256Hex(first.body) }), invalid],
+    ['bootstrap', 'broken JSON', async answer => ({ ...signAgain(await answer(), { bodyHash: sha256Hex(broken) }), body: broken }), invalid],
+    ['bootstrap', "a server error without the seller's proof", () => ({ status: 500, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"error":"internal"}') }), invalid],
+    ['bootstrap', 'a closed connection', () => ({ close: true }), 'seller_https_failed', 'network'],
+    ['begin', 'a changed signature', changed, invalid],
+    ['identity', 'a changed signature', changed, invalid],
+    ['agreements/context', 'a changed signature', changed, 'peer_signature_invalid'],
+    ['agreements/proposals', 'a changed signature', changed, 'purchase_in_progress'],
+  ]) await t.test(`${what} for ${name}`, async t => {
+    const bought = await buyWithAnswers(t, { [name]: change }), { view: { purchaseId, outcome }, readers } = bought;
+    assert.deepEqual([outcome.code, outcome.cause], [code, cause]);
+    // A failed plan has its cause in the saved attempt.
+    const { attempts } = readers.operation(purchaseId).state.protocol, isPlan = name === 'agreements/proposals';
+    assert.deepEqual(attempts.map(({ outcome: ended, reason }) => [ended, reason]), isPlan ? [['indeterminate', 'proposal-publication: peer_signature_invalid']] : []);
+    await assertKeptAsSent(bought, name);
+  });
+});
+
+test('a request that gets no answer in time counts as sent', async t => {
+  let restore = () => {};
+  t.after(() => restore());
+  // The connector's limit is short for the requests after the description.
+  const bought = await buyWithAnswers(t, { bootstrap: () => ({ hold: true }), async description(answer) {
+    const own = await answer();
+    restore = shortenLimit(15_000);
+    return own;
+  } });
+  restore();
+  const { code, cause } = bought.view.outcome;
+  assert.deepEqual([code, cause, network.requests.at(-1).cancelled], ['seller_https_failed', 'timeout', true]);
+  await assertKeptAsSent(bought, 'bootstrap');
+});
+
+// The purchase is read back from its saved files. Asking the network what became of the order is a step of its own, which these tests do not run.
+test('an order whose answer was lost is read back and never sent again', async t => {
+  for (const [name, isIncluded] of [['the order is in no block', false], ['the order is in a block before the restart', true]]) await t.test(name, async t => {
+    const w = await sellerWorld(t, { nodeMode: 'lost' }), { adapter } = await w.factory.get(), { value: view, error } = await settle(adapter.buy(w.request));
+    assert.deepEqual([view?.status, view?.outcome.class, w.links.length], ['agreement_pending', 'unknown', 2], error?.stack ?? JSON.stringify(view));
+    const countsOf = () => [w.node.confirms, w.node.broadcasts, w.sigs.transactions, w.sigs.messages, w.links.length, network.requests.length], counts = countsOf(), debits = w.budgetLedger().keyedAll();
+    assert.deepEqual([counts.slice(0, 3), amountsOf(w)], [[1, 1, 1], BOTH_HELD]);
+    await w.factory.close();
+
+    if (isIncluded) w.node.include();
+    const { adapter: next } = await w.start().get(), { value: again } = await settle(next.buy(w.request));
+    assert.deepEqual([again?.purchaseId, again?.status, again?.outcome.class], [view.purchaseId, 'agreement_pending', 'unknown']);
+    assert.deepEqual([countsOf(), amountsOf(w), w.budgetLedger().keyedAll()], [counts, BOTH_HELD, debits]);
+  });
 });
