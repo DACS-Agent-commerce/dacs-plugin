@@ -168,12 +168,24 @@ both cases.
 `dacs_buy` takes `listingId`, `version`, `seller`, and an optional boolean
 `new_purchase` (left out, it is `false`; a repeated call returns the first purchase
 of that Listing, and `new_purchase: true` starts another purchase of it on
-purpose). It is built around two separate local approvals, **Start** and **Pay**,
-though Start and Pay are not built yet (after the first approval the buyer stops
-with `start_stage_unbuilt`, and resume refuses with `resume_unbuilt`). Funded
-purchases are closed, so keystore mode checks the input (`buy_input_invalid`) and
-refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either
-approval.
+purpose). It is built around two separate local approvals, **Start** and **Pay**.
+
+- **Start** is built up to the recorded Agreement. After the first approval the
+  buyer opens the wallet, signs the exchange with the seller, and asks on a second
+  page about the exact order record and its cost. Once that is approved, the order
+  record is sent once and checked on the network. There the purchase stops.
+- **Pay** is not built. Nothing asks for the payment, and nothing is paid.
+- Continuing a purchase is not built. A `dacs_buy` with a `purchaseId` refuses with
+  `resume_unbuilt`, and no purchase view offers it.
+
+When the wallet does not open after the first approval, for example because the
+password is wrong, nothing is signed or sent. The purchase ends and the amounts it
+reserved are freed. If that cannot be proved or saved, or a stop file is present, the
+purchase stays as it is and its view says that the reserved amount still counts.
+
+Funded purchases are closed, so keystore mode checks the input (`buy_input_invalid`)
+and refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either
+approval, also when it gets a `purchaseId`.
 
 When an approval runs:
 
@@ -207,8 +219,9 @@ its `purchaseId`. No tool lists purchases.
 
 When the server cannot tell whether a step took effect, the purchase view never
 reports `result`, never marks the purchase paid from local records, and does not
-repeat the step. It usually reports `outcome.class: 'unknown'` with
-`retry: 'resume'`. Three other classes can also mean that something is still open:
+repeat the step. It usually reports `outcome.class: 'unknown'`. Continuing a purchase
+is not built, so `next` is always `none` and `retry` never names a continuation.
+Three other classes can also mean that something is still open:
 `held` after a stop that came later than earlier work, `suspended` when a stop was
 recorded, and `readback-only`, for example `ended_record_unknown` when a purchase has
 ended and this computer cannot tell whether its order was recorded. No tool on
@@ -230,7 +243,7 @@ this server resumes or settles an unknown purchase (`resume` refuses with
 
 ## Terminal
 
-The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, `purchase_id_invalid` and `runtime_unsupported`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable or open to others; checked before anyone is asked and before anything is reserved), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, `purchase_id_invalid` and `runtime_unsupported`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable, a link, larger than 4096 bytes, owned by another user or open to others; checked before anyone is asked and before anything is reserved), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
 
 ## One daily limit for both servers
 
