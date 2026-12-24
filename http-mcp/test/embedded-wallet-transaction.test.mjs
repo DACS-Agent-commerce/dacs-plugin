@@ -290,7 +290,11 @@ test('payment: a node validation refusal is confirm_rejected and nothing is broa
   // The installed SDK refuses an invalid node answer itself. The second SDK hands every answer over unchecked, so there only the wallet's own check stops the broadcast.
   class UncheckedDemos extends sdk.Demos {
     confirm(transaction) { return this.call('execute', '', transaction, 'confirmTx'); }
-    broadcast(validity) { return this.call('execute', '', validity, 'broadcastTx'); }
+    // The installed SDK parses a JSON answer before it returns it, so this one does too.
+    async broadcast(validity) {
+      const answer = await this.call('execute', '', validity, 'broadcastTx');
+      return typeof answer.response === 'string' ? { ...answer, response: JSON.parse(answer.response) } : answer;
+    }
   }
   for (const DemosCtor of [sdk.Demos, UncheckedDemos]) {
     const wallet = await embedded(undefined, DemosCtor);
@@ -332,6 +336,17 @@ test('payment: a refused broadcast and a lost answer are outcome_unknown and are
     chain.faults[fault] = false;
   }
   wallet.session.lock();
+
+  // An answer that is not JSON reaches the wallet as text. It names no transaction, so the payment stays unknown.
+  const other = await embedded();
+  chain.faults.broadcastText = 'transaction accepted';
+  mark = chain.calls.length;
+  const text = await sendWith(other, paymentFor(other.address));
+  assert.equal(text.success, false);
+  assert.equal(text.error.code, 'outcome_unknown', 'a text answer');
+  assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx'], 'exactly one broadcast');
+  assert.equal(chain.txs.has(text.data.hash), true, 'the hash the wallet reports is the one to read back');
+  other.session.lock();
 });
 
 // Drives the existing identity portal API exactly as portal.js does.
