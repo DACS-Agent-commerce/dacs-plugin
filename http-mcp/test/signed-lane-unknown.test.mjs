@@ -202,6 +202,8 @@ test('grantPayment rejects missing proof, foreign proof, proof of another purcha
   // Reusing the consumed proof is refused.
   const relay2 = relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES });
   denies(() => api.grantPayment({ operationId: 'purchase', relay: relay2, proof: ownProof }));
+  // A second proof whose mark also came before the handout gives no second grant.
+  denies(() => api.grantPayment({ operationId: 'purchase', relay: relay2, proof: secondOwnProof }), 'recovery_unavailable');
   assert.equal(db.prepare("SELECT count(*) AS n FROM signed_relay_grants WHERE kind='pay'").get().n, 1);
 
   // Once the lane is signed, even an unused proof for this purchase is refused with recovery_unavailable.

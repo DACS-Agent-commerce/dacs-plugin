@@ -88,6 +88,13 @@ test('a cancel that closed the mark and then failed still lets no grant follow, 
   assert.deepEqual(await w.cancel(order), FREED);
 });
 
+test('a cancel of a payment that has its grant closes no mark and frees the wallet', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await approved(w, 'granted'), portal = await ownPortal(t, w, order);
+  assert.deepEqual([(await portal.post('handoff')).status, relayRows(w, order)], [200, ONE]);
+  assert.deepEqual(await w.cancel(order), FREED);
+  assert.equal(typesOf(w, order).includes('payment_handout_closed'), false);
+});
+
 test('when a cancel cannot close the mark, the wallet stays held', async (t) => {
   const w = await declinedPaymentWorld(t), order = await approved(w, 'close-fails'), { db } = w.h.app;
   await handoffInChild(t, w, order, { stop: 'handed-out' });
