@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import express from 'express';
 import { autoAdvancePortalSource } from '../src/portal/auto-advance-assets.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { approvalMessage } from './helpers/approved-record.mjs';
 import { portalHarness, tabLocks, tabStorage } from './helpers/portal-auto-harness.mjs';
 
 const BUYER = `0x${'1'.repeat(64)}`;
@@ -797,24 +798,33 @@ const JOURNALED_STEPS = [
     signed: ['TEST-identity'], held: ['agreement-plan-presentation'], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
   { name: 'the completed bundle', status: 'settled_verified', stage: 'awaiting-countersignature', button: 'Counter-sign completed bundle', route: '/completion/request',
     signed: [], held: [], signs: ['TEST-bundle', 'TEST-bundle-anchor'], journal: ['bundle'] },
+  // The approval is bound to the address and the network, so another wallet with the same address may sign it.
+  { name: 'the purchase approval', status: 'awaiting_approval', stage: 'agreement-anchored', button: APPROVE_LABEL, route: '/challenge',
+    signed: [], held: [], signs: ['TEST-approval'], journal: ['approval'], accepts: 'another wallet has the same address',
+    says: /Nothing was signed or sent\.|Your wallet was not asked for the payment this time\./ },
 ];
 
 for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while ${step.route} is answered is not asked for ${step.name}, the step is not journaled, and after switching back one click signs once`, async () => {
   const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
-  for (const [name, change] of CHANGES) {
+  for (const [name, change] of CHANGES.filter(([changed]) => changed !== step.accepts)) {
     const first = embeddedWallet({ profile }), other = embeddedWallet({ profile }), ext = extensionWallet();
     const view = { status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
-    let changing = true;
+    let changing = true, approval = null;
     const h = portalHarness(view, async (path, _body, enrich) => {
       if (path.endsWith('/agreement/plan')) view.evidence.protocol.stage = 'agreement-signing';
       if (changing && path.endsWith(step.route)) { changing = false; change(h, { first, other, ext }); }
+      if (path.endsWith('/challenge')) {
+        approval = approvalMessage({ id: 'TEST', ...enrich(view), address: BUYER });
+        return { ok: true, data: { challengeId: 'TEST-challenge', message: approval } };
+      }
+      if (path.endsWith('/approve')) return { ok: true, data: enrich({ status: 'approved' }) };
       const signRequest = path.endsWith('/agreement/identity') ? { message: 'TEST-identity' }
         : path.endsWith('/agreement/plan') ? { agreementHash: 'TEST-hash', summary: SUMMARY, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' }
           : path.endsWith('/completion/request') ? { bundleHash: 'TEST-hash', bundleMessage: 'TEST-bundle', anchorMessage: 'TEST-bundle-anchor' } : null;
       if (signRequest) return { ok: true, data: { signRequest } };
       return { ok: true, data: enrich(path.endsWith('/agreement/sign') ? { status: 'awaiting_approval' } : path.endsWith('/completion/countersign') ? { status: 'settled_verified', evidence: { protocol: { stage: 'completed' } } } : view) };
     }, { profile });
-    const messages = () => first.calls.map((call) => call.params[0]), journal = () => h.storage.keys().filter((key) => key.startsWith('dacs:auto:')).map((key) => key.replace('dacs:auto:TEST:', ''));
+    const messages = () => first.calls.map((call) => (approval !== null && call.params[0] === approval ? 'TEST-approval' : call.params[0])), journal = () => h.storage.keys().filter((key) => key.startsWith('dacs:auto:')).map((key) => key.replace('dacs:auto:TEST:', ''));
     const button = () => h.document.getElementById('flow').querySelectorAll('button').find((b) => b.text === step.button);
     try {
       setWallet(h, { provider: first.provider });
@@ -825,7 +835,7 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
       assert.deepEqual(messages(), step.signed, name);
       assert.deepEqual(journal(), step.held, name);
       const log = h.document.getElementById('log').text;
-      assert.ok(log.includes(step.signed.length ? NEXT_SIGNATURE : CHANGED), `${name}: ${log}`);
+      assert.ok(step.says ? step.says.test(log) : log.includes(step.signed.length ? NEXT_SIGNATURE : CHANGED), `${name}: ${log}`);
       assert.doesNotMatch(log, /already made in this tab/, name);
 
       setWallet(h, { provider: first.provider });
@@ -834,7 +844,7 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
       assert.deepEqual(messages(), [...step.signed, ...step.signs], name);
       assert.deepEqual(journal(), step.journal, name);
       assert.deepEqual([...other.calls, ...ext.calls], [], name);
-      assert.equal(h.requests.filter((r) => /\/(?:agreement\/sign|completion\/countersign)$/.test(r.path)).length, 1, name);
+      assert.equal(h.requests.filter((r) => /\/(?:agreement\/sign|completion\/countersign|approve)$/.test(r.path)).length, 1, name);
     } finally { h.destroy(); }
   }
 });
