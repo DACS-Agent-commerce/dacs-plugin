@@ -14,17 +14,18 @@ import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { createRequestContext } from './request_context.js';
 import { Alignment, CARD_HASH, cardStatus, hash as conductHash, verifyReceipts } from '../alignment/index.mjs';
 import type { Config } from './config.js';
 import { markerPresent, normalizeAddress, writeBlocker } from './config.js';
+import { LockNotReturnedError, withKeystoreLock } from './keystore-lock.js';
 import type { AttestKind, ChainReader, PreparedTx, Wallet } from './chain.js';
 import { TransmittedError } from './chain.js';
 import type { ConfirmationGate, ApprovedBy } from './confirm.js';
 import { ConfirmError, printable } from './confirm.js';
 import type { ApprovalCard } from './approval.js';
 import { killSwitchEngaged } from './mandates.js';
-import type { SpendLedger } from './spend.js';
+import { SpendCapError, type SpendLedger } from './spend.js';
 import type { SecretGuard } from './secrets.js';
 import { SecretLeakError } from './secrets.js';
 import { demToOs, osToDem } from './amount.js';
@@ -121,7 +122,7 @@ export function createServer(deps: Deps): McpServer {
   let generation = 0;
   /** One approved write executes at a time (wallet state, nonces and reservations stay unambiguous). */
   let inFlight = false;
-  const blocker = writeBlocker(config);
+  const blocker = writeBlocker(config, true);
   /** The blocker now (a purchase-only marker can appear or go after start-up). An unreadable marker path counts as blocked, with its error code. */
   const blockerNow = (): string | null => {
     try {
@@ -156,34 +157,7 @@ export function createServer(deps: Deps): McpServer {
   const conduct = new Alignment({home: conductHome, humanKey: localJson('human-key.json')?.public_key ?? null,
     now, killPaths: [path.join(config.stateDir, 'STOP'), path.join(config.stateDir, 'KILL')],
     onStop: () => { for (const id of [...pending.keys(), ...interactiveIds]) gate.cancel(id); pending.clear(); interactiveIds.clear(); generation++; }});
-  const requestContext = new AsyncLocalStorage<{name: string; args: any}>();
-  const issueInteractive = gate.issueInteractive.bind(gate);
-  gate.issueInteractive = async (id, title, lines, card, spec) => {
-    const request = requestContext.getStore();
-    const action = {kind: request?.name ?? 'local-wallet-repair', network: config.network, actor: 'local', recipient: 'local', cost_os: '0', payload: {id, card, request}};
-    const stopGeneration = conduct.state().stop_generation;
-    const expiresAt = now() + Math.max(config.confirmTtlMs, 15 * 60_000);
-    const original = spec.onApprove;
-    interactiveIds.add(id);
-    const issued = await issueInteractive(id, title, lines, {...card, digest: conductHash(action)}, {...spec,
-      onApprove: async (form) => {
-        const d = conduct.decide(action, {phase: 'execute', approval: {hash: conductHash(action), expires_at: expiresAt, stop_generation:stopGeneration, nonce: randomBytes(16).toString('hex')}, trustedApproval: true});
-        requireDecision(d);
-        if (d.decision !== 'allow') throw new Error('alignment approval required');
-        let result;
-        try {
-          result = await original(form);
-        } catch (e) {
-          conduct.outcome(action, d.receipt, 'unknown'); // the page code may have written the keystore before it threw
-          throw e;
-        }
-        conduct.outcome(action, d.receipt, result.error ? 'failed' : 'signed');
-        return result;
-      },
-      onAck: spec.onAck ? () => {requireDecision(conduct.decide(action)); spec.onAck?.();} : undefined});
-    conduct.prompt(action);
-    return issued;
-  };
+  const requestContext = createRequestContext();
 
   const policyFacts = (args: any) => ({category: args?.deliverable?.deliverableType ?? args?.offering?.category,
     private_data: args?.contains_private_data === true, minimal: args?.minimal_private_data === true});
@@ -192,7 +166,9 @@ export function createServer(deps: Deps): McpServer {
   const throwIfToolFailed = (result: any) => { if (result?.isError) throw new Error(String(result.content?.[0]?.text ?? 'tool failed').replace(/^Error: /, '')); return result; };
   // Installed before keyless/onboarding registration. All transports inherit this wrapper.
   const registerTool = server.registerTool.bind(server) as any;
-  (server as any).registerTool = (name: string, spec: any, handler: any) => registerTool(name,
+  /** A mainnet setup with no explicit DACS_DIRECTORY_URL gets no Directory discovery tools. */
+  const directoryToolSkipped = (name: string): boolean => config.directoryConfigured === false && /^demos_dacs_(discover|listing_check)$/.test(name);
+  (server as any).registerTool = (name: string, spec: any, handler: any) => directoryToolSkipped(name) ? undefined : registerTool(name,
     {...spec, description: (spec.description ?? '') + (spec.annotations?.readOnlyHint ? '' : ' Alignment: demos://alignment/card; code decides and records conduct.')},
     async (args: any, extra: any) => {
       try {
@@ -219,8 +195,9 @@ export function createServer(deps: Deps): McpServer {
   server.registerTool('demos_alignment_resume', {description: 'Repair: clear sticky STOP only with a signed generation-bound human resume. Removing the kill file alone never resumes.', inputSchema: {envelope: z.record(z.any())}, annotations: {readOnlyHint: true}}, async (a: any) => {conduct.resume(a.envelope); return ok({resumed: true, card_hash: CARD_HASH});});
 
   // ---- output discipline: every result is serialized, then checked by the SecretGuard
-  const ok = (value: unknown): ToolResult => {
+  const ok = (answer: unknown): ToolResult => {
     try {
+      const value = checkLockWarning(answer);
       // check raw string values first (escaping/truncation cannot hide a secret), then the serialized text
       if (guard.valueLeaks(value)) throw new SecretLeakError();
       return { content: [{ type: 'text', text: guard.assertClean(stringify(value)) }] };
@@ -230,11 +207,46 @@ export function createServer(deps: Deps): McpServer {
   };
   /** Whether `ok()` would refuse this value: the same two checks. Used on a result as it will be sent, to leave out the parts that would block it. */
   const leaksSecret = (value: unknown): boolean => guard.valueLeaks(value) || guard.leaks(stringify(value));
+  const WITHHELD = 'error details withheld: they contained secret material';
+  /**
+   * `text` as an answer may show it. A passphrase that is part of a path must not hide what happened, so a text the secret check
+   * refuses is given with `<keystore>` and `<state directory>` in place of the paths. Null if it is refused even then.
+   */
+  const sayable = (text: string): string | null => {
+    if (!leaksSecret(text)) return text;
+    const names: Array<[string, string]> = [[path.resolve(config.stateDir), '<state directory>']];
+    if (config.keystorePath) {
+      names.unshift([`${config.keystorePath}.purchase`, '<keystore>.purchase']);
+      try {
+        names.unshift([`${fs.realpathSync(config.keystorePath)}.purchase`, '<keystore>.purchase']);
+      } catch {
+        /* a keystore that is gone: the configured path still counts */
+      }
+    }
+    const named = names.reduce((t, [p, name]) => t.replaceAll(p, name), text);
+    return leaksSecret(named) ? null : named;
+  };
+  /** `blockerNow()` as a status answer may show it. Checked at each answer, because the check can learn a passphrase after the start. */
+  const blockerShown = (): string | null => {
+    const current = blockerNow();
+    return current && (sayable(current) ?? WITHHELD);
+  };
+  /** The lock warning joins an answer after its receipt was checked. It is checked by itself here, so that it never blocks what the payment did. */
+  const checkLockWarning = (answer: unknown): unknown => {
+    if (!answer || typeof answer !== 'object' || !('lock_warning' in answer)) return answer;
+    const { lock_warning, ...result } = answer;
+    const warning = sayable(String(lock_warning));
+    return warning === null || leaksSecret({ lock_warning: warning }) ? result : { ...answer, lock_warning: warning };
+  };
   function fail(e: unknown): ToolResult {
-    let msg: string;
-    if (e instanceof SecretLeakError) msg = e.message;
-    else msg = e instanceof Error ? e.message : String(e);
-    msg = guard.leaks(msg) ? 'error details withheld: they contained secret material' : msg.slice(0, 800);
+    if (e instanceof LockNotReturnedError) {
+      // The reason comes first and is checked by itself: the warning about the lock can neither hide it nor cut it off.
+      const reason = fail(e.failure).content[0]!.text;
+      const warning = sayable(e.lockWarning);
+      const both = `${reason}. ${warning}`;
+      return { content: [{ type: 'text', text: warning === null || guard.leaks(both) ? reason : both }], isError: true };
+    }
+    const msg = sayable(e instanceof Error ? e.message : String(e))?.slice(0, 800) ?? WITHHELD;
     return { content: [{ type: 'text', text: `Error: ${msg}` }], isError: true };
   }
   const guarded = <A>(fn: (a: A) => Promise<unknown>) => async (a: A): Promise<ToolResult> => {
@@ -278,7 +290,7 @@ export function createServer(deps: Deps): McpServer {
     },
     guarded(async () => {
       const info = await chain.networkInfo();
-      const writeBlockerNow = blockerNow();
+      const writeBlockerNow = blockerShown();
       let remaining: string | null = null;
       try {
         remaining = osToDem(ledger.remainingToday());
@@ -291,7 +303,7 @@ export function createServer(deps: Deps): McpServer {
         rpc_is_known_testnet: config.rpcIsKnownTestnet,
         last_block: info.lastBlock,
         node_version: info.nodeVersion ?? null,
-        os_denomination_active: info.osDenominationActive,
+        os_denomination_active: info.osDenominationActive ?? 'unknown: the network did not state its amount unit, so balances and payments are refused',
         fee_params: info.params
           ? { network_fee_dem: info.params.networkFee, rpc_fee_dem: info.params.rpcFee, additional_fee_dem: info.params.additionalFee }
           : null,
@@ -517,6 +529,36 @@ export function createServer(deps: Deps): McpServer {
     return server;
   }
 
+  // Only onboarding needs interactive approval. Keyless requests share a gate,
+  // so wrapping it per request would keep closed servers alive.
+  const issueInteractive = gate.issueInteractive.bind(gate);
+  gate.issueInteractive = async (id, title, lines, card, spec) => {
+    const request = requestContext.getStore();
+    const action = {kind: request?.name ?? 'local-wallet-repair', network: config.network, actor: 'local', recipient: 'local', cost_os: '0', payload: {id, card, request}};
+    const stopGeneration = conduct.state().stop_generation;
+    const expiresAt = now() + Math.max(config.confirmTtlMs, 15 * 60_000);
+    const original = spec.onApprove;
+    interactiveIds.add(id);
+    const issued = await issueInteractive(id, title, lines, {...card, digest: conductHash(action)}, {...spec,
+      onApprove: async (form) => {
+        const d = conduct.decide(action, {phase: 'execute', approval: {hash: conductHash(action), expires_at: expiresAt, stop_generation:stopGeneration, nonce: randomBytes(16).toString('hex')}, trustedApproval: true});
+        requireDecision(d);
+        if (d.decision !== 'allow') throw new Error('alignment approval required');
+        let result;
+        try {
+          result = await original(form);
+        } catch (e) {
+          conduct.outcome(action, d.receipt, 'unknown'); // the page code may have written the keystore before it threw
+          throw e;
+        }
+        conduct.outcome(action, d.receipt, result.error ? 'failed' : 'signed');
+        return result;
+      },
+      onAck: spec.onAck ? () => {requireDecision(conduct.decide(action)); spec.onAck?.();} : undefined});
+    conduct.prompt(action);
+    return issued;
+  };
+
   const stopRequested = () => killSwitchEngaged(config.stateDir) || markerPresent(path.join(config.stateDir, 'STOP'));
 
   // Onboarding ("bring your agent to Demos"): status always; the page-based steps only when writes are allowed.
@@ -541,7 +583,7 @@ export function createServer(deps: Deps): McpServer {
     guarded,
     stopRequested,
     writesBlocked: blocker,
-    writesBlockedNow: blockerNow,
+    writesBlockedNow: blockerShown,
     now,
   });
 
@@ -588,12 +630,14 @@ export function createServer(deps: Deps): McpServer {
 
   const requestConsent = (action: any) => action.payload?.request?.args?.private_consent === true;
   let activeConduct: {action: any; receipt: any} | null = null;
+  /** Reads the daily limits again for the submit that holds a reservation. It runs right before the signed bytes leave and before the broadcast. */
+  let lastCheck: (() => void) | undefined;
   const assertActiveConduct = () => { const b = writeBlocker(config); if (b) throw new Error(b); if (!activeConduct) throw new Error('alignment missing execute permit'); requireDecision(conduct.checkpoint(activeConduct.action, activeConduct.receipt)); checkKill(); };
 
   /** Sign + node-confirm at SUBMIT time and re-check everything the human approved. */
   const signAndCheckPay = async (w: Wallet, to: string, amountOs: bigint, quoteOs: bigint): Promise<PreparedTx> => {
     assertActiveConduct();
-    const p = await w.preparePay(to, amountOs, quoteOs);
+    const p = await w.preparePay(to, amountOs, quoteOs, lastCheck);
     // from here on the signed bytes have reached the RPC: every failure is a TransmittedError
     await afterTransmit(p.hash, async () => { assertActiveConduct(); });
     if (!p.valid) throw new TransmittedError(`node rejected the transaction at confirm: ${p.message || 'invalid'}`, p.hash);
@@ -636,7 +680,7 @@ export function createServer(deps: Deps): McpServer {
     const stopGeneration = conduct.state().stop_generation;
     const owners = localJson('owners.json') ?? {};
     const counterparty = request?.args?.counterparty?.primary_claim;
-    const commonOwner = !!owners[digestBody.from as string] && owners[digestBody.from as string] === owners[counterparty];
+    const commonOwner = !!owners[digestBody.from as string] && owners[digestBody.from as string] === owners[String(counterparty)];
     const alignmentAction = JSON.parse(JSON.stringify(toJsonSafe({kind, network: config.network, actor: String(digestBody.from ?? 'local'), recipient: String(digestBody.to ?? digestBody.pay_to ?? 'chain'), cost_os: spendOs.toString(), payload: {request, digestBody, extra, prepared_id: id}, offer: kind === 'dacs-offer-sign', shared_owner: commonOwner, disclosed: !!(extra.unsigned_offer as any)?.terms?.additionalTerms?.common_ownership, identity_claim: kind === 'dacs-offer-sign' ? claimForAddress(String(digestBody.from)) : kind === 'dacs-listing-sign' ? String(digestBody.identity_claim) : undefined, linked_claims: digestBody.from ? [claimForAddress(String(digestBody.from))] : [], one_way: kind === 'pay' || kind === 'dacs-accept' || kind.startsWith('demos_onboard'), ...policyFacts(request?.args)})));
     const decision = conduct.decide(alignmentAction, {mandate: localJson('mandate.json')});
     requireDecision(decision);
@@ -711,7 +755,7 @@ export function createServer(deps: Deps): McpServer {
           ['recipient address', to],
           ['from', w.address],
           ['network', config.network],
-          ['daily cap left after', `${capLeft(spend)} DEM`],
+          ["left of this wallet's own daily cap", `${capLeft(spend)} DEM`],
           ...(a.memo ? ([['memo (local only)', a.memo]] as Array<[string, string]>) : []),
         ],
         digest: '',
@@ -725,7 +769,7 @@ export function createServer(deps: Deps): McpServer {
         spend,
         async () => {
           const p = await signAndCheckPay(w, to, amountOs, quote);
-          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); return w.broadcast(p); });
+          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); lastCheck?.(); return w.broadcast(p); });
           return { chain: { tx_hash: r.txHash, state: r.state, block_number: r.blockNumber, from: w.address, to, amount_os: amountOs, fee_os: p.feeOs, detail: r.detail }, actualSpendOs: amountOs + p.feeOs };
         },
         { unsigned_tx: { type: 'native', from: w.address, to, amount_os: amountOs.toString(), amount_dem: osToDem(amountOs) }, fee_quote_dem: osToDem(quote) },
@@ -790,7 +834,7 @@ export function createServer(deps: Deps): McpServer {
           ['wallet', w.address],
           ['fee (quoted, max)', `${osToDem(quote)} DEM`],
           ['network', config.network],
-          ['daily cap left after', `${capLeft(quote)} DEM`],
+          ["left of this wallet's own daily cap", `${capLeft(quote)} DEM`],
         ],
         digest: '',
       };
@@ -802,11 +846,11 @@ export function createServer(deps: Deps): McpServer {
         quote,
         async () => {
           assertActiveConduct();
-          const p = await w.prepareAttest(a.kind, a.proof, quote);
+          const p = await w.prepareAttest(a.kind, a.proof, quote, lastCheck);
           if (!p.valid) throw new TransmittedError(`node rejected the attestation at confirm: ${p.message || 'invalid'}`, p.hash);
           if (p.content.amountOs !== 0n || p.content.from !== w.address || p.content.type !== 'identity') throw new TransmittedError('signed attestation does not match the approved action; not broadcast', p.hash);
           if (p.feeOs > quote) throw new TransmittedError(`fee ${osToDem(p.feeOs)} DEM exceeds the approved quote; not broadcast`, p.hash);
-          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); return w.broadcast(p); });
+          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); lastCheck?.(); return w.broadcast(p); });
           return { chain: { tx_hash: r.txHash, state: r.state, block_number: r.blockNumber, from: w.address, to: p.content.to, amount_os: 0n, fee_os: p.feeOs, detail: r.detail }, actualSpendOs: p.feeOs };
         },
         { unsigned_tx: { type: 'identity', from: w.address, to: w.address, amount_os: '0' }, fee_quote_dem: osToDem(quote) },
@@ -993,7 +1037,7 @@ export function createServer(deps: Deps): McpServer {
                 ['fee (quoted, max)', `${osToDem(quote)} DEM`],
                 ['total', `${osToDem(spend)} DEM`],
                 ['pay to', `${counterpartyLabel} ${to}`],
-                ['daily cap left after', `${capLeft(spend)} DEM`],
+                ["left of this wallet's own daily cap", `${capLeft(spend)} DEM`],
               ] as Array<[string, string]>)
             : []),
           ['counterparty claim', an.counterpartyClaim],
@@ -1022,7 +1066,7 @@ export function createServer(deps: Deps): McpServer {
           const signed = p ? await afterTransmit(p.hash, countersign) : await countersign();
           let chainPart;
           if (p && to) {
-            const r = await afterTransmit(p.hash, () => { assertActiveConduct(); return w.broadcast(p); });
+            const r = await afterTransmit(p.hash, () => { assertActiveConduct(); lastCheck?.(); return w.broadcast(p); });
             chainPart = { tx_hash: r.txHash, state: r.state, block_number: r.blockNumber, from: w.address, to, amount_os: amountOs, fee_os: p.feeOs, detail: r.detail };
           }
           if (chainPart?.state === 'failed') {
@@ -1060,6 +1104,10 @@ export function createServer(deps: Deps): McpServer {
       if (!p) throw new Error('unknown, expired, denied, cancelled or already-used prepared_id; prepare the action again');
       if (inFlight) throw new Error('another approved write is still executing; wait for it to finish, then submit again');
       if (!a.confirmation_code && a.wait_seconds) await gate.waitForApproval(p.id, a.wait_seconds * 1000, () => {conduct.decide({kind:'approval-wait',read:true,payload:null}); if(conduct.state().stop) throw new Error('alignment stop: A6');});
+      // Taken after the wait for the human and held until the result of the send is known. Everything that can have changed
+      // meanwhile is checked below, under the lock: the approval, the marker, the stop file, the day and the limit.
+      // A taken lock refuses here, before the approval is used up.
+      return withKeystoreLock(config.keystorePath, async () => {
       if (conductHash(p.alignmentAction) !== p.digest) throw new Error('alignment action changed after approval');
       let method: ApprovedBy | 'mandate';
       try {
@@ -1096,21 +1144,33 @@ export function createServer(deps: Deps): McpServer {
         reservation = null;
         ledger.release(id, kept);
       };
+      let limitStopped = false;
+      const held = reservation;
+      if (held !== null) lastCheck = () => { try { ledger.stillWithinLimits(held); } catch (e) { limitStopped = true; throw e; } };
       const confirmedAt = now();
       let r: Awaited<ReturnType<PendingAction['execute']>>;
       try {
         r = await p.execute();
       } catch (e) {
         if (!(e instanceof TransmittedError)) {
+          const staysCharged = (reason: string) => new Error(`${e instanceof Error ? e.message : String(e)} (nothing was sent; its reserved amount stays charged: ${reason})`);
+          // Freeing the amount here would give another write the room that the limit no longer allows.
+          if (limitStopped) throw staysCharged('the daily limit check before sending stopped this write');
           // failed before any signed bytes left this process: nothing can settle
-          releaseReservation();
+          try {
+            releaseReservation();
+          } catch (refused) {
+            // the ledger did not free the amount, for example while the clock is behind: say so after the cause
+            throw staysCharged((refused as Error).message);
+          }
           throw e;
         }
         // signed bytes reached the RPC: the tx may still settle. Keep the reservation and
         // record an unknown-outcome receipt with the locally computed hash.
+        // Its reason can name the lock file: a passphrase in that path must not block the receipt.
         r = {
           chain: p.intent
-            ? { tx_hash: e.txHash, state: 'unknown', from: p.intent.from, to: p.intent.to, amount_os: p.intent.amountOs, fee_os: p.intent.feeQuoteOs, detail: `fee_os is the approved quote (maximum), not an observed fee. ${printable(e.message).slice(0, 250)}` }
+            ? { tx_hash: e.txHash, state: 'unknown', from: p.intent.from, to: p.intent.to, amount_os: p.intent.amountOs, fee_os: p.intent.feeQuoteOs, detail: `fee_os is the approved quote (maximum), not an observed fee. ${(sayable(printable(e.message)) ?? WITHHELD).slice(0, 250)}` }
             : undefined,
           output: { warning: 'Outcome unknown: the signed transaction was sent to the RPC before this error. The cap reservation is kept. Check demos_tx_get with the tx hash; do not resubmit.' },
         };
@@ -1120,10 +1180,15 @@ export function createServer(deps: Deps): McpServer {
       if (r.actualSpendOs !== undefined && (r.chain?.state === 'included' || r.chain?.state === 'failed')) {
         try {
           releaseReservation({ priceOs, networkFeeOs: r.actualSpendOs - priceOs });
-        } catch {
+        } catch (refused) {
           // the transaction already left this process: a ledger fault here must not lose its receipt.
-          // Whether the ledger applied the release is not known, so say so instead of assuming either way.
-          r = { ...r, output: { ...(r.output ?? {}), warning: 'The transaction was sent and its receipt is below, but closing the spend-cap reservation failed, so the cap accounting for this action is unconfirmed. Do not resubmit; check the spend ledger before preparing another write.' } };
+          // While the clock is behind the charged day the ledger wrote nothing, so the whole amount is still charged.
+          // After any other fault it is not known whether the ledger applied the release: say so instead of assuming either way.
+          const clockBehind = refused instanceof SpendCapError && refused.code === 'purchase_budget_clock_behind_retry_later';
+          const warning = clockBehind
+            ? "The transaction was sent and its receipt is below, but this computer's clock is behind the day it was charged to, so its spend-cap reservation was not closed: the whole reserved amount stays charged to that day until you clear it by hand (see SECURITY.md). Do not resubmit; prepare another write only once the clock is right again."
+            : 'The transaction was sent and its receipt is below, but closing the spend-cap reservation failed, so the cap accounting for this action is unconfirmed. Do not resubmit; check the spend ledger before preparing another write.';
+          r = { ...r, output: { ...(r.output ?? {}), warning } };
         }
       }
       const receipt = buildReceipt(
@@ -1154,8 +1219,10 @@ export function createServer(deps: Deps): McpServer {
       return { status: r.chain ? r.chain.state : 'signed', approved_by: method, receipt, alignment: conductReceipt, ...(r.output ?? {}) };
       } finally {
         activeConduct = null;
+        lastCheck = undefined;
         inFlight = false;
       }
+      });
     }),
   );
 

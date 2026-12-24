@@ -22,7 +22,7 @@ An MCP server and a Claude Code plugin for the Demos Network.
   receipts can be anchored.
 
 Testnet is the default and writes are off by default. The server is built on
-`@kynesyslabs/demosdk` 4.0.17 and the official `@modelcontextprotocol/sdk`.
+`@kynesyslabs/demosdk` 4.0.35 and the official `@modelcontextprotocol/sdk`.
 
 > Status: 0.1.0, pre-release. The code has not been externally audited. Use it
 > only with testnet keys until it has been.
@@ -37,26 +37,34 @@ run against a live wallet or node.
   `src/config.ts`), and the faucet address defaults to a reserved placeholder.
   In the Quick start below, the faucet, identity and test-payment steps
   therefore do not complete. The rest of the page describes the design.
-- **What has been checked:** the unit tests pass (mocked SDK, no network). The
-  integration tests, the type check, the build and the Claude Code plugin
-  validation have not been run for this import.
-- **The CI workflow is `.github/workflows/stdio-mcp.yml`.** It runs the type
-  check, the unit tests and the build. The workflow-pin and workflow-settings
-  unit tests skip without the workflow file. Nothing has run it yet: Actions
-  jobs start once the repository is public.
+- **The SDK candidate is unpublished.** Use the [source build](#install).
+  The stdio and lint workflows have no recorded Actions result for this setup.
+  The buyer's purchase switch is held.
 - **There is no built-in RPC.** Read-only use takes `DEMOS_RPC_URL`. The
   mainnet opt-in described below exists in the code, but has not been tried.
+
+## Buyer server
+
+`buyer/` holds a second MCP server (`dacs-stdio-buyer`), which finds a Listing,
+checks it, and is structured around two local human approvals for a purchase. The
+Claude Code plugin does not start it.
+
+- **Funded purchases are closed.** Keystore mode starts for read-only discovery and
+  Listing checks on testnet, and refuses `dacs_buy` with
+  `funded_purchase_unavailable`.
+- **Without a wallet mode only `dacs_search` works.** There is no offline mode.
+
+See the [buyer guide](BUYER.md) to install and start it.
+The [design note](BUYER-DESIGN.md) explains who signs, who sends, what is kept, and
+what a restart does. Everything else on this page is about the `demos_*` server.
 
 ## Quick start
 
 The faucet, identity and test-payment steps in step 2 need a testnet write or a
 faucet request, which this release refuses, so they do not complete (see "State
-of this release"). The build in step 1 has not been run for this import.
+of this release").
 
-1. **Install** (Node.js ≥ 20.19). The package is in the `stdio-mcp/` directory:
-   ```bash
-   git clone <this repo> && cd <repo>/stdio-mcp && npm ci && npm run build
-   ```
+1. **Install** from a full checkout using the [candidate setup](#install).
    Then in Claude Code, add that directory as the marketplace:
    ```text
    /plugin marketplace add /absolute/path/to/<repo>/stdio-mcp
@@ -180,11 +188,33 @@ to bypass human approval yet; see [docs/MANDATES.md](docs/MANDATES.md).
 
 ## Install
 
-Requires Node.js ≥ 20.19.
+Plain `npm ci` cannot fetch the unpublished SDK packages. Use a full checkout
+and the commands in [the stdio workflow](../.github/workflows/stdio-mcp.yml).
+Set `RUNNER_TEMP` to a new temporary directory outside the checkout. Run the
+steps from `stdio-mcp/` in separate shells or subshells so each starts there.
+
+1. With Node 22.22.2, prepare the archives. The script installs npm 11.19.0 in its
+   own folder, builds the pinned SDK commit, packs core, client, node and the locked
+   demosdk, and checks each archive against the sha512 in the stdio and buyer locks:
+
+   ```bash
+   node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
+   ```
+
+2. Switch back to Node 22.23.3. The workflow also runs the stdio checks on
+   Node 20.19.0, which can warn about unsupported engines. The DACS SDK
+   packages and the buyer package require Node `^20.19.0 || >=22.12.0`. For a
+   keystore, use the version that the [buyer guide](BUYER.md#install) names.
+3. Validate the archives before adding them to a fresh cache. Run the workflow's
+   seed command only if validation succeeds, then install and build. It takes the
+   archive names from the lock.
 
 ```bash
-git clone <this repo> && cd <repo>/stdio-mcp
-npm ci && npm run build
+set -e
+node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+node ../scripts/ci/seed-sdk-cache.mjs stdio "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-npm-cache"
+npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
+npm run build
 npm test                    # unit tests (mocked SDK, no network)
 npm run test:integration    # read-only test; needs DEMOS_RPC_URL; not run for this import
 ```
@@ -222,14 +252,12 @@ again in `/config`, and enter any secrets again.
 ```
 
 **GitHub route.** Claude Code copies the plugin without `dist/` or
-`node_modules/`. The first start of the server writes the build command to Claude
-Code's MCP log. Run `npm ci && npm run build` in the installed plugin's folder
-(Claude Code's `${CLAUDE_PLUGIN_ROOT}`); `/mcp` shows the server's status. Then
-restart Claude Code or run `/mcp`.
+`node_modules/`. Use the [candidate setup](#install) from a full checkout at the same revision.
+Run the validated cache install and build in the installed plugin folder
+(`${CLAUDE_PLUGIN_ROOT}`). Then restart Claude Code or run `/mcp`.
 
-**Local-clone route.** Claude Code loads the plugin from the clone, in place, so
-nothing is copied. If `stdio-mcp/dist/` is not built yet, build it once in the
-clone's `stdio-mcp/` folder with the same command, `npm ci && npm run build`.
+**Local-clone route.** Claude Code loads the plugin in place. Follow the
+[same setup](#install) in the clone's `stdio-mcp/` folder.
 Then restart Claude Code or run `/mcp`.
 
 Then run `/demos:demos-find <what you want>`. It is written to search and check, using
@@ -338,11 +366,11 @@ once one exists.
 | `DACS_DIRECTORY_URL` | `https://directory.v2.agentcommerce.network` | Directory the two discovery tools query; an https origin, or http on `127.0.0.1`, `localhost` or `[::1]` for local tests |
 | `DEMOS_ALLOW_MAINNET` | off | Opt-in for mainnet only; testnet writes are refused in this release |
 | `DEMOS_MCP_ENABLE_WRITES` | off | Registers the write tools (not for a testnet RPC in this release) |
-| `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600) |
+| `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600). The folder of the file (for a link, of the file it points to) must be writable for the wallet lock; otherwise nothing is signed |
 | `DEMOS_KEYSTORE_PASSPHRASE` / `DEMOS_KEYSTORE_PASSPHRASE_FILE` | — | Keystore passphrase, or a chmod-600 file that holds it |
 | `DEMOS_MNEMONIC_FILE` | — | Plaintext mnemonic file (chmod 600). Discouraged; use a keystore |
-| `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable |
-| `DEMOS_DAILY_CAP_DEM` | `10` | Per-UTC-day cap on amount + fees |
+| `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
+| `DEMOS_DAILY_CAP_DEM` | `10` | Per-UTC-day cap on amount + fees. Once a purchase was reserved from the same state directory, the daily purchase limits in [BUYER.md](BUYER.md) also apply. The approval page shows what is left of this wallet's own cap. The daily purchase limits can leave less. |
 | `DEMOS_RECIPIENT_ALLOWLIST` | — | Comma-separated addresses |
 | `DEMOS_CONFIRM_CHANNELS` | `tty,desktop` | Any of `tty`, `desktop`, `webhook`, `stderr` |
 | `DEMOS_CONFIRM_WEBHOOK_URL` | — | https URL that receives codes, e.g. an ntfy topic |
@@ -406,7 +434,8 @@ anchoring artifacts to SR-2 from the server.
 ## Layout
 
 ```
-src/            server (TypeScript) — chain.ts is the only file that imports the Demos SDK
+src/            server (TypeScript) — chain.ts is the chain boundary; index.ts and storage_tx.ts
+                (static storage CREATE helpers, no network) are the only other files that import the Demos SDK
   dacs/         JCS, §B.7 signatures, verifier, fixed-price offers
 test/unit/      mocked-SDK tests: confirmation gate, spend cap, leak fuzzing, DACS vectors
 test/integration/  read-only testnet test through the real stdio server

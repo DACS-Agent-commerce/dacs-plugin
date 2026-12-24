@@ -425,7 +425,7 @@ function portalCountersign(w, seen) {
   const start = source.indexOf('  async function countersign(t) {');
   assert.ok(start > 0);
   const context = {
-    id: w.id, token: w.token, needWallet() {}, needBoundWallet() {}, log() {},
+    id: w.id, token: w.token, needWallet() {}, needBoundWallet() {}, needStepByStep() {}, log() {},
     walletSign() { seen.signs += 1; throw new Error('the wallet must not be asked to sign again'); },
     render(view) { seen.rendered = view; },
     async api(path, body) {

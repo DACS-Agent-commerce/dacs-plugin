@@ -38,7 +38,8 @@ for(const [scope,sessionBound] of [['dacs.account.read',true],['openid offline_a
   const token=await h.app.authServer.provider.RefreshToken.find(tokens.refresh_token);assert.ok(token);
   assert.equal(token.exp-token.iat,30*DAY);assert.equal(Boolean(token.expiresWithSession),sessionBound);
   const row=h.app.db.prepare("SELECT payload,expires_at FROM oidc_models WHERE model='RefreshToken' AND id=?").get(token.jti);assert.ok(row);
-  assert.equal(row.expires_at-JSON.parse(row.payload).iat,30*DAY);
+  // The store reads the clock after the token took its `iat`, so a second can begin between the two.
+  assert.ok([30*DAY,30*DAY+1].includes(row.expires_at-JSON.parse(row.payload).iat),`stored for ${row.expires_at-JSON.parse(row.payload).iat} s`);
   const response=await refresh(provider),next=await response.json();assert.equal(response.status,200,next.error);
   assert.ok(next.refresh_token);assert.notEqual(next.refresh_token,tokens.refresh_token);
   const rotated=await h.app.authServer.provider.RefreshToken.find(next.refresh_token);assert.ok(rotated);

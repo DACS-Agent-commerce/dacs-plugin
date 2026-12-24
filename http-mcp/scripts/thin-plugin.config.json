@@ -1,0 +1,130 @@
+{
+  "dependencyRoots": [
+    {
+      "path": "."
+    }
+  ],
+  "forbiddenDirs": [
+    "src/dacs/",
+    "src/devnet-demo/"
+  ],
+  "registrationCalls": [
+    {
+      "callee": "registerAppTool",
+      "nameArg": 1
+    }
+  ],
+  "scanOnlyRoots": [
+    "src/app.mjs"
+  ],
+  "entries": [
+    {
+      "name": "search_agents",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "search_agents"
+        }
+      ]
+    },
+    {
+      "name": "get_listing",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "get_listing"
+        }
+      ]
+    },
+    {
+      "name": "get_profile",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "get_profile"
+        }
+      ]
+    },
+    {
+      "name": "get_account_status",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "get_account_status"
+        }
+      ]
+    },
+    {
+      "name": "get_identities",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "get_identities"
+        }
+      ]
+    },
+    {
+      "name": "start_identity_action",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "start_identity_action"
+        }
+      ]
+    },
+    {
+      "name": "start_wallet_link",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "start_wallet_link"
+        }
+      ]
+    },
+    {
+      "name": "prepare_purchase",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "prepare_purchase"
+        }
+      ]
+    },
+    {
+      "name": "get_purchase_status",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "get_purchase_status"
+        }
+      ]
+    },
+    {
+      "name": "verify_deal",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "verify_deal"
+        }
+      ]
+    },
+    {
+      "name": "cancel_wallet_handoff",
+      "modules": [
+        {
+          "file": "src/mcp/server.mjs",
+          "registration": "cancel_wallet_handoff"
+        }
+      ]
+    },
+    {
+      "name": "start_showcase",
+      "modules": [
+        {
+          "file": "src/mcp/showcase-start.mjs",
+          "registration": "start_showcase"
+        }
+      ]
+    }
+  ]
+}

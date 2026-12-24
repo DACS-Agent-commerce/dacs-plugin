@@ -17,8 +17,10 @@ import http from 'node:http';
 import { auth } from '@modelcontextprotocol/client';
 import { startHarness, CALLBACK_ORIGIN } from '../helpers/harness.mjs';
 import { TestOAuthProvider } from '../helpers/oauth.mjs';
-import { tool, seedSellerListing, linkedUser } from '../helpers/flows.mjs';
-import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
+import { tool, linkedUser } from '../helpers/flows.mjs';
+import { openWalletLink } from '../helpers/wallet-link.mjs';
+import { accountOf, seedHandoffPurchase, switchOnHarness } from '../helpers/switch-on-world.mjs';
+import { openPortal, seededPurchaseTerms, testBrowser } from '../helpers/portal-tp1.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import {
   SDK_MODULES, UI_MODULES, UI, EMBEDDED_WALLET_ASSET_PATH, modulePresence, blockedUnless, chromeSkipReason, launchTestChrome,
@@ -97,7 +99,7 @@ async function expectState(p, state) {
 
 test('default: extension discovery stays the default, nothing embedded loads, no key field exists, and the extension connects as before [browser-real + SIMULATED extension]', gate, async () => {
   const user = await linkedUser(h);
-  const link = (await tool(h, user, 'start_wallet_link')).linkUrl;
+  const link = await tool(h, user, 'start_wallet_link');
   const added = createEphemeralWallet();
   const p = await portalPage({ announce: 'never' });
   // The simulated extension answers connect with its own address.
@@ -108,7 +110,7 @@ test('default: extension discovery stays the default, nothing embedded loads, no
       window.dispatchEvent(new CustomEvent('demosAnnounceProvider', { detail: { provider } }));
     });
   });
-  const response = await p.page.goto(link);
+  const response = await openWalletLink(p.page, link);
   assert.match(response.headers()['content-security-policy'], /script-src 'self'/);
   await p.page.getByText('Wallet found. Connect to continue.').waitFor({ timeout: 8000 });
   await p.page.getByRole('button', { name: 'Use the experimental embedded wallet' }).waitFor();
@@ -172,23 +174,28 @@ test('opt-in: create with the real SDK, connect, lock clears the connection, unl
   await p.context.close();
 });
 
-test('opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]', gate, async () => {
+test('opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]', gate, async (t) => {
+  const { h: sw } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   // A phrase from a fresh wallet created by the SDK on the standalone page.
   const source = await openRecordedPage(browser, cleanups);
-  await source.page.goto(`${h.origin}${EMBEDDED_WALLET_ASSET_PATH}`);
+  await source.page.goto(`${sw.origin}${EMBEDDED_WALLET_ASSET_PATH}`);
   const created = await uiCreate(source.page, freshPassword());
   const phrase = await uiShownPhrase(source.page);
   await source.context.close();
 
-  await requireSdkPurchases(h.origin);
   const seller = createEphemeralWallet();
-  seedSellerListing(h, seller, { listingId: 'embedded-portal', price: '3' });
-  const buyer = await linkedUser(h);
-  const purchase = await tool(h, buyer, 'prepare_purchase', { listingId: 'embedded-portal', version: 1, seller: seller.claim, idempotencyKey: `embedded-portal-${Date.now()}` });
-  assert.equal(purchase.status, 'awaiting_approval');
+  const buyer = await linkedUser(sw);
+  const { id, token } = seedHandoffPurchase(sw, {
+    accountId: accountOf(sw, buyer),
+    wallet: buyer.wallet.address,
+    key: `embedded-portal-${Date.now()}`,
+    status: 'awaiting_approval',
+    protocol: null,
+    terms: seededPurchaseTerms(sw, { seller, listingId: 'embedded-portal', price: '3', amountOs: '3000000000' }),
+  });
 
   const p = await portalPage({ announce: 'later' });
-  await p.page.goto(purchase.approvalUrl);
+  await p.page.goto(`${sw.origin}/portal/purchase/${id}#t=${token}`);
   await expectState(p, 'searching');
   await chooseEmbedded(p);
   // Now let the extension answer the discovery retries that are still running.
@@ -206,13 +213,92 @@ test('opt-in: a deliberate embedded choice survives later extension discovery; r
   await p.page.getByRole('button', { name: 'Approve exact terms' }).click();
   await p.page.locator('#log').getByText(NO_WRITES).waitFor({ timeout: 8000 });
   assert.equal(await p.page.locator('dialog').count(), 0, 'no signature is requested for a flow that needs a transaction');
-  assert.equal((await tool(h, buyer, 'get_purchase_status', { operationId: purchase.operationId })).status, 'awaiting_approval');
+  assert.equal((await tool(sw, buyer, 'get_purchase_status', { operationId: id })).status, 'awaiting_approval');
 
   assert.deepEqual(p.extensionCalls, [], 'the extension was never asked anything');
   assert.equal(await sentinel(p.page), 'existing-extension-stand-in', 'window.demos is untouched');
   assert.deepEqual(p.requests.filter((r) => /\/(challenge|approve|handoff|report)$/.test(new URL(r.url).pathname)), [], 'no purchase challenge, approval, handoff or report request');
   assertNoSecrets([...p.requests, ...p.consoleAll, p.page.url()], [phrase, password], 'portal requests, console and URL');
-  assertNoSecrets(h.logs, [phrase, password], 'plugin server logs');
+  assertNoSecrets(sw.logs, [phrase, password], 'plugin server logs');
   assert.deepEqual(p.consoleErrors, []);
   await p.context.close();
+});
+
+test("the shipped purchase approval click dispatches once through the mounted embedded provider; the extension gate refuses before signing", gate, async (t) => {
+  const browser = await testBrowser(t);
+  for (const mode of ['approved', 'lost', 'refused', 'consumed', 'extension', 'simulated']) await t.test(mode, async (t) => {
+    const { page, click, headers, log, paymentStopped } = await openPortal(t, browser, { status: 'awaiting_approval' });
+    const url = new URL('/portal/api/purchase/example/', page.url()).href;
+    let posts = 0, consumed = false;
+    await page.route(url + 'approve', (route) => {
+      posts++;
+      if (mode === 'lost') return route.abort();
+      if (mode === 'refused') return route.fulfill({ status: 400, json: { error: 'private' } });
+      return route.fallback();
+    });
+    if (mode === 'consumed') {
+      await page.evaluate(() => { window.pauseLookup = true; });
+      await page.route(url + 'view', (route) => consumed ? route.fulfill({ json: { status: 'approved', termsHash: 'terms', id: 'example' } }) : route.fallback());
+    }
+    if (mode === 'extension' || mode === 'simulated') await page.evaluate(async (mode) => {
+      window.inputs = [];
+      const ext = { request: async (args) => { window.inputs.push(Object.keys(args)); return 'signature'; } };
+      window.useProvider(ext, 'extension');
+      if (await window.walletSign('plain') !== 'signature') throw Error('expected string');
+      if (mode === 'simulated') window.useProvider({ ...window.wallet, isDacsEmbeddedWallet: true,
+        request: (args) => args.method === 'sign' ? { data: { signature: 'signature' } } : window.wallet.request(args) }, 'embedded');
+    }, mode);
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'effect', { get: () => window.approvalEffect, set(value) {
+        if (value.purpose) window.approvalEffect = value;
+        else window.paymentEffect = value;
+      } });
+    });
+    await click('Approve exact terms');
+    if (mode === 'consumed') {
+      await page.waitForFunction(() => window.releaseLookup);
+      const tab = await page.context().newPage();
+      await tab.route(url + 'approve', (route) => { consumed = true; return route.fulfill({ json: { status: 'approved' } }); });
+      await tab.route(url + 'other', (route) => route.fulfill({ body: 'other' }));
+      await tab.goto(url + 'other');
+      await tab.evaluate((path) => fetch(path, { method: 'POST', body: JSON.stringify({ token: 'example', challengeId: 'example' }) }).then((r) => r.json()), url + 'approve');
+      await tab.close();
+      await page.evaluate(() => window.releaseLookup());
+    }
+    if (mode === 'extension') {
+      await page.getByText(/Payments from an installed wallet extension are held/).first().waitFor();
+      assert.deepEqual(await page.evaluate(() => window.inputs), [['method', 'params']]);
+    } else await page.waitForFunction(() => window.results.some((r) => r.error));
+    const { results } = await log();
+    const paid = mode === 'approved' || mode === 'simulated';
+    assert.equal(posts, ['extension', 'consumed'].includes(mode) ? 0 : 1);
+    assert.equal(await page.evaluate(() => window.payCalls), Number(paid));
+    if (paid) {
+      assert.deepEqual(await page.evaluate(() => window.paymentEffect), { operationId: 'example' });
+      // The scripted relay refuses the payment's first read, so nothing is signed or sent for it.
+      await paymentStopped({ access: 'approved', signatures: mode === 'approved' ? 1 : 0 });
+      const payments = headers.length;
+      await page.evaluate(() => window.wallet.request({ method: 'readNativeTransfer', params: [{ hash: 'ab'.repeat(32) }] }));
+      assert.ok(headers.length > payments);
+      assert.deepEqual([...new Set(headers)], ['approved']);
+    }
+    if (mode === 'extension' || mode === 'simulated') return;
+    assert.deepEqual(await page.evaluate(() => [window.effect.operationId, window.effect.purpose, window.effect.approvalRevision,
+      typeof window.effect.approvalRefresh, typeof window.effect.submit]), ['example', 'approval', 'example', 'function', 'function']);
+    assert.equal(await page.evaluate(() => window.primitives), mode === 'consumed' ? 0 : 1);
+    if (mode === 'approved') {
+      // The wallet's own approval answer, read back through walletSign.
+      const signed = await page.evaluate(() => {
+        window.useProvider({ isDacsEmbeddedWallet: true, request: async () => window.results[0] }, 'embedded');
+        return window.walletSign('confirm terms', {});
+      });
+      assert.deepEqual(signed, { signature: results[0].data.signature, submitted: results[0].data.submitted });
+    }
+    if (mode === 'consumed') assert.equal(results[0].error.code, 'approval_consumed');
+    else if (!paid) {
+      assert.equal(results[0].error.code, 'outcome_unknown');
+      const history = await page.evaluate((lane) => window.wallet.request({ method: 'readEffectHistory', params: [{ lane }] }), results[0].data.lane);
+      assert.equal(history.data.records.at(-1).kind, 'dispatch-unknown');
+    }
+  });
 });

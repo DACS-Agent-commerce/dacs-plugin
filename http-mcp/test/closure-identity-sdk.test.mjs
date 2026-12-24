@@ -1,6 +1,6 @@
 // Closure (identity recovery) with the REAL pinned embedded wallet: the actual
 // public/portal/embedded-wallet/sdk-provider.mjs session over the installed
-// upstream @kynesyslabs/demosdk 4.0.20 (wallet-build/), through the plugin's
+// upstream @kynesyslabs/demosdk 4.0.35 (wallet-build/), through the plugin's
 // same-origin relay to a SIMULATED loopback node that records every call.
 // It shows which wallet answers happen before any broadcast (the node log has
 // no broadcastTx), that the server then closes the action instead of
@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url';
 
 import { startHarness } from './helpers/harness.mjs';
 import { tool, linkedUser } from './helpers/flows.mjs';
+import { linkOverHttp } from './helpers/wallet-link.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { startSdkChainFixture } from './helpers/embedded-wallet-transaction-chain.mjs';
 
@@ -41,7 +42,7 @@ registerHooks({
 
 async function loadSdk() {
   const require = createRequire(new URL('package.json', buildDir));
-  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.20');
+  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.35');
   const { Demos } = await import(pathToFileURL(require.resolve('@kynesyslabs/demosdk/websdk')).href);
   const { Identities } = await import(new URL('build/abstraction/Identities.js', sdkDir).href);
   const { validateMnemonic: bip39Validate } = await import(pathToFileURL(require.resolve('@scure/bip39')).href);
@@ -96,12 +97,8 @@ async function walletUser(decide = () => true) {
     },
   });
   const { address } = await session.create();
-  const link = new URL((await tool(h, user, 'start_wallet_link')).linkUrl);
-  const f = new URLSearchParams(link.hash.slice(1));
-  const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-  const challenge = await post('/portal/api/link/challenge', { ...body, address });
-  const signed = await session.request({ method: 'sign', params: [challenge.body.message] });
-  assert.equal((await post('/portal/api/link/complete', { ...body, challengeId: challenge.body.challengeId, signature: signed.data.signature })).status, 200);
+  const signer = { address, signHex: async (message) => (await session.request({ method: 'sign', params: [message] })).data.signature };
+  assert.equal((await linkOverHttp(h.origin, await tool(h, user, 'start_wallet_link'), signer)).status, 200);
   return { user, session, address, asked };
 }
 
@@ -221,7 +218,7 @@ test('a declined approval [sdk-real] is still rejected_before_send', { skip: SDK
 test('ambiguous broadcast answers [sdk-real] stay unknown, keep the wallet blocked, and are never retried; a write that did land is settled by readback', { skip: SDK_BLOCKED }, async () => {
   const cases = [
     ['lost connection before the node applied it', 'broadcastDropBeforeApply', 'outcome_unknown', 'readback_pending'],
-    ['node refused the broadcast', 'broadcastRefuse', 'broadcast_rejected', 'readback_pending'],
+    ['node refused the broadcast', 'broadcastRefuse', 'outcome_unknown', 'readback_pending'],
     ['node applied it, answer lost', 'broadcastDropAfterApply', 'outcome_unknown', 'association_observed'],
   ];
   for (const [label, fault, code, status] of cases) {

@@ -101,12 +101,12 @@ test('initialize, list tools with honest annotations and schemas, call public se
 
 // What the model is told about payment: settled_verified is one RPC node's
 // tuple-only observation, never paid-and-final, a purchase-specific receipt or
-// fulfilled service; real testnet payment and extension payments are held.
+// fulfilled service. TP-1 holds payment without independent commitment finality.
 test('payment wording: instructions and purchase tools never present settled_verified as final, a receipt or delivery', async () => {
   const { client } = await connect();
   const instructions = client.getInstructions() ?? '';
   assert.doesNotMatch(instructions, /approved, paid or final unless/, 'no instruction that settled_verified means paid or final');
-  for (const phrase of ['settled_verified', 'one configured Demos RPC node', 'tuple-only', 'not finality', 'not a purchase-specific receipt', 'not service fulfillment', 'network_identity_unpinned', 'never asks an installed wallet extension to pay']) {
+  for (const phrase of ['settled_verified', 'one configured Demos RPC node', 'tuple-only', 'not finality', 'not a purchase-specific receipt', 'not service fulfillment', 'Payment is held because independent commitment finality is unavailable.', 'never asks an installed wallet extension to pay']) {
     assert.ok(instructions.includes(phrase), `instructions say: ${phrase}`);
   }
   const { tools } = await client.listTools();
@@ -115,7 +115,8 @@ test('payment wording: instructions and purchase tools never present settled_ver
   for (const phrase of ['one node', 'tuple-only', 'not finality', 'not a purchase-specific receipt']) assert.ok(byName.verify_deal.description.includes(phrase), `verify_deal says: ${phrase}`);
   assert.doesNotMatch(byName.get_purchase_status.description, /verified evidence/);
   assert.ok(byName.get_purchase_status.description.includes('tuple-only'));
-  assert.ok(byName.prepare_purchase.description.includes('network_identity_unpinned'));
+  assert.equal(byName.prepare_purchase.description, 'Purchases are not enabled on this server.');
+  assert.doesNotMatch(instructions + byName.prepare_purchase.description, /network_identity_unpinned/);
   await client.close();
 });
 
@@ -155,7 +156,7 @@ test('protected tools return an OAuth challenge with mcp/www_authenticate when a
   assert.match(challenge, /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource\/mcp"/);
   assert.match(challenge, /error="invalid_token"/);
   assert.match(challenge, /error_description="/);
-  const purchase = await client.callTool({ name: 'prepare_purchase', arguments: { listingId: 'weather-report', version: 1, seller: seller.claim, idempotencyKey: 'anon-attempt-1' } });
+  const purchase = await client.callTool({ name: 'prepare_purchase', arguments: { listingId: 'weather-report', version: 1, seller: seller.claim, idempotencyKey: 'anon-attempt-1', protocol: 'dacs-sr2-wallet-agreement' } });
   assert.equal(purchase.isError, true);
   assert.match(purchase._meta['mcp/www_authenticate'][0], /scope="dacs.purchases.write"/);
   await client.close();

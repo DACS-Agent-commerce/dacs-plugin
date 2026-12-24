@@ -79,9 +79,10 @@ export function createChallengeService({ db, origin, ttlSeconds, now = () => Dat
   // Verifies the signature against the stored message and that the stored
   // binding equals what the caller (server route) expects, then atomically
   // consumes the challenge. Any mismatch leaves the challenge unconsumed.
-  function verifyAndConsume({ challengeId, purpose, expectedBinding, signature, consumedBy }) {
+  function verifyAndConsume({ challengeId, purpose, expectedBinding, signature, consumedBy, beforeConsume = null }) {
     const row = select.get(challengeId);
-    if (!row) throw new ChallengeError('unknown_challenge', 'challenge not found');
+    // For a caller that names its account, another account's challenge answers as one that does not exist, before any other check.
+    if (!row || (expectedBinding.account !== undefined && JSON.parse(row.binding).account !== expectedBinding.account)) throw new ChallengeError('unknown_challenge', 'challenge not found');
     if (row.purpose !== purpose) throw new ChallengeError('purpose_mismatch', 'challenge was issued for a different purpose');
     if (row.consumed_at) throw new ChallengeError('challenge_replayed', 'challenge was already used');
     if (Date.parse(row.expires_at) <= now()) throw new ChallengeError('challenge_expired', 'challenge expired');
@@ -92,6 +93,7 @@ export function createChallengeService({ db, origin, ttlSeconds, now = () => Dat
     if (!verifyDemosSignature({ address: stored.address, message: row.message, signature })) {
       throw new ChallengeError('bad_signature', 'wallet signature does not verify for this challenge');
     }
+    beforeConsume?.({ challengeId, address: stored.address, binding: stored, accountId: row.account_id });
     const result = consume.run(new Date(now()).toISOString(), consumedBy, challengeId, new Date(now()).toISOString());
     if (result.changes !== 1) throw new ChallengeError('challenge_replayed', 'challenge was already used or expired');
     return { challengeId, address: stored.address, binding: stored, message: row.message, accountId: row.account_id };

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { startDevnetAgreementTransportHarness } from './helpers/devnet-agreement-transport-harness.mjs';
 import { startDevnetAgreementTransportSeller } from './helpers/devnet-agreement-transport-seller.mjs';
 import { linkedUser, tool, tokenFrom } from './helpers/flows.mjs';
+import { openWalletLink } from './helpers/wallet-link.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { launchTestChrome, openRecordedPage, createCleanupStack, freshPassword, uiCreate, uiUnlock, UI, assertNoSecrets } from './helpers/embedded-wallet-fixtures.mjs';
 installLoopbackOnlyGuard();
@@ -19,7 +20,7 @@ for (const outcome of ['ok']) test(`Chrome native actual portal ${outcome}: trus
   t.after(async () => { if (t.passed === false && !page.isClosed()) t.diagnostic(JSON.stringify({ browserProgress: await page.locator('#flow').innerText().catch(() => 'unavailable'), rejectedResponses, creates: h.chain.wire.record.broadcastAttempts.length, payments: h.chain.record.broadcasts.length })); });
   await page.route('**/*', (route) => new URL(route.request().url()).origin === h.origin ? route.continue() : route.abort());
   const user = await linkedUser(h), password = freshPassword();
-  await page.goto((await tool(h, user, 'start_wallet_link')).linkUrl);
+  await openWalletLink(page, await tool(h, user, 'start_wallet_link'));
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   const walletUi = page.locator('#embedded-wallet');
   const address = await uiCreate(walletUi, password);

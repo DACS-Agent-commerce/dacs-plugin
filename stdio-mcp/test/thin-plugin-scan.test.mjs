@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createRequire, isBuiltin} from 'node:module';
-import {createModuleScanner} from '../scripts/thin-plugin-scan.mjs';
+import {createModuleScanner, registrationPositions} from '../scripts/thin-plugin-scan.mjs';
 
 const ts = createRequire(import.meta.url)('typescript');
 const config = {primitives: [
@@ -14,8 +14,9 @@ const config = {primitives: [
 ]};
 
 // Files under a temp root; a minimal resolver: relative paths are local files,
-// builtins are builtins, and `client-pkg` is a package boundary. Like Node, `require` mode also
-// finds a `.ts` file for an extensionless specifier; `import` mode needs the extension.
+// builtins are builtins, and `client-pkg` is a package boundary. Like TypeScript's NodeNext
+// resolution and unlike Node's `require`, `require` mode also finds a `.ts` file for an
+// extensionless specifier; `import` mode needs the extension.
 function project(t, files, scanConfig = config) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'thin-scan-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
@@ -622,4 +623,52 @@ test('the scan returns each module\'s import edges with type-only flags', t => {
   ]);
   assert.deepEqual([...p.modules.keys()].map(f => path.basename(f)).sort(), ['entry.ts', 'helper.ts', 'types.ts']);
   assert.deepEqual(p.found.violation, []);
+});
+
+const appToolRow = {callee: 'registerAppTool', nameArg: 1};
+const builtIns = [['registerTool', {at: 0, strict: false}], ['register', {at: 0, strict: false}]];
+const withCalls = registrationCalls => ({...config, registrationCalls});
+
+test('argument-index and scan-only-root grammar passes positive controls and refuses malformed or forbidden cases', t => {
+  assert.deepEqual([...registrationPositions([appToolRow, 'addTool', 'registerTool'])],
+    [...builtIns, ['registerAppTool', {at: 1, strict: true}], ['addTool', {at: 0, strict: false}]]);
+  const p = project(t, {
+    'named.mjs': [
+      'registerAppTool(server, "app_tool", {});', 'apps.registerAppTool(server, "member_app_tool", {});',
+      'server.registerTool("built_in", "second", {});', 'server.register("short_built_in", {});', 'addTool("string_row", {});', '',
+    ].join('\n'),
+    'unnamed.mjs': [
+      'registerAppTool("first");', 'registerAppTool("first", name);', 'registerAppTool(...pair, "after_spread");',
+      'server.registerTool(name, "second");', 'addTool(name, "second");', '',
+    ].join('\n'),
+  }, withCalls([appToolRow, 'addTool']));
+  assert.deepEqual(p.scan('named.mjs').registrations, ['app_tool', 'member_app_tool', 'built_in', 'short_built_in', 'string_row']);
+  assert.deepEqual(p.found.unverifiable, []);
+  assert.deepEqual(p.scan('unnamed.mjs').registrations, []);
+  assert.deepEqual(p.found.unverifiable, [1, 2, 3].map(line => ({rule: 'nonliteral-registration-name', file: 'unnamed.mjs', line, detail: 'registerAppTool'})));
+  assert.deepEqual(p.found.violation, []);
+
+  for (const rows of [
+    [{...appToolRow, nameArg: 2}], [{...appToolRow, nameArg: '1'}], [{...appToolRow, nameArg: -1}], [{...appToolRow, nameArg: 1.5}],
+    [{callee: 'registerAppTool'}], [{nameArg: 1}], [{...appToolRow, optional: true}],
+    [{...appToolRow, callee: ''}], [{...appToolRow, callee: 'apps.registerAppTool'}], [{...appToolRow, callee: 1}], ['apps.addTool'],
+    [appToolRow, appToolRow], [appToolRow, 'registerAppTool'], ['addTool', 'addTool'],
+    [{callee: 'registerTool', nameArg: 0}], [{callee: 'register', nameArg: 1}],
+    [null], [1], [['registerAppTool', 1]], 'registerAppTool', {},
+  ]) {
+    const label = JSON.stringify(rows);
+    assert.equal(registrationPositions(rows), null, label);
+    assert.throws(() => project(t, {}, withCalls(rows)), /invalid scanner context/, label);
+  }
+});
+
+test('absent registration-call and scan-only keys behave as empty lists, and present null or non-array values are refused', t => {
+  assert.deepEqual([...registrationPositions()], builtIns);
+  assert.deepEqual([...registrationPositions(undefined)], builtIns);
+  assert.ok(!Object.hasOwn(config, 'registrationCalls'));
+  const p = project(t, {'server.mjs': 'server.registerTool("built_in", {});\nregisterAppTool(server, "app_tool", {});\n'});
+  assert.deepEqual(p.scan('server.mjs').registrations, ['built_in']);
+  assert.deepEqual(p.found.unverifiable, []);
+  assert.equal(registrationPositions(null), null);
+  assert.throws(() => project(t, {}, withCalls(null)), /invalid scanner context/);
 });

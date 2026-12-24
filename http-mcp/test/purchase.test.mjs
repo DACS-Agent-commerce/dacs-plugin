@@ -16,6 +16,7 @@ import { createDemosChainReader } from '../src/dacs/chain.mjs';
 import { OutboundError } from '../src/util/http.mjs';
 import { startHarness, CALLBACK_ORIGIN } from './helpers/harness.mjs';
 import { linkedUser, tool, toolRaw, portal, seedSellerListing, approvePurchase, reportPurchase, tokenFrom } from './helpers/flows.mjs';
+import { linkOverHttp } from './helpers/wallet-link.mjs';
 import { startDirectoryFixture } from './fixtures/directory-server.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { openDatabase } from '../src/store/database.mjs';
@@ -1340,12 +1341,8 @@ async function paymentRig({ networkFee = 1 } = {}) {
   async function purchase(price) {
     const user = await linkedUser(rig);
     const buyer = await wallet();
-    const link = new URL((await tool(rig, user, 'start_wallet_link')).linkUrl);
-    const f = new URLSearchParams(link.hash.slice(1));
-    const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-    const lc = await portal(rig, '/portal/api/link/challenge', { ...body, address: buyer.address });
-    const ls = await buyer.session.request({ method: 'sign', params: [lc.message] });
-    assert.equal((await portal(rig, '/portal/api/link/complete', { ...body, challengeId: lc.challengeId, signature: ls.data.signature })).address, buyer.address);
+    const signer = { address: buyer.address, signHex: async (message) => (await buyer.session.request({ method: 'sign', params: [message] })).data.signature };
+    assert.equal((await linkOverHttp(rig.origin, await tool(rig, user, 'start_wallet_link'), signer)).body.address, buyer.address);
     const s = createEphemeralWallet();
     const listingId = key('p2');
     seedSellerListing(rig, s, { listingId, price });
@@ -1469,7 +1466,7 @@ test('P2 negative: a node confirmation that adds a debit or another fee is never
     const filled = await rig.wallet({ DemosCtor: rig.confirmTampering((d) => { d.transaction.content.transaction_fee.rpc_address = `0x${'ab'.repeat(32)}`; }), mnemonic: buy.mnemonic });
     let mark = rig.chain.calls.length;
     const passed = await filled.session.request({ method: 'sendTransaction', params: [buy.payload] });
-    assert.equal(passed.error?.code, 'broadcast_rejected', JSON.stringify(passed));
+    assert.equal(passed.error?.code, 'outcome_unknown', JSON.stringify(passed));
     assert.deepEqual(rig.executes(mark), ['execute:confirmTx', 'execute:broadcastTx']);
     filled.session.lock();
     assert.equal(rig.chain.nonceOf(buy.buyer.address), 0);

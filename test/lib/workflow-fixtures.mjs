@@ -46,24 +46,24 @@ export function makeJobCheckout(plant = () => {}) {
   return dir;
 }
 
-/** A PATH folder with this `node` and an `npm` that records each call and fails. */
-function instrumentedPath() {
+/** A PATH folder with this `node` and an `npm` that records each call. Only cache adds may succeed when requested. */
+function instrumentedPath(allowCacheAdd) {
   const dir = makeTempDir('job-path');
   const log = path.join(dir, 'npm-calls.log');
   symlinkSync(process.execPath, path.join(dir, 'node'));
-  writeFileSync(path.join(dir, 'npm'), `#!/bin/sh\necho "$@" >> '${log}'\nexit 1\n`);
+  writeFileSync(path.join(dir, 'npm'), `#!/bin/sh\necho "$@" >> '${log}'\n${allowCacheAdd ? 'if [ "$1 $2" = "cache add" ]; then exit 0; fi\n' : ''}exit 1\n`);
   chmodSync(path.join(dir, 'npm'), 0o755);
   return { dir, npmCalls: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
 }
 
-/** Runs the one-line commands of `steps` in order in `checkout`, each in its step's directory, stopping at the first failure as Actions does. Returns each run's { command, status, stdout, stderr } and the recorded npm calls. */
-export function runSteps(checkout, workflowText, steps) {
-  const tools = instrumentedPath();
+/** Runs the one-line commands of `steps` in order in `checkout`, each in its step's directory, stopping at the first failure as Actions does. `env` adds variables the job has, such as RUNNER_TEMP. Returns each run's { command, status, stdout, stderr } and the recorded npm calls. */
+export function runSteps(checkout, workflowText, steps, env = {}, { allowCacheAdd = false } = {}) {
+  const tools = instrumentedPath(allowCacheAdd);
   const runs = [];
   for (const step of steps) {
     const command = commandOf(step);
     if (command === null) continue;
-    const result = spawnSync(BASH, ['-c', command], { cwd: path.join(checkout, directoryOf(workflowText, step)), encoding: 'utf8', env: { PATH: tools.dir } });
+    const result = spawnSync(BASH, ['-c', command], { cwd: path.join(checkout, directoryOf(workflowText, step)), encoding: 'utf8', env: { ...env, PATH: tools.dir } });
     runs.push({ command, status: result.status, stdout: result.stdout, stderr: result.stderr });
     if (result.status !== 0) break;
   }

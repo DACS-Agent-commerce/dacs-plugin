@@ -3,7 +3,7 @@
 // transaction/identity write); it resolves true ONLY when the person clicks
 // Approve with a real, trusted pointer or keyboard event. A model-supplied
 // flag, a scripted click, Escape, a timeout, a second concurrent request or
-// locking the wallet all resolve false.
+// locking the wallet all resolve false; the person's own Reject resolves 'rejected'.
 import { el, uniqueId } from './dom.mjs';
 
 const PURPOSES = {
@@ -44,7 +44,7 @@ export function createApprovalController(host, { timeoutMs = 300_000 } = {}) {
     if (current.dialog.open) current.dialog.close();
     current.dialog.remove();
     if (current.returnFocus?.isConnected) current.returnFocus.focus();
-    current.resolve(approved === true);
+    current.resolve(approved);
   };
 
   function approve(request) {
@@ -55,7 +55,7 @@ export function createApprovalController(host, { timeoutMs = 300_000 } = {}) {
       const purposeId = uniqueId('ew-approval-purpose');
       const reject = el('button', { type: 'button', class: 'ew-secondary', 'data-approval': 'reject' }, 'Reject');
       const accept = el('button', { type: 'button', class: 'ew-primary', 'data-approval': 'approve' }, 'Approve');
-      reject.addEventListener('click', () => finish(false));
+      reject.addEventListener('click', (event) => finish(event.isTrusted ? 'rejected' : false));
       accept.addEventListener('click', (event) => {
         if (event.isTrusted) finish(true);
       });

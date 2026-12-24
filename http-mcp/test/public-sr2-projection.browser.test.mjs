@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { canonicalize, finalityCommitmentAddress, sha256Hex } from '@kynesyslabs/dacs';
 import { startSr2Harness, startSr2Seller } from './helpers/seller-sr2-agreement-harness.mjs';
 import { tool, linkedUser, tokenFrom } from './helpers/flows.mjs';
+import { openWalletLink } from './helpers/wallet-link.mjs';
 import { memoryAnchorJournal } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { launchTestChrome, openRecordedPage, createCleanupStack, freshPassword, uiCreate, uiUnlock, UI, assertNoSecrets } from './helpers/embedded-wallet-fixtures.mjs';
@@ -21,7 +22,7 @@ test('Chrome realistic public-projection consumer: built-in wallet approved CREA
   const rec = await openRecordedPage(launched.browser, cleanup), { page } = rec;
   await page.route('**/*', (route) => new URL(route.request().url()).origin === h.origin ? route.continue() : route.abort());
   const user = await linkedUser(h);
-  await page.goto((await tool(h, user, 'start_wallet_link')).linkUrl);
+  await openWalletLink(page, await tool(h, user, 'start_wallet_link'));
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   const walletUi = page.locator('#embedded-wallet'), password = freshPassword();
   const address = await uiCreate(walletUi, password);

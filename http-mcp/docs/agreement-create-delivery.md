@@ -2,23 +2,47 @@
 
 The client's wallet handoff stores one canonical request per purchase and returns
 `outcome_unknown` immediately. It signs and sends nothing. Its public random delivery
-id survives a lost response; authenticated purchase views expose only its id and state.
+id survives a lost response. Authenticated purchase views expose its id, state and
+retirement, with the fee limit. Retirement is null until the first retirement event.
+
+The client names a fee limit for each CREATE: the text of a positive whole number of
+OS, at most 19 digits. It covers gas and the node's fees, not storage. A request
+without a readable limit is refused `fee_limit_missing` and saves no delivery. The
+limit is saved with the request and never changes. The claim repeats it as
+`feeCeilingOs`: a claim without it is refused `invalid_request`, and one with another
+value `fee_limit_changed`. Both leave the challenge unused. The embedded wallet
+refuses a CREATE whose fees are above the limit before it asks for approval, and
+again before it signs.
 
 The standalone router uses the purchase handoff token, linked buyer wallet and live
-Start. The buyer signs an `agreement-create-claim` challenge binding the purchase,
-terms, Agreement, Start, delivery, request hash and expiry. One app transaction consumes
-that challenge, changes `issued` to `claimed`, and stores the capability hashes.
+Start. While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, its
+`challenge`, `claim` and `pass` routes refuse with `purchase_path_held`
+(409), before reaching `recovery_held` or signed relay grant refusals, unless an
+earlier check refuses (see `SWITCHES.md`). Once the purchase
+path is open, the buyer signs an `agreement-create-claim` challenge binding the
+purchase, terms, Agreement, Start, delivery, request hash and expiry; a recovery-held
+purchase refuses the claim with `recovery_held` (409) before consuming the challenge.
+Otherwise one app transaction consumes that challenge, changes `issued` to `claimed`,
+stores the capability hashes, and (with signed admission) records the CREATE relay
+grant; a grant refusal rolls the whole claim back (409
+`signed_relay_recovery_unavailable` if the CREATE lane already signed, or 403
+`relay_access_denied`).
 Only the winning claim returns the stored bytes as base64, their hash, a journal
 capability and a relay capability. Repeated claims return state only.
 
 The journal capability permits evidence access, independently of effect authority.
 Effect authority rechecks purchase admission, binding, stop input, purchase state and
 Start expiry. An issued delivery may follow a newer matching Start; a claim never moves.
-A recovery pass requires a live recovery Start, the journal capability and complete
-bounded history proving no possible earlier dispatch or unknown confirmation. A retained
+Once the purchase path is open, a recovery pass requires a purchase that is not
+recovery-held (else `recovery_held`), a CREATE lane that has not signed through the
+signed relay (else `signed_relay_recovery_unavailable`), a live recovery Start, the
+journal capability and complete bounded history proving no possible earlier dispatch
+or unknown confirmation (while the constant purchase hold is set, `pass` refuses
+before these checks with `purchase_path_held`). A retained
 browser dispatch or broadcast record refuses the pass with `broadcast_unproven` until the
 server also retains its own withheld record for that hash and attempt; a presented
-history never clears it. A granted pass returns a fresh relay capability, revokes older ones and records the signed-byte hash
+history never clears it. A granted pass returns a fresh relay capability with no signed
+relay grant, revokes older ones and records the signed-byte hash
 and history digest. It returns no bytes and permits no new claim or signature.
 
 The app database and client's wallet journal have separate transactions. A lost claim
@@ -27,9 +51,62 @@ If the client committed its handoff before the delivery was stored, resume remai
 readback-only and a claim challenge reports `delivery_missing`. Start a new purchase.
 The host supplies mounting and the admission, binding and stop inputs.
 
+## Journal and results
+
+Send canonical JSON to `POST /portal/api/purchase/:id/agreement-create/journal` or
+`…/result` with the handoff token and the claim's `x-dacs-create-journal` header.
+The linked buyer can read and report after expiry, closure or switch-off. The first
+`broadcast-started` needs live authority under the lane lock. Only its matching
+`broadcast-accepted` can follow. Retries preserve both original stages.
+The app appends history first, then projects one value at `sr2/wallet/` plus the
+JSON array of network, chain identity and address. Browser acceptance stays
+`sr2-readback-pending`. A read or retry repairs an interrupted projection.
+Only authenticated client readback establishes a receipt. Result reports are
+unverified, with room for eight distinct reports per job in the client journal.
+Neither route sends a transaction. The journal body limit is 539641 bytes,
+with 1754 extra bytes for the finished value. Results allow 64 KiB.
+
+If the journal reports `journal_locked`, inspect `journal.inspectLocks()`.
+The client reclaims a proven exited holder. For an unproven holder, independently
+confirm the old process has exited, including across boots or PID namespaces.
+Only then call `journal.releaseAbandonedLock({ key, instance, fence })` with
+that row's values. Read the lane again without resending. A retained delivery
+requires its original `wallet-journal.sqlite` on startup.
+
 ## Upgrade
 
-The two delivery tables are added under schema version 3 with no migration. A version 3
-data file written by an earlier build lacks them and is refused with
-`purchase_state_schema_mismatch`. This pre-release build needs a fresh data directory;
-the earlier file is not changed.
+Schema version 4 requires the two delivery tables with the delivery's fee limit,
+`purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, and the
+two triggers that keep a withdrawn purchase from an approval or a payment handoff. There is no migration.
+The app refuses a different schema at startup with
+`purchase_state_schema_mismatch`, and another version number with
+`unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
+for an unfinished purchase before buying again. To start without it, this
+pre-release build needs a fresh data directory.
+
+First settle every open payment and Agreement CREATE with the old build, because
+the new directory does not know what the wallets already sent. Keep the old
+directory whole, with its database and `wallet-journal.sqlite` together, and copy
+only `participant-enrollment.json` to the new one.
+
+## Retirement
+
+For a claimed delivery, post canonical JSON with `token`, `hash` and `history` to
+`/portal/api/purchase/:id/agreement-create/retire` with the same journal header
+and linked wallet. The limit is 64 KiB. A possible dispatch requires readback.
+A signed request stays `pending-retirement` because the reader cannot prove
+the transaction absent. A history opens with `signed`, or with `signing-started` and then
+`signed` of the same pass. One that holds only `signing-started` comes with a null hash and
+stays pending too. For a never-signed request send a null hash and empty
+history. With no browser stage, pass or stored wallet result, the app reads the
+wallet nonce on the retained request's pinned testnet. Any stored wallet result,
+missing recorder or unreadable journal refuses retirement with `readback_only`
+and writes no event; if the result lock cannot be taken in time, the route
+answers `journal_locked` (503). Only a nonce above the planned value closes
+the delivery. A failed read leaves it pending. Retry the same request to check again.
+
+The response gives `retirement.state`. Both `pending-retirement` and `retired`
+block new browser stages and recovery passes. Reads and result reports remain
+available. A retry after `retired` returns that state without another nonce read
+or result check, even after a late result report.
+The client wallet fence remains. A new CREATE on that wallet can still be refused.

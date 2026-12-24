@@ -95,11 +95,27 @@ export class TestOAuthProvider {
   }
 }
 
-async function follow(url, jar, { maxHops = 10, callbackUrl = CALLBACK_URL } = {}) {
+/**
+ * A fetch for a harness whose public origin is not its loopback address: a URL of the public origin goes to the app itself with
+ * the forwarded headers its TLS proxy would send. Every other URL is fetched as it is.
+ */
+export function publicFetch(h) {
+  const target = new URL(h.config.publicOrigin);
+  return (input, init = {}) => {
+    const url = new URL(input);
+    if (url.origin !== target.origin || target.origin === h.origin) return fetch(input, init);
+    const headers = new Headers(init.headers);
+    headers.set('x-forwarded-proto', 'https');
+    headers.set('x-forwarded-host', target.host);
+    return fetch(h.origin + url.pathname + url.search, { ...init, headers });
+  };
+}
+
+async function follow(url, jar, { maxHops = 10, callbackUrl = CALLBACK_URL, fetchImpl = fetch } = {}) {
   let current = new URL(url);
   const callback = new URL(callbackUrl);
   for (let hop = 0; hop < maxHops; hop += 1) {
-    const response = await fetch(current, { redirect: 'manual', headers: { cookie: jar.header(current) } });
+    const response = await fetchImpl(current, { redirect: 'manual', headers: { cookie: jar.header(current) } });
     jar.store(response);
     const location = response.headers.get('location');
     if (response.status >= 300 && response.status < 400 && location) {
@@ -116,8 +132,8 @@ async function follow(url, jar, { maxHops = 10, callbackUrl = CALLBACK_URL } = {
   throw new Error('too many redirects');
 }
 
-async function portal(origin, path, body, jar) {
-  const response = await fetch(`${origin}${path}`, {
+async function portal(origin, path, body, jar, fetchImpl = fetch) {
+  const response = await fetchImpl(`${origin}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie: jar.header(`${origin}${path}`) },
     body: JSON.stringify(body ?? {}),
@@ -130,16 +146,16 @@ async function portal(origin, path, body, jar) {
 
 // Completes the browser leg: authorization endpoint -> portal wallet login ->
 // redirect back with ?code&state&iss. Returns the callback URL.
-export async function beginAuthorizationInBrowser({ authorizationUrl, wallet, origin, tamper, callbackUrl = CALLBACK_URL, jar = new CookieJar() } = {}) {
-  const start = await follow(authorizationUrl, jar, { callbackUrl });
+export async function beginAuthorizationInBrowser({ authorizationUrl, wallet, origin, tamper, callbackUrl = CALLBACK_URL, jar = new CookieJar(), fetchImpl = fetch } = {}) {
+  const start = await follow(authorizationUrl, jar, { callbackUrl, fetchImpl });
   if (start.callback) return start;
   const uid = /\/portal\/authorize\/([^/?#]+)/.exec(start.final.pathname)?.[1];
   if (!uid) throw new Error(`authorization did not reach the portal (at ${start.final.href})`);
   await start.response.body?.cancel();
-  const view = await portal(origin, `/portal/authorize/${uid}/api/view`, {}, jar);
-  const challenge = await portal(origin, `/portal/authorize/${uid}/api/challenge`, { address: wallet.address }, jar);
-  const signature = tamper?.signature ?? wallet.signHex(tamper?.message ?? challenge.message);
-  const done = await portal(origin, `/portal/authorize/${uid}/api/complete`, { challengeId: challenge.challengeId, signature }, jar);
+  const view = await portal(origin, `/portal/authorize/${uid}/api/view`, {}, jar, fetchImpl);
+  const challenge = await portal(origin, `/portal/authorize/${uid}/api/challenge`, { address: wallet.address }, jar, fetchImpl);
+  const signature = tamper?.signature ?? await wallet.signHex(tamper?.message ?? challenge.message);
+  const done = await portal(origin, `/portal/authorize/${uid}/api/complete`, { challengeId: challenge.challengeId, signature }, jar, fetchImpl);
   return { redirectTo: done.redirectTo, jar, view, challenge };
 }
 
@@ -147,7 +163,7 @@ export async function completeAuthorizationInBrowser(options = {}) {
   const pending = await beginAuthorizationInBrowser(options);
   if (pending.callback) return pending.callback;
   const { redirectTo, jar, view, challenge } = pending;
-  const end = await follow(redirectTo, jar, { callbackUrl: options.callbackUrl });
+  const end = await follow(redirectTo, jar, { callbackUrl: options.callbackUrl, fetchImpl: options.fetchImpl });
   if (!end.callback) {
     const body = await end.response.text();
     throw new Error(`authorization did not return to the client callback (ended at ${end.final.pathname} HTTP ${end.response.status}: ${body.replace(/<[^>]+>/g, ' ').slice(0, 300)})`);
@@ -156,14 +172,14 @@ export async function completeAuthorizationInBrowser(options = {}) {
 }
 
 // Full flow: returns the provider holding tokens for the MCP resource.
-export async function linkAccount({ harness, wallet, scope = 'dacs.account.read dacs.agents.write dacs.purchases.write' }) {
-  const provider = new TestOAuthProvider({ scope });
-  const first = await auth(provider, { serverUrl: harness.mcpUrl, scope });
+export async function linkAccount({ harness, wallet, scope = 'dacs.account.read dacs.agents.write dacs.purchases.write', fetchImpl = fetch, jar }) {
+  const provider = new TestOAuthProvider({ scope }), serverUrl = harness.config?.mcpUrl ?? harness.mcpUrl;
+  const first = await auth(provider, { serverUrl, scope, fetchFn: fetchImpl });
   if (first !== 'REDIRECT') throw new Error(`expected REDIRECT, got ${first}`);
-  const callback = await completeAuthorizationInBrowser({ authorizationUrl: provider.authorizationUrl, wallet, origin: harness.origin });
+  const callback = await completeAuthorizationInBrowser({ authorizationUrl: provider.authorizationUrl, wallet, origin: harness.config?.publicOrigin ?? harness.origin, fetchImpl, jar });
   const code = callback.searchParams.get('code');
   const iss = callback.searchParams.get('iss');
-  const second = await auth(provider, { serverUrl: harness.mcpUrl, authorizationCode: code, iss, scope });
+  const second = await auth(provider, { serverUrl, authorizationCode: code, iss, scope, fetchFn: fetchImpl });
   if (second !== 'AUTHORIZED') throw new Error(`expected AUTHORIZED, got ${second}`);
   return { provider, callback, iss };
 }

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 const workflow = readFileSync(new URL('../../.github/workflows/http-mcp-tests.yml', import.meta.url), 'utf8');
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -76,4 +79,33 @@ test('CI runs the whole suite, browser files included, in the digest-pinned cont
 test('the suite does not run as root on GitHub Actions', { skip: !process.env.GITHUB_ACTIONS }, () => {
   assert.notEqual(process.getuid(), 0, 'root bypasses file ownership and permission checks');
   assert.notEqual(process.getgid(), 0, 'the test user must not retain the root group');
+});
+
+test('CI runs the pinned SDK relay authorization tests at the lockfile commit and needs all seven to pass', (t) => {
+  const name = '- name: Run the pinned SDK relay authorization tests';
+  const pack = workflow.indexOf('- name: Pack the pinned SDK source'), step = workflow.indexOf(name), next = workflow.indexOf('- name: Validate the SDK input before the http-mcp install');
+  assert.ok(pack > 0 && step > pack && step < next);
+  const block = workflow.slice(step, next);
+  assert.doesNotMatch(block, /^\s*(if|continue-on-error):/m);
+  const script = block.split('run: |\n')[1].replace(/^ {10}/gm, '');
+  assert.match(script, /cd "\$sdk_source\/packages\/dacs-client" && node --test --test-concurrency=1 test\/relay-authorization.test.mjs/);
+  const root = mkdtempSync(join(tmpdir(), 'authorization-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, 'http-mcp-sdk-work/sdk-source/packages/dacs-client/test');
+  mkdirSync(dir, { recursive: true });
+  const sha = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url))).dacsSdkSourceCommit;
+  writeFileSync(join(root, 'git'), '#!/bin/sh\n[ "$*" = "-C $RUNNER_TEMP/http-mcp-sdk-work/sdk-source rev-parse HEAD" ] && echo "$REVISION"\n', { mode: 0o700 });
+  function run(count, last = 'test("last", () => {});', revision = sha) {
+    const env = { ...process.env, RUNNER_TEMP: root, REVISION: revision, PATH: root + ':' + process.env.PATH };
+    delete env.NODE_TEST_CONTEXT;
+    writeFileSync(join(dir, 'relay-authorization.test.mjs'), "import test from 'node:test';\n" +
+      'for (let i=1;i<' + count + ';i++) test(String(i), () => {});\n' + last);
+    return spawnSync('bash', ['-eo', 'pipefail', '-c', script], { env, cwd: new URL('../', import.meta.url) }).status;
+  }
+  assert.equal(run(7), 0);
+  assert.equal(run(6), 1);
+  assert.equal(run(8, 'test.skip("extra", () => {});'), 1);
+  assert.equal(run(7, 'test("failed", () => { throw Error(); });'), 1);
+  assert.equal(run(7, 'test.skip("skipped", () => {});'), 1);
+  assert.equal(run(7, undefined, '0'.repeat(40)), 1);
 });

@@ -69,7 +69,7 @@ test('switch on changes only the purchase entry; other portal and standalone wal
 
 test('enabled readback authenticates the token, uses the bound account and reports signature readiness without leaking signatures',async()=>{
   const calls=[];let operation={id:'TEST',accountId:'TEST-bound-account',status:'agreement_pending',terms:{protocol:{jobId:'TEST-job'}},state:{protocol:{stage:'agreement-signing'}}};
-  const purchases={portalOperation(id,token){if(id!=='TEST'||token!=='TEST-token')throw new OperationError('not_found','invalid purchase token');return operation;},portalEvidence:op=>({protocol:{stage:op.state.protocol.stage}}),verifyDeal:async args=>{calls.push(args);return{operation};}};
+  const purchases={portalOperation(id,token){if(id!=='TEST'||token!=='TEST-token')throw new OperationError('not_found','invalid purchase token');return operation;},portalEvidence:op=>({protocol:{stage:op.state.protocol.stage}}),status:()=>({operation,history:[]}),verifyDeal:async args=>{calls.push(args);return{operation};}};
   const app=express(),router=createPortalRouter({config:{portalAutoAdvance:'on'},db:{prepare:()=>({get(){},run(){}})},purchases,logger:{error(){},info(){},debug(){}},timeline:{record(){}}});app.use(router);
   const server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`;
   const post=async(path,body)=>{const r=await fetch(`${origin}/portal/api/purchase/TEST/${path}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return{status:r.status,body:await r.json()};};

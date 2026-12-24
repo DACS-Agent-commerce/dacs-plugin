@@ -8,16 +8,20 @@ import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
-import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
+import { rethrowUnsignedSubmission } from './helpers/unsigned-submission.mjs';
+import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, serviceParts, recordWalletCalls, hashOf, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
+import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
+import { READABLE_FEE_LIMITS, TEST_FEE_LIMIT, UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
 
 let held, journalDir;
 before(async () => {
-  held = await openHeldTransport();
+  held = await openHeldTransport({ readNode: bridgeReads });
   journalDir = mkdtempSync(join(tmpdir(), 'create-client-journal-'));
   held.journal = openDurableWalletJournal({ path: join(journalDir, 'journal.db'), mode: 'create' });
 });
@@ -28,6 +32,9 @@ function fileFor(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return join(dir, 'app.db');
 }
+// The tagged test artifact exercises the wallet request boundary only.
+const agreement = w => ({ artifact: { artifactType: 'Agreement', jobId: w.request.jobId }, artifactKind: 'Agreement',
+  logicalAddress: w.request.logicalAddress, writer: w.request.owner });
 const row = w => w.db.prepare('SELECT * FROM agreement_create_deliveries').get();
 const count = w => w.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n;
 const relayMint = w => () => w.relayAccess.mint({ operationId: 'purchase', phases: ['rpc'], expiresAt: w.starts.current('purchase').expiresAt });
@@ -77,6 +84,49 @@ test("a purchase at agreement-signing gets exactly one CREATE delivery holding t
   assert.equal(count(w), 1);
 });
 
+test("the installed client's CREATE limit is saved with the delivery and reaches the page unchanged, also after a restart", async t => {
+  const path = fileFor(t), { network } = held.transport.pins, first = deliveryWorld({ path, network }), feeCeilingOs = '4200000001';
+  const answer = await installedBridge(first, held).anchor(agreement(first), feeCeilingOs);
+  assert.deepEqual([answer.status, answer.code, count(first)], ['indeterminate', 'outcome_unknown', 1]);
+  assert.equal(row(first).fee_ceiling_os, feeCeilingOs);
+  const { wallet } = first; first.close();
+  const w = worldFor(t, { path, seed: false, wallet, network }), post = await serveDelivery(t, w), start = w.start();
+  assert.equal((await post('view', { token: 'purchase' })).body.delivery.feeCeilingOs, feeCeilingOs);
+  assert.equal((await post('challenge', { token: 'purchase', start: start.id })).body.delivery.feeCeilingOs, feeCeilingOs);
+  const claimed = await post('claim', await signedClaim(post, w, start));
+  assert.deepEqual([claimed.status, claimed.body.delivery.feeCeilingOs, row(w).fee_ceiling_os], [200, feeCeilingOs, feeCeilingOs]);
+  assert.ok(claimed.body.request);
+});
+
+test('a CREATE without a readable limit is refused and no delivery is saved', async t => {
+  const w = worldFor(t), wallet = w.delivery.walletFactoryFor('purchase')({}), refused = { success: false, error: { code: 'fee_limit_missing' } };
+  for (const options of [undefined, null, {}, ...UNREADABLE_FEE_LIMITS.map(feeCeilingOs => ({ feeCeilingOs }))]) {
+    assert.deepEqual(await wallet.request({ method: 'sendTransaction', params: [w.request] }, options), refused, JSON.stringify(options));
+    assert.equal(count(w), 0);
+  }
+  for (const feeCeilingOs of READABLE_FEE_LIMITS) {
+    const saved = worldFor(t);
+    assert.equal((await saved.send(saved.request, { feeCeilingOs })).error.code, 'outcome_unknown');
+    assert.equal(row(saved).fee_ceiling_os, feeCeilingOs);
+  }
+  // The object without a purchase does not say that it keeps a limit, so the client gives it none.
+  assert.deepEqual([wallet.enforcesFeeCeiling, Object.hasOwn(w.delivery.walletFactory({}), 'enforcesFeeCeiling')], [true, false]);
+});
+
+test('a page that does not repeat the limit cannot claim, and a new page can still claim the same delivery', async t => {
+  const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w);
+  const { feeCeilingOs, ...old } = await signedClaim(post, w), before = row(w), read = t.mock.method(w.purchases, 'portalOperation');
+  const unused = () => { assert.deepEqual(row(w), before); assert.equal(w.db.prepare('SELECT count(*) AS n FROM challenges WHERE consumed_at IS NOT NULL').get().n, 0); };
+  assert.deepEqual(await post('claim', old), { status: 400, body: { error: 'invalid_request', message: 'invalid_request' } });
+  assert.equal(read.mock.callCount(), 0, 'no state is read'); unused();
+  for (const other of ['1', String(BigInt(feeCeilingOs) + 1n)]) {
+    assert.deepEqual(await post('claim', { ...old, feeCeilingOs: other }), { status: 409, body: { error: 'fee_limit_changed', message: 'fee_limit_changed' } }); unused();
+  }
+  assert.deepEqual((await post('claim', { ...old, token: 'wrong', feeCeilingOs: '1' })).body.error, 'not_found', 'the limit is compared for the buyer only');
+  const claimed = await post('claim', { ...old, feeCeilingOs });
+  assert.equal(claimed.status, 200); assert.ok(claimed.body.request); assert.equal(row(w).state, 'claimed');
+});
+
 test("a claim needs the purchase's handoff token and the bound wallet's signature over a challenge from the real challenge service, and another account, wallet or operation is refused not_found with nothing handed out", async t => {
   const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w);
   for (const token of ['wrong', 'another-account', '']) assert.deepEqual((await post('challenge', { token, start: w.start().id })).body, { error: 'not_found', message: 'not_found' });
@@ -91,7 +141,7 @@ test("a claim needs the purchase's handoff token and the bound wallet's signatur
 test("a second claim of the same delivery returns its state and no request bytes, also after a restart", async t => {
   const path = fileFor(t), first = deliveryWorld({ path }); await first.send(); const original = claimDirect(first), wallet = first.wallet; first.close();
   const w = worldFor(t, { path, seed: false, wallet }), post = await serveDelivery(t, w);
-  const repeated = await post('claim', { token: 'purchase', challengeId: 'unused', signature: 'unused' });
+  const repeated = await post('claim', { token: 'purchase', challengeId: 'unused', signature: 'unused', ...TEST_FEE_LIMIT });
   assert.deepEqual(repeated.body, { delivery: { id: original.delivery.id, state: 'claimed' } }); assert.equal(count(w), 1);
 });
 
@@ -118,7 +168,7 @@ test("the journal capability minted at claim is stored hashed and grants no clai
   assert.equal(w.delivery.admitJournal({ operationId: 'purchase', presented: answer.journalCapability }).id, answer.delivery.id);
   assert.throws(() => w.delivery.admitJournal({ operationId: 'purchase', presented: 'wrong' }), { code: 'not_found' });
   for (const action of ['challenge', 'claim', 'pass']) {
-    const body = action === 'challenge' ? { token: 'wrong', start: w.start().id } : action === 'claim' ? { token: 'wrong', challengeId: 'none', signature: 'none' } : passBody(w);
+    const body = action === 'challenge' ? { token: 'wrong', start: w.start().id } : action === 'claim' ? { token: 'wrong', challengeId: 'none', signature: 'none', ...TEST_FEE_LIMIT } : passBody(w);
     if (action === 'pass') body.token = 'wrong';
     assert.equal((await post(action, body, { journal: answer.journalCapability })).status, 404);
   }
@@ -132,7 +182,7 @@ test("the claim returns the relay capability before the wallet's first relay cal
 
 test("challenge, claim and pass bodies over 64 KiB, extra or missing members and non-canonical JSON are refused before any state is read", async t => {
   const w = worldFor(t); const post = await serveDelivery(t, w);
-  const valid = { challenge: { token: 'purchase', start: 'start' }, claim: { token: 'purchase', challengeId: 'challenge', signature: 'signature' }, pass: { token: 'purchase', start: 'start', hash: SIGNED_HASH, history: [] } };
+  const valid = { challenge: { token: 'purchase', start: 'start' }, claim: { token: 'purchase', challengeId: 'challenge', signature: 'signature', ...TEST_FEE_LIMIT }, pass: { token: 'purchase', start: 'start', hash: SIGNED_HASH, history: [] } };
   w.purchases.portalOperation = () => { throw new Error('state was read'); };
   for (const [action, body] of Object.entries(valid)) for (const raw of [JSON.stringify(body, null, 2), canonicalize({ ...body, extra: true }), '{}', '{"padding":"' + 'x'.repeat(65536) + '"}', 'null', '[]', Buffer.concat([Buffer.from('{"token":"'), Buffer.from([255]), Buffer.from('","start":"start"}')])]) {
     const result = await post(action, raw, { raw: true }); assert.equal(result.status, 400); assert.equal(result.body.error, 'invalid_request');
@@ -140,7 +190,7 @@ test("challenge, claim and pass bodies over 64 KiB, extra or missing members and
 });
 
 test("the delivery, challenge, claim and pass routes log no capability, challenge signature or request bytes", async t => {
-  const { w, post, answer } = await claimedWorld(t); await post('claim', { token: 'purchase', challengeId: 'bad', signature: 'signature-private-value' });
+  const { w, post, answer } = await claimedWorld(t); await post('claim', { token: 'purchase', challengeId: 'bad', signature: 'signature-private-value', ...TEST_FEE_LIMIT });
   await post('pass', passBody(w), { journal: answer.journalCapability });
   const logs = w.logger.lines.join('\n');
   for (const value of [answer.journalCapability, answer.relayAccess.capability, answer.request, 'signature-private-value']) assert.equal(logs.includes(value), false);
@@ -154,22 +204,67 @@ test("a crash after the claim and before the wallet's answer leaves the delivery
   assert.equal(row(w).state, 'claimed'); assert.equal(claimDirect(w).request, undefined); assert.equal(count(w), 1);
 });
 
+test("the service without Listing eligibility refuses and the installed wallet bridge queues one pending delivery without a claim", async t => {
+  const w = worldFor(t, { network: held.transport.pins.network });
+  const protocol = composedProtocol(w, held);
+  assert.equal(protocol.available, false);
+  await assert.rejects(protocol.submitAgreement(w.load()), { code: 'dacs_protocol_unavailable' });
+  assert.equal(count(w), 0);
+  const calls = recordWalletCalls(w.delivery);
+  const result = await installedBridge(w, held).anchor(agreement(w), TEST_FEE_LIMIT.feeCeilingOs);
+  assert.deepEqual([result.status, result.code], ['indeterminate', 'outcome_unknown']);
+  const operation = w.load();
+  assert.deepEqual([operation.status, operation.state.protocol.stage], ['agreement_pending', 'agreement-signing']);
+  assert.ok(w.delivery.forOperation(operation.id).id);
+  assert.equal(row(w).state, 'issued');
+  assert.deepEqual(calls.map(c => [c.id, c.request.method]), [[operation.id, 'sendTransaction']]);
+  assert.equal(Buffer.from(row(w).request_bytes).toString(), canonicalize(calls[0].request.params[0]));
+  const issued = await held.journal.get('sr2/adapter/' + result.plan.planId);
+  assert.deepEqual([issued.stage, issued.writer, issued.logicalAddress], ['handoff-issued', w.request.owner, w.request.logicalAddress]);
+  assert.equal(count(w), 1);
+});
+
+test("the issued delivery can be claimed once and a bridge recheck without wallet authorization never repeats it", async t => {
+  const w = worldFor(t, { network: held.transport.pins.network });
+  const calls = recordWalletCalls(w.delivery), bridge = installedBridge(w, held);
+  const input = agreement(w);
+  assert.equal((await bridge.anchor(input, TEST_FEE_LIMIT.feeCeilingOs)).code, 'outcome_unknown');
+  const issued = row(w);
+  assert.equal(issued.state, 'issued');
+  const post = await serveDelivery(t, w), claim = await signedClaim(post, w);
+  const claimed = await post('claim', claim);
+  assert.equal(claimed.status, 200);
+  assert.ok(claimed.body.request);
+  const deliveryId = row(w).delivery_id;
+  assert.equal(deliveryId, issued.delivery_id);
+  const bytes = Buffer.from(claimed.body.request, 'base64');
+  assert.deepEqual(bytes, Buffer.from(issued.request_bytes));
+  assert.equal(bytes.toString(), canonicalize(calls[0].request.params[0]));
+  const replay = await post('claim', claim);
+  assert.deepEqual(replay.body, { delivery: { id: deliveryId, state: 'claimed' } });
+  assert.equal(claimed.body.delivery.id, deliveryId);
+  assert.equal((await bridge.resume(input)).code, 'authorization-required');
+  assert.equal(row(w).delivery_id, deliveryId);
+  assert.equal(calls.length, 1);
+  assert.equal(count(w), 1);
+});
+
 test("the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld", async t => {
   const w = worldFor(t); const protocol = installedProtocol(w, held);
-  const operation = await clientAction(() => protocol.submitAgreement(w.load()));
+  const operation = await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
   assert.equal(operation.state.protocol.stage, 'agreement-pending'); assert.ok(w.delivery.forOperation(operation.id));
 });
 
 test("after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery", async t => {
   const w = worldFor(t), protocol = installedProtocol(w, held);
-  await clientAction(() => protocol.submitAgreement(w.load()));
+  await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
   const post = await serveDelivery(t, w); const claimed = await post('claim', await signedClaim(post, w)); assert.ok(claimed.body.request);
   await protocol.recheck(w.load()); assert.equal(count(w), 1);
 });
 
 test("after a lost Agreement-submit response, with no process killed, /view readback with only the account session and the handoff token returns the same retained delivery id, and a resubmission records no second delivery", async t => {
   const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w); const view = await post('view', { token: 'purchase' });
-  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued' });
+  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued', ...TEST_FEE_LIMIT, retirement: null });
   await w.send(); assert.deepEqual((await post('view', { token: 'purchase' })).body.delivery, view.body.delivery); assert.equal(count(w), 1);
 });
 
@@ -356,19 +451,106 @@ test('a wallet without getPublicAccount or getWriteProfile fails construction wi
   }
 });
 
+test('the installed bridge refuses a different writer and accepts its own buyer', async t => {
+  const w = worldFor(t, { network: held.transport.pins.network }), other = createEphemeralWallet();
+  const calls = recordWalletCalls(w.delivery);
+  const bridge = installedBridge(w, held);
+  await assert.rejects(bridge.anchor({ ...agreement(w), writer: other.claim }), { code: 'wrong-writer' });
+  assert.equal(count(w), 0);
+  assert.equal(calls.length, 0);
+  assert.equal((await bridge.anchor(agreement(w), TEST_FEE_LIMIT.feeCeilingOs)).code, 'outcome_unknown');
+  assert.equal(calls.length, 1);
+  assert.equal(count(w), 1);
+});
+
+async function signingWorld(t) {
+  const w = worldFor(t, { network: held.transport.pins.network }), parts = serviceParts(w, held);
+  const purchase = seedPlannedAgreement(w, held, { wallet: w.wallet, jobId: '1'.repeat(26), ...parts }), calls = recordWalletCalls(w.delivery);
+  const protocol = composedProtocol(w, held, w.delivery.walletFactoryFor(purchase.id), held.journal, parts), entries = await held.journal.entries();
+  assert.equal(protocol.available, true);
+  const untouched = async () => {
+    assert.deepEqual([calls, count(w)], [[], 0]);
+    assert.deepEqual(await held.journal.entries(), entries);
+  };
+  return { w, purchase, protocol, untouched, sign: wallet => ({ agreementSignature: wallet.signHex(purchase.agreementMessage) }) };
+}
+
+test("a second buyer on one available protocol is refused with nothing saved and no wallet request, and the purchase's own buyer is then accepted", async t => {
+  const { w, purchase, protocol, untouched, sign } = await signingWorld(t), other = createEphemeralWallet();
+  const before = purchase.read(), renamed = structuredClone(before);
+  renamed.terms.buyer.wallet = other.address;
+  for (const operation of [renamed, before]) await assert.rejects(protocol.submitAgreement(operation, sign(other)), { code: 'bad_signature' });
+  assert.deepEqual(purchase.read(), before);
+  assert.deepEqual(purchase.history(), ['created']);
+  await protocol.submitAgreement(before, sign(w.wallet));
+  assert.deepEqual(purchase.read().state.protocol.signatures, { agreement: sign(w.wallet).agreementSignature });
+  await untouched();
+});
+
+test('a signed Agreement whose seller cannot be reached is saved once and makes no wallet request, also on a later recheck', async t => {
+  const { w, purchase, protocol, untouched, sign } = await signingWorld(t);
+  await protocol.submitAgreement(purchase.read(), sign(w.wallet));
+  await protocol.recheck(purchase.read());
+  const { status, state: { protocol: { stage, walletAnchor, attempts } } } = purchase.read();
+  assert.deepEqual([status, stage, walletAnchor], ['agreement_pending', 'agreement-signing', undefined]);
+  assert.deepEqual(attempts.map(({ step, outcome, dispatched }) => [step, outcome, dispatched]), Array(2).fill(['agreement', 'indeterminate', false]));
+  assert.equal(purchase.history().filter(type => type === 'protocol_agreement_signed').length, 1);
+  await untouched();
+});
+
 test('a second buyer on one protocol object is refused by the client', async t => {
   const w = worldFor(t), protocol = installedProtocol(w, held), other = createEphemeralWallet();
   const operation = w.load(); operation.terms.buyer.wallet = other.address;
-  const result = await clientAction(() => protocol.submitAgreement(operation)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
+  const result = await clientAction(() => protocol.submitAgreement(operation).catch(rethrowUnsignedSubmission)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
 });
 
 test('a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only', async t => {
-  const w = worldFor(t), protocol = installedProtocol(w, held);
+  const path = fileFor(t), journalPath = join(path, '..', 'handoff.db');
+  const before = worldFor(t, { path, network: held.transport.pins.network });
+  const input = agreement(before), wallet = before.wallet;
+  before.close();
+  const child = fork(new URL('./fixtures/create-handoff-crash.mjs', import.meta.url),
+    [JSON.stringify({ path, journalPath, wallet: wallet.address, input })],
+    { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], env: { ...process.env, TMPDIR: join(path, '..') } });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const exited = once(child, 'exit');
+  const barrier = await Promise.race([once(child, 'message').then(([message]) => message),
+    exited.then(() => { throw new Error(stderr || 'child exited before handoff'); })]);
+  assert.equal(barrier.requests, 0);
+  child.kill('SIGKILL');
+  assert.deepEqual(await exited, [null, 'SIGKILL']);
+
+  const w = worldFor(t, { path, seed: false, wallet });
+  const journal = openDurableWalletJournal({ path: journalPath, mode: 'open', expectedJournalId: barrier.journalId });
+  t.after(() => journal.close());
+  const issued = await journal.get(barrier.key);
+  assert.equal(barrier.key, 'sr2/adapter/' + issued.planId);
+  assert.deepEqual([issued.stage, issued.writer, issued.logicalAddress], ['handoff-issued', input.writer, input.logicalAddress]);
+  const retained = await journal.entries();
+  const writes = t.mock.method(journal, 'put');
+  assert.equal(count(w), 0);
+  const calls = recordWalletCalls(w.delivery);
+  const bridge = installedBridge(w, held, 'purchase', journal);
+  const protocol = composedProtocol(w, held, w.delivery.walletFactoryFor('purchase'), journal);
+  // This protocol is unavailable, so its recheck shows only that it creates no delivery. It does not read the CREATE back.
+  assert.equal(protocol.available, false);
   await clientAction(() => protocol.recheck(w.load())); assert.equal(w.delivery.forOperation('purchase'), null);
+  for (const result of [await bridge.resume(input), await bridge.anchor(input)]) {
+    assert.deepEqual([result.status, result.code, result.plan.planId], ['rejected', 'authorization-required', issued.planId]);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await journal.entries(), retained);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal(count(w), 0);
+  const post = await serveDelivery(t, w);
+  assert.equal((await post('challenge', { token: 'purchase', start: w.start().id })).body.error, 'delivery_missing');
+  assert.equal(w.load().status, 'agreement_pending');
 });
 
 test('a claim whose answer is lost stays claimed, gets no second delivery and no bytes, and a pass without the journal capability is refused', async t => {
-  const { w, post } = await claimedWorld(t); await w.send(); const repeated = await post('claim', { token: 'purchase', challengeId: 'lost', signature: 'lost' });
+  const { w, post } = await claimedWorld(t); await w.send(); const repeated = await post('claim', { token: 'purchase', challengeId: 'lost', signature: 'lost', ...TEST_FEE_LIMIT });
   assert.deepEqual(Object.keys(repeated.body), ['delivery']); assert.equal(repeated.body.delivery.state, 'claimed'); assert.equal(count(w), 1);
   assert.equal((await post('pass', passBody(w))).status, 404);
 });
@@ -383,17 +565,34 @@ test('a pass whose answer is lost grants no send and no claim, and a retry is bo
 });
 
 test('the server pass verdict equals deriveDispatchHistory for every presented history in the table', async t => {
-  const histories = [signedHistory, ...['dispatch', 'confirm', 'broadcast'].map(stage => [...signedHistory, { seq: 2, kind: 'signed-held', stage, passId: 'held' }]), [], [...signedHistory, { seq: 2, kind: 'observed', passId: 'observation' }],
-    ...['broadcast', 'dispatch', 'confirm'].flatMap(stage => ['withheld', 'unknown', 'acknowledged'].map(phase => [...signedHistory,
-      { seq: 2, kind: `${stage}-started`, stage, passId: 'attempt' }, { seq: 3, kind: `${stage}-${phase}`, stage, passId: 'attempt' }]))];
+  // Every history once behind `signed` alone and once behind the `signing-started` a wallet saves before it.
+  const histories = [[], startedHistory, ...[signedHistory, openedHistory].flatMap(opening => {
+    const behind = (...records) => [...opening, ...records.map((record, index) => ({ seq: opening.length + index + 1, ...record }))];
+    return [opening, ...['dispatch', 'confirm', 'broadcast'].map(stage => behind({ kind: 'signed-held', stage, passId: 'held' })), behind({ kind: 'observed', passId: 'observation' }),
+      ...['broadcast', 'dispatch', 'confirm'].flatMap(stage => ['withheld', 'unknown', 'acknowledged'].map(phase =>
+        behind({ kind: `${stage}-started`, stage, passId: 'attempt' }, { kind: `${stage}-${phase}`, stage, passId: 'attempt' })))];
+  })];
+  let accepted = 0;
   for (const history of histories) {
     const w = worldFor(t);
     const verdict = deriveDispatchHistory(history), allowed = verdict.signed && verdict.neverDispatched && verdict.confirmation !== 'unknown';
     w.db.prepare('DELETE FROM agreement_create_events').run(); w.db.prepare('DELETE FROM agreement_create_deliveries').run();
     await w.send(); claimDirect(w); const body = passBody(w, history);
     const append = () => transaction(w.db, () => w.delivery.appendPass({ operationId: 'purchase', start: w.starts.current('purchase'), hash: body.hash, history, mintRelay: relayMint(w) }));
-    if (allowed) assert.ok(append()); else assert.throws(append);
+    if (allowed) { assert.ok(append(), JSON.stringify(history)); accepted += 1; } else assert.throws(append, { code: 'readback_only' }, JSON.stringify(history));
   }
+  // Each opening alone, with one of three held sends, or with one attempt that sent nothing or a confirmation that was answered.
+  assert.deepEqual([histories.length, accepted], [30, 2 * (1 + 3 + 3 + 1)]);
+});
+
+test('a presented history that starts signing in an order no wallet writes is refused history_invalid and appends nothing', async t => {
+  const { w, post, answer } = await claimedWorld(t);
+  const body = passBody(w), options = { journal: answer.journalCapability }, before = w.delivery.events(answer.delivery.id);
+  for (const history of MISORDERED_HISTORIES) {
+    const refused = await post('pass', { ...body, history }, options);
+    assert.deepEqual([refused.status, refused.body.error], [409, 'history_invalid'], JSON.stringify(history));
+  }
+  assert.deepEqual(w.delivery.events(answer.delivery.id), before);
 });
 
 test('a failed delivery insert propagates its cause and leaves no delivery', async t => {
@@ -405,11 +604,32 @@ test('effect gates run before state; a tp1 binding cause answers its own code an
   const w = worldFor(t), post = await serveDelivery(t, w);
   w.purchases.portalOperation = () => { throw new Error('state was read'); };
   for (const [patch, error, cause] of [[{ on: false }, 'sdk_purchases_off'], [{ on: true, cause: 'tp1_local_binding_changed' }, 'tp1_local_binding_changed'],
-    [{ cause: 'binding_unreadable' }, 'profile_not_admitted', 'binding_unreadable'], [{ cause: null, stopped: true }, 'writes_stopped']]) {
+    [{ cause: 'binding_unreadable' }, 'profile_not_admitted', 'binding_unreadable'], [{ cause: null, stopped: true }, 'writes_stopped'],
+    [{ stopped: false, held: true }, 'purchase_path_held'], [{ held: undefined }, 'purchase_path_held']]) {
     Object.assign(w.gateState, patch);
     const result = await post('challenge', { token: 'purchase', start: 'start' }); assert.equal(result.status, 409); assert.equal(result.body.error, error);
     if (cause) assert.equal(result.body.cause, cause);
   }
+});
+
+test('while the purchase path is held, a saved Agreement CREATE is not handed out by its routes or by the delivery itself, and stays unclaimed', async t => {
+  const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w), start = w.start();
+  const signed = await signedClaim(post, w, start), saved = row(w);
+  w.gateState.held = true;
+  let effects = 0;
+  const effect = () => { effects += 1; };
+  for (const [route, body] of [['challenge', { token: 'purchase', start: start.id }], ['claim', signed], ['pass', { token: 'purchase', start: start.id, hash: SIGNED_HASH, history: [] }]]) {
+    const answer = await post(route, body);
+    assert.deepEqual([answer.status, answer.body], [409, { error: 'purchase_path_held', message: 'purchase_path_held' }], route);
+  }
+  assert.throws(() => w.delivery.claim({ operationId: 'purchase', start, consume: effect, mintRelay: effect }), { code: 'purchase_path_held' });
+  assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start, hash: SIGNED_HASH, history: [], mintRelay: effect }), { code: 'purchase_path_held' });
+  assert.deepEqual(w.delivery.effectAuthority('purchase'), { ok: false, reason: 'purchase_path_held' });
+  assert.equal(effects, 0);
+  assert.deepEqual(row(w), saved);
+  assert.equal(saved.state, 'issued');
+  w.gateState.held = false;
+  assert.ok((await post('claim', signed)).body.request, 'only the hold refused it');
 });
 
 test('effect authority requires a claimed open purchase and its current unexpired Start', async t => {
@@ -509,4 +729,175 @@ test('the old offline-agreement broker purpose and statement stay beside the cla
 
 test('the delivery doc says a version 3 file from an earlier build needs a fresh data directory', () => {
   assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'), /needs a fresh data directory/);
+});
+
+test('a saved unknown or unmatched confirmation refuses recovery without changing relay access', async t => {
+  for (const stages of [[], ['started', 'acknowledged'], ['unknown'], ['started'], ['acknowledged'], ['started', 'unknown'], ['started', 'other']]) {
+    const { w, post, answer } = await claimedWorld(t), deliveryId = answer.delivery.id;
+    for (const phase of stages) w.delivery.appendEvent({ deliveryId, kind: 'browser-stage',
+      body: { hash: SIGNED_HASH, stage: phase === 'other' ? 'confirm-acknowledged' : `confirm-${phase}`, passId: phase === 'other' ? 'other' : 'approval' } });
+    const body = passBody(w), before = passState(w, deliveryId);
+    const response = await post('pass', body, { journal: answer.journalCapability });
+    if (!stages.length || stages.includes('acknowledged') && stages.includes('started')) {
+      assert.equal(response.status, 200); assert.ok(response.body.relayAccess);
+    } else {
+      assert.equal(response.status, 409); assert.equal(response.body.error, 'readback_only');
+      assert.equal(response.body.relayAccess, undefined); assert.deepEqual(passState(w, deliveryId), before);
+    }
+  }
+});
+
+test('after app retirement the installed wallet bridge refuses wallet-fenced for a later CREATE on the same wallet, with the client journal unchanged, and the service without Listing eligibility refuses before that fence', async t => {
+  const w = worldFor(t, { network: held.transport.pins.network, jobId: '0'.repeat(26) }), { journal } = held;
+  const { pins, transportBinding } = held.transport;
+  const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity, network: pins.network });
+  // The handoff double queues the app request. The test writes the unresolved writer's journal record itself; the
+  // next test gets that record from the client's own handoff.
+  const scope = canonicalize([new URL(pins.endpoint).origin, pins.chainIdentity, transportBinding.bindingId]);
+  const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
+  const planId = hashOf(canonicalize([scope, writer, logicalAddress]));
+  await journal.put('sr2/adapter/' + planId, { scope, planId, writer, logicalAddress, nonce: planned, stage: 'prepared' });
+  await checkRetiredWriter(t, w, { token, capability, planned, wallet });
+});
+
+test('app retirement after an issued client handoff leaves the same buyer fenced at the wallet bridge on a new job', async t => {
+  const w = worldFor(t, { network: held.transport.pins.network, jobId: '1'.repeat(26) });
+  const result = await installedBridge(w, held).anchor(agreement(w), TEST_FEE_LIMIT.feeCeilingOs);
+  assert.deepEqual([result.status, result.code], ['indeterminate', 'outcome_unknown']);
+  const issued = await held.journal.get('sr2/adapter/' + result.plan.planId);
+  assert.equal(issued.stage, 'handoff-issued');
+  const post = await serveDelivery(t, w);
+  const claim = await post('claim', await signedClaim(post, w));
+  assert.equal(claim.status, 200);
+  assert.equal(claim.body.delivery.id, row(w).delivery_id);
+  await checkRetiredWriter(t, w, { token: 'purchase', capability: claim.body.journalCapability,
+    planned: issued.nonce, wallet: w.wallet.address });
+});
+
+async function checkRetiredWriter(t, w, { token, capability, planned, wallet }) {
+  const { journal } = held;
+  const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
+  const origin = await mountEvidence(t, { ...w, journal, recorder,
+    readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
+    readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
+  const before = await journal.entries();
+  const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
+    headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
+  assert.deepEqual(await response.json(), { retirement: { state: 'retired' } });
+  assert.deepEqual(await journal.entries(), before);
+  seedPurchase(w.db, { operationId: 'second', wallet });
+  const terms = { ...w.load().terms, protocol: { jobId: 'second-job' } };
+  w.db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'second'")
+    .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify(w.load().state));
+  const calls = recordWalletCalls(w.delivery);
+  const protocol = composedProtocol(w, held, w.delivery.walletFactoryFor('second'));
+  const bridge = installedBridge(w, held, 'second');
+  try {
+    await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), { code: 'dacs_protocol_unavailable' });
+    await assert.rejects(bridge.anchor({ ...agreement(w), logicalAddress: 'dacs3:agreement:second-job',
+      artifact: { artifactType: 'Agreement', jobId: 'second-job' } }), error => {
+      if (error.cause?.code === 'profile_not_admitted') throw error;
+      return error.code === 'wallet-fenced';
+    });
+    assert.deepEqual(calls, []);
+    assert.equal(w.delivery.forOperation('second'), null);
+  } finally { assert.deepEqual(await journal.entries(), before); }
+}
+
+test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
+  const w = worldFor(t, { jobId: '2'.repeat(26) }), { journal } = held;
+  const { pins, transportBinding } = held.transport;
+  const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity });
+  // The handoff double queues the app request. Retain the client's unresolved writer alongside it.
+  const scope = canonicalize([new URL(pins.endpoint).origin, pins.chainIdentity, transportBinding.bindingId]);
+  const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
+  const planId = hashOf(canonicalize([scope, writer, logicalAddress]));
+  await journal.put('sr2/adapter/' + planId, { scope, planId, writer, logicalAddress, nonce: planned, stage: 'prepared' });
+  const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
+  const origin = await mountEvidence(t, { ...w, journal, recorder,
+    readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
+    readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
+  const before = await journal.entries();
+  const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
+    headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
+  assert.deepEqual(await response.json(), { retirement: { state: 'retired' } });
+  assert.deepEqual(await journal.entries(), before);
+  seedPurchase(w.db, { operationId: 'second', wallet });
+  const terms = { ...w.load().terms, protocol: { jobId: 'second-job' } };
+  w.db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'second'")
+    .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify(w.load().state));
+  const protocol = installedProtocol(w, held, limitKeepingFactory(w.delivery.walletFactoryFor('second'), w.wallet));
+  try {
+    await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), error => {
+      rethrowProtocolUnavailable(error);
+      if (error.cause?.code === 'profile_not_admitted') throw error;
+      return error.code === 'wallet-fenced';
+    });
+  } finally { assert.deepEqual(await journal.entries(), before); }
+});
+
+test("effect authority for a held purchase is refused recovery_held", async t => {
+  const { w } = await claimedWorld(t);
+  w.gates.recoveryHeld = id => id === 'purchase';
+  assert.deepEqual(w.delivery.effectAuthority('purchase'), { ok: false, reason: 'recovery_held' });
+  w.gateState.stopped = true;
+  assert.equal(w.delivery.effectAuthority('purchase').reason, 'writes_stopped');
+});
+
+test("the delivery record takes the reserved delivery id, and a purchase with no row cannot record a delivery", async t => {
+  const { recoveryWorld, signingPurchase } = await import('./helpers/switch-on-world.mjs');
+  const world = await recoveryWorld(t), { args, send } = await signingPurchase(world);
+  await assert.rejects(send(), { code: 'recovery_row_missing' });
+  assert.equal(count(world.h.app), 0);
+  const { deliveryId, startId } = world.reserve(args);
+  assert.equal((await send()).error.code, 'outcome_unknown');
+  assert.equal(row(world.h.app).delivery_id, deliveryId);
+  const { ops, switchOn } = world.h.app.services;
+  const operation = ops.getByHandoff(args.operationId, args.token);
+  const start = switchOn.starts.issue(operation, world.wallet);
+  assert.equal(start.id, startId);
+  assert.ok(switchOn.delivery.bindStart({ operationId: operation.id, start }));
+  assert.equal(row(world.h.app).start_record_id, startId);
+  const next = switchOn.starts.issue(operation, world.wallet);
+  assert.ok(switchOn.delivery.bindStart({ operationId: operation.id, start: next }));
+  assert.notEqual(next.id, startId);
+  assert.equal(world.h.app.db.prepare('SELECT start_id FROM purchase_session_recovery').get().start_id, next.id);
+});
+
+test("binding a Start moves the row's Start id with the delivery in one transaction; with the row missing or not active, the public challenge route answers `start_not_live` and both the delivery row and the recovery row are unchanged; any other error from the row update is rethrown", async t => {
+  const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
+  const w = deliveryWorld(), { db, gates, delivery } = w;
+  t.after(w.close);
+  const rows = createRecoveryRows({ db, now: w.clock.now });
+  gates.followStart = rows.followStart;
+  await w.send();
+  db.prepare("INSERT INTO purchase_session_recovery VALUES ('purchase', 'acct-relay', ?, 'link-challenge', 'binding', ?, 'first', 'active', 1, 'created', 'updated')")
+    .run(w.wallet.address, row(w).delivery_id);
+  const post = await serveDelivery(t, w), start = w.start();
+  assert.equal((await post('challenge', { token: 'purchase', start: start.id })).status, 200);
+  assert.deepEqual([row(w).start_record_id, rows.get('purchase').start_id, rows.get('purchase').revision], [start.id, start.id, 2]);
+  const failure = new Error('row update failed');
+  gates.followStart = () => { throw failure; };
+  assert.throws(() => delivery.bindStart({ operationId: 'purchase', start: w.start() }), error => error === failure);
+  assert.equal(row(w).start_record_id, start.id);
+  gates.followStart = rows.followStart;
+  rows.markTerminal('purchase');
+  for (const state of ['terminal', 'missing']) {
+    if (state === 'missing') db.exec('DELETE FROM purchase_session_recovery');
+    const before = [row(w), rows.get('purchase')];
+    assert.equal((await post('challenge', { token: 'purchase', start: w.start().id })).body.error, 'start_not_live');
+    assert.deepEqual([row(w), rows.get('purchase')], before);
+  }
+});
+
+test('delivery.retire called directly with a started history and a nonce proof stays pending-retirement', async t => {
+  const w = worldFor(t);
+  const { lane, planned, deliveryId } = await seedNeverSigned(w);
+  const result = w.delivery.retire({ operationId: 'purchase', hash: null, history: startedHistory, lane,
+    nonceProof: { planned, observed: planned + 1 } });
+  assert.deepEqual(result, { state: 'pending-retirement' });
+  const events = w.delivery.events(deliveryId);
+  assert.equal(events.length, 1);
+  assert.deepEqual([events[0].kind, events[0].body.state, events[0].body.hash, events[0].body.historyDigest],
+    ['retirement', 'pending', null, hashOf(canonicalize(startedHistory))]);
 });
