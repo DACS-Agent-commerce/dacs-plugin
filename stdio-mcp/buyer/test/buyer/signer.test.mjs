@@ -1719,7 +1719,7 @@ row('a step refuses when a clock cannot be read or the monotonic counter runs ba
       readSteady = () => w.elapsed;
     }
   });
-  for (const which of ['wall', 'steady']) for (const bad of [null, NaN, -1, () => { throw new Error('clock_unreadable'); }]) {
+  for (const which of ['wall', 'steady']) for (const bad of [null, NaN, Infinity, -1, () => { throw new Error('clock_unreadable'); }]) {
     const p = makePurchase(), msg = await w.input(p, 'delegation');
     await inStep(w, 1, async ({owner}) => {
       await w.guard.expect(owner, msg);
@@ -1765,6 +1765,100 @@ row('a step refuses when a clock cannot be read or the monotonic counter runs ba
     Object.assign(w, {now: NOW + 3_000, elapsed: 3_000});
     await refuses(w, 'unavailable', () => w.request(midMsg.walletRequest.message));
   }, {purchase: mid});
+});
+
+row('a monotonic counter that drops between the two reads of one check refuses and marks the step, while running out of time leaves no mark', async t => {
+  let readSteady = () => w.elapsed;
+  const w = await createWorld(t, {ports: {monotonic: () => readSteady()}});
+  const p = makePurchase(), msg = await w.input(p, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    Object.assign(w, {now: NOW + 1_000, elapsed: 1_000});
+    await w.guard.expect(owner, msg);
+    w.now = NOW + 3_000;
+    let calls = 0;
+    readSteady = () => (++calls === 1 ? 4_000 : 2_000);
+    await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    readSteady = () => w.elapsed;
+    w.elapsed = 4_000;
+    await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+  }, {purchase: p});
+  w.reset();
+  // Running out of time alone does not keep the out-of-range counter value or mark the step.
+  const timed = makePurchase(), timedMsg = await w.input(timed, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    Object.assign(w, {now: NOW + 1_000, elapsed: 1_000});
+    await w.guard.expect(owner, timedMsg);
+    Object.assign(w, {now: NOW + 12_000, elapsed: 12_000});
+    await refuses(w, 'unavailable', () => w.request(timedMsg.walletRequest.message));
+    Object.assign(w, {now: NOW + 2_000, elapsed: 2_000});
+    await w.request(timedMsg.walletRequest.message);
+  }, {purchase: timed});
+});
+
+row('an unreadable calendar read during the approval expiry check of an open step refuses approval_expired and stays refused, while plain expiry leaves no mark', async t => {
+  const valueOf = reading => typeof reading === 'function' ? reading() : reading;
+  let readNow = () => w.now;
+  const w = await createWorld(t, {ports: {clock: {now: () => readNow()}}});
+  for (const bad of [null, NaN, Infinity, -1, () => { throw new Error('clock_unreadable'); }]) {
+    const p = makePurchase(), msg = await w.input(p, 'delegation');
+    await inStep(w, 1, async ({owner}) => {
+      await w.guard.expect(owner, msg);
+      let calls = 0;
+      readNow = () => (++calls === 2 ? valueOf(bad) : w.now);
+      await refuses(w, 'approval_expired', () => w.request(msg.walletRequest.message));
+      readNow = () => w.now;
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    }, {purchase: p});
+    w.reset();
+  }
+  // A valid calendar reading past the approval expiry refuses approval_expired without marking the step.
+  const exp = makePurchase({expiresAt: NOW + 5_000}), expMsg = await w.input(exp, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    await w.guard.expect(owner, expMsg);
+    Object.assign(w, {now: NOW + 5_000, elapsed: 5_000});
+    await refuses(w, 'approval_expired', () => w.request(expMsg.walletRequest.message));
+    w.now = NOW + 4_000;
+    await w.request(expMsg.walletRequest.message);
+  }, {purchase: exp});
+});
+
+row('beginStep refuses when only its third monotonic counter read fails', async t => {
+  const valueOf = reading => typeof reading === 'function' ? reading() : reading;
+  let readSteady = () => w.elapsed;
+  const w = await createWorld(t, {ports: {monotonic: () => readSteady()}});
+  const purchase = makePurchase();
+  await w.journal.withLock(async owner => {
+    await w.prepare(owner, purchase);
+    for (const bad of [null, () => { throw new Error('clock_unreadable'); }]) {
+      let calls = 0;
+      readSteady = () => (++calls === 3 ? valueOf(bad) : w.elapsed);
+      await refuses(w, 'unavailable', () => w.step(owner, purchase, 1, assert.fail));
+      readSteady = () => w.elapsed;
+    }
+  });
+});
+
+row('the network fence timer uses the later of the current and kept monotonic counter values', async t => {
+  let readSteady = () => w.elapsed;
+  const w = await createWorld(t, {ports: {monotonic: () => readSteady()}});
+  const p = makePurchase(), msg = await w.input(p, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    await w.guard.expect(owner, msg);
+    Object.assign(w, {now: NOW + 5_000, elapsed: 9_995});
+    let calls = 0, fenceTimer, fenceAnswered = false;
+    readSteady = () => (++calls >= 3 ? 5_000 : w.elapsed);
+    w.onFence = () => new Promise(resolve => {
+      fenceTimer = setTimeout(() => { fenceAnswered = true; resolve(); }, 300);
+    });
+    try {
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    } finally {
+      clearTimeout(fenceTimer);
+      w.onFence = null;
+      readSteady = () => w.elapsed;
+    }
+    assert.equal(fenceAnswered, false);
+  }, {purchase: p});
 });
 
 row('a renewed delegation step refuses when the two clocks move apart and signs in a new step', async t => {

@@ -179,7 +179,11 @@ export function createApprovalGuard(ports) {
   const wall = () => readClock(() => clock.now()), steady = () => readClock(monotonic);
   const checkPayee = payee => demand(assertPayeeAllowed(payee) === undefined, 'purchase_payee_not_allowed');
   // Written so that a time which is not a number counts as past.
-  const checkUnexpired = (expiresAt, code = 'approval_expired') => demand(wall() < expiresAt, code);
+  function checkUnexpired(expiresAt, code = 'approval_expired') {
+    const now = wall();
+    if (Number.isNaN(now) && current) current.clocksParted = true;
+    demand(now < expiresAt, code);
+  }
 
   /** Read one stored approval under a live owner. `approved` holds the buyer's own terms, which a renewal takes from Approval 1. */
   function stored(owner, purchaseId, approval) {
@@ -207,6 +211,7 @@ export function createApprovalGuard(ports) {
     const left = Math.min(endsAt - Math.max(counter, step.lastSteady), deadlineAt - now);
     if (Number.isNaN(left)) step.clocksParted = true;
     demand(left > 0, 'unavailable');
+    step.lastSteady = Math.max(step.lastSteady, counter);
     return left;
   }
   // The clocks started together. If they moved apart, a clock could not be read or the counter ran backwards, the time of the step is
