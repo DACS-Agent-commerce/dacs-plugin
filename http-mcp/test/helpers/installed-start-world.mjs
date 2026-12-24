@@ -20,6 +20,7 @@ import { createIntentGate } from '../../public/portal-intent/gate.mjs';
 import { runStart } from '../../public/portal-intent/start-flow.mjs';
 import { CREATE_JOURNAL_HEADER, createAgreementCreateDelivery } from '../../src/portal/agreement-create-delivery.mjs';
 import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
+import { canonicalWithPreserved } from '../../src/portal/agreement-create-lane.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
@@ -99,7 +100,7 @@ export async function installedStart(t) {
 
   /** Posts to a route of the purchase, by default as its own buyer. Returns the status with the answer's members. */
   async function post(route, body = {}, { id = purchase.id, token = purchase.token, headers = {} } = {}) {
-    const response = await fetch(`${origin}/portal/api/purchase/${id}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: canonicalize({ token, ...body }) });
+    const response = await fetch(`${origin}/portal/api/purchase/${id}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: canonicalWithPreserved({ token, ...body }, body.record?.signedTransaction?.content) });
     return { http: response.status, ...await response.json() };
   }
 

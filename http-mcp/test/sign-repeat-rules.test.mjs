@@ -50,7 +50,7 @@ test('a saved request waits for its wallet only while the purchase, its claim an
     'the seller session ended': protocol({ bootstrapEnd: { reason: 'TEST' } }),
     'the saved purchase cannot be read': operation('state', '{'),
     'the request was fetched': delivery({ state: 'claimed' }),
-    'no request is saved': () => run(w, 'DELETE FROM agreement_create_deliveries WHERE operation_id = ?', id),
+    'no request is saved': () => { db.exec('DROP TRIGGER agreement_create_deliveries_no_delete'); run(w, 'DELETE FROM agreement_create_deliveries WHERE operation_id = ?', id); },
     'the request is of another purchase': delivery({ operation_id: w.second.id }),
     'the request is of another account': delivery({ account_id: 'acct_other' }),
     'the request is for another wallet': operation('terms', otherWallet),

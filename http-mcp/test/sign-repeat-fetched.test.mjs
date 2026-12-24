@@ -3,6 +3,7 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { canonicalize } from '@kynesyslabs/dacs';
 
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored } = await import('./helpers/sign-repeat-matrix.mjs');
@@ -105,14 +106,17 @@ async function signedInOwnOrder(w, claim) {
 test('a signed record is taken in the key order that was signed, and only read back in any other', async t => {
   const w = await installedStart(t), claim = await fetched(w), record = await signedInOwnOrder(w, claim), { journal } = w.opened, { put } = journal, key = laneKey(w, claim);
   journal.put = async () => { throw new Error('TEST the journal write is lost'); };
-  await w.storeRecord(claim.journalCapability, record);
+  assert.equal((await w.storeRecord(claim.journalCapability, record)).http, 500);
   journal.put = put;
-  // The next read of the wallet journal writes the record again from the purchase's own events, whose keys are sorted.
+  // The next read of the wallet journal writes the record again from the purchase's own events, which keep the signed key order.
   const { record: rebuilt } = await w.post('agreement-create/journal', { op: 'get', lane: record.lane }, { headers: { 'x-dacs-create-journal': claim.journalCapability } });
-  assert.deepEqual([rebuilt, JSON.stringify(rebuilt) === JSON.stringify(record)], [record, false]);
+  const inOrder = ({ signedTransaction }) => JSON.stringify(signedTransaction.content), sorted = JSON.parse(canonicalize(record));
+  assert.deepEqual([rebuilt, inOrder(rebuilt) === inOrder(record)], [record, true]);
+  assert.deepEqual([sorted, inOrder(sorted) === inOrder(record)], [record, false]);
+  await journal.withWalletLock(key, () => journal.put(key, sorted));
   const before = await facts(w);
   await assertReadOnly(w, before, await w.recheck({ resume: true }), 'the sorted record');
-  await journal.withWalletLock(key, () => journal.put(key, record));
+  await journal.withWalletLock(key, () => journal.put(key, rebuilt));
   const view = await w.recheck({ resume: true });
   assert.deepEqual([view.status, w.purchase.status(), await w.planStage(), w.attempt()], ['agreement_pending', 'agreement_pending', 'authorization-issued', UNSEEN]);
 });
