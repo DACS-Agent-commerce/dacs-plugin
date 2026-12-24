@@ -268,6 +268,22 @@ for (const kind of ['create', 'pay']) {
   });
 }
 
+for (const [text, answer, leased] of [
+  ['is refused', async () => Response.json(DENIED, { status: 403 }), false],
+  ['is lost after the server saved its lease', async (send) => { assert.equal((await send()).status, 200); throw new TypeError('fetch failed'); }, true],
+]) test(`the page's wallet signs no payment whose signature answer ${text}`, limited, async (t) => {
+  const p = await purchase(t);
+  assert.equal((await p.create()).success, true);
+  await p.saveRecord();
+  const before = p.effects();
+  p.at = (name, send) => (name === 'signature' ? answer(send) : undefined);
+  assert.equal((await p.pay()).success, false);
+  assert.deepEqual(p.names(), ['bind', 'signature'], 'no signed payment was sent anywhere');
+  assert.equal(p.rows('pay').includes('signed'), false, p.rows('pay').join());
+  assert.deepEqual([p.grant().lane_stage, p.grant().lease_hash !== null, p.grant().confirmed_hash], ['signed', leased, null]);
+  assert.deepEqual(p.effects().slice(1), before.slice(1), 'the node got nothing more');
+});
+
 test('a payment without its saved Agreement record is refused and nothing is sent', limited, async (t) => {
   const p = await purchase(t);
   assert.equal((await p.create()).success, true);

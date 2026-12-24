@@ -1,6 +1,6 @@
 // A payment that stopped before signing: what closes it, what keeps it held, and what the store refuses whoever asks.
 import './helpers/lift-purchase-hold.mjs';
-import { transport } from './helpers/signed-transport-calls.mjs';
+import { holdNext, transport } from './helpers/signed-transport-calls.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -180,6 +180,19 @@ test('W4b second tab requests a lease', async t => {
   assert.throws(() => s.w.admission.recordLease({ access, leaseId: 'ab'.repeat(16) }), { code: 'relay_access_denied' });
   assert.equal(parts().grant(id).lease_hash, null);
   assert.throws(() => run('UPDATE signed_relay_grants SET lease_hash=? WHERE capability_hash=? AND lease_hash IS NULL', HASH, key), /signed payment holder/, 'the store refuses the write by itself');
+});
+
+test('a close between the admission of a signature request and its lease refuses the lease, and the answer is dropped', async t => {
+  const { s, p, id, parts, closes } = await secondTab(t), bound = await p.steps.bind(), before = transport.calls.length;
+  const phases = () => parts().all('SELECT phase FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid', parts().grant(id).capability_hash).map(({ phase }) => phase);
+  const held = holdNext(), asked = p.steps.signature(bound.body.binding, p.transfer);
+  await held.reached;
+  assert.deepEqual([phases(), parts().grant(id).lease_hash], [['bind', 'signature'], null], 'the request is admitted and has no lease yet');
+  await closes();
+  held.open();
+  assert.deepEqual(await asked, denied, 'the page gets no signature answer');
+  assert.deepEqual([parts().grant(id).lease_hash, parts().grant(id).expires_at, transport.calls.slice(before)], [null, 0, ['signature']]);
+  assert.equal(s.node.broadcasts.length, 1, 'the CREATE alone was sent');
 });
 
 test('W4c second tab confirms and W4d second tab broadcasts', async t => {
