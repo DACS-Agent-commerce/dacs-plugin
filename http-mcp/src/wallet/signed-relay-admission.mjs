@@ -48,11 +48,26 @@ function holder(db, operationId, kind) {
   return db.prepare("SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind=? AND lane_stage='signed'").get(operationId, kind);
 }
 
+function payGrant(db, operationId) {
+  return db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND lane_stage='unsigned'").get(operationId);
+}
+
+function paymentHandedOut(db, operationId) {
+  return Boolean(
+    db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id=?').get(operationId)
+    || db.prepare("SELECT 1 FROM operation_events WHERE operation_id=? AND type='payment_handoff'").get(operationId)
+    || db.prepare(`SELECT 1 FROM operations WHERE id=? AND kind='purchase'
+      AND status NOT IN ('agreement_pending','awaiting_approval','approved','agreement_rejected','terms_changed','superseded','expired','cancelled')`).get(operationId),
+  );
+}
+
 /** Returns the durable signed state reader. Invalid lane arguments and database errors throw. */
 export function createSignedLaneReader({ db }) {
   return ({ operationId, kind }) => {
     if (typeof operationId !== 'string' || !['pay', 'create'].includes(kind)) throw new TypeError('signed_relay_input_invalid');
-    return holder(db, operationId, kind) ? 'signed' : 'unsigned';
+    if (holder(db, operationId, kind)) return 'signed';
+    if (kind === 'pay' && !payGrant(db, operationId) && paymentHandedOut(db, operationId)) return 'unknown';
+    return 'unsigned';
   };
 }
 
@@ -242,6 +257,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   // Per confirmation whose final check this process made, by authentication: whether that check ever let it go to the node.
   // The registered transport asks the node only after its check answered true. No entry means that nothing is known.
   const released = new Map();
+  // Single-use in-process proofs created before a payment handoff; nothing is stored and nothing outside this admission is accepted.
+  const paymentProofs = new WeakMap();
   let nextSweep = 0;
 
   // One confirmation and one broadcast for each grant. Only a confirmation that this process knows was never let go may be
@@ -280,8 +297,25 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { ...approved, accountId: operation.account_id, wallet };
   }
 
-  function grant(operationId, relay, kind, issuer) {
-    requireRelay(signedLane({ operationId, kind }) === 'unsigned', 'signed_relay_recovery_unavailable');
+  function preparePaymentGrant({ operationId }) {
+    requireRelay(typeof operationId === 'string' && operationId.length > 0);
+    requireRelay(signedLane({ operationId, kind: 'pay' }) === 'unsigned', 'signed_relay_recovery_unavailable');
+    const proof = Object.freeze(Object.create(null));
+    paymentProofs.set(proof, { operationId, used: false });
+    return proof;
+  }
+
+  function grant(operationId, relay, kind, issuer, proof) {
+    const lane = signedLane({ operationId, kind });
+    requireRelay(lane !== 'signed', 'signed_relay_recovery_unavailable');
+    let record = null;
+    if (kind === 'pay') {
+      record = object(proof) ? paymentProofs.get(proof) : null;
+      requireRelay(record && record.operationId === operationId && record.used === false);
+      requireRelay(lane === 'unknown' || lane === 'unsigned', 'signed_relay_recovery_unavailable');
+    } else {
+      requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
+    }
     const at = now(), retained = authority(operationId, kind, at);
     const minted = capability.get(relay.capabilityHash);
     requireRelay(minted?.operation_id === operationId && minted.account_id === retained.accountId
@@ -289,6 +323,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       && issuer === (kind === 'pay' ? 'handoff' : 'claim'));
     const expiry = Math.min(handoffExpiry(relay.expiresAt), retained.expiry, at + SIGNED_RELAY_MAX_MS);
     requireRelay(expiry > at);
+    if (record) record.used = true;
     db.prepare(`INSERT INTO signed_relay_grants
       (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at) VALUES (?,?,?,?,?,?,?,?)`)
       .run(relay.capabilityHash, operationId, retained.accountId, retained.wallet, kind, retained.hash, issuer, expiry);
@@ -451,7 +486,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   return {
-    grantPayment: guarded(({ operationId, relay }) => grant(operationId, relay, 'pay', 'handoff')),
+    preparePaymentGrant: guarded(preparePaymentGrant),
+    grantPayment: guarded(({ operationId, relay, proof }) => grant(operationId, relay, 'pay', 'handoff', proof)),
     grantCreate: guarded(({ operationId, relay, issuer }) => grant(operationId, relay, 'create', issuer)),
     admitBinding: guarded(input => admit(input, false)),
     admitExecute: guarded(input => admit(input, true)),

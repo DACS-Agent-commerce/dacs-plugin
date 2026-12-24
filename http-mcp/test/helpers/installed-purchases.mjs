@@ -127,11 +127,11 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service, signedLane, admission });
   }
   // The page's payment access, as the server's handoff route issues it with the payload: a capability and its pay grant.
-  function grantPayment(operationId) {
+  function grantPayment(operationId, proof) {
     const { db, world, admission } = opened;
     return transaction(db, () => {
       const relay = world.relayAccess.mint({ operationId, phases: RELAY_PHASES });
-      admission.grantPayment({ operationId, relay });
+      admission.grantPayment({ operationId, relay, proof });
       return relay;
     });
   }
@@ -154,8 +154,9 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
       // The buyer's payment approval, which goes on to the payment handoff.
       async approve() {
         const { challengeId, message } = await opened.service.issueApprovalChallenge({ ...handoff, address: buyer.address });
+        const proof = opened.admission.preparePaymentGrant({ operationId: id });
         const answer = await opened.service.approve({ ...handoff, challengeId, signature: buyer.signHex(message) });
-        return answer.payload ? { ...answer, relay: grantPayment(id) } : answer;
+        return answer.payload ? { ...answer, relay: grantPayment(id, proof) } : answer;
       },
       report: result => opened.service.reportWalletResult({ ...handoff, ...result }),
       recheck: () => opened.service.protocolRecheck(handoff),

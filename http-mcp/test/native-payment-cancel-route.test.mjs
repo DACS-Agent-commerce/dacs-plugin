@@ -22,19 +22,20 @@ const NATIVE_PAYMENT = { nativePayment: 'native-dem-once-after-public-agreement-
 /** Saves an approved purchase of `buyer` whose native payment is handed out, with its transfer, its approval and its pay grant. */
 async function handedOutPurchase(world, { user, accountId, wallet }) {
   const { db, services: { ops, coordinates, challenges, accounts } } = world.h.app, now = Date.now;
-  const { operationId, handoffToken } = await world.seedPurchase({ accountId, wallet, status: 'payment_handoff' });
+  const { operationId, handoffToken } = await world.seedPurchase({ accountId, wallet, status: 'approved' });
+  const admission = admissionOver(db, { accounts, now }), proof = admission.preparePaymentGrant({ operationId });
   const { terms } = ops.get(accountId, operationId);
   assert.equal(terms.domain, undefined, 'the saved terms name no chain');
   Object.assign(terms, { seller: { payee: SELLER.address }, price: { amountOs: '1' } });
   Object.assign(terms.protocol, NATIVE_PAYMENT);
   const termsHash = sha256Hex(canonicalize(terms));
-  db.prepare('UPDATE operations SET terms = ?, terms_hash = ? WHERE id = ?').run(canonicalize(terms), termsHash, operationId);
+  db.prepare("UPDATE operations SET status = 'payment_handoff', terms = ?, terms_hash = ? WHERE id = ?").run(canonicalize(terms), termsHash, operationId);
   coordinates.save({ operationId, kind: 'dem-transfer', network: terms.network, from: wallet, nonceFence: 0, expectedNonce: 1,
     target: SELLER.address, amountOs: '1', payload: { amount: '1' } });
   const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: wallet, accountId, binding: { operation: operationId } });
   db.prepare('INSERT INTO approvals (id, operation_id, challenge_id, signer_address, terms_hash, signature, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(`approval-${operationId}`, operationId, challengeId, wallet, termsHash, user.wallet.signHex(message), new Date().toISOString());
-  payGrant({ db, admission: admissionOver(db, { accounts, now }), now }, { id: operationId, wallet: { address: wallet } });
+  payGrant({ db, admission, now }, { id: operationId, wallet: { address: wallet }, proof });
   return { operationId, handoffToken };
 }
 

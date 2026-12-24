@@ -32,6 +32,9 @@ export function paymentStatusText({ status, outcome }) {
 /** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */
 export const outcomeUnknownText = (id, place = 'This page') => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
 
+/** Returns the text of a purchase whose payment lane is unknown. `place` shows the result. */
+export const paymentOutcomeUnknownText = (id, place = 'This page') => `It is not known whether your wallet signed or sent this payment. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+
 /** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
 export const deliveryOpenText = (id, { place = 'on this page', held = false } = {}) => `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${held ? 'This server has paused deliveries.' : `Check again ${place} to go on with the delivery.`}`;
 

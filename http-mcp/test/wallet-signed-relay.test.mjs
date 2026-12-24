@@ -144,10 +144,11 @@ async function purchase(t) {
   };
   p.pay = async () => {
     await readCreate(s, { tx: p.record().signedTransaction });
+    const proof = s.w.admission.preparePaymentGrant({ operationId: 'purchase' });
     approvePayment(s.w);
     const { payload } = s.w.db.prepare("SELECT payload FROM write_coordinates WHERE operation_id='purchase'").get();
     p.sending = JSON.parse(payload);
-    use(issue(s.w, 'pay'));
+    use(issue(s.w, 'pay', undefined, proof));
     p.requests.length = 0;
     return request(p.sending);
   };

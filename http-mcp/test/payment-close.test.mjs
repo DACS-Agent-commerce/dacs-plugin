@@ -93,7 +93,7 @@ for (const stop of ['bind', 'signature']) {
 
     // Another buyer leases a payment now; a third one's request 13 minutes later runs the sweep.
     const { db } = w.opened, now = clock.now, { network } = input, admission = admissionOver(db, { accounts: w.parts().accounts, now });
-    const leased = await otherBuyer({ db, now, network }), other = payGrant({ db, admission, now }, leased);
+    const leased = await otherBuyer({ db, now, network, admission }), other = payGrant({ db, admission, now }, leased);
     other.bind();
     other.signature(leased.transfer);
     other.lease('ab'.repeat(16));
@@ -101,8 +101,8 @@ for (const stop of ['bind', 'signature']) {
     const kept = admitted(id);
     assert.deepEqual([kept, admitted(leased.id)], [stop === 'bind' ? ['bind'] : ['bind', 'signature'], ['bind', 'signature']]);
     clock.at += 13 * MINUTE;
-    const third = await otherBuyer({ db, id: 'third-purchase', accountId: 'third-buyer', now, network });
-    payGrant({ db, admission: admissionOver(db, { accounts: w.parts().accounts, now }), now }, third).bind();
+    const thirdAdmission = admissionOver(db, { accounts: w.parts().accounts, now }), third = await otherBuyer({ db, id: 'third-purchase', accountId: 'third-buyer', now, network, admission: thirdAdmission });
+    payGrant({ db, admission: thirdAdmission, now }, third).bind();
     assert.deepEqual(admitted(id), kept, 'the stopped payment keeps its bind');
     assert.deepEqual(admitted(leased.id), [], 'the old rows of the leased payment are gone');
     await blocked('after 13 minutes');
@@ -443,7 +443,7 @@ test('W14 neighbours keep their own rights', async t => {
   const { s, id, p, parts, input: ask } = await relayPayment(t), { db } = s.w, now = s.clock.now, { accounts } = parts();
   const input = await ask(), admission = admissionOver(db, { accounts, now });
   // The same wallet's other purchase and another wallet's purchase, each stopped after its own bind.
-  const same = await otherBuyer({ db, id: 'same-wallet', accountId: input.accountId, wallet: s.wallet, now, network: input.network }), other = await otherBuyer({ db, now, network: input.network });
+  const same = await otherBuyer({ db, id: 'same-wallet', accountId: input.accountId, wallet: s.wallet, now, network: input.network, admission }), other = await otherBuyer({ db, now, network: input.network, admission });
   payGrant({ db, admission, now }, same).bind();
   const theirs = payGrant({ db, admission, now }, other);
   refuses(parts(), input, 'lane_unsigned', 'another purchase of the wallet lends no bind');

@@ -178,10 +178,10 @@ export function createRequest({ w, wallet: { address } }, { jobId = JOB, nonce =
 }
 
 /** Mints a capability for the purchase and its grant of `kind` in one transaction. */
-export function issue(w, kind, expiresAt) {
+export function issue(w, kind, expiresAt, proof) {
   return transaction(w.db, () => {
     const relay = w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES, expiresAt });
-    if (kind === 'pay') w.admission.grantPayment({ operationId: 'purchase', relay });
+    if (kind === 'pay') w.admission.grantPayment({ operationId: 'purchase', relay, proof: proof ?? w.admission.preparePaymentGrant({ operationId: 'purchase' }) });
     else w.admission.grantCreate({ operationId: 'purchase', relay, issuer: 'claim' });
     return relay;
   });
@@ -255,8 +255,9 @@ export async function readCreate(s, create) {
 export async function payable(s, create, { record = true, fees } = {}) {
   await readCreate(s, create);
   if (record) storeRecord(s, create);
+  const proof = s.w.admission.preparePaymentGrant({ operationId: 'purchase' });
   approvePayment(s.w);
-  const relay = issue(s.w, 'pay'), content = paymentContent(s.wallet.address, { fees });
+  const relay = issue(s.w, 'pay', undefined, proof), content = paymentContent(s.wallet.address, { fees });
   const transfer = { nonce: content.nonce, to: content.to, amountOs: content.amount, payloadDigest: await nativePayloadDigest(content) };
   return { relay, steps: lane(s, relay), content, tx: s.signTx(content), transfer };
 }

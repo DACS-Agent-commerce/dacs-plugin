@@ -58,7 +58,7 @@ const commands = {
   },
   request: ({ request }) => admission.admitBinding({ access, ...request }).phase,
   lease({ leaseId }) { admission.recordLease({ access, leaseId }); return 'leased'; },
-  mint: ({ operationId }) => transaction(db, () => { admission.grantPayment({ operationId, relay: relayAccess.mint({ operationId, phases: RELAY_PHASES }) }); return 'granted'; }),
+  mint: ({ operationId }) => transaction(db, () => { const relay = relayAccess.mint({ operationId, phases: RELAY_PHASES }); admission.grantPayment({ operationId, relay, proof: admission.preparePaymentGrant({ operationId }) }); return 'granted'; }),
   mintAlone({ operationId }) { relayAccess.mint({ operationId, phases: RELAY_PHASES }); return 'minted'; },
   close({ input }) { const answer = closePayment(input); step('closed'); return answer; },
   finish: ({ input }) => transaction(db, () => {

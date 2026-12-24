@@ -1074,7 +1074,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitAction(name, args), invoke = () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
-  const end = args => endAgreement({ ...args, db, ops, delivery, now });
+  const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
   const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld });
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
@@ -1303,7 +1303,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
     endPurchase,
-    shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, accountId, operationId, status, now }),
+    shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, signedLane, accountId, operationId, status, now }),
     /**
      * Returns the frozen evidence ports `{ delivery, starts, purchases, readPurchase, recorder, chain, journal }`, the
      * process's own members by reference. `readPurchase(operationId, token)` is the purchase its handoff token
