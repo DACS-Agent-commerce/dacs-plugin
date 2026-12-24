@@ -1,9 +1,13 @@
 // The stop of the purchase server: one callback for the whole life of a factory, its place in front of the approval page, and what a stop
 // lets through at each step of a purchase. The factory, the adapter, the page, the wallet and the client are real.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createFactoryWorld, forget, observed, settle, visit } from '../helpers/factory-world.mjs';
+import { doubles } from '../helpers/purchase-doubles.mjs';
 
+const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
 const { stopWithClient } = await import('../../src/server.mjs');
 const NOTHING = { messages: 0, transactions: 0, confirms: 0, broadcasts: 0, requests: 0 };
 
@@ -156,5 +160,219 @@ test('one stop callback outlives a failed attempt and closes every open approval
     assert.equal(await visit(w.links[0]).then(({ status }) => status, () => 'closed'), 'closed', 'the link is dead');
     assert.deepEqual(w.effects(), NOTHING);
     assert.deepEqual(w.reserved().filter(({ released }) => !released), [], 'nothing stays reserved for a purchase nobody approved');
+  });
+});
+
+// ---- One state folder ----
+
+const sources = new Map(readdirSync(new URL('../../src/', import.meta.url)).sort().map(name => [name, readFileSync(new URL('../../src/' + name, import.meta.url), 'utf8')]));
+// The settings loader alone reads the state folder. This list only checks that a person named the setting before the repair command starts.
+const NAMED_SETTINGS = "'DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',";
+/** Every line that takes the state folder, a stop file or the approved chain from somewhere else than its one source. */
+function secondSources(files) {
+  const found = [];
+  for (const [name, text] of files) for (const line of text.split('\n')) {
+    const isNamedSetting = name === 'resolve-purchase.mjs' && line === `const REQUIRED_SETTINGS = [${NAMED_SETTINGS}`;
+    if (/DEMOS_STATE_DIR|\.demos-mcp|\bhomedir\b/.test(line) && !isNamedSetting) found.push(`${name}: state folder`);
+    if (/existsSync\(.*(KILL|STOP)|killSwitch|markerPresent|stopPolicy/.test(line) || (name !== 'guards.mjs' && /['"`/](KILL|STOP)['"`]/.test(line))) found.push(`${name}: stop file`);
+    if (/['"`](0x)?[0-9a-f]{64}['"`]|dacs-demos-testnet-identity/.test(line)) found.push(`${name}: approved chain`);
+  }
+  return found;
+}
+
+test('an unset, empty or unsubstituted DEMOS_STATE_DIR resolves to the configured default, no other buyer file reads it, and a missing or symlinked state directory counts as stopped', async t => {
+  await t.test('no buyer file has a second source for the state folder, the stop files or the approved chain', () => {
+    assert.ok(sources.has('server.mjs') && sources.has('guards.mjs') && sources.has('admission.mjs'));
+    assert.deepEqual(secondSources(sources), []);
+    for (const [name, line, finding] of [
+      ['server.mjs', "const stateDir = env.DEMOS_STATE_DIR?.trim() || join(root, 'state');", 'server.mjs: state folder'],
+      ['runtime.mjs', "const stateDir = join(homedir(), '.demos-mcp');", 'runtime.mjs: state folder'],
+      ['resolve-purchase.mjs', 'const stateDir = source.DEMOS_STATE_DIR;', 'resolve-purchase.mjs: state folder'],
+      ['buyer-adapter.mjs', "if (existsSync(join(stateDir, 'KILL'))) refuse('writes_stopped');", 'buyer-adapter.mjs: stop file'],
+      ['wallet-seam.mjs', "const stopCheck = () => ['KILL', 'STOP'].some(name => lstatSync(join(stateDir, name)));", 'wallet-seam.mjs: stop file'],
+      ['server.mjs', 'const stopPolicy = () => killSwitchEngaged(stateDir);', 'server.mjs: stop file'],
+      ['admission.mjs', `const chainIdentity = '${'a'.repeat(64)}';`, 'admission.mjs: approved chain'],
+    ]) assert.deepEqual([...new Set(secondSources(new Map([...sources, [name, sources.get(name) + '\n' + line]])))], [finding], line);
+  });
+
+  for (const [name, value] of Object.entries({ unset: undefined, empty: '', unsubstituted: '${DEMOS_STATE_DIR}' })) await t.test(`the setting is ${name}`, async t => {
+    const w = await createFactoryWorld(t, { usesDefaultState: true, settings: { DEMOS_STATE_DIR: value }, answer({ world }) { world.raise('STOP in the state folder'); return 'approve'; } });
+    assert.equal(w.stateDir, join(w.dir, '.demos-mcp'));
+    assert.equal(w.purchaseConfig.stateDir, w.stateDir);
+    const { adapter } = await w.factory.get();
+    assert.equal(observed.calls.createKeystoreWalletActions[0].args[0].stateDir, w.purchaseConfig.stateDir, 'the guards of the wallet get the same folder');
+    assert.equal((await settle(adapter.buy(w.request))).code, 'buyer_operation_refused', 'a stop file there ends the open page');
+    assert.equal((await settle(adapter.buy(w.request))).code, 'writes_stopped');
+    assert.deepEqual([w.links.length, w.effects()], [1, NOTHING]);
+  });
+
+  await t.test('a state folder that is gone or became a link stops an open factory', async t => {
+    const w = await createFactoryWorld(t), stopped = w.factory.stoppedCallback(), { adapter } = await w.factory.get(), moved = join(w.dir, 'moved');
+    assert.equal(stopped(), false);
+    renameSync(w.stateDir, moved);
+    assert.equal(stopped(), true);
+    symlinkSync(moved, w.stateDir);
+    assert.equal(stopped(), true);
+    assert.equal((await settle(adapter.buy(w.request))).code, 'writes_stopped');
+    assert.deepEqual([w.links, w.effects()], [[], NOTHING]);
+  });
+});
+
+// ---- A stop at each step ----
+
+const STOP = 'STOP in the state folder', KEYS = 'KILL beside the keystore', KILL = 'KILL in the state folder';
+const seen = (event, wanted, stop) => (found, count, world) => { if (found === event && count === wanted) stop(world); };
+/** When the stop comes, and what is left of the purchase: the code, the pages shown, what left the wallet, and the last states of the order in the client's journal. */
+const MOMENTS = {
+  'before the first approval': { when: 'early', left: { code: 'writes_stopped', links: 0, effects: {} } },
+  'after yes on the first page': { when: stop => ({ onAnswer: (_given, number, world) => { if (number === 1) stop(world); } }), left: { code: 'writes_stopped', links: 1, effects: {} } },
+  'during the first signature for the seller': { when: stop => ({ onSigned: seen('message', 1, stop) }), left: { code: 'wallet_signature_refused', links: 1, effects: { messages: 1 }, order: [] } },
+  'after yes on the order page': { when: stop => ({ onAnswer: (_given, number, world) => { if (number === 2) stop(world); } }), left: { code: 'writes_stopped', links: 2, effects: { messages: 4, requests: 9 }, order: [] } },
+  // The client also signs the header of its request to the node, and then the stop keeps that request back.
+  'during the signature of the order': { when: stop => ({ onSigned: seen('transaction', 1, stop) }), left: { code: 'agreement_rejected', links: 2, effects: { messages: 7, transactions: 1, requests: 11 }, order: [] } },
+  'between the check of the order by the node and its send': { when: stop => ({ onNode: (event, world) => { if (event === 'confirmTx') stop(world); } }),
+    left: { code: 'purchase_in_progress', links: 2, effects: { messages: 8, transactions: 1, confirms: 1, requests: 11 }, order: ['confirm-started', 'confirm-acknowledged', 'signed', 'dispatch-started', 'dispatch-withheld'] } },
+  'right after the send of the order': { when: stop => ({ onNode: (event, world) => { if (event === 'broadcastTx') stop(world); } }),
+    left: { code: 'writes_stopped', links: 2, effects: { messages: 8, transactions: 1, confirms: 1, broadcasts: 1, requests: 11 }, order: ['confirm-started', 'confirm-acknowledged', 'signed', 'dispatch-started', 'dispatch-acknowledged'] } },
+};
+/** The states of the order in the client's journal, from its check by the node on. */
+const orderStates = records => { const states = records.map(({ state }) => state), from = states.indexOf('confirm-started'); return from < 0 ? [] : states.slice(from); };
+/** Run one purchase into a stop at `moment`, and compare what it left. */
+async function runIntoStop(t, moment, marker) {
+  const { when, left } = MOMENTS[moment], w = await createFactoryWorld(t, when === 'early' ? {} : when(world => world.raise(marker)));
+  const { adapter, readers } = await w.factory.get();
+  if (when === 'early') w.raise(marker);
+  const answer = await settle(adapter.buy(w.request)), view = answer.value;
+  await Promise.allSettled(w.visits);
+  const effects = { ...NOTHING, ...left.effects };
+  assert.deepEqual([answer.code ?? view.outcome.code, w.links.length, w.effects()], [left.code, left.links, effects], moment);
+  const purchaseId = view?.purchaseId ?? null, kept = w.reserved().filter(({ released }) => !released).map(({ stage }) => stage).sort();
+  assert.deepEqual(kept, purchaseId ? ['anchor', 'payment'] : [], 'what is reserved stays reserved, and nothing is reserved before the wallet opens');
+  return { w, adapter, readers, purchaseId, effects, left };
+}
+
+test('STOP and the keystore directory marker stop approvals and writes', async t => {
+  for (const marker of [STOP, KEYS]) for (const moment of ['before the first approval', 'after yes on the first page', 'during the first signature for the seller'])
+    await t.test(`${marker}, ${moment}`, async t => { await runIntoStop(t, moment, marker); });
+});
+
+test('a stop before approval, signing, broadcast or recovery blocks the next effect', async t => {
+  let turn = 0;
+  for (const moment of Object.keys(MOMENTS)) await t.test(moment, async t => {
+    // Each of the three stop files gets its turn.
+    const { w, adapter, purchaseId, effects, left } = await runIntoStop(t, moment, [KILL, STOP, KEYS][turn++ % 3]);
+    // The stop is still there: another call reads at most, and asks nobody.
+    const repeat = await settle(adapter.buy(w.request));
+    assert.ok(repeat.code === 'writes_stopped' || (purchaseId && repeat.value?.purchaseId === purchaseId), JSON.stringify(repeat));
+    if (purchaseId) assert.equal((await settle(adapter.resume({ purchaseId }))).code, 'resume_unbuilt');
+    assert.deepEqual([w.links.length, w.effects()], [left.links, effects]);
+    await w.factory.close();
+    if (left.order) assert.deepEqual(orderStates(await w.records()), left.order, 'what was signed and sent stays on record');
+  });
+});
+
+test('removing a marker never resumes a suspension without a new authorized request', async t => {
+  const { w, adapter, readers, purchaseId, effects, left } = await runIntoStop(t, 'right after the send of the order', STOP);
+  const suspensions = from => from.history(purchaseId).filter(({ type }) => type === 'seller_suspended').map(({ seq, at }) => [seq, at]), first = suspensions(readers);
+  assert.equal(first.length, 1, 'the request to the seller that met the stop is recorded as one suspension');
+  const unchanged = async (from, when, isStopped = false) => {
+    const isSuspended = ({ code, value }) => assert.deepEqual([code, value?.purchaseId, value?.status, value?.outcome.class, value?.outcome.code], [null, purchaseId, 'agreement_pending', 'suspended', 'writes_stopped'], when);
+    isSuspended(await settle(from.adapter.status(purchaseId)));
+    const repeat = await settle(from.adapter.buy(w.request));
+    if (isStopped) assert.equal(repeat.code, 'writes_stopped'); else isSuspended(repeat);
+    isSuspended(await settle(from.adapter.status(purchaseId)));
+    for (let asked = 0; asked < 2; asked++) assert.equal((await settle(from.adapter.resume({ purchaseId }))).code, 'resume_unbuilt', when);
+    assert.deepEqual([w.links.length, w.effects(), suspensions(from.readers)], [left.links, effects, first], when);
+  };
+  await unchanged({ adapter, readers }, 'while the stop is there', true);
+  w.clear(STOP);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual([w.links.length, w.effects()], [left.links, effects], 'nothing starts by itself');
+  await unchanged({ adapter, readers }, 'in the same process');
+  await w.factory.close();
+  const restarted = await w.openFactory().factory.get();
+  assert.deepEqual([w.links.length, w.effects()], [left.links, effects], 'a restart starts nothing');
+  await unchanged(restarted, 'after a restart');
+  w.raise(KEYS);
+  w.clear(KEYS);
+  await unchanged(restarted, 'after another stop came and went');
+});
+
+test('an observed stop during signing holds the result and an unseen pulse creates no suspension', async t => {
+  await t.test('a stop that ended before any check saw it changes nothing', async t => {
+    const w = await createFactoryWorld(t, { onSigned(_kind, _count, world) { world.raise(STOP); world.clear(STOP); } });
+    const { adapter, readers } = await w.factory.get(), { code, value } = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([code, value.status, value.outcome.class], [null, 'awaiting_approval', 'progress']);
+    assert.deepEqual(w.effects(), { messages: 8, transactions: 1, confirms: 1, broadcasts: 1, requests: 12 });
+    assert.deepEqual(readers.history(value.purchaseId).filter(({ type }) => type.includes('suspend')), []);
+  });
+  await t.test('a signature that a seen stop meets stays with the wallet, also after a restart', async t => {
+    const { w, effects, left } = await runIntoStop(t, 'during the first signature for the seller', STOP);
+    const held = async () => (await w.records()).map(({ state, cause, artifactHash }) => [state, cause?.code, artifactHash]);
+    await w.factory.close();
+    const before = await held();
+    assert.deepEqual(before.map(([state, code]) => [state, code]), [['signed', undefined], ['signed-held', 'writes_stopped']]);
+    w.clear(STOP);
+    const { factory } = w.openFactory();
+    await factory.get();
+    await factory.close();
+    assert.deepEqual([await held(), w.links.length, w.effects()], [before, left.links, effects]);
+  });
+});
+
+test('queued work stays suspended through the composed server', async t => {
+  const w = await createFactoryWorld(t, { onNode(event, world) { if (event === 'broadcastTx') world.raise(STOP); } });
+  const read = result => JSON.parse(result.content[0].text), call = await w.serverTools();
+  const first = read(await call('dacs_buy', w.request)), effects = { messages: 8, transactions: 1, confirms: 1, broadcasts: 1, requests: 11 };
+  await Promise.allSettled(w.visits);
+  assert.deepEqual([first.outcome.class, first.outcome.code, w.links.length, w.effects()], ['suspended', 'writes_stopped', 2, effects], JSON.stringify(first));
+  const { purchaseId } = first, suspended = ['agreement_pending', 'suspended', 'writes_stopped'];
+  const view = async args => { const { status, outcome, code } = read(await call(...args)); return code ?? [status, outcome.class, outcome.code]; };
+  const status = ['dacs_purchase_status', { purchaseId }], again = ['dacs_buy', w.request];
+  for (const isStopped of [true, false]) {
+    if (!isStopped) { w.clear(STOP); await new Promise(resolve => setTimeout(resolve, 100)); }
+    for (const args of [status, again, status]) assert.deepEqual(await view(args), isStopped && args === again ? 'writes_stopped' : suspended, `${args[0]}, ${isStopped}`);
+    assert.equal((await call('dacs_buy', { purchaseId })).isError, true, 'a purchase cannot be continued by its ID');
+    assert.deepEqual([w.links.length, w.effects()], [2, effects]);
+  }
+});
+
+test('malformed, thrown, rejected and late stop checks fail closed at their respective boundaries', async t => {
+  for (const [name, answer] of Object.entries(BAD_ANSWERS)) {
+    await t.test(`the purchase service meets a check that ${name}`, async t => {
+      const answers = [], thrown = Error('the check failed'), met = [], bad = name === 'throws' ? () => { throw thrown; } : answer, { change } = doubles;
+      const code = name === 'throws' ? 'stop_check_failed' : 'stop_check_invalid';
+      watchWallets(answers);
+      t.after(() => { doubles.change = change; });
+      doubles.change = (factory, made) => factory !== 'createPurchaseService' ? made : { ...made, prepare(input) {
+        answers[0] = bad;
+        const result = made.prepare(input);
+        result.catch(error => { met.push(error); answers.length = 0; });
+        return result;
+      } };
+      const w = await createFactoryWorld(t, { answer: () => 'deny' }), { adapter } = await w.factory.get(), tools = createPurchaseTools(adapter, () => {});
+      let result;
+      assert.deepEqual(await unhandledIn(async () => { result = await tools.buy(w.request); }), []);
+      assert.deepEqual([met.length, met[0].code, met[0].cause], [1, code, name === 'throws' ? thrown : undefined], 'the client refuses at once and by itself');
+      assert.deepEqual(result, { result: { code }, isError: true });
+      assert.deepEqual([w.links.length, w.effects(), w.reserved()], [0, NOTHING, []]);
+      doubles.change = change;
+    });
+    await t.test(`an open page meets a check that ${name}`, async t => {
+      const answers = [], met = {};
+      watchWallets(answers);
+      const w = await createFactoryWorld(t, { answer({ world }) { answers[0] = answer; met.stopped = world.factory.stoppedCallback()(); return 'approve'; } }), { adapter } = await w.factory.get();
+      assert.deepEqual(await unhandledIn(async () => { met.answer = await settle(adapter.buy(w.request)); }), []);
+      await Promise.allSettled(w.visits);
+      assert.deepEqual([met.stopped, met.answer.code], [true, 'buyer_operation_refused']);
+      assert.deepEqual([w.links.length, w.effects(), w.reserved()], [1, NOTHING, []]);
+    });
+  }
+  await t.test('a sound check lets the same request reach its page', async t => {
+    watchWallets();
+    const w = await createFactoryWorld(t, { answer: () => 'deny' }), { adapter } = await w.factory.get();
+    assert.equal((await settle(adapter.buy(w.request))).value?.outcome.code, 'approval_declined');
+    assert.deepEqual([w.links.length, w.effects()], [1, NOTHING]);
   });
 });

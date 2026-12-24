@@ -23,7 +23,7 @@ const { wordlist } = await import('@scure/bip39/wordlists/english.js');
 const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
 const { SpendLedger } = await import('../../dist/spend.js');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
-const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
+const { createPurchaseFactory, createPurchaseRuntime } = await import('../../src/runtime.mjs');
 const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const { signEnrollmentAnswer, trustedNode } = await import('./enrollment-proof-fixture.mjs');
@@ -88,11 +88,14 @@ async function countSignatures(t, onSigned) {
 /**
  * Build the world and its first factory.
  * - `answer({number, link, html, world})` runs when a link is shown and answers 'approve', 'deny' or anything else for no press.
+ * - `onAnswer(answer, number, world)` runs when a page got its answer, before the purchase goes on with it.
  * - `onSigned(kind, count, world)` runs after each signature. `onNode(event, world)` runs at 'confirmTx' and 'broadcastTx', before the answer.
  * - `node.chain` is the chain identity the node gives, and `node.isLost` loses the answer of a broadcast.
+ * - `settings` are laid over the settings of the server. With `usesDefaultState` the state folder is the one the server takes by itself, in a home of its own.
  */
-export async function createFactoryWorld(t, { answer = () => 'approve', onSigned, onNode, stopWithClient: wrap = stopWithClient } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-world-'))), stateDir = join(dir, 'state'), keyDir = join(dir, 'keys');
+export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer, onSigned, onNode, stopWithClient: wrap = stopWithClient, settings = {}, usesDefaultState = false } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-world-'))), stateDir = join(dir, usesDefaultState ? '.demos-mcp' : 'state'), keyDir = join(dir, 'keys');
+  if (usesDefaultState) { const { HOME } = process.env; process.env.HOME = dir; t.after(() => { process.env.HOME = HOME; }); }
   chmodSync(dir, 0o700);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const folder of [stateDir, keyDir]) mkdirSync(folder, { mode: 0o700 });
@@ -190,40 +193,56 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onSigned
   } });
 
   const env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '1000',
-    DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_RPC_URL: RPC_URL, DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN };
+    DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_RPC_URL: RPC_URL, DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN, ...settings };
   const runtimeDeps = { fetchImpl: nodeFetch, now: clock.now, purchaseConfig: { trustedNode, approvalOrigin: 'https://buyer.example.invalid' } };
   const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
 
-  function openFactory({ stopWithClient: ownWrap = wrap } = {}) {
+  /** The client check around the page, with a note of each answer. */
+  const noteAnswers = (page, signal) => {
+    const wrapped = wrap(page, signal);
+    if (!onAnswer) return wrapped;
+    return { ...wrapped, async prepare(request) {
+      const handle = await wrapped.prepare(request), number = links.length + 1;
+      handle.decision.then(given => onAnswer(given, number, world), () => {});
+      return handle;
+    } };
+  };
+  function openFactory({ stopWithClient: ownWrap = noteAnswers } = {}) {
     const disconnect = new AbortController(), config = Object.freeze({ ...purchaseConfig });
     const shared = { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock };
     const factory = createPurchaseFactory(config, { ...shared, stepFeeCeilings, terminal, disconnect, stopWithClient: ownWrap, exit: () => assert.fail('unexpected exit') });
     t.after(() => factory.close());
-    return { factory, disconnect, port: listingPortFor(config, shared) };
+    return { factory, disconnect };
   }
-  /** Lets the seller answer over the connection of this factory. */
-  async function openSeller(port) {
-    const { binding, owner } = await port.ready();
-    const seller = createStartSeller({ party: SELLER, listings: new Map([[LISTING_ID, listing]]), binding, currentLocal: owner.currentLocal, clock, origin: SELLER_ORIGIN, committed(jobId, anchored) {
+  // The seller answers over the connection of the newest factory, also one that the server built.
+  const sellers = [];
+  observed.change.buildPurchaseService = (real, options) => { openSeller(options.admission); return real(options); };
+  t.after(() => { doubles.sellers.delete(SELLER_ORIGIN); doubles.agreements.clear(); });
+  function openSeller({ binding, currentLocal }) {
+    const seller = createStartSeller({ party: SELLER, listings: new Map([[LISTING_ID, listing]]), binding, currentLocal, clock, origin: SELLER_ORIGIN, committed(jobId, anchored) {
       const { data, storageAddress, metadata } = anchored.content.data[1];
       const saved = { hash: metadata.contentHash, nativeAddress: storageAddress, createHash: anchored.hash, calls: {}, unread: false,
         commitment: { address: `dacs2:commitment:${jobId}`, contentHash: sha256Hex(`commitment ${data.jobId}`), signer: SELLER.claim, committedAt: new Date(clock.now()).toISOString(), anchored: { jobId, by: SELLER.claim } } };
       doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
     } });
     doubles.sellers.set(SELLER_ORIGIN, seller);
-    t.after(() => { doubles.sellers.delete(SELLER_ORIGIN); doubles.agreements.clear(); });
-    return seller;
+    sellers.push(seller);
   }
   /** The tools of the real server over the same files, node and Directory. */
   const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps,
     fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } }));
 
   const markers = { 'KILL in the state folder': join(stateDir, 'KILL'), 'STOP in the state folder': join(stateDir, 'STOP'), 'KILL beside the keystore': join(keyDir, 'KILL') };
-  world = { dir, stateDir, keyDir, keystorePath, clock, node, sigs, links, visits, env, runtimeDeps, purchaseConfig, markers, openFactory, openSeller, serverTools,
+  world = { dir, stateDir, keyDir, keystorePath, clock, node, sigs, links, visits, env, runtimeDeps, purchaseConfig, markers, openFactory, serverTools, sellers,
     raise: name => writeFileSync(markers[name], ''), clear: name => rmSync(markers[name], { force: true }),
     request: { listingId: LISTING_ID, version: 1, seller: SELLER.claim }, reserved: () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir).keyedAll() };
   Object.assign(world, openFactory());
   /** What left the wallet and what reached the node and the seller. */
-  world.effects = () => ({ messages: sigs.messages, transactions: sigs.transactions, confirms: node.confirms, broadcasts: node.broadcasts, requests: world.seller?.requests.length ?? 0 });
+  world.effects = () => ({ messages: sigs.messages, transactions: sigs.transactions, confirms: node.confirms, broadcasts: node.broadcasts, requests: sellers.reduce((sum, { requests }) => sum + requests.length, 0) });
+  /** The states of what the client's own journal has about each signed or sent artifact, in order. Every factory has to be closed. */
+  world.records = async () => {
+    const journal = openDurableWalletJournal({ path: `${keystorePath}.wallet-journal.sqlite`, mode: 'open' });
+    try { return (await journal.entries()).map(([, value]) => value).filter(value => value?.state && value.artifactHash); } finally { journal.close(); }
+  };
   return world;
 }
