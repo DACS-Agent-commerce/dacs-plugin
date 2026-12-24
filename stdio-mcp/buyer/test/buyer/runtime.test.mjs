@@ -78,6 +78,7 @@ function setup(t) {
   const factorySeams = (extra = {}) => ({
     fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl,
     clock: { now: () => 1_700_000_000_000 }, stepFeeCeilings: FEE_CEILING_FN,
+    disconnect: { signal: new AbortController().signal }, stopWithClient: page => page,
     exit: () => assert.fail('unexpected exit'), ...extra,
   });
   function untouched() {
@@ -587,11 +588,12 @@ test('a purchase needs a valid daily limit, keystore path, writesEnabled, allowl
     await assert.rejects(createPurchaseFactory(base, h.factorySeams({ [field]: bad })).get(),
       { code: 'purchase_composition_invalid', details: { field } });
   }
-  // disconnect without stopWithClient, or stopWithClient without disconnect, refuses before any node request or file touch.
-  await assert.rejects(createPurchaseFactory(base, h.factorySeams({ disconnect: { signal: new AbortController().signal } })).get(),
-    { code: 'purchase_composition_invalid', details: { field: 'stopWithClient' } });
-  await assert.rejects(createPurchaseFactory(base, h.factorySeams({ stopWithClient: page => page })).get(),
-    { code: 'purchase_composition_invalid', details: { field: 'disconnect' } });
+  // Both callbacks of the client are required: without one of them or both, the factory refuses before any node request or file touch.
+  for (const [missing, field] of [[['disconnect'], 'disconnect'], [['stopWithClient'], 'stopWithClient'], [['disconnect', 'stopWithClient'], 'disconnect']]) {
+    const seams = h.factorySeams();
+    for (const name of missing) delete seams[name];
+    await assert.rejects(createPurchaseFactory(base, seams).get(), { code: 'purchase_composition_invalid', details: { field } }, missing.join(' and '));
+  }
   // Null allows any payee; empty array refuses every payee; listed payee passes in upper case or without 0x; mutating caller array has no effect.
   assert.equal(createPayeeAllowlist(null)(OTHER_PAYEE), undefined);
   assert.throws(() => createPayeeAllowlist([])(OTHER_PAYEE), { code: 'purchase_payee_not_allowed' });
@@ -710,9 +712,11 @@ test('listingPortFor shares one port per config object, validates transport inpu
 
 test('close during the window before activePort is set still closes the shared transport port', async t => {
   const h = setup(t), cfg = await h.factoryConfig();
-  let closing = null, block1Seen = 0, closedBeforePort = false;
+  let closing = null, block1Seen = 0, closedBeforePort = false, isSettled = false, turns = 0;
   const baseFetch = h.options.fetchImpl;
   const waitForJournal = () => {
+    // The waiter holds back every timer and file answer, so it ends with the build, and after a fixed number of turns in any case.
+    if (isSettled || ++turns > 200_000) return;
     // Once wallet-journal.sqlite exists and the lock is released, durableJournal is registered on closer and activePort is not yet set.
     if (existsSync(h.key + '.wallet-journal.sqlite') && !existsSync(h.key + '.purchase-lock')) {
       closedBeforePort = block1Seen === 1;
@@ -732,7 +736,9 @@ test('close during the window before activePort is set still closes the shared t
   };
   const sharedPort = listingPortFor(cfg, h.factorySeams({ fetchImpl }));
   const factory = createPurchaseFactory(cfg, h.factorySeams({ fetchImpl }));
-  await assert.rejects(factory.get(), { code: 'purchase_composition_closed' });
+  const building = factory.get(), ended = () => { isSettled = true; };
+  building.then(ended, ended);
+  await assert.rejects(building, { code: 'purchase_composition_closed' });
   assert.ok(closing && closedBeforePort, 'close() fired after durableJournal opened and before activePort was set');
   await closing;
   await assert.rejects(sharedPort.ready(), { code: 'purchase_composition_closed' });

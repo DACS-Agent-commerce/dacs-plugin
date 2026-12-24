@@ -1,9 +1,9 @@
 // Declined or expired order-record pages keep the amount reserved for that UTC budget day only, never carry it over to the next day, and
-// tell the buyer in plain words that the reserved amount still counts for today and that nothing was paid.
+// tell the buyer in plain words that the reserved amount still counts for its day and that nothing was paid.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createStartWorld, CEILING_OS, HOUR, PRICE_OS } from '../helpers/start-world.mjs';
-import { assertUnsent, BOTH, finished, REFUSAL, runStart } from '../helpers/start-checks.mjs';
+import { assertSaysKept, assertUnsent, BOTH, finished, REFUSAL, runStart } from '../helpers/start-checks.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client');
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
@@ -56,7 +56,7 @@ test('a declined or expired order-record reservation ends with its budget day an
   });
 });
 
-test('a declined or expired order-record answer tells the buyer in plain words that the amount still counts for today and never that something was paid', async t => {
+test('a declined or expired order-record answer tells the buyer in plain words that the amount still counts for the day it was reserved and never that something was paid', async t => {
   const assertNoPaidClaim = message => {
     assert.match(message, /Nothing was paid\./);
     const withoutNegation = message.replaceAll(/Nothing was paid\./g, '');
@@ -71,7 +71,7 @@ test('a declined or expired order-record answer tells the buyer in plain words t
     const { isError, result: view } = await tools.buy({ ...world.requestOf(), new_purchase: false });
     assert.deepEqual([isError, view.outcome.class, view.outcome.code, view.diagnostics.reservation], [false, 'refused', expectedCode, 'purchase_release_unproven']);
     assert.match(view.message, /not sent/i);
-    assert.match(view.message, /still counts toward today's daily limit/i);
+    assertSaysKept(view);
     assertNoPaidClaim(view.message);
   });
 

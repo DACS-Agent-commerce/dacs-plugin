@@ -33,6 +33,7 @@ const approvalDeadlineMs = ({ expiresAt }) => typeof expiresAt === 'string' ? Da
 const isPairs = rows => Array.isArray(rows) && rows.every(row => Array.isArray(row) && row.length === 2 && row.every(part => typeof part === 'string'));
 const isCard = card => typeof card?.headline === 'string' && typeof card.digest === 'string' && isPairs(card.rows) && (card.untrusted === undefined || isPairs(card.untrusted));
 const orRefuse = (run, refusal) => { try { return run(); } catch (error) { throw refusal(error); } };
+const orElse = (run, other) => { try { return run(); } catch { return other; } };
 const noTerminal = () => new OperationError('approval_terminal_unavailable', 'approval_terminal_unavailable');
 
 /**
@@ -310,13 +311,15 @@ const PLAN_KEPT = ['paid-write-permit-required', 'paid-write-callback-required',
 const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
 const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
-const PAGE_CLOSED = "The page closed before you answered. The order record was not sent. Nothing was paid. The reserved amount still counts toward today's daily limit. Resuming this purchase is not available yet.";
-const KEPT_TODAY = " The reserved amount still counts toward today's daily limit.";
+const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
+const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+/** The view of an ending that keeps the reserved amount, which its message says last. */
+const withKept = view => Object.freeze({ ...view, message: view.message ? `${view.message} ${KEPT}` : KEPT });
 const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
 const unsentText = (code, ending) => {
   const base = Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
-  return ending?.reservation && !['released', 'none'].includes(ending.reservation) ? base + KEPT_TODAY : base;
+  return ending?.reservation && !['released', 'none'].includes(ending.reservation) ? `${base} ${KEPT}` : base;
 };
 
 /**
@@ -397,7 +400,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     return Object.freeze(done);
   }
 
-  /** The `work` of a fresh Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal}`, from which the view is made. */
+  /** The `work` of a fresh Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal, next}`, from which the view is made. */
   function startWork({ purchaseId, operationId, approval, stage, beforeUsedSlot }) {
     demand(stage === 'agreementBeginRequest' && beforeUsedSlot === undefined, 'invalid_state');
     return async ({ owner, wallet, operation, token, historyMark, markHistory }) => {
@@ -466,7 +469,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
           card = card ? renewedApprovalCard(card, fresh) : fresh;
           const answer = await pages.showDecisionPage({ card, expiresAt: approvalDeadlineMs(operation) })
             .catch(error => ({ approval_expired: 'expired', buyer_operation_refused: 'closed' })[error?.code] ?? Promise.reject(error));
-          if (answer === 'closed') return { clientResult: { code: 'buyer_operation_refused', message: PAGE_CLOSED }, historyMark: mark };
+          if (answer === 'closed') return { clientResult: { code: 'buyer_operation_refused', message: PAGE_ENDED }, historyMark: mark, next: 'none' };
           demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : 'approval_expired');
           assertShownText(card, canonicalize(content));
           await savedPurchases.saveCharge(purchaseId, content.content.debit.totalOs, { owner });
@@ -495,13 +498,14 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     const { id: purchaseId, terms: { price: { amountOs } } } = operation, scope = { purchaseId, operationId: purchaseId };
     demand(isAmount(amountOs), MISMATCH);
     let ending = null;
-    const { isUnsent, clientResult, historyMark, refusal } = await runStepFrame({ ...scope, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt: approvalDeadlineMs(operation), approval: 1,
+    const { isUnsent, clientResult, historyMark, refusal, next } = await runStepFrame({ ...scope, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt: approvalDeadlineMs(operation), approval: 1,
       record: recordFor(purchaseId, BigInt(amountOs)), work: startWork({ ...scope, approval: 1, stage: 'agreementBeginRequest' }),
       async afterCleanup({ owner, result }) { if (result.isUnsent) ending = await endUnsentStart(owner, scope); } });
     const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
-    if (!ending) return view;
+    // The frame reserved both stages before its work, and only an ending frees them.
+    if (!ending) return view.outcome.class === 'progress' ? view : withKept({ ...view, ...(next && { next }) });
     const kept = ending.reservation && !['released', 'none'].includes(ending.reservation);
-    if (!ending.ended || !clientResult) return Object.freeze({ ...view, ...(kept && { message: view.message ? view.message + KEPT_TODAY : KEPT_TODAY.trim() }), diagnostics: ending });
+    if (!ending.ended || !clientResult) return Object.freeze({ ...(kept ? withKept(view) : view), diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
     return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending), diagnostics: ending });
   };
@@ -541,6 +545,9 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
   function requireLimit(needOs) {
     try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) { const code = limitRefusal(error); throw beforeSigning(new OperationError(code, code)); }
   }
+
+  /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing. */
+  const isKept = purchaseId => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && !row.released), true);
 
   /** Show the first approval and resolve its answer. The person sees the whole text that the wallet signs first. */
   async function askFirst(operation, { listingId, version }) {
@@ -607,7 +614,10 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
         const ended = error instanceof DeadlineRefused ? await endPurchase(id, error.code) : null;
         if (ended && error.code === 'approval_expired') return ended;
         // Once something may have left, the answer is a view and never a refusal.
-        if (earlierAttemptsOf(historyOf(readers, id)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return mapPurchaseView(readers.operation(id), { clientResult: error });
+        if (earlierAttemptsOf(historyOf(readers, id)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) {
+          const view = mapPurchaseView(readers.operation(id), { clientResult: error });
+          return isKept(id) ? withKept(view) : view;
+        }
         throw beforeSigning(error);
       }
       return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');

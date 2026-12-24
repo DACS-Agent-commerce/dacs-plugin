@@ -55,6 +55,7 @@ test('the factory checks the installed fee ceiling before service construction a
     fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl,
     clock: { now: () => 1_700_000_000_000 },
     stepFeeCeilings: () => ({ sessionCeilingOs: '18000000000', passCeilingOs: '18000000000' }),
+    disconnect: { signal: new AbortController().signal }, stopWithClient: page => page,
     exit: () => assert.fail('unexpected exit'),
   });
   t.after(() => factory.close());

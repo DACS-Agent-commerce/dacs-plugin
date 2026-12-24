@@ -26,6 +26,11 @@ export async function finished(world, answer) {
 /** The pages of the CREATE that the person saw. */
 export const anchorPages = ({ pages }) => pages.filter(({ kind }) => kind === 'anchor');
 
+/** The one sentence about a reserved amount that stays reserved, at the end of a view's message. */
+export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+/** Such a view says so once, at its end. */
+export const assertSaysKept = ({ message }) => assert.ok(message?.endsWith(KEPT) && message.split('still counts').length === 2, String(message));
+
 const ENDING = ['service.cancel', 'service.retireUnsentAgreementPlan', 'guard.closeBinding', 'lane.releaseUnsentStart'];
 /**
  * The Start ended, and nothing of its CREATE was signed or sent: the purchase is over, Approval 1 is closed, and the lane was asked once for
@@ -39,14 +44,17 @@ export function assertUnsent({ world, view, saved, effects, answer }, code, { st
   assert.equal(saved.approval1.closed, true);
   assert.deepEqual([saved.held, view.diagnostics], attempted ? [BOTH, { ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }] : [[], { ended: true, plan: 'none', reservation: 'released' }]);
   assert.deepEqual([saved.entry, saved.record], [null, null]);
+  if (attempted) assertSaysKept(view); else assert.doesNotMatch(view.message, /still counts/);
 }
 /**
  * The CREATE may have left: nothing ends, closes or frees this purchase, it is not started again, and Pay finds no record. `isRejected`: the
- * client itself ended the purchase, because its wallet refused the claimed CREATE before the signature. What is reserved stays held then too.
+ * client itself ended the purchase, because its wallet refused the claimed CREATE before the signature. What is reserved stays held then too,
+ * and the view says so. `isPageEnded`: the page of the CREATE ended without an answer, and its view offers no next step.
  */
-export function assertHeld({ world, view, saved, answer }, { code, writeState = 'issued', held = BOTH, isClosed = false, isRejected = false } = {}) {
-  const next = isRejected ? 'none' : 'resume';
-  assert.deepEqual([answer.code, view?.status, view?.outcome.retry, view?.next], [null, isRejected ? 'agreement_rejected' : 'agreement_pending', next, next], answer.message);
+export function assertHeld({ world, view, saved, answer }, { code, writeState = 'issued', held = BOTH, isClosed = false, isRejected = false, isPageEnded = false } = {}) {
+  const retry = isRejected ? 'none' : 'resume';
+  assert.deepEqual([answer.code, view?.status, view?.outcome.retry, view?.next], [null, isRejected ? 'agreement_rejected' : 'agreement_pending', retry, isPageEnded ? 'none' : retry], answer.message);
+  assertSaysKept(view);
   assert.ok((isRejected ? ['readback-only'] : ['unknown', 'held']).includes(view.outcome.class), view.outcome.class);
   if (code) assert.equal(view.outcome.code, code);
   assert.deepEqual(ENDING.map(world.count), [0, 0, isClosed ? 1 : 0, 0]);

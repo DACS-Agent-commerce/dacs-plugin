@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { assertHeld, BOTH, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { assertHeld, BOTH, coded, finished, KEPT, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, createStartWorld, DEM, PRICE_OS, SELLER, settle } from '../helpers/start-world.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 
@@ -188,6 +188,7 @@ test('a stop before Start or during the Agreement exchange leaves no new wallet 
     const run = await stopped(t, (world, stop) => world.on('guard.expect', (run, owner, input) => { if (input.kind === kind) stop(); return run(); }));
     assert.deepEqual([run.effects.messages, sentOf(run.effects), run.saved.held, run.operation.status], [at + 1, NOTHING, BOTH, 'agreement_pending']);
     assert.deepEqual([run.view?.outcome.class, run.view?.outcome.code, run.world.count('lane.releaseUnsentStart')], ['held', 'writes_stopped', 0]);
+    assert.equal(run.view.message, KEPT);
   });
 });
 

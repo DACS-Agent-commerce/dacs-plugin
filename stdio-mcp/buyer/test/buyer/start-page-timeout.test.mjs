@@ -1,19 +1,19 @@
 // Anchor page endings from client disconnect, closed page, or timeout at or before the purchase deadline.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertHeld, assertUnsent, BOTH, coded, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { assertHeld, assertUnsent, BOTH, coded, KEPT, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 const PAID = world => world.names('guard.recordPreparedWrite', 'guard.claimPreparedWrite', 'bridgeWallet');
 
-test('an anchor page that ends because the client left or the page closed changes nothing', async t => {
-  for (const [name, end] of [['the client left', (world, page) => page.handle.cancel()], ['the page closed', world => { world.closePages(); }]]) await t.test(name, async t => {
-    const run = await runStart(t, { onAnchor(world, page) { end(world, page); return 'leave'; } });
-    assertHeld(run, { code: 'buyer_operation_refused', writeState: null });
+test('an anchor page that ends because the client left, the page closed or it could not open changes nothing', async t => {
+  const refusePage = world => { let pages = 0; world.on('page.prepare', run => { if (++pages === 2) throw coded('page_port_unavailable'); return run(); }); };
+  for (const [name, options] of [['the client left', { onAnchor(_world, page) { page.handle.cancel(); return 'leave'; } }], ['the page closed', { onAnchor(world) { world.closePages(); return 'leave'; } }],
+    ['the page could not open', { before: refusePage }]]) await t.test(name, async t => {
+    const run = await runStart(t, options);
+    assertHeld(run, { code: 'buyer_operation_refused', writeState: null, isPageEnded: true });
     assert.deepEqual([run.view.outcome.class, run.operation.status, PAID(run.world), sentOf(run.effects)], ['unknown', 'agreement_pending', ['bridgeWallet.preparePaidWrite'], NOTHING]);
-    assert.match(run.view.message, /not sent/);
-    assert.doesNotMatch(run.view.message, /You can go on with this purchase/i);
-    assert.match(run.view.message, /still counts toward today's daily limit/i);
+    assert.equal(run.view.message, `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${KEPT}`);
   });
 });
 

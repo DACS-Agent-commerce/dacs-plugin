@@ -1,7 +1,7 @@
 // How a purchase start ends on a seller refusal or declined anchor page, and issued or unknown anchor states that keep both stages held.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anchorPages, assertHeld, assertUnsent, atDispatch, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 /** The seller does not take up the first request, so the start ends right after its reservation. */
@@ -44,7 +44,7 @@ test('a seller refusal at begin accept or a declined anchor page ends Start with
       assert.deepEqual(endsOf(run.world), ENDS);
       assert.equal(run.world.history(run.id).filter(type => type === 'protocol_wallet_anchor_not_issued').length, 1);
       assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
-      assert.match(run.view.message, /still counts toward today's daily limit/i);
+      assertSaysKept(run.view);
     },
     async 'yes on the CREATE page at the last moment when the client saves expiry before the claim'(t) {
       const run = await runStart(t, {
@@ -61,7 +61,22 @@ test('a seller refusal at begin accept or a declined anchor page ends Start with
       });
       assert.deepEqual([run.operation.status, sentOf(run.effects), run.saved.approval1.closed], ['expired', NOTHING, true]);
       assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
-      assert.match(run.view.message, /still counts toward today's daily limit/i);
+      assertSaysKept(run.view);
+    },
+  });
+});
+
+test('a step that fails while it closes says that the amount is kept, and only when it is', async t => {
+  await each(t, {
+    async 'both stages stay reserved'(t) {
+      const run = await runStart(t, { before(world) { world.on('guard.beginStep', run => { const step = run(); return { ...step, end() { step.end(); throw coded('step_close_failed'); } }; }); } });
+      assert.deepEqual([run.answer.code, run.view?.outcome.class, run.saved.held], [null, 'unknown', BOTH], run.answer.message);
+      assertSaysKept(run.view);
+    },
+    async 'both stages were freed before the failure'(t) {
+      const run = await runStart(t, { before(world) { refuseBegin(world); world.on('journal.withLock', async run => { const result = await run(); if (world.count('lane.releaseUnsentStart')) throw coded('lock_close_failed'); return result; }); } });
+      assert.deepEqual([run.answer.code, run.saved.held], [null, []], run.answer.message);
+      assert.doesNotMatch(run.view.message ?? '', /still counts/);
     },
   });
 });

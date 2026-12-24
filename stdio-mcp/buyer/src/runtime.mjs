@@ -272,7 +272,12 @@ function makeDelegatedCommands({ db, accountId, address, ownClaim, binding, clos
 
 const ownResource = async (closer, name, closeFn) => { try { closer.own(name, closeFn); } catch (error) { await Promise.resolve().then(closeFn).catch(() => {}); throw error; } };
 
-/** Lazy purchase factory: builds no purchase authority until `get()`, shares pending construction, and closes every resource in order. */
+/**
+ * Lazy purchase factory: builds no purchase authority until `get()`, shares pending construction, and closes every resource in order.
+ * - `seams.disconnect` and `seams.stopWithClient` are required: a client that leaves stops every later step and ends an open approval page.
+ * - A closed factory also closes the Listing port of this settings object, for good. A second factory with the same object refuses with
+ *   purchase_composition_closed, so give it a copy of the settings.
+ */
 export function createPurchaseFactory(config, seams = {}) {
   let published = null, pending = null, closed = false, closePromise = null, activeCloser = null, activeAbort = null, activePort = null, clearForwarding = null;
   async function construct() {
@@ -284,9 +289,7 @@ export function createPurchaseFactory(config, seams = {}) {
     const directoryFetchImpl = seams.directoryFetchImpl === undefined ? fetchImpl : seams.directoryFetchImpl, chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl;
     requireAll({ clock: isFn(clock?.now), fetchImpl: isFn(fetchImpl), directoryFetchImpl: isFn(directoryFetchImpl), chainFetchImpl: isFn(chainFetchImpl),
       terminal: seams.terminal === undefined || isFn(seams.terminal?.acquire), getListing: seams.getListing === undefined || isFn(seams.getListing),
-      disconnect: seams.disconnect === undefined || seams.disconnect?.signal instanceof AbortSignal,
-      stopWithClient: seams.stopWithClient === undefined || isFn(seams.stopWithClient), exit: seams.exit === undefined || isFn(seams.exit) });
-    if ((seams.disconnect === undefined) !== (seams.stopWithClient === undefined)) throw invalid(seams.disconnect === undefined ? 'disconnect' : 'stopWithClient');
+      disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
     assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, clock.now());
@@ -338,12 +341,12 @@ export function createPurchaseFactory(config, seams = {}) {
       const { journal, ledger, guards: walletGuards, lane, settlementEvidence } = await createKeystoreWalletActions({ config: { ...config, dailyCapOs: capOs }, stateDir: config.stateDir,
         settlementEvidence: ({ journal, ledger }) => createSettlementEvidence({ readers: forwardingReaders, journal, ledger }),
         readUnsentStart, purchaseStore: forwardingStore, now: () => new Date(clock.now()), admitTestnet, bindTestnet: () => nodeAdmission.bind(), fences: nodeAdmission.fences });
-      const clientGone = () => seams.disconnect?.signal.aborted === true;
-      const guards = seams.disconnect ? Object.freeze({
+      const clientGone = () => seams.disconnect.signal.aborted;
+      const guards = Object.freeze({
         stopCheck: () => walletGuards.stopCheck() || clientGone(),
         effectsStoppedReason: () => walletGuards.effectsStoppedReason() ?? (clientGone() ? 'client_disconnected' : null),
         effectsStopped: () => walletGuards.effectsStopped() || clientGone(),
-      }) : walletGuards;
+      });
       walletJournal = journal;
       const { db, store, savedPurchases, coordinates } = await journal.withLock(async lockOwner => {
         const opened = await openPurchaseStore({ owner: lockOwner, journal, keystoreRealPath, clock });
@@ -414,7 +417,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed });
       await ownResource(closer, 'guard', () => guard.close());
       const rawPage = createPageApproval({ now: () => clock.now() }); await ownResource(closer, 'page', () => rawPage.close());
-      const wrappedPage = trackPageApprovals(seams.stopWithClient && seams.disconnect ? seams.stopWithClient(rawPage, seams.disconnect.signal) : rawPage, closer);
+      const wrappedPage = trackPageApprovals(seams.stopWithClient(rawPage, seams.disconnect.signal), closer);
       const openStepSession = createStepSessionOpener({ owner, durableJournal, keystore: { path: keystoreRealPath, passphrase: () => passphraseOf(config), address },
         chain: { identityRecord: TP1_APPROVED_IDENTITY_RECORD, ...internal.portSources }, stopped, clock, closer: openerCloser, router, stepFeeCeilings: seams.stepFeeCeilings, readOperation: readers.operation });
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();

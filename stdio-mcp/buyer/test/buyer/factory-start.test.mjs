@@ -31,6 +31,7 @@ const { stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
+const { KEPT } = await import('../helpers/start-checks.mjs');
 const { party } = await import('./purchase-world.mjs');
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 
@@ -80,8 +81,8 @@ async function createBuyerKeystore(dir, fetchImpl, clock, keystorePath) {
   }
 }
 
-/** Count wallet key signatures (both message signs and transaction signs) without weakening anything. */
-async function countWalletSignatures(t) {
+/** Count wallet key signatures (both message signs and transaction signs) without weakening anything. `onMessageSigned(count)` runs right after each message signature. */
+async function countWalletSignatures(t, onMessageSigned) {
   const { Demos } = await import('@kynesyslabs/demosdk/websdk');
   const proto = Object.getPrototypeOf(new Demos().crypto);
   const origTxSign = Demos.prototype.sign;
@@ -93,8 +94,8 @@ async function countWalletSignatures(t) {
     return txScope.run(true, () => Reflect.apply(origTxSign, this, args));
   });
   t.mock.method(Demos.prototype, 'signMessage', function countedMsg(...args) {
-    counts.messages++;
-    return Reflect.apply(origMsgSign, this, args);
+    const count = ++counts.messages, signing = Reflect.apply(origMsgSign, this, args);
+    return onMessageSigned ? signing.then(signed => { onMessageSigned(count); return signed; }) : signing;
   });
   t.mock.method(proto, 'sign', function countedKey(...args) {
     if (txScope.getStore()) counts.transactions++;
@@ -115,6 +116,7 @@ async function createFactoryWorld(t, {
   answer = () => 'approve',
   onPagePrepared = null,
   onBroadcast = null,
+  onMessageSigned = null,
   wrapStopWithClient = null,
   nodeMode = 'answer',
 } = {}) {
@@ -278,7 +280,7 @@ async function createFactoryWorld(t, {
   });
 
   const { keystorePath, address } = await createBuyerKeystore(dir, nodeFetch, clock, isDefaultKeystore ? join(stateDir, 'wallet.keystore.json') : join(dir, 'buyer.keystore'));
-  const sigs = await countWalletSignatures(t);
+  const sigs = await countWalletSignatures(t, onMessageSigned);
   const disconnect = new AbortController();
   const links = [], visits = [];
   const terminal = createApprovalTerminal({
@@ -459,6 +461,8 @@ test('factory.get() builds to completion and factory.close() closes every opened
     chainFetchImpl: globalThis.fetch,
     clock: w.clock,
     stepFeeCeilings,
+    disconnect: new AbortController(),
+    stopWithClient,
     exit: () => assert.fail('unexpected exit'),
   });
   t.after(() => factory2.close());
@@ -546,6 +550,20 @@ test('when the client leaves after a yes, no later step runs and an uncertain se
     assert.equal(op.state.protocol.walletAnchorClaimed, true);
     const debits = w.budgetLedger().keyedAll().filter(r => r.purchaseId === view.purchaseId);
     assert.deepEqual(debits.filter(r => !r.released).map(r => r.stage).sort(), ['anchor', 'payment']);
+  });
+});
+
+test('a client that leaves right after a wallet signature stops the next request to the seller', async t => {
+  for (const number of [1, 2, 3, 4]) await t.test(`message signature ${number}`, async t => {
+    let asked = null;
+    const w = await createFactoryWorld(t, { onMessageSigned(count) { if (count === number) { asked = [...w.seller.requests]; w.disconnect.abort(); } } });
+    const built = await w.factory.get(), answer = await settle(built.adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.ok(asked, 'the wallet signed');
+    assert.deepEqual(w.seller.requests, asked, 'the seller gets no further request');
+    assert.deepEqual([w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [number, 0, 0, 0]);
+    // The wallet asks for the stop once more before it hands a signature over, so this one stays with it.
+    assert.deepEqual([answer.value?.outcome.code, answer.value?.message], ['wallet_signature_refused', KEPT], inspect(answer));
   });
 });
 
