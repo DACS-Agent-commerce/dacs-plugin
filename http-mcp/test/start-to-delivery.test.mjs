@@ -9,6 +9,8 @@ import { join } from 'node:path';
 
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
 const { pageWallet } = await import('./helpers/page-wallet.mjs');
+const { fetchRequest, releaseWorld, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
+const { postJson } = await import('./helpers/switch-on-world.mjs');
 
 const UNKNOWN = /Payment status: unknown\. Do not pay again\./;
 // What no text may say about a payment that nobody has read back yet.
@@ -42,6 +44,21 @@ async function assertShownUnknown(w, order, status) {
   for (const [name, { text }] of Object.entries(read)) assert.doesNotMatch(text, DECIDED, name);
   assert.match(read.verify_deal.text, UNKNOWN);
 }
+
+test('cancelling through the page after a failed nonce read frees the wallet, and the next purchase reaches its Agreement CREATE', async (t) => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer();
+  // The client has saved its plan of the CREATE when the next read of the wallet's number fails, so no wallet was asked.
+  const stopped = await strandedAgreement(w, buyer, { read: 'handoff' }), before = wireCounts(w);
+  const { status, body } = await postJson(w.h, `/portal/api/purchase/${stopped.operationId}/decline`, { token: stopped.token, page: 'agreement' });
+  assert.deepEqual([status, body.status, body.walletRelease], [200, 'cancelled', { state: 'free', purchaseId: stopped.operationId }], JSON.stringify(body));
+  assert.deepEqual([(await stopped.plan()).stage, w.delivered(stopped), wireCounts(w)], ['denied-unsigned', undefined, before], 'the wallet is freed without asking it');
+  // The same wallet's next purchase plans its own CREATE, and the wallet fetches exactly that request.
+  assert.deepEqual((await w.prepareTool(buyer)).release, { state: 'free', purchaseId: stopped.operationId });
+  const next = await strandedAgreement(w, buyer, { read: null }), { delivery, request } = fetchRequest(w, buyer, next);
+  assert.deepEqual([(await next.plan()).stage, w.stored(buyer, next).status, delivery.state], ['handoff-issued', 'agreement_pending', 'claimed']);
+  const { jobId, owner, artifactKind } = JSON.parse(Buffer.from(request, 'base64'));
+  assert.deepEqual([jobId, owner, artifactKind], [next.jobId, buyer.user.wallet.claim, 'Agreement']);
+});
 
 test('a payment whose answer is lost is shown as unknown, is never sent again and settles from its readback', async (t) => {
   const { w, p, order } = await world(t), saved = () => w.purchase(order);
@@ -122,6 +139,18 @@ test('a restart after the payment left the wallet keeps one transfer and settles
     assert.equal(w.coordinates(order).reportedTxHash, hash);
     assert.deepEqual(left(w, p), sentOnce(hash));
   });
+});
+
+test('after a restart the page\'s recheck of a paid purchase only reads', async (t) => {
+  const { w, p, order } = await world(t), answer = await p.pay(order), { hash } = answer.data;
+  assert.equal((await p.report(order, answer)).status, 'settled_verified');
+  await w.restartApp();
+  const recheck = () => w.h.app.services.purchases.verifyDeal({ accountId: w.buyer.accountId, operationId: order.id, attachOnly: true });
+  const kept = async () => ({ saved: await w.saved(), left: left(w, p), asked: [p.requests().length, w.counters.walletRequests, w.counters.sellerRequests] }), before = await kept();
+  const answers = [await recheck(), await recheck(), ...await Promise.all([recheck(), recheck()])];
+  assert.deepEqual(answers.map(({ operation, verification }) => [operation.status, verification.outcome]), Array(4).fill(['settled_verified', 'readback_only']));
+  assert.deepEqual(await kept(), before);
+  assert.deepEqual(before.left, sentOnce(hash));
 });
 
 test('reading the payment status while buying is off or the purchase is held changes nothing and answers unknown when it cannot be read', async (t) => {
