@@ -59,11 +59,15 @@ test('a repeat after the saved time neither ends nor frees a purchase whose orde
     const view = run();
     return { ...view, approvals: { ...view.approvals, [id]: { ...view.approvals[id], 2: { closed: false } } } };
   });
-  const recordPay = (world, { id }) => world.on('journal.approvalView', run => {
-    const view = run();
-    assert.deepEqual([Object.keys(view.approvals[id]), Object.keys(view.useIntents[id])], [['1'], ['1:anchor-create']]);
-    return { ...view, useIntents: { ...view.useIntents, [id]: { ...view.useIntents[id], '2:payment': { writeState: 'approved' } } } };
-  });
+  const recordPay = (world, { id }) => {
+    // Nothing else that is saved speaks of a payment.
+    const { approvals, useIntents } = JSON.parse(readFileSync(world.journalFile, 'utf8'));
+    assert.deepEqual([Object.keys(approvals[id]), Object.keys(useIntents[id]).filter(slot => !slot.startsWith('1:'))], [['1'], []]);
+    world.on('journal.approvalView', run => {
+      const view = run();
+      return { ...view, useIntents: { ...view.useIntents, [id]: { ...view.useIntents[id], '2:payment': { writeState: 'approved' } } } };
+    });
+  };
   for (const [name, status, given] of [
     ['an order record that was issued', 'agreement_pending', { before: lostRecord }],
     ['an order record whose wallet records cannot be read', 'agreement_pending', { before(world) { lostAnswer(world); world.on('protocol.readIssued', () => { throw coded('unreadable'); }); } }],

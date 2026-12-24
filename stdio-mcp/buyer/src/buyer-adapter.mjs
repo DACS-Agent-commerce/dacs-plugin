@@ -412,8 +412,8 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
   async function endUnsentStart(owner, { purchaseId, operationId }) {
     const done = { ended: false, plan: 'none', reservation: 'none' };
     try {
-      // A claimed order record that was never sent has an ending of its own, which keeps both amounts reserved, also once it is in the archive.
-      const slot = slotOf(owner, purchaseId) ?? journal.archivedApproval(owner, purchaseId)?.useIntents[ANCHOR_SLOT];
+      // A claimed order record that was never sent has an ending of its own, which keeps both amounts reserved.
+      const slot = slotOf(owner, purchaseId);
       if (UNSENT_CLAIM.includes(slot?.writeState)) {
         demand(await reconciliation.release(owner, purchaseId), UNPROVEN);
         return Object.freeze({ ended: true, plan: 'retired', reservation: 'kept' });

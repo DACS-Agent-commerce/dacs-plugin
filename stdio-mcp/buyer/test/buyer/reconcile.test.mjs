@@ -217,6 +217,7 @@ async function endedStart(t, {older = false, ...options}) {
 test('an anchor that may have been handed over keeps its charge and holds its purchase when the history shows no record of it', async t => {
   const rows = {'records under the ID of the lease': {anchor: SENT}, 'an older copy of the wallet journal': {anchor: SENT, named: true, older: true}, 'only the claimed intent of the client': {intent: true},
     'a claimed intent that the client dropped': {intent: true, dropped: true}, 'an intent without a claim, with the claim in the journal': {intent: 'unclaimed', slot: 'issued', dropped: true},
+    'only an order record that was claimed': {slot: 'claimed'}, 'only an order record that is saved as never sent': {slot: 'unsent'},
     'only the claim in the journal': {slot: 'issued'}, 'a claim that names no state': {slot: 'stateless'},
     'only the closed claim in the journal': {slot: 'closed'}, 'only the claim in the archive': {slot: 'archived'}};
   for (const [name, {dropped = false, ...options}] of Object.entries(rows)) {

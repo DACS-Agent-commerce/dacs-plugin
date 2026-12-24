@@ -33,6 +33,7 @@ test('each call first ends the purchases of its Listing whose saved time is over
 test('a new call of the same Listing ends no purchase that may still be paid, and none whose saved time is not over', async t => {
   for (const [name, status, given, isEarly] of [
     ['a saved time that is not over', 'agreement_pending', { before: lostAnswer }, true],
+    ['a recorded order whose saved time is not over', 'awaiting_approval', {}, true],
     ['an order record that was issued', 'agreement_pending', { before: lostRecord }],
     ['a payment that was handed to the wallet', 'awaiting_approval', { change: (world, id) => saveStatus(world, id, 'awaiting_approval', protocol => { protocol.nativePaymentLaneIssued = true; }) }],
     ['an uncertain payment', 'payment_uncertain', { change: (world, id) => saveStatus(world, id, 'payment_uncertain', protocol => { protocol.nativePaymentLaneIssued = true; }) }],
