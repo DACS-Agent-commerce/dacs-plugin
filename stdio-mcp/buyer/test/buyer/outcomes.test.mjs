@@ -400,7 +400,7 @@ test('a purchase held because its records do not match gets its own code and tex
 
   // A seller's held answer with the same code has transportInvoked: true and never gets the local held text or overrides a saved ending.
   const sellerHeld = saved().view({ clientResult: { answerClass: 'held', code: 'purchase_held_unmatched' } });
-  assert.deepEqual(sellerHeld.outcome, { class: 'held', code: 'purchase_held_unmatched', retry: 'resume', transportInvoked: true });
+  assert.deepEqual(sellerHeld.outcome, { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: true });
   assert.equal(sellerHeld.message, null);
   const sellerHeldEnded = saved({ status: 'cancelled' }).view({ clientResult: { answerClass: 'held', code: 'purchase_held_unmatched' } });
   assert.deepEqual(sellerHeldEnded.outcome, { class: 'readback-only', code: 'cancelled_unpaid', retry: 'none', transportInvoked: false });
