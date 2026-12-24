@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { createDirectDriver, createSdkWalletSession, EmbeddedWalletError } from './helpers/create-journal-driver.mjs';
 
 const [
-  { canonicalize, compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, sha256Hex },
+  { canonicalize, compositeVerificationAddress, createFixedPriceAgreementSigningPlan, sha256Hex },
   { bindTp1Profile, TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD },
   { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS },
   { createNodeTransportOwner, createNodeWalletSession },
