@@ -193,11 +193,13 @@ vanished entries or lower counts outside `main`), 1 for any new finding, higher
 count, or (with `--exact` on `main`) vanished entry or lower count, and 2 for
 anything that did not finish.
 
-`buyer-archives.yml` holds the jobs `buyer archives` and `buyer-floor`, which
+`buyer-archives.yml` holds the jobs `buyer archives` and `buyer-floor`. Both
 check the approval record against the locks and pinned owner approvals, download
-and verify the approved archives, and install and build before running the buyer
-tests (`buyer`) or floor refusal checks (`buyer-floor`). It starts only by hand
-(`workflow_dispatch`).
+and verify the SDK archives, install and build. `buyer archives` then runs the
+buyer tests; `buyer-floor` has no refusal tests yet and always ends with exit 2.
+The approval record covers the three DACS packages (core, client and node); the
+fourth package, demosdk, is compared with the lock file only. The workflow starts
+only by hand (`workflow_dispatch`).
 
 ## State of this repository
 

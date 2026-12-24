@@ -1,6 +1,6 @@
 name: buyer-archives
 
-# Starts only by hand until the approved archives are downloaded here and the refusal tests exist. A later change adds pull requests.
+# Starts only by hand: both jobs need the approval record from a repository variable, and buyer-floor has no refusal tests yet, so it always ends with exit 2.
 on:
   workflow_dispatch:
 

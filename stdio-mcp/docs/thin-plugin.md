@@ -228,7 +228,7 @@ Over this package the checker exits `1` (`violation`). Run it for the full list.
 A pass needs at least these to be resolved:
 
 - `local-dacs-module` and `local-protocol-primitive`: local copies remain under
-  `src/dacs/` and in `buyer/src/engine.mjs`.
+  `src/dacs/`.
 - `entry-does-not-reach-client`: every module of a tool must reach
   `@kynesyslabs/dacs-client` through imports that run. The core,
   `@kynesyslabs/dacs`, is a different package and does not count. If something
