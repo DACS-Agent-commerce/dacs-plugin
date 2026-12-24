@@ -330,6 +330,7 @@ const RECORDS = [
   ['the handoff event is gone', 'history_broken', ({ run }) => { run("UPDATE operation_events SET type='other' WHERE type='payment_handoff'"); }],
   ['two handoff events exist', 'history_broken', event('payment_handoff', {})],
   ['the handoff event names another payload', 'history_broken', ({ run }) => run("UPDATE operation_events SET data=json_set(data,'$.payloadHash',?) WHERE type='payment_handoff'", HASH)],
+  ...['nonceFence', 'expectedNonce'].map(name => [`the handoff event has another ${name}`, 'history_broken', ({ run }) => run(`UPDATE operation_events SET data=json_set(data,'$.${name}',9) WHERE type='payment_handoff'`)]),
   ['the history has a gap', 'history_broken', ({ run, one }) => run('INSERT INTO operation_events VALUES (?,?,?,?,?)', 'purchase', one('SELECT max(seq) AS seq FROM operation_events').seq + 2, 'now', 'note', '{}')],
   ['an event cannot be read', 'record_unreadable', event('note', '{')],
   ['an event has no data', 'history_broken', event('note', 'null')],
@@ -419,6 +420,74 @@ test('W8 incomplete records', async t => {
   older.exec('DROP TRIGGER native_payment_cancel_proven');
   older.close();
   assert.throws(() => openDatabase(path), { code: 'purchase_state_schema_mismatch' }, 'a store without one of the guards is not opened');
+});
+
+// Further admissions of the pay grant after its first bind, `offsets` in milliseconds from the time of that bind.
+const furtherBinds = (offsets) => ({ run, one }) => {
+  const { capability_hash: key, signed_at: at } = one("SELECT * FROM signed_relay_grants WHERE kind='pay'");
+  for (const [index, offset] of offsets.entries()) run("INSERT INTO signed_relay_auth VALUES (?,?,?,'bind',?)", sha256Hex('auth ' + index), key, sha256Hex('request ' + index), at + offset);
+};
+
+test('W8 times: a clock that went back closes nothing, and the same payment closes once its time is reached again', async t => {
+  const { input, open, closed, s } = await eligible(t), signedAt = s.clock.now();
+  // Each copy is changed and asked at the time of the bind, then the clock alone goes back.
+  const kept = open(), done = closed(), later = [open(), closed()], bindOnly = [open(), closed()], disordered = [open(), closed()];
+  s.clock.at = signedAt - 1;
+  refuses(kept, input, 'grant_differs', 'the grant was signed after now (close)');
+  refuses(done, { ...input, step: 'finish' }, 'grant_differs', 'the grant was signed after now (finish)');
+  s.clock.at = signedAt;
+  for (const [index, step] of ['close', 'finish'].entries()) {
+    for (const copy of [later[index], bindOnly[index], disordered[index]]) dropGuards(copy);
+    furtherBinds([1])(later[index]);
+    refuses(later[index], { ...input, step }, 'admissions_broken', `a further admission after now (${step})`);
+    bindOnly[index].run("UPDATE signed_relay_auth SET admitted_at=admitted_at+1 WHERE capability_hash=(SELECT capability_hash FROM signed_relay_grants WHERE kind='pay')");
+    refuses(bindOnly[index], { ...input, step }, 'admissions_broken', `the bind admission after now (${step})`);
+    furtherBinds([-1])(disordered[index]);
+    refuses(disordered[index], { ...input, step }, 'admissions_broken', `an admission before the one that precedes it (${step})`);
+  }
+  assert.equal(kept.closePayment(input), 'closed');
+  assert.equal(transaction(done.db, () => done.closePayment({ ...input, step: 'finish' })), 'checked');
+  s.clock.at = signedAt + 1;
+  assert.equal(later[0].closePayment(input), 'closed', 'the admission is no longer after now');
+});
+
+test('W8 rows: sixteen admissions can be closed and seventeen cannot', async t => {
+  const { input, open, closed } = await eligible(t);
+  for (const [step, copy] of [['close', open], ['finish', closed]]) {
+    const full = copy(), over = copy(), ask = parts => (step === 'finish' ? transaction(parts.db, () => parts.closePayment({ ...input, step })) : parts.closePayment(input));
+    for (const [parts, further] of [[full, 15], [over, 16]]) {
+      dropGuards(parts);
+      furtherBinds(Array(further).fill(0))(parts);
+    }
+    assert.equal(ask(full), step === 'finish' ? 'checked' : 'closed');
+    refuses(over, { ...input, step }, 'admissions_broken', `seventeen admissions (${step})`);
+  }
+});
+
+// The payload is another one from the start: its hash is the same in the coordinates, the handoff event and the grant, and the
+// question names that hash and its digest. Only the comparison of the content with the purchase is left to refuse it.
+test('W8 content: a payload that agrees with every hash but not with the purchase closes nothing', async t => {
+  const { input, open, closed } = await eligible(t);
+  const consistent = async (copy, change) => {
+    dropGuards(copy);
+    changedPayload(change)(copy);
+    const hash = sha256Hex(canonicalize(JSON.parse(copy.one('SELECT payload FROM write_coordinates').payload)));
+    copy.run('UPDATE write_coordinates SET payload_hash=?', hash);
+    copy.run("UPDATE operation_events SET data=json_set(data,'$.payloadHash',?) WHERE type='payment_handoff'", hash);
+    copy.run("UPDATE signed_relay_grants SET approved_hash=? WHERE kind='pay'", hash);
+    return closeInput(copy.db, input.operationId);
+  };
+  const CONTENT = [['nonce', 9], ['from', '0x' + '9'.repeat(64)], ['to', '0x' + '9'.repeat(64)], ['amount', '1']];
+  for (const [step, copy] of [['close', open], ['finish', closed]]) {
+    for (const [name, value] of CONTENT) {
+      const parts = copy(), asked = await consistent(parts, content => { assert.notEqual(content[name], value); content[name] = value; });
+      assert.notEqual(asked.payloadDigest, input.payloadDigest);
+      refuses(parts, { ...asked, step }, 'payload_differs', `the content has another ${name} (${step})`);
+    }
+  }
+  // The same change to a field that the purchase does not name is accepted, so nothing else refused the four above.
+  const control = open(), asked = await consistent(control, content => { content.timestamp += 1; });
+  assert.equal(control.closePayment(asked), 'closed');
 });
 
 test('the action closes once, only in a transaction of its own, and logs causes without any value of the purchase', async t => {
