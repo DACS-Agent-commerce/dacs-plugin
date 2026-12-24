@@ -66,7 +66,10 @@ inclusion: tuple-only attribution, no native purchase commitment, no finality.
 Older receipt readback cannot release a newer issued intent.
 
 For the native Agreement consumer, a hash-bound failed execution is read back
-without releasing the lane. `cancel_wallet_handoff` can resolve it only after
+without releasing the lane. A failed native payment is not resolved by this
+server yet: its cancel answers `payment_uncertain`, and the purchase and its
+wallet stay held (`GAPS.md`). The rest of this paragraph describes the client's
+own checks, which come first. `cancel_wallet_handoff` passes them only after
 fresh bound-network failure and nonce reads prove the saved nonce fence still
 holds, and the confirmed block at the reported height lists the failed hash.
 That height must be a safe non-negative integer; otherwise nothing is written.

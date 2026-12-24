@@ -78,12 +78,20 @@ and keeps its wallet:
   took its number.** The proof is the close of its grant, and nothing closes it in the
   running server (see above). After a restart the payer nonce is no longer the saved one, so
   it stays held.
+- **A payment that failed on the chain.** The proof is a saved check of the failed payment
+  (`payment_failure_checked`), and nothing writes it yet. What is missing is a check that the
+  failed transaction is the one this payment was signed as. The status of such a purchase
+  names `cancel_wallet_handoff` as the next step; that cancel gives the held answer. After a
+  restart its reported hash, its lease and its record in the wallet journal keep it held
+  (`recovery_held`).
 
 ## A purchase whose wallet was linked again
 
-A purchase keeps the wallet link it was prepared under. After a new link of the same wallet every
-action on it refuses with `recovery_generation_changed`, the Agreement CREATE routes included. Only
-the release of an ended purchase's unsent Agreement passes (`purchase-recovery.md`), and status and
+A purchase keeps the wallet link it was prepared under. After a new link of the same wallet the
+actions on it refuse with `recovery_generation_changed`, and so do `challenge`, `claim` and `pass`
+of the Agreement CREATE. Two things don't ask for the link: `agreement-create/resume`, and relay
+access that was already given out, which goes on until it expires and checks the owner. The release
+of an ended purchase's unsent Agreement passes too (`purchase-recovery.md`), and status and
 evidence stay readable. The server has no route that unlinks a wallet. What is missing:
 
 - **Cancelling a purchase that never reached the wallet.** It ends with its approval window; an
