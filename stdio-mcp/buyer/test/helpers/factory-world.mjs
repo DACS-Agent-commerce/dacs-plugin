@@ -1,0 +1,229 @@
+// A real purchase factory over a scripted node, Directory and seller, for tests of the stop and of the approved network. The state folder and
+// the keystore lie in two folders. Everything between the node, the seller's connector and the approval terminal is the real code.
+// `openFactory` builds another factory over the same files, as a restart does.
+import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { doubles } from './purchase-doubles.mjs';
+
+process.env.NODE_ENV = 'test';
+process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
+await import('./activation-hook.mjs');
+export const { observed, forget } = await import('./factory-observer.mjs');
+
+const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
+const { PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
+const { composeNodeWalletSession, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
+const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
+const { entropyToMnemonic } = await import('@scure/bip39');
+const { wordlist } = await import('@scure/bip39/wordlists/english.js');
+const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
+const { SpendLedger } = await import('../../dist/spend.js');
+const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
+const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
+const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
+const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
+const { signEnrollmentAnswer, trustedNode } = await import('./enrollment-proof-fixture.mjs');
+const { createStartSeller, signedListing } = await import('./start-seller.mjs');
+const { connectTools } = await import('./tool-client.mjs');
+const { party } = await import('../buyer/purchase-world.mjs');
+const { row: listingRow } = await import('../buyer/fixtures/listing.mjs');
+const { BLOCK_ONE_HASH } = await import('./block-one.mjs');
+
+const RPC_URL = 'https://rpc.example.invalid/', DIRECTORY_ORIGIN = 'https://directory.example.invalid', SELLER_ORIGIN = 'https://seller.example.com';
+const LISTING_ID = 'fixture-report', PASSPHRASE = 'TEST-factory-passphrase', FIRST_BLOCK = 10, DEM = 1_000_000_000n, START = 1_793_102_400_000;
+const BLOCK_TWO_HASH = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5', ENROLL_BLOCK = { height: 1200, blockHash: 'c'.repeat(64) };
+const SELLER = party('factory start seller'), nativeFetch = globalThis.fetch;
+const accepted = response => ({ result: 200, response, require_reply: false, extra: '' });
+const reply = (url, body, status = 200) => Object.defineProperty(Response.json(body, { status }), 'url', { value: String(url) });
+
+/** The value or the error of a promise, with the error's code. */
+export const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => ({ code: error?.code ?? error?.name, error }));
+/** Opens an approval link, or presses one of its two buttons. */
+export const visit = link => nativeFetch(link);
+export const press = (link, action) => nativeFetch(`${link}/${action}`, { method: 'POST', headers: { origin: new URL(link).origin } });
+
+/** Write a test keystore with an address that the client itself derives. */
+async function writeBuyerKeystore(keyDir, fetchImpl, clock) {
+  const phrase = entropyToMnemonic(new Uint8Array(32).fill(5), wordlist), key = new TextEncoder().encode(phrase), keystorePath = join(keyDir, 'buyer.keystore');
+  const owner = createNodeTransportOwner({ endpoint: RPC_URL, transportAuthority: 'dacs-stdio-buyer', fetchImpl });
+  const boot = join(keyDir, 'boot.sqlite'), journal = openDurableWalletJournal({ path: boot, mode: 'create' });
+  let session;
+  try {
+    session = await composeNodeWalletSession({ owner, journal, key, identityRecord: TP1_APPROVED_IDENTITY_RECORD, clock, stopped: () => false,
+      feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, listings: { isRegistered: () => false }, purchases: { findByJobId: () => null },
+      participantImplementations: { entriesFor: () => [] }, approve: async () => false });
+    writeKeystore(keystorePath, encryptMnemonic(phrase, PASSPHRASE, { N: 2 ** 14, address: session.wallet.getPublicAccount().address }));
+    return keystorePath;
+  } finally {
+    key.fill(0);
+    await session?.close();
+    journal.close();
+    await owner.close();
+    for (const suffix of ['', '-wal', '-shm']) rmSync(boot + suffix, { force: true });
+  }
+}
+
+/** Counts what the wallet key signs. `onSigned(kind, count)` runs right after each signature, before the wallet hands it over. */
+async function countSignatures(t, onSigned) {
+  const { Demos } = await import('@kynesyslabs/demosdk/websdk'), proto = Object.getPrototypeOf(new Demos().crypto);
+  const { sign, signMessage } = Demos.prototype, { sign: keySign } = proto, inTransaction = new AsyncLocalStorage(), counts = { messages: 0, transactions: 0 };
+  t.mock.method(Demos.prototype, 'sign', function (...args) { return inTransaction.run(true, () => Reflect.apply(sign, this, args)); });
+  t.mock.method(Demos.prototype, 'signMessage', function (...args) {
+    const count = ++counts.messages;
+    return Reflect.apply(signMessage, this, args).then(async signed => { await onSigned?.('message', count); return signed; });
+  });
+  t.mock.method(proto, 'sign', function (...args) {
+    const signed = Reflect.apply(keySign, this, args);
+    if (!inTransaction.getStore()) return signed;
+    const count = ++counts.transactions;
+    return Promise.resolve(signed).then(async bytes => { await onSigned?.('transaction', count); return bytes; });
+  });
+  return counts;
+}
+
+/**
+ * Build the world and its first factory.
+ * - `answer({number, link, html, world})` runs when a link is shown and answers 'approve', 'deny' or anything else for no press.
+ * - `onSigned(kind, count, world)` runs after each signature. `onNode(event, world)` runs at 'confirmTx' and 'broadcastTx', before the answer.
+ * - `node.chain` is the chain identity the node gives, and `node.isLost` loses the answer of a broadcast.
+ */
+export async function createFactoryWorld(t, { answer = () => 'approve', onSigned, onNode, stopWithClient: wrap = stopWithClient } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-world-'))), stateDir = join(dir, 'state'), keyDir = join(dir, 'keys');
+  chmodSync(dir, 0o700);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const folder of [stateDir, keyDir]) mkdirSync(folder, { mode: 0o700 });
+  const began = performance.now();
+  // It moves with performance.now(), because the approval guard compares the two clocks.
+  const clock = { now: () => Math.floor(START + performance.now() - began) };
+  t.mock.method(Date, 'now', clock.now);
+  new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
+
+  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: START }), locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
+  const summary = () => listingRow(listing, { anchor: { kind: 'storage-program', locator }, catalogObservedAt: START - 3_600_000, offering: { title: listing.offering.title }, pricing: { kind: 'fixed' } });
+  const node = { nonce: 7, height: FIRST_BLOCK, confirms: 0, broadcasts: 0, reads: 0, chain: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, isLost: false }, blocks = [];
+  let statusReads = 0, world = null;
+  const programs = () => blocks.map(({ signed: { hash, content } }) => {
+    const { data, metadata, programName, storageAddress } = content.data[1];
+    return { success: true, storageAddress, programName, owner: content.from, data, metadata, createdByTx: hash, interactionTxs: [hash] };
+  });
+  const minedAs = hash => blocks.find(({ signed }) => signed.hash === hash);
+  const chainBlock = n => {
+    const hashes = [node.chain, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+    return { id: n + 1, number: n, hash: hashes[n], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
+      content: { previousHash: hashes[n - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {},
+        web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {} } };
+  };
+
+  const answers = {
+    getBlockByNumber(url, { blockNumber: n }, init) {
+      // The admission reads a node that has no block 0 by number. The client's pinned reader gets that block.
+      if (n === 0 && Object.keys(init?.headers ?? {})[0] === 'content-type') return reply(url, { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false });
+      if (n === 0) return reply(url, accepted({ number: 0, status: 'confirmed', hash: node.chain }));
+      if (n === '0') return reply(url, accepted({ number: 0, hash: node.chain }));
+      if (n === 1 || n === 2) return reply(url, accepted(chainBlock(n)));
+      if (n === ENROLL_BLOCK.height) return reply(url, accepted({ number: n, hash: ENROLL_BLOCK.blockHash }));
+      const mined = blocks.find(({ number }) => number === n);
+      if (!mined) return reply(url, { result: 400, response: 'error', require_reply: false, extra: 'unknown block' });
+      return reply(url, accepted({ number: n, status: 'confirmed', hash: sha256Hex('block-' + n), content: { timestamp: mined.timestamp, ordered_transactions: [mined.signed.hash] },
+        validation_data: { chainIdentity: node.chain } }));
+    },
+    getLastBlockNumber: url => reply(url, accepted(node.height)),
+    getAddressNonce: url => reply(url, accepted(node.nonce)),
+    getAddressInfo: url => reply(url, accepted({ balance: String(10n ** 20n) })),
+    getNetworkParameters: url => reply(url, accepted({ networkFee: 1, rpcFee: 0, additionalFee: 0 })),
+    getNetworkInfo: url => reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } })),
+    getStorageProgram: (url, data) => reply(url, accepted(data?.storageAddress === locator ? { storageAddress: locator, owner: SELLER.address, data: listing } : null)),
+    getParticipantEnrollmentProof: (url, { version, ...request }) => { assert.equal(version, 1); return reply(url, signEnrollmentAnswer({ request, block: ENROLL_BLOCK })); },
+    searchStoragePrograms: (url, { query }) => reply(url, accepted(programs().filter(({ programName }) => programName === query).map(({ storageAddress, programName }) => ({ storageAddress, programName })))),
+    getTransactionStatus(url, { hash }) {
+      const mined = minedAs(hash);
+      if (mined) return reply(url, accepted({ state: 'included', blockNumber: mined.number }));
+      if (++statusReads >= 3) throw new TypeError('fetch failed');
+      return reply(url, accepted({ state: 'unknown' }));
+    },
+    getTxByHash(url, { hash }) { const mined = minedAs(hash); return reply(url, accepted(mined ? { ...mined.signed, blockNumber: mined.number, status: 'confirmed' } : null)); },
+  };
+  async function nodeFetch(input, init) {
+    const url = new URL(input?.url ?? input), program = url.pathname.split('/storage-program/')[1];
+    node.reads++;
+    if (program) {
+      const found = program === locator ? { success: true, storageAddress: locator, owner: SELLER.address, data: listing } : programs().find(({ storageAddress }) => storageAddress === program);
+      return reply(url, found ?? { success: false }, found ? 200 : 404);
+    }
+    const { method, params: [{ message, extra, data }] } = JSON.parse(init.body);
+    if (method === 'execute') {
+      if (extra === 'confirmTx') node.confirms++;
+      if (extra === 'broadcastTx') {
+        node.broadcasts++;
+        node.nonce++;
+        if (!node.isLost) blocks.push({ signed: structuredClone(data?.response?.data?.transaction ?? data), number: node.height = Math.max(node.height + 1, FIRST_BLOCK), timestamp: Math.floor(clock.now() / 1000) });
+      }
+      await onNode?.(extra, world);
+      if (extra === 'broadcastTx' && node.isLost) throw new TypeError('fetch failed');
+      return reply(url, accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: data } }));
+    }
+    if (method !== 'nodeCall') return reply(url, { result: 400, response: 'error', require_reply: false, extra: '' });
+    if (!Object.hasOwn(answers, message)) throw Error(`the node double has no answer for ${message}`);
+    return answers[message](url, data, init);
+  }
+  async function directoryFetch(input) {
+    const url = new URL(input?.url ?? input);
+    if (url.pathname === `/api/dacs/sellers/${encodeURIComponent(SELLER.claim)}`) return reply(url, { identity: listing.seller.identity, reputation: {}, deals: [], listings: [summary()] });
+    if (url.pathname === `/api/dacs/listings/${LISTING_ID}/1` && url.searchParams.get('seller') === SELLER.claim) return reply(url, listing);
+    return url.pathname === '/api/dacs/listings' ? reply(url, { listings: [summary()] }) : reply(url, { error: 'not_found' }, 404);
+  }
+  t.mock.method(globalThis, 'fetch', (input, init) => new URL(input?.url ?? input).origin === new URL(RPC_URL).origin ? nodeFetch(input, init) : nativeFetch(input, init));
+
+  const keystorePath = await writeBuyerKeystore(keyDir, nodeFetch, clock), sigs = await countSignatures(t, (kind, count) => onSigned?.(kind, count, world));
+  const links = [], visits = [];
+  const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, link) {
+    const number = links.push(link);
+    visits.push(Promise.resolve().then(async () => {
+      const action = await answer({ number, link, html: await (await visit(link)).text(), world });
+      if (['approve', 'deny'].includes(action)) await press(link, action);
+    }).catch(() => {}));
+    return Buffer.byteLength(link);
+  } });
+
+  const env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '1000',
+    DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_RPC_URL: RPC_URL, DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN };
+  const runtimeDeps = { fetchImpl: nodeFetch, now: clock.now, purchaseConfig: { trustedNode, approvalOrigin: 'https://buyer.example.invalid' } };
+  const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
+
+  function openFactory({ stopWithClient: ownWrap = wrap } = {}) {
+    const disconnect = new AbortController(), config = Object.freeze({ ...purchaseConfig });
+    const shared = { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock };
+    const factory = createPurchaseFactory(config, { ...shared, stepFeeCeilings, terminal, disconnect, stopWithClient: ownWrap, exit: () => assert.fail('unexpected exit') });
+    t.after(() => factory.close());
+    return { factory, disconnect, port: listingPortFor(config, shared) };
+  }
+  /** Lets the seller answer over the connection of this factory. */
+  async function openSeller(port) {
+    const { binding, owner } = await port.ready();
+    const seller = createStartSeller({ party: SELLER, listings: new Map([[LISTING_ID, listing]]), binding, currentLocal: owner.currentLocal, clock, origin: SELLER_ORIGIN, committed(jobId, anchored) {
+      const { data, storageAddress, metadata } = anchored.content.data[1];
+      const saved = { hash: metadata.contentHash, nativeAddress: storageAddress, createHash: anchored.hash, calls: {}, unread: false,
+        commitment: { address: `dacs2:commitment:${jobId}`, contentHash: sha256Hex(`commitment ${data.jobId}`), signer: SELLER.claim, committedAt: new Date(clock.now()).toISOString(), anchored: { jobId, by: SELLER.claim } } };
+      doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
+    } });
+    doubles.sellers.set(SELLER_ORIGIN, seller);
+    t.after(() => { doubles.sellers.delete(SELLER_ORIGIN); doubles.agreements.clear(); });
+    return seller;
+  }
+  /** The tools of the real server over the same files, node and Directory. */
+  const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps,
+    fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } }));
+
+  const markers = { 'KILL in the state folder': join(stateDir, 'KILL'), 'STOP in the state folder': join(stateDir, 'STOP'), 'KILL beside the keystore': join(keyDir, 'KILL') };
+  world = { dir, stateDir, keyDir, keystorePath, clock, node, sigs, links, visits, env, runtimeDeps, purchaseConfig, markers, openFactory, openSeller, serverTools,
+    raise: name => writeFileSync(markers[name], ''), clear: name => rmSync(markers[name], { force: true }),
+    request: { listingId: LISTING_ID, version: 1, seller: SELLER.claim }, reserved: () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir).keyedAll() };
+  Object.assign(world, openFactory());
+  /** What left the wallet and what reached the node and the seller. */
+  world.effects = () => ({ messages: sigs.messages, transactions: sigs.transactions, confirms: node.confirms, broadcasts: node.broadcasts, requests: world.seller?.requests.length ?? 0 });
+  return world;
+}

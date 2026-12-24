@@ -99,6 +99,11 @@ const allowed = {
       '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js'], preloads: []},
   'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook and the observer',
     names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', './hook.mjs', './network.mjs']},
+  // It wraps one export of eight modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
+  'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of eight modules of the purchase factory',
+    names: ['*?part=*', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
+      './wallet-journal.mjs', './wallet-seam.mjs', '/buyer/src/runtime.mjs', '?part=', 'buildPurchaseService', 'createApprovalGuard', 'createBuyerAdapter',
+      'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
   // It appends one call to two files of the wallet SDK and returns every other module as it was loaded.
   'test/buyer/key-call-probe.mjs': {replaces: "the key entries of the wallet SDK's two signing classes, to count their calls",
     names: ['/@kynesyslabs/demosdk/build/', 'Cryptography', 'Demos', 'encryption/Cryptography.js', 'utf8', 'websdk/demosclass.js'],
