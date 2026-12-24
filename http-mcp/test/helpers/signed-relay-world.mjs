@@ -16,6 +16,7 @@ import { createWalletRpcRouter } from '../../src/portal/wallet-rpc.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
+import { createStopFileCheckSync } from '../../src/stop-file.mjs';
 import { transaction } from '../../src/store/database.mjs';
 import { RELAY_ACCESS_HEADER, RELAY_PHASES, RelayAccessError } from '../../src/wallet/relay-access.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
@@ -94,11 +95,12 @@ export function buyerRequests({ wallet, clock, origin: target, publicOrigin, sen
 
 /** Opens the world for a new buyer wallet or the given one, its router without signed options if `signed` is false; `restart()` reopens it all over the same files. `post(path,
  * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag, how often the router
- * `asked` for it, the verdict and `account`, the account each request is signed in as. */
-export async function signedWorld(t, { signed = true, wallet } = {}) {
+ * `asked` for it, the verdict and `account`, the account each request is signed in as. With `stopFile` the stop is the stop file in `dir` in place of that flag. */
+export async function signedWorld(t, { signed = true, wallet, stopFile = false } = {}) {
   // The relay checks RPC authentication against the wall clock, so the test clock starts there and moves only by hand.
   const dir = mkdtempSync(join(tmpdir(), 'signed-relay-')), clock = testClock(Date.now()), node = signedNode(), logger = recordingLogger();
-  const state = { stopped: false, asked: 0, verdict: null, account: 'acct-relay', opened: [], headers: [] }, stopped = () => state.stopped;
+  const state = { stopped: false, asked: 0, verdict: null, account: 'acct-relay', opened: [], headers: [] };
+  const stopped = stopFile ? createStopFileCheckSync({ dataDir: dir, logger }) : () => state.stopped;
   let w;
   const closeAll = async () => { for (const close of state.opened.splice(0).reverse()) await close(); };
   t.after(async () => { await closeAll(); rmSync(dir, { recursive: true, force: true }); });
@@ -140,7 +142,7 @@ export async function signedWorld(t, { signed = true, wallet } = {}) {
       transportBinding: keylessAgreementProfile({ binding, publicOrigin: 'https://plugin.test' }).transportBinding });
   }
   await open(true);
-  return { get w() { return w; }, get wallet() { return wallet; }, clock, node, logger, state, restart: () => open(false),
+  return { dir, get w() { return w; }, get wallet() { return wallet; }, clock, node, logger, state, restart: () => open(false),
     ...buyerRequests({ wallet: () => wallet, clock, origin: () => w.origin, publicOrigin: PUBLIC_ORIGIN, sent: state.headers }) };
 }
 
@@ -206,13 +208,13 @@ export function lane(s, relay) {
   return steps;
 }
 
-/** Stores the Agreement CREATE and binds its live Start before the one-use claim. */
-export async function issuedCreate(s) {
+/** Stores the Agreement CREATE and binds its live Start before the one-use claim. `saved()` runs right after the store; without `bind` the challenge route binds the Start. */
+export async function issuedCreate(s, { bind = true, saved } = {}) {
   const { w } = s, { request, content } = createRequest(s);
   w.db.prepare("UPDATE operations SET terms=?, job_id=? WHERE id='purchase'").run(JSON.stringify({ ...w.load().terms, network: NETWORK }), JOB);
-  await w.send(request);
+  await w.send(request); saved?.();
   const start = w.start();
-  assert.ok(w.delivery.bindStart({ operationId: 'purchase', start }));
+  if (bind) assert.ok(w.delivery.bindStart({ operationId: 'purchase', start }));
   return { start, content };
 }
 

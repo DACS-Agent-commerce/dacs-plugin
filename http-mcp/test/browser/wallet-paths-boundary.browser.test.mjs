@@ -80,9 +80,19 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
       else await window.countersign(t);
     } catch (error) { return error.code ?? error.message; }
   }, { name, ...transport() });
-  // This page knows no profile that signs step by step: each of the three stops before the wallet, and only signAgreement reads the view and saved plan first.
-  for (const site of ['planAgreement', 'signAgreement', 'countersign']) assert.equal(await invoke(site), 'profile_unknown');
-  assert.deepEqual(posts.splice(0), ['view', 'plan']);
+  // This page read the testnet profile, whose purchases are signed over the one Start, and then a page that knows no profile:
+  // each of the three stops before the wallet, and only signAgreement reads the view and saved plan first.
+  const asked = () => page.evaluate(() => window.calls.splice(0).filter((method) => method !== 'connect'));
+  await asked();
+  for (const [pageSdk, code] of [[undefined, 'sdk_purchase_start_only'], [null, 'profile_unknown']]) {
+    if (pageSdk !== undefined) await page.evaluate((value) => window.setPageSdk(value), pageSdk);
+    for (const site of ['planAgreement', 'signAgreement', 'countersign']) assert.equal(await invoke(site), code);
+    assert.deepEqual(posts.splice(0), ['view', 'plan'], code);
+    assert.deepEqual([await asked(), await page.evaluate(() => window.primitives)], [[], 0], `${code}: no wallet request and no signature`);
+    assert.equal(await invoke('broker'), 'tp1_effect_context_required');
+    assert.deepEqual([posts.splice(0), await page.evaluate(() => window.primitives)], [[], 0], `${code}: broker`);
+    await asked();
+  }
   // Past that check the wallet itself still refuses every one of them.
   await page.evaluate(() => window.setPageSdk(false));
   assert.equal(await invoke('countersign'), 'native_completion_held');
@@ -92,6 +102,60 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
   assert.equal(await page.evaluate(() => window.primitives), 0);
 });
 
+test("the page's step-by-step signing sites ask a testnet wallet for nothing on a testnet page or an unknown one, and the wallet itself signs none of their messages without an approved operation", async (t) => {
+  const w = await messages(t), pinModule = await import('../../public/portal/embedded-wallet/tp1-pin.mjs');
+  const { network, chainIdentity } = w.profile, domain = { mode: 'public-chain-read', network, chainIdentity };
+  const terms = { buyer: { wallet: w.address }, listing: { listingId: 'TEST', version: 1, contentHash: 'x' }, seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) },
+    price: { amount: '1', amountOs: '1000000000' }, domain, network, rail: 'demos-native:DEM', approvalExpiresAt: Date.now() + 100_000 };
+  // One message of each form the sites hand to the wallet.
+  const hash = 'a'.repeat(64), forms = { identity: `dacs-bundle-presentation:v1:${hash}`, delegation: 'dacs-seller-http:v1:delegation:{}', agreement: `dacs-payee-bound-agreement:v1:${hash}`,
+    anchor: 'dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:TEST', broker: 'broker authentication', bundle: `dacs-composite:v1:${hash}`, bundleAnchor: `dacs-evidence:v1:${hash}` };
+  const signRequest = { message: forms.identity, agreementMessage: forms.agreement, bundleMessage: forms.bundle, summary: {}, agreementHash: 'TEST', bundleHash: 'TEST' };
+  const SITES = { identity: ['agreement_pending', 'identity', 'dacs-sign-agreement'], agreement: ['agreement_pending', 'agreement-signing', 'dacs-sign-agreement'],
+    completion: ['settled_verified', 'awaiting-countersignature', 'dacs-countersign'] };
+  /** Opens the page at one site, lets it read `profile` as at its start, and answers what the click did. */
+  async function clickAt(site, profile, known) {
+    const [status, stage, button] = SITES[site], methods = [];
+    const h = portalHarness({ status, evidence: { protocol: { stage } } }, async (path, _body, enrich) => (path.endsWith('/embedded-wallet/profile') ? { ok: true, data: profile }
+      : { ok: true, data: /\/(identity|plan|request)$/.test(path) ? { signRequest: { ...signRequest, anchorMessage: site === 'completion' ? forms.bundleAnchor : forms.anchor } } : enrich({ status, evidence: { protocol: { stage } } }) }),
+    { auto: false, pageSdk: 'boot', domain, fixture: { address: w.address, terms } });
+    h.context.location.origin = location.origin;
+    h.context.load = async (path) => { assert.equal(path, '/portal/assets/embedded-wallet/tp1-pin.mjs'); return pinModule; };
+    Object.assign(h.context.fakeProvider, { writeProfile: () => w.session.getWriteProfile(), setRelayAccess() {}, request: (req) => { methods.push(req.method); return w.session.request(req); } });
+    await vm.runInContext('detectSimulatedProfile()', h.context);
+    if (known !== undefined) vm.runInContext(`pageSdk=${known}`, h.context);
+    const learned = vm.runInContext('pageSdk', h.context);
+    await h.start();
+    h.requests.length = 0;
+    await h.document.getElementById('flow').querySelector(`button[id="${button}"]`).fire('click');
+    return { learned, methods, posts: h.requests.map(({ path }) => path.split('/').slice(5).join('/')).filter((path) => path !== 'view'), log: h.document.getElementById('log').text, context: h.context };
+  }
+  const quiet = () => [w.signatures.length, w.consents.length, w.sent.length, w.rows().length];
+  const testnet = { writes: 'testnet-tp1', ...w.profile }, saved = { identity: [], agreement: ['agreement/plan'], completion: [] };
+  for (const [profile, learned, refusal] of [[testnet, true, /needs the one purchase start in the embedded wallet/], [{ ...testnet, extra: 1 }, null, /could not read its wallet profile, so nothing is signed/]]) {
+    for (const site of Object.keys(SITES)) {
+      const seen = await clickAt(site, profile);
+      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, [], saved[site]], `${site}: only a saved plan is read`);
+      assert.match(seen.log, refusal, site);
+      assert.deepEqual(quiet(), [0, 0, 0, 0], site);
+    }
+  }
+  // A page that took the wallet for one without SDK purchases reaches it, and the wallet refuses before it asks its user.
+  const asks = { identity: ['agreement/identity'], agreement: ['agreement/plan'], completion: ['completion/request'] };
+  for (const site of Object.keys(SITES)) {
+    const seen = await clickAt(site, testnet, false);
+    assert.deepEqual([seen.methods, seen.posts], [['sign'], asks[site]], `${site}: no signature is posted`);
+    assert.match(seen.log, /This signature needs an approved operation/, site);
+    assert.deepEqual(quiet(), [0, 0, 0, 0], site);
+    for (const [form, message] of Object.entries(forms)) {
+      seen.context.message = message;
+      await assert.rejects(vm.runInContext('walletSign(message)', seen.context), { code: 'tp1_effect_context_required' }, form);
+    }
+    assert.deepEqual(quiet(), [0, 0, 0, 0], site);
+  }
+});
+
+import vm from 'node:vm';
 import { createSessionBoundary } from '../../public/portal/embedded-wallet/session-boundary.mjs';
 import { createInnerSigner } from '../../public/portal/embedded-wallet/inner-signer.mjs';
 import { createFakeIndexedDb } from '../helpers/indexeddb-double.mjs';
@@ -188,6 +252,44 @@ test('a second purchase waiting ten seconds for the wallet fence times out witho
   assert.deepEqual(w.effects, []);
 });
 
+test("a transaction's waits for its lane's lock and then the wallet's end within twenty seconds, and the lane's lock is free afterwards", async () => {
+  const w = transactionPass(), walletName = 'dacs-wallet-effects:wallet', laneName = `${walletName}:${w.spec.lane}`;
+  const holdLock = (name) => {
+    const taken = Promise.withResolvers(), release = Promise.withResolvers();
+    w.locks.request(name, {}, () => { taken.resolve(); return release.promise; });
+    return { taken: taken.promise, release: release.resolve };
+  };
+  const isHeld = (name) => w.locks.request(name, { ifAvailable: true }, (lock) => lock === null);
+  const lane = holdLock(laneName), walletHold = holdLock(walletName);
+  await Promise.all([lane.taken, walletHold.taken]);
+  const { request } = w.locks, asked = { [laneName]: Promise.withResolvers(), [walletName]: Promise.withResolvers() };
+  w.locks.request = (name, options, callback) => {
+    const answer = request(name, options, callback);
+    if (!options?.ifAvailable) asked[name]?.resolve();
+    return answer;
+  };
+  let ended = false;
+  const attempt = w.run().finally(() => { ended = true; });
+  attempt.catch(() => {});
+  const ends = attempt.then(() => assert.fail('it ran'), (error) => assert.fail(error));
+  ends.catch(() => {});
+  // The longest wait: each lock's own limit is all but used up before the lock is free or the limit ends the wait.
+  await Promise.race([asked[laneName].promise, ends]);
+  w.clock.advance(FENCE_TIMEOUT_MS - 1);
+  lane.release();
+  await Promise.race([asked[walletName].promise, ends]);
+  w.clock.advance(FENCE_TIMEOUT_MS - 1);
+  await settle();
+  assert.deepEqual([ended, await isHeld(laneName)], [false, true]);
+  w.clock.advance(1);
+  await assert.rejects(attempt, { code: 'tp1_fence_timeout' });
+  assert.equal(w.clock.now(), 2 * FENCE_TIMEOUT_MS - 1);
+  assert.deepEqual([w.effects, w.rows(), await isHeld(laneName), w.clock.pendingTimers()], [[], [], false, 0]);
+  walletHold.release();
+  await w.run();
+  assert.deepEqual(w.effects, ['sign', 'confirm', 'broadcast'], 'the same lane can be used again');
+});
+
 test('reconnecting while a transaction awaits authority invalidates its generation', async () => {
   const w = transactionPass();
   w.read = n => n === 1 && w.boundary.replaceConnection(() => {});
@@ -264,7 +366,6 @@ test('lost confirmation and broadcast answers close their stages without retry',
   }
 });
 
-import { setImmediate as turn } from 'node:timers/promises';
 import { FENCE_TIMEOUT_MS } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
 import { readFile } from 'node:fs/promises';
 import { transactionWallet as wallet } from '../helpers/tp1-transaction-wallet.mjs';
@@ -1404,6 +1505,18 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     w.phase = async (phase) => { held[phase]?.reached.resolve(); await held[phase]?.go.promise; };
     return held;
   };
+  const walletLock = (w) => `dacs-wallet-effects:${w.request.content.from}`, laneLock = (w) => `${walletLock(w)}:${w.lane}`;
+  const isHeld = (w, name) => w.locks.request(name, { ifAvailable: true }, (lock) => lock === null);
+  // The locks this page's tab waits for, in order; `reached` resolves when it asks for `name`. Another tab has its own view.
+  function waitsFor(w, name) {
+    const { promise: reached, resolve } = Promise.withResolvers(), names = [], { request } = w.locks;
+    w.locks.request = (lock, options, callback) => {
+      const answer = request(lock, options, callback);
+      if (!options?.ifAvailable && lock.startsWith(walletLock(w))) { names.push(lock); if (lock === name) resolve(); }
+      return answer;
+    };
+    return { reached, names };
+  }
   async function warmConnect(w) {
     w.declined = true;
     try { assert.equal((await w.send()).error.code, 'user_rejected'); } finally { w.declined = false; }
@@ -1492,10 +1605,12 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     const other = timedOut.send({ ...timedOut.effect, operationId: 'other' }, otherSession);
     await bind.reached.promise;
     const page = await openPage(timedOut);
-    const beforeLocks = timedOut.locks.requests;
+    // This purchase's own lane lock is free, so the page takes it; the wait that runs out is the one for the wallet's lock.
+    const asked = waitsFor(timedOut, walletLock(timedOut));
     const pending = page.click();
-    for (let i = 0; i < 1000 && timedOut.locks.requests === beforeLocks; i += 1) await turn();
-    assert.equal(timedOut.locks.requests, beforeLocks + 1);
+    await Promise.race([asked.reached, pending.then(() => assert.fail('the page ended before it asked for the wallet'))]);
+    assert.deepEqual(asked.names, [laneLock(timedOut), walletLock(timedOut)]);
+    assert.equal(await isHeld(timedOut, laneLock(timedOut)), true);
     timedOut.clock.advance(FENCE_TIMEOUT_MS - 3000);
     bind.go.resolve();
     await signature.reached.promise;
@@ -1503,10 +1618,38 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await pending;
     assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'tp1_fence_timeout', 'unknown']);
     checkUnknownPage(page, 'fence wait timeout');
+    assert.equal(await isHeld(timedOut, laneLock(timedOut)), false, 'the lane lock is free again after the timeout');
     signature.go.resolve();
     assert.equal((await other).success, true);
   } finally {
     timedOut.restore();
+  }
+
+  // 3b. The same wait at this payment's own lane lock, which another tab holds, runs out with the same answer and warning.
+  const laneTimedOut = await wallet(t, 'pay');
+  try {
+    await warmConnect(laneTimedOut);
+    const otherSession = await separateTab(laneTimedOut);
+    const { bind, signature } = holdPhases(laneTimedOut, 'bind', 'signature');
+    const other = laneTimedOut.send(laneTimedOut.effect, otherSession);
+    await bind.reached.promise;
+    const page = await openPage(laneTimedOut);
+    const asked = waitsFor(laneTimedOut, laneLock(laneTimedOut));
+    const pending = page.click();
+    await Promise.race([asked.reached, pending.then(() => assert.fail('the page ended before it asked for its lane'))]);
+    laneTimedOut.clock.advance(FENCE_TIMEOUT_MS - 3000);
+    bind.go.resolve();
+    await signature.reached.promise;
+    laneTimedOut.clock.advance(3000);
+    await pending;
+    assert.deepEqual(asked.names, [laneLock(laneTimedOut)], 'it never asked for the wallet');
+    assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'tp1_fence_timeout', 'unknown']);
+    checkUnknownPage(page, 'lane wait timeout');
+    signature.go.resolve();
+    assert.equal((await other).success, true);
+    assert.deepEqual([laneTimedOut.inputs.length, await isHeld(laneTimedOut, laneLock(laneTimedOut))], [1, false], 'the other tab signed once and the lane lock is free again');
+  } finally {
+    laneTimedOut.restore();
   }
 
   // 4. Another tab working on a different purchase does not hold this payment's own lane lock, so a decline here proves nothing was sent.
