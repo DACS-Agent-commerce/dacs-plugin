@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { createAgreementCreateDelivery, CLOSED_PURCHASE_STATUSES } = await import('../src/portal/agreement-create-delivery.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
 const OPEN_GATES = { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false };
 const SUSPENSION = { id: '5d1f0f5e-0000-4000-8000-000000000001', cause: 'writes_stopped', path: '/dacs/v1/agreements/proposals', at: '2026-01-01T00:00:00.000Z' };
@@ -30,7 +31,7 @@ const asked = w => [w.submits.length, w.rechecks.length];
 
 test('a saved request waits for its wallet only while the purchase, its claim and the request agree', async t => {
   const w = await waiting(t), { db, purchase, clock } = w, { id } = purchase, [row] = w.saved(), start = w.record().id;
-  const reader = (gates = {}) => createAgreementCreateDelivery({ db, starts: w.starts, now: clock.now, gates: { ...OPEN_GATES, ...gates } }).awaitsFetch(id);
+  const reader = (gates = {}) => createAgreementCreateDelivery({ db, starts: w.starts, signedLane: createSignedLaneReader({ db }), now: clock.now, gates: { ...OPEN_GATES, ...gates } }).awaitsFetch(id);
   const operation = (column, value) => () => run(w, `UPDATE operations SET ${column} = ? WHERE id = ?`, value, id);
   const delivery = values => () => { for (const [column, value] of Object.entries(values)) run(w, `UPDATE agreement_create_deliveries SET ${column} = ? WHERE operation_id = ?`, value, id); };
   const protocol = members => () => patch(w, members);

@@ -9,6 +9,7 @@ const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stor
 const { signingNode } = await import('./helpers/create-evidence-world.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
 const UNKNOWN = 'agreement-anchor: outcome_unknown', UNSEEN = 'agreement-anchor: indeterminate';
 const asked = w => w.submits.length + w.rechecks.length;
@@ -169,7 +170,7 @@ test('a request that is proven never signed may end as rejected', async t => {
 test('a held purchase whose request was fetched gets the refusal of its hold', async t => {
   const w = await installedStart(t), operationId = w.purchase.id;
   await fetched(w);
-  const answer = gates => createAgreementCreateDelivery({ db: w.db, starts: w.starts, now: w.clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false, ...gates } })
+  const answer = gates => createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false, ...gates } })
     .askClient({ operationId, journal: w.opened.journal, ask: () => 'the hold answers', readBack: () => 'read' });
   assert.equal(await answer({}), 'read');
   assert.equal(await answer({ pathHeld: () => true }), 'the hold answers', 'the purchase path is held');

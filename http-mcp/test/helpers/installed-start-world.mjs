@@ -27,6 +27,7 @@ import { shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
 import { createStopFileCheckSync } from '../../src/stop-file.mjs';
 import { createStopGuard } from '../../src/stop-guard.mjs';
 import { createLogger } from '../../src/util/log.mjs';
+import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
 import { fixtureLocator } from '../fixtures/listings.mjs';
 import { issueCreate, signedCreateRecord } from './create-evidence-world.mjs';
 import { WORLD_NETWORK_FEE_OS } from './create-delivery-world.mjs';
@@ -86,7 +87,7 @@ export async function installedStart(t) {
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();
-  delivery = createAgreementCreateDelivery({ db, starts, now: clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false } });
+  delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), now: clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false } });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
   const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts,
