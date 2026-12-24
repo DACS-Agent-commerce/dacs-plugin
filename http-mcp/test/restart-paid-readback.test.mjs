@@ -3,6 +3,8 @@
 // delivery can start; restart-paid-readback-held.test.mjs restarts with it standing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import './helpers/lift-purchase-hold.mjs';
 
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
@@ -173,6 +175,26 @@ test('with the client package held as a whole the purchase stays held after a re
   client.held = true;
   assert.notEqual(await p.restart(), 'verified');
   await untouched(p, rows, journal);
+});
+
+test('a purchase that the stop file paused is verified after a restart but gets no delivery, also once the file is gone; the click goes on with it once', async (t) => {
+  const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' } }), kill = join(p.w.h.config.dataDir, 'KILL');
+  const token = p.services().ops.handoffTokenFor(p.operationId), post = (path, body = {}) => postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${path}`, { token, ...body });
+  const paused = () => p.w.h.app.db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(p.operationId) !== undefined;
+  writeFileSync(kill, '');
+  assert.equal(await p.restart(), 'verified');
+  await wait(300);
+  const { status, verified } = await p.state();
+  assert.deepEqual({ status, verified, held: await held(p) }, { status: 'settled_verified', verified: true, held: false });
+  assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'stopped: nothing is started');
+  unlinkSync(kill);
+  assert.equal(await p.restart(), 'verified');
+  await wait(300);
+  assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'the file is gone, the pause is not');
+  for (const path of ['auto/recheck', 'protocol/recheck']) assert.deepEqual([(await post(path)).body.error, p.deliveries.length], ['writes_suspended', 0], path);
+  assert.equal((await post('protocol/recheck', { resume: true })).status, 200);
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId], false]);
+  nothingAsked(p);
 });
 
 test('two servers on one data folder end the hold on both and start one delivery', async (t) => {

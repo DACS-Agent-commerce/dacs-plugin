@@ -29,10 +29,10 @@ function copyOf(db, id) {
 /**
  * Returns `{ due, check, close, drain }`. `due()` lists the held purchases whose payment was handed out, the last changed first.
  * `check(purchase, signal)` resolves the client's outcome for one of them; after `verified` its hold has ended, and `deliver`
- * was called unless the purchase path is held or a start already called it. `close()` closes the source, `drain()` waits a
+ * was called unless the purchase path is held, `paused(id)` is true (the stop file) or a start already called it. `close()` closes the source, `drain()` waits a
  * bounded time for the started deliveries. `parts` is the composition's `restartParts`, `held` the holds of this process.
  */
-export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld }, db, ops, coordinates, journal, held, deliver, now }) {
+export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld }, db, ops, coordinates, journal, held, deliver, now, paused = () => false }) {
   const rows = createRecoveryRows({ db, now });
   const paymentOut = db.prepare(`SELECT o.id AS operationId, o.account_id AS accountId, json_extract(o.terms, '$.buyer.wallet') AS wallet
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
@@ -61,7 +61,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     const { state, revision } = rows.get(operationId);
     if (!['recovered', 'active'].includes(state)) return null;
     if (state === 'recovered') rows.advance(operationId, 'active', revision);
-    if (pathHeld() || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED)) return false;
+    if (pathHeld() || paused(operationId) || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED)) return false;
     ops.record(operationId, DELIVERY_STARTED, {});
     return true;
   });

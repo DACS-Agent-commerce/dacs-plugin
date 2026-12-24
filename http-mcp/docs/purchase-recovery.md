@@ -63,7 +63,8 @@ wallet journal and decides on a copy of the purchase first.
 
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
-  constant purchase hold is set, no delivery starts and no such event is saved.
+  constant purchase hold is set, or while the stop file is present or has paused the purchase, no delivery
+  starts and no such event is saved. The buyer's click on the purchase page goes on with a paused one.
 - A delivery that stops or fails after that event is not started again by a later start. The check on the
   purchase page goes on with it, each time it is asked. Until the delivery is verified the page and the
   chat say that the purchase is paid and its delivery is still open. The chat tools only read.
