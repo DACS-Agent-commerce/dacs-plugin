@@ -358,7 +358,8 @@ export function createReservationLane(options) {
   /**
    * Resolves when a purchase that is already reserved may ask for its payment approval. Runs under the caller's live owner,
    * takes no lock, reserves and writes nothing, and is no permission to pay. Terms, hash, fee and storage come from the
-   * durable operation. There is no `await` here, so nothing changes between the first check and the answer.
+   * durable operation. The journal and the ledger are checked in one go. The saved purchase in the store is read after that,
+   * with an `await`, so the caller checks its owner and the stop again afterwards.
    */
   async function checkBudget(terms, feeCeiling, anchorCeilingOs, purchaseId, {owner, termsHash} = {}) {
     requireOwner(owner);
@@ -377,6 +378,15 @@ export function createReservationLane(options) {
     const {stages} = inspect(purchaseId, {parts});
     if (!STAGES.every(stage => stages[stage].record) || settlementIntents.some(i => i.purchaseId === purchaseId && i.state === 'open')) refuse(WITHHELD);
     ledger.checkPurchase(0n, 'purchase');
+    if (options.purchaseStore) {
+      let row;
+      try { row = await options.purchaseStore.getPurchase(purchaseId, {owner}); } catch (error) {
+        if (error?.code === 'purchase_record_refused' || error?.code === 'purchase_store_unavailable') throw error;
+        throw Object.assign(new Error('purchase_store_unavailable', {cause: error}), {code: 'purchase_store_unavailable'});
+      }
+      const storeField = row ? Object.keys(saved).find(name => row[name] !== saved[name]) : 'record';
+      if (storeField) throw Object.assign(new Error(INVALID), {code: INVALID, field: storeField});
+    }
   }
   function registered(step, stage) {
     if (!step || !journal.isLive(step.owner) || !step.snapshots.has(stage)) refuse();

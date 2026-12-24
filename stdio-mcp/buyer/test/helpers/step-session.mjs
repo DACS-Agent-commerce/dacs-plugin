@@ -35,7 +35,8 @@ const frozen = value => {
  * `confirms` and `broadcasts` count the two effect stages and `applied` holds each broadcast transaction that the node took. A test may change
  * `nonce`, `height`, `networkFee` and `rpcFee`, set `mode` to 'lost', which takes a broadcast and then loses its answer, and set
  * `intercept(call)`: what it returns is the node's answer, and undefined leaves the call to the node. `intercept` is the place for a user of
- * this rig to add routes, and `onApplied()` runs when the node took a broadcast, before its answer.
+ * this rig to add routes, and `onApplied()` runs when the node took a broadcast, before its answer. `onKeyCall()` runs in each call of the key
+ * for a transaction, before the key signs.
  */
 function createScriptedNode() {
   const node = { calls: [], confirms: 0, broadcasts: 0, applied: [], mode: 'answer', nonce: 7, height: 1, networkFee: 1, rpcFee: 0, intercept: null, onApplied: null };
@@ -167,7 +168,7 @@ export function createStepSessionRig(t, { clock, guards, home, seller = SELLER, 
     };
     return function countSignatures() {
       if (!(captured instanceof Demos)) throw new Error('rig_signature_counter_unbound');
-      wrapSign(Object.getPrototypeOf(captured.crypto), sign => function counted(...args) { if (signing.getStore()) signatures++; return Reflect.apply(sign, this, args); });
+      wrapSign(Object.getPrototypeOf(captured.crypto), sign => function counted(...args) { if (signing.getStore()) { signatures++; node.onKeyCall?.(); } return Reflect.apply(sign, this, args); });
       wrapSign(Object.getPrototypeOf(captured), sign => function scoped(...args) { return signing.run(true, () => Reflect.apply(sign, this, args)); });
     };
   }

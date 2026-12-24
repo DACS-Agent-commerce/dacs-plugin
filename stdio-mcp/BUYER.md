@@ -170,11 +170,12 @@ both cases.
 of that Listing, and `new_purchase: true` starts another purchase of it on
 purpose). It is built around two separate local approvals, **Start** and **Pay**.
 
-- **Start** is built up to the recorded Agreement. After the first approval the
+- **Start** goes up to the recorded Agreement. After the first approval the
   buyer opens the wallet, signs the exchange with the seller, and asks on a second
   page about the exact order record and its cost. Once that is approved, the order
-  record is sent once and checked on the network. There the purchase stops.
-- **Pay** is not built. Nothing asks for the payment, and nothing is paid.
+  record is sent once and checked on the network.
+- **Pay** follows in the same call. It asks for the payment, shows the exact payment
+  and its network fee on a page of its own, sends it once and reads it back.
 - Continuing a purchase is not built. A `dacs_buy` with a `purchaseId` refuses with
   `resume_unbuilt`, and no purchase view offers it.
 
