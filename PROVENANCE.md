@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1166 (verbatim 366, edited 242, changed here 127, added 431).
+Files: 1167 (verbatim 366, edited 242, changed here 127, added 432).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -1205,7 +1205,8 @@ Files: 1166 (verbatim 366, edited 242, changed here 127, added 431).
 | `test/fixtures/import-check-capability/src/app.mjs` | `bed29d23a3fdb4815303735c127ad993ffb0ecac` | added: a probe file for the import checker; nothing runs it |
 | `test/fixtures/import-check-capability/src/dacs/blocked.mjs` | `9a49d5785db86998c56908fcc0e683803966aea4` | added: a probe file for the import checker; nothing runs it |
 | `test/fixtures/import-check-capability/src/tool.mjs` | `6c1d2188588135b282fa02e9b0347d5714c1fb49` | added: a probe file for the import checker; nothing runs it |
-| `test/lib/buyer-fetch-double.mjs` | `36bc83fc94b91f1fc2a18b71b1b3c88ee3c16f1a` | added: local fetch double and archive builder for buyer verifier tests; then changed here: an archive can hold a package.json that differs from its package line |
+| `test/lib/buyer-fetch-double.mjs` | `ef6689e654e2bfcd08775cbf0f1354d8bbca201f` | added: local fetch double and archive builder for buyer verifier tests; then changed here: an archive can hold a package.json that differs from its package line; then changed here: makes a copy of an archive with one other byte |
+| `test/lib/buyer-gate-watch.mjs` | `066fdfd234d2bd27af8c2a95a5a3cf87278eba8f` | added: logs the runs of the buyer's SDK input check in a test, and can remove one archive before it |
 | `test/lib/choice.test.mjs` | `e3da47464d80468f0bd91aea5ce66b60ad5fead0` | added: tests of the public-content gate and of the carried-file inventory; then changed here: import check reports; then changed here: check structured stdout and status without requiring empty stderr; then changed here: import check reports |
 | `test/lib/gate-fixtures.mjs` | `15fc902de738192ad80d8407151acc66115094fe` | added: tests of the public-content gate and of the carried-file inventory; then changed here: isolated Git environment for fixtures |
 | `test/lib/import-check-flow-fixtures.mjs` | `366210468111cc1e5f22bb0953dbfbfd5f7e5b75` | added: fixtures for the import-check job tests; then changed here: the empty list has the current version |

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
-import { createFetchPlan, makeBuyerArchiveBundle, makeTgz } from '../lib/buyer-fetch-double.mjs';
+import { createFetchPlan, makeBuyerArchiveBundle, makeTgz, withOneByteChanged } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, git, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
 import {
   BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
@@ -1159,18 +1159,47 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     }
   });
 
-  subtest('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async () => {
-    const assertFailed = (run, status, expectedLine, label) => {
-      assert.equal(run.verify.status, status, `${label}: ${run.verify.stderr}`);
-      assert.equal(run.verify.stdout, '', `${label}: no receipt`);
-      assert.equal(run.verify.stderr, `${expectedLine}\n`, `${label}: exact stderr`);
-      assert.deepEqual(readdirSync(run.candidateDir), [], `${label}: candidate dir emptied`);
-      const after = run.steps.slice(run.steps.findIndex((step) => step.name === VERIFY_STEP) + 1);
-      assert.ok(after.every(({ outcome }) => outcome === 'skipped'), `${label}: no later step ran`);
-      assert.equal(run.npmCalls, '', `${label}: no npm calls`);
-      assert.ok(!run.verify.stderr.includes('secret-query-token') && !run.verify.stdout.includes('secret-query-token'), `${label}: no redirect query leaked`);
-    };
+  /** Asserts that the verify step of `run` ended with `status` and exactly one line, without a receipt or a file left, and that no later step or npm call followed. */
+  const assertFailed = (run, status, expectedLine, label) => {
+    assert.equal(run.verify.status, status, `${label}: ${run.verify.stderr}`);
+    assert.equal(run.verify.stdout, '', `${label}: no receipt`);
+    assert.equal(run.verify.stderr, `${expectedLine}\n`, `${label}: exact stderr`);
+    assert.deepEqual(readdirSync(run.candidateDir), [], `${label}: candidate dir emptied`);
+    const after = run.steps.slice(run.steps.findIndex((step) => step.name === VERIFY_STEP) + 1);
+    assert.ok(after.length > 0 && after.every(({ outcome }) => outcome === 'skipped'), `${label}: no later step ran`);
+    assert.equal(run.npmCalls, '', `${label}: no npm calls`);
+    assert.ok(!run.verify.stderr.includes('secret-query-token') && !run.verify.stdout.includes('secret-query-token'), `${label}: no redirect query leaked`);
+  };
 
+  for (const name of [CORE, CLIENT, NODE, DEMOSDK]) {
+    subtest(`both buyer jobs stop before any later step when the archive of ${name} is missing, changed by one byte, cut short, behind another host or late`, async () => {
+      const { checkout, bundle, record, demoUrl, plan } = makeDownloadFixture();
+      const { file, version } = bundle.find((item) => item.name === name);
+      const line = record.packages.find((candidate) => candidate.name === name);
+      const url = line?.locator ?? demoUrl;
+      const stopBoth = async (given, answers, status, expectedLine, label) => {
+        const runs = await Promise.all(BUYER_JOBS.map((job) => runBuyerWithPlan(job, checkout, given, answers)));
+        for (const run of runs) assertFailed(run, status, expectedLine, `${name} ${label}`);
+        return runs;
+      };
+      for (const [label, answer, status, problem] of [
+        ['missing', { kind: 'status', status: 404 }, 2, 'download failed with status 404'],
+        ['changed by one byte', { kind: 'file', file: withOneByteChanged(file) }, 2, 'downloaded archive sha512 mismatch'],
+        ['cut short', { kind: 'truncated', file }, 2, 'archive download truncated'],
+        ['behind another host', { kind: 'redirect', location: 'https://other.invalid/a.tgz?token=secret-query-token' }, 1, 'unsafe redirect'],
+      ]) {
+        for (const { requests } of await stopBoth(record, { ...plan, [url]: answer }, status, `${quoted(name)}: ${problem}`, label)) assert.ok(requests.includes(url), `${name} ${label}: it was requested`);
+      }
+      for (const locator of line ? [url.replace('https://github.com/', 'https://github.com:8443/'), url.replace(/[^/]+$/, 'other.tgz')] : []) {
+        const given = { ...record, packages: record.packages.map((other) => (other === line ? { ...line, locator } : other)) };
+        for (const { requests } of await stopBoth(given, plan, 1, `${quoted(name)} ${version}: unsafe archive locator`, locator)) assert.deepEqual(requests, [], locator);
+      }
+      replaceOnce(checkout, VERIFIER, 'const FETCH_DEADLINE_MS = 30_000;', 'const FETCH_DEADLINE_MS = 200;');
+      await stopBoth(record, { ...plan, [url]: { kind: 'hang' } }, 2, 'archive download timed out', 'late');
+    });
+  }
+
+  subtest('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async () => {
     // Missing (404), valid archive with right package.json and other content (sha512 mismatch), cut short, endless stream over 256 MiB
     const base = makeDownloadFixture();
     const coreUrl = base.record.packages.find((line) => line.name === CORE).locator;
@@ -1306,15 +1335,23 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     // Repeat with a fourth SDK package
     const seller = { name: '@kynesyslabs/dacs-seller', version: '0.1.0' };
     const fourthFix = makeDownloadFixture({ extra: [seller] });
-    const fourthRun = await runBuyerWithPlan('buyer', fourthFix.checkout, fourthFix.record, fourthFix.plan, { passNpm: true });
-    assert.equal(fourthRun.verify.status, 0, fourthRun.verify.stderr);
-    assert.equal(fourthRun.requests.length, 5);
-    assert.equal(JSON.parse(fourthRun.verify.stdout).archives.length, 5);
-    assert.equal(fourthRun.calls.filter((line) => line.includes(' cache add ')).length, 5);
+    const fourthRuns = () => Promise.all(BUYER_JOBS.map((job) => runBuyerWithPlan(job, fourthFix.checkout, fourthFix.record, fourthFix.plan, { passNpm: true })));
+    for (const fourthRun of await fourthRuns()) {
+      assert.equal(fourthRun.verify.status, 0, fourthRun.verify.stderr);
+      assert.equal(fourthRun.requests.length, 5);
+      assert.equal(JSON.parse(fourthRun.verify.stdout).archives.length, 5);
+      assert.deepEqual(readdirSync(fourthRun.candidateDir).sort(), fourthFix.bundle.map(({ filename }) => filename).sort());
+      assert.equal(fourthRun.calls.filter((line) => line.includes(' cache add ')).length, 5);
+    }
+    // Control: a verifier copy that names three packages leaves the fourth to the SDK input check, which stops both jobs before npm
+    replaceOnce(fourthFix.checkout, VERIFIER, '    ...lines.map(', `    ...lines.filter(({ name }) => ['${CORE}', '${CLIENT}', '${NODE}'].includes(name)).map(`);
+    for (const typed of await fourthRuns()) {
+      assert.deepEqual([typed.requests.length, typed.verify.status, typed.steps.find((s) => s.run === BUYER_SDK_INPUT).status, typed.calls], [4, 0, 2, []]);
+    }
 
     // Control: removing each verified file before sdk-input stops with exit 2 and zero npm calls
-    for (const { filename } of fixture.bundle) {
-      const removedRun = await runBuyerWithPlan('buyer', fixture.checkout, fixture.record, fixture.plan, {
+    for (const { filename } of fixture.bundle) for (const job of BUYER_JOBS) {
+      const removedRun = await runBuyerWithPlan(job, fixture.checkout, fixture.record, fixture.plan, {
         passNpm: true,
         before: (step, ctx) => {
           if (step.run === BUYER_SDK_INPUT) rmSync(path.join(ctx.env.DACS_BUYER_CANDIDATE_DIR, filename));

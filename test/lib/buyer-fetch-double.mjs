@@ -1,4 +1,4 @@
-// Local fetch double for verify-buyer-archives.mjs tests (T45, T46, T47, T49).
+// Local fetch double for the tests that run verify-buyer-archives.mjs.
 // Loaded via NODE_OPTIONS=--import=file:///.../buyer-fetch-double.mjs?plan=<encoded>&log=<encoded>
 // so it needs no extra environment variables and works through test-all.mjs's allowlist.
 // Acts only when the resolved script path ends in /scripts/ci/verify-buyer-archives.mjs;
@@ -172,6 +172,15 @@ export function makeBuyerArchiveBundle(packages, { inside = {}, coreWireTarget =
     writeFileSync(file, bytes);
     return { name, version, integrity, sha512, filename, file, bytes };
   });
+}
+
+/** Returns the path of a new copy of `file` in which one byte in the middle differs. */
+export function withOneByteChanged(file) {
+  const bytes = readFileSync(file);
+  bytes[bytes.length >> 1] ^= 1;
+  const copy = path.join(makeTempDir('buyer-changed-byte'), path.basename(file));
+  writeFileSync(copy, bytes, { mode: 0o600 });
+  return copy;
 }
 
 /** Writes `plan` and returns { env, requests, planFile, logFile } for driving verify-buyer-archives.mjs offline. */
