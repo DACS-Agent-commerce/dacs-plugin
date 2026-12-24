@@ -581,6 +581,22 @@ for (const [name, { isDefaultKeystore = false, fileOf, settings, put = file => p
   });
 }
 
+test('a factory keeps no password: when the file is gone, the next wallet does not open', async t => {
+  let file;
+  const w = await createFactoryWorld(t, {
+    password: folders => { putFile(file = named.fileOf(folders), PASSPHRASE); return named.settings(file); },
+    // The second page belongs to the first wallet. Its no ends the first purchase, so that another one may begin.
+    answer: ({ number }) => number === 2 ? 'deny' : 'approve',
+  });
+  const { adapter } = await w.factory.get(), first = await settle(adapter.buy(w.request)), signed = w.sigs.messages;
+  assert.ok(signed > 0, `the first wallet opened: ${inspect(first)}`);
+  rmSync(file);
+  const second = await settle(adapter.buy({ ...w.request, newPurchase: true }));
+  await Promise.allSettled(w.visits);
+  assert.equal(second.code, NO_PASSWORD.code, inspect(second));
+  assert.deepEqual([w.links.length, w.sigs.messages, w.sigs.transactions], [3, signed, 0], 'the second purchase was approved and signed nothing');
+});
+
 test('with both sources set the setting is used, right or wrong, as the other server does', async t => {
   const both = (setting, inFile) => ({ dir }) => {
     putFile(join(dir, 'unlock'), inFile);

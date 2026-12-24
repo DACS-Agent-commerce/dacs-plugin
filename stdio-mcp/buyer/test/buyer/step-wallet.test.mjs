@@ -87,8 +87,9 @@ test('the password is asked for once for each wallet that opens, after every oth
   await assert.rejects(opener({ stepFeeCeilings: () => ({ sessionCeilingOs: '0', passCeilingOs: '1' }) })(owner, step()), names('sessionCeilingOs'));
   await assert.rejects(opener({ closer: { ...inputs.closer, closing: () => true } })(owner, step()), CLOSED);
   assert.deepEqual(asked, [], 'a refused step asks for no password');
-  for (let count = 0; count < 2; count++) await (await opener()(owner, step())).close();
-  assert.deepEqual(asked, [0, 1], 'each wallet asks again, right before its keystore is read');
+  const open = opener();
+  for (let count = 0; count < 2; count++) await (await open(owner, step())).close();
+  assert.deepEqual(asked, [0, 1], 'each wallet of one opener asks again, right before its keystore is read');
 
   const failure = refusal('keystore_passphrase_unavailable');
   await assert.rejects(opener({ keystore: { ...inputs.keystore, passphrase() { throw failure; } } })(owner, step()), error => error === failure);

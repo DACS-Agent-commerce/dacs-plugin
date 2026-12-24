@@ -866,8 +866,8 @@ test('server startup builds no purchase or display component, display uses its o
 
 /** A second copy of the server that notes which port its runtime module hands out. The ports themselves are the real ones. */
 async function serverNotingPorts(t) {
-  const { registerHooks } = await import('node:module'), runtimeUrl = new URL('../../src/runtime.mjs', import.meta.url).href, seen = [];
-  globalThis.__NOTE_PORT__ = (name, open, args) => { seen.push(name); return open(...args); };
+  const { registerHooks } = await import('node:module'), runtimeUrl = new URL('../../src/runtime.mjs', import.meta.url).href, seen = [], ports = [];
+  globalThis.__NOTE_PORT__ = (name, open, args) => { seen.push(name); ports.push(open(...args)); return ports.at(-1); };
   const hook = registerHooks({
     resolve: (spec, ctx, next) => ctx.parentURL?.endsWith('/src/server.mjs?noting-ports') && spec === './runtime.mjs' ? { url: runtimeUrl + '?noting-ports', shortCircuit: true } : next(spec, ctx),
     load: (url, ctx, next) => url !== runtimeUrl + '?noting-ports' ? next(url, ctx) : { format: 'module', shortCircuit: true, source: `
@@ -877,11 +877,11 @@ async function serverNotingPorts(t) {
       export const listingPortFor = (...args) => globalThis.__NOTE_PORT__('purchase', real.listingPortFor, args);` },
   });
   t.after(() => { hook.deregister(); delete globalThis.__NOTE_PORT__; });
-  return { ...await import('../../src/server.mjs?noting-ports'), seen };
+  return { ...await import('../../src/server.mjs?noting-ports'), seen, ports };
 }
 
 test('through the server a dead node blocks only the call that met it, an unread chain has its own reason, and only the display checker is used', async t => {
-  const h = setup(t), clock = () => 1_700_000_000_000, { createBuyerServerFromEnv, seen } = await serverNotingPorts(t);
+  const h = setup(t), clock = () => 1_700_000_000_000, { createBuyerServerFromEnv, seen, ports } = await serverNotingPorts(t);
   const { signedListing } = await import('./fixtures/listing.mjs'), { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
   const listing = signedListing({ validity: { notBefore: 1_600_000_000_000, notAfter: 4_000_000_000_000 } });
   const coords = { listingId: listing.listingId, version: 1, seller: listing.seller.identity.presentedBy };
@@ -911,6 +911,9 @@ test('through the server a dead node blocks only the call that met it, an unread
   fault = null;
   assert.deepEqual(reasons(await show()), usual);
   assert.deepEqual(seen, ['display'], 'one display checker, and never the port of the purchase');
+  // The connection ends as it does when the client leaves. The server itself is still open.
+  await server.server.transport.close();
+  await assert.rejects(ports[0].ready(), { code: 'purchase_composition_closed' }, 'the display checker closes with the connection');
 });
 
 test('server verifiedInputs attaches testnet_admission_refused code and pre-get gates run in order for Listing and purchaseId forms', async t => {
