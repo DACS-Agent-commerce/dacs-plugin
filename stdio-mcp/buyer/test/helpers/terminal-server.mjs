@@ -14,7 +14,7 @@ const terminal = { acquire() {
   note('acquire');
   return { write(link) { lease.write(link); note('write'); }, close() { lease.close(); note('close'); } };
 } };
-const spy = buyer => ({ status: id => buyer.status(id), buy(args) { const answer = buyer.buy(args); answers.push(answer.catch(() => {})); return answer; } });
+const spy = buyer => ({ status: id => buyer.status(id), resume: args => buyer.resume(args), buy(args) { const answer = buyer.buy(args); answers.push(answer.catch(() => {})); return answer; } });
 const { b, server } = serveBuyer(world, { spy, ports: { terminal }, async beforePage() { if (job.delay) { note('waiting'); await left.promise; } } });
 b.events.push = (...names) => names.forEach(note);
 

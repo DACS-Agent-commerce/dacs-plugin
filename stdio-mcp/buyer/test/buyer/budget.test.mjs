@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {createPurchaseJournal} from '../../src/journal.mjs';
+import {toolRefusal} from '../../src/outcomes.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 import {assertWithheld, binding, invalid, move, order, step, withheld} from './wallet-worker.mjs';
 
@@ -746,6 +747,15 @@ test("A taken ledger lock leaves the journal unchanged across thirty retries, ke
     assert.equal(w.ledger.spentToday(), 39n * dem);
     assert.equal((await w.journal.read()).reservations.length, 2);
   }
+  // A purchase with both debits linked needs no ledger write: its repeat gives the same pair under a taken lock.
+  {
+    const w = await wallet(t), pair = await reserve(w), before = w.bytes(), mock = fastClock();
+    writeFileSync(w.inner, '');
+    assert.deepEqual(await reserve(w), pair);
+    assert.deepEqual(w.bytes(), before);
+    unlinkSync(w.inner);
+    mock.mock.restore();
+  }
   {
     const w = await wallet(t), original = w.ledger.reserveKeyed.bind(w.ledger);
     let blocker;
@@ -786,10 +796,14 @@ test("A taken ledger lock leaves the journal unchanged across thirty retries, ke
 
 test("An open row left alone after a refused second debit shows a missing or older ledger, while normal states do not", async t => {
   const olderError = error => error.code === withheld.code && error.step === 'older-ledger' &&
-    /^the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; .* until the current ledger file is put back$/.test(error.message);
+    /^the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; .* until the current ledger file is put back$/.test(error.message) &&
+    toolRefusal(error).code === 'purchase_ledger_outdated';
   // Half-reserved after a refused second debit: anchor is open with its debit, payment is closed-refused.
-  for (const deleted of [false, true]) {
-    const w = await wallet(t, 45n), original = w.ledger.reserveKeyed.bind(w.ledger);
+  // Another purchase, reserved first and still in the older ledger, is no partner of that anchor.
+  for (const older of ['empty', 'deleted', 'with an earlier purchase']) {
+    const earlier = older.startsWith('with') ? 39n : 0n, w = await wallet(t, 45n + earlier), original = w.ledger.reserveKeyed.bind(w.ledger);
+    if (earlier) await reserve(w, {...order, purchaseId: 'earlier'});
+    const old = earlier ? readFileSync(w.file, 'utf8') : JSON.stringify({version: 1, days: {}});
     let blocker;
     w.ledger.reserveKeyed = (key, ...args) => {
       if (key === reservationKey(order.purchaseId, 'payment')) blocker = spend(w, 7n);
@@ -797,10 +811,10 @@ test("An open row left alone after a refused second debit shows a missing or old
     };
     await assert.rejects(reserve(w), capRefused);
     w.ledger.release(blocker);
-    assert.deepEqual((await w.journal.read()).reservations.map(r => [r.stage, r.state]),
+    assert.deepEqual((await w.journal.read()).reservations.filter(r => r.purchaseId === order.purchaseId).map(r => [r.stage, r.state]),
       [['anchor', 'open'], ['payment', 'closed-refused']]);
     const current = readFileSync(w.file, 'utf8');
-    if (deleted) unlinkSync(w.file); else writeFileSync(w.file, JSON.stringify({version: 1, days: {}}));
+    if (older === 'deleted') unlinkSync(w.file); else writeFileSync(w.file, old);
     const before = w.bytes(), fresh = w.reopen();
     await assert.rejects(reserve(fresh, {...order, purchaseId: 'other'}), olderError);
     await assert.rejects(reserve(fresh, order), olderError);
@@ -809,7 +823,7 @@ test("An open row left alone after a refused second debit shows a missing or old
     const restored = w.reopen();
     await assert.rejects(reserve(restored, {...order, purchaseId: 'other'}), capRefused);
     await reserve(restored, order);
-    assert.equal(restored.ledger.spentToday(), 39n * dem);
+    assert.equal(restored.ledger.spentToday(), (39n + earlier) * dem);
   }
   // Normal states: with the current ledger a half-reserved purchase still allows another purchase that fits,
   // and a purchase refused on its first debit (both closed-refused) allows another purchase too.

@@ -5,12 +5,14 @@ import { transaction } from '../store/database.mjs';
 import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
-import { PURCHASE_SERVICE_ACTIVE } from './activation-seams.mjs';
+import { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } from './activation-seams.mjs';
+import { purchasePathHeld } from './purchase-hold.mjs';
+import { RESTART_HELD_TEXT, earlierVersionText } from './purchase-refusals.mjs';
 
 /** The durable states of a purchase reservation, including the final write fence. */
 export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered', 'terminal']);
 const ID_BYTES = 16, HISTORY_READ_LIMIT = 256, STAGE_LIMIT = 64, MAX_OPERATION_ID = 128;
-const GATED_EFFECTS = PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare');
+const GATED_EFFECTS = [...PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare'), ...SESSION_BEGIN_ACTIONS];
 const CLOSED_BUT_ACTIONABLE = ['settled_verified', 'cancelled'];
 const finalStatuses = [...CLOSED_PURCHASE_STATUSES].filter(status => !CLOSED_BUT_ACTIONABLE.includes(status));
 const fail = (code, cause) => { throw new OperationError(code, code, cause ? { cause } : undefined); };
@@ -19,6 +21,8 @@ const text = value => typeof value === 'string' && value.length > 0;
 /** Returns whether an operation id fits the recovery lookup limit. */
 export function validRecoveryId(id) { return text(id) && id.length <= MAX_OPERATION_ID; }
 const operationOf = row => ({ status: row.status, terms: JSON.parse(row.terms), state: JSON.parse(row.state) });
+/** Returns the refusal of a purchase without a recovery row. Only `prepare` writes a row, so such a purchase is older than that. */
+export const rowMissing = () => new OperationError('recovery_held', earlierVersionText({ held: purchasePathHeld() }), { cause: 'recovery_row_missing' });
 
 /** Returns a digest stable across connections. Invalid binding fields fail canonicalization. */
 export function bindingDigestOf({ profile, recordDigest, local: { endpoint, transportAuthority } }) {
@@ -47,7 +51,8 @@ const releases = (effect, operationId, provenUnfetched) => {
 };
 
 /**
- * Returns transactional reservation and revision methods. Conflicts throw OperationError and database errors propagate. With
+ * Returns transactional reservation and revision methods. Conflicts throw OperationError and database errors propagate. `create`
+ * writes the one row of a purchase that `prepare` saves, in the caller's transaction; `reserve` reads it and never writes one. With
  * `provenUnfetched(operationId)` true, `reserve` lets `retireUnsentAgreementPlan` pass on a row that is not active, and past a
  * changed wallet link while no payment was handed out. It reads that row and does not write it.
  */
@@ -69,27 +74,37 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const pending = db.prepare(`SELECT o.id, o.status, o.terms, o.state FROM operations o
     JOIN purchase_session_recovery r ON r.operation_id = o.id WHERE r.state <> 'terminal'`);
 
+  // The link generation of the purchase's own wallet; not_found for another account's or wallet's purchase.
+  function linkOf({ operationId, accountId, wallet, accounts }) {
+    const operation = purchase.get(operationId), linkGeneration = accounts.walletLinkGeneration(wallet);
+    if (!operation || operation.account_id !== accountId || JSON.parse(operation.terms)?.buyer?.wallet !== wallet
+      || accounts.walletOwner(wallet) !== accountId || !linkGeneration) fail('not_found');
+    return linkGeneration;
+  }
+  function create({ operationId, accountId, wallet, accounts, currentBindingDigest }) {
+    return transaction(db, () => {
+      const startId = newId(), deliveryId = newId(), at = iso();
+      insert.run(operationId, accountId, wallet, linkOf({ operationId, accountId, wallet, accounts }), currentBindingDigest(), deliveryId, startId, at, at);
+      return { startId, deliveryId };
+    });
+  }
   function reserve({ operationId, accountId, wallet, effect, accounts, currentBindingDigest }) {
     if (!validRecoveryId(operationId) || !text(accountId) || !text(wallet) || !GATED_EFFECTS.includes(effect)) fail('invalid_request');
     return transaction(db, () => {
       const row = get(operationId);
-      const walletOwner = accounts.walletOwner(wallet), linkGeneration = accounts.walletLinkGeneration(wallet);
-      if (row) {
-        const unfetched = releases(effect, operationId, provenUnfetched), relinked = unfetched && !payment.get(operationId);
-        assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: relinked ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
-        if (row.state !== 'active' && !unfetched) fail('recovery_held', row.state);
-        return { startId: row.start_id, deliveryId: row.delivery_id };
+      if (!row) {
+        linkOf({ operationId, accountId, wallet, accounts });
+        throw rowMissing();
       }
-      const operation = purchase.get(operationId);
-      if (!operation || operation.account_id !== accountId || JSON.parse(operation.terms)?.buyer?.wallet !== wallet
-        || walletOwner !== accountId || !linkGeneration) fail('not_found');
-      const startId = newId(), deliveryId = newId(), at = iso();
-      insert.run(operationId, accountId, wallet, linkGeneration, currentBindingDigest(), deliveryId, startId, at, at);
-      return { startId, deliveryId };
+      const walletOwner = accounts.walletOwner(wallet), linkGeneration = accounts.walletLinkGeneration(wallet);
+      const unfetched = releases(effect, operationId, provenUnfetched), relinked = unfetched && !payment.get(operationId);
+      assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: relinked ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
+      if (row.state !== 'active' && !unfetched) fail('recovery_held', row.state);
+      return { startId: row.start_id, deliveryId: row.delivery_id };
     });
   }
   return {
-    get, reserve,
+    get, create, reserve,
     advance(id, state, revision) {
       transaction(db, () => {
         if (!update.run(state, iso(), id, revision).changes) fail('recovery_conflict');
@@ -110,13 +125,14 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
 }
 
 /**
- * Returns an admission callback that refuses startup holds and otherwise reserves both ids atomically. A held purchase with a
+ * Returns an admission callback that refuses startup holds and otherwise reads both reserved ids. A held purchase with a
  * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true.
  */
 export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
   return args => {
     const cause = held.get(args?.operationId);
-    if (held.has(args?.operationId) && (cause === 'recovery_row_missing' || !releases(args.effect, args.operationId, provenUnfetched))) fail('recovery_held', cause);
+    if (cause === 'recovery_row_missing') throw rowMissing();
+    if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) throw new OperationError('recovery_held', RESTART_HELD_TEXT, { cause });
     return descriptor.reserveEffectIds(args);
   };
 }

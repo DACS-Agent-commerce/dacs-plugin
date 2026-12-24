@@ -707,7 +707,10 @@ test('each archive refusal says what stops, what goes on and what to do', () => 
 });
 
 const higher = {'content.content.referenceBlock': 2}, NEW = 'This is a new approval. The earlier one no longer counts.';
-const MOVED = `The network moved on before your earlier approval was used. Nothing was signed or sent. ${NEW}`;
+const otherConnection = {'content.content.networkBinding.connectionId': '11111111-1111-4111-8111-111111111111'};
+const MOVED = `The network moved on before your earlier approval was used. This payment was not signed or sent. ${NEW}`;
+const RECONNECTED = `The connection changed before your earlier approval was used. This payment was not signed or sent. ${NEW}`;
+const BOTH_CHANGED = `The connection changed and the network moved on before your earlier approval was used. This payment was not signed or sent. ${NEW}`;
 const ROSE = `The network fee changed. Nothing was sent. Please check the new amount. ${NEW}`;
 const limitOf = os => ({feeCeilingOs: String(os), 'content.content.feeCeilingOs': String(os)});
 
@@ -750,6 +753,27 @@ for (const [kind, {build, input}] of Object.entries(CARDS)) test(`A renewed appr
     ['a look-alike of the new card', () => renewedApprovalCard(first, structuredClone(second))], ['a renewed card as the new one', () => renewedApprovalCard(first, renewed)]]) {
     assert.deepEqual(await drive(t, renew, canonicalize(input.content)), {code: 'approval_card_invalid', pages: 0, permits: 0, signatures: 0}, name);
   }
+});
+
+test('A renewed payment card says whether the connection, the block height, both or the network fee changed', async t => {
+  const first = paymentWriteCard(paymentInput);
+  const dearerPayment = withDebit(paymentInput, {networkFeeDem: 2n * DEM});
+  for (const [name, input, reason, heights, totals = []] of [
+    ['only the connection differs', changed(paymentInput, otherConnection), RECONNECTED, ['1', '1']],
+    ['only the block height differs', changed(paymentInput, higher), MOVED, ['1', '2']],
+    ['both the connection and the block height differ', changed(paymentInput, {...otherConnection, ...higher}), BOTH_CHANGED, ['1', '2']],
+    ['the connection, the block height and the network fee all differ', changed(dearerPayment, {...otherConnection, ...higher}), ROSE, ['1', '2'],
+      [['Earlier total with fees', '4.5 DEM'], ['Total with fees now', '5.5 DEM']]],
+  ]) await t.test(name, () => {
+    const next = paymentWriteCard(input), renewed = renewedApprovalCard(first, next);
+    assert.deepEqual(renewed.rows, [
+      ['Why this page opened again', reason],
+      ['Earlier block height', heights[0]],
+      ['Block height now', heights[1]],
+      ...totals,
+      ...next.rows,
+    ]);
+  });
 });
 
 // The renewal of the seller session key.

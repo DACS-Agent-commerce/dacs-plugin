@@ -20,6 +20,8 @@ const { nativePayloadDigest } = await clientFile('./wallet/payload-helpers.mjs')
 
 const BALANCE_OS = '1000000000000';
 const LATE_LEASE = 'a'.repeat(32);
+// The number of the last transaction of `address` that this node took.
+const nonceOf = (node, address) => Math.max(0, ...[...node.applied.values()].filter(({ content }) => content.from === address).map(({ content }) => content.nonce));
 const answered = (response) => Response.json({ result: 200, response, require_reply: false, extra: null });
 
 // The four edits and the fee the wallet adds to a payment it signs.
@@ -32,19 +34,24 @@ function signedContent(content) {
 /**
  * Starts the app over a node double that counts the buyer's transactions, and links one buyer. `counts` holds the payment
  * dialogs and transaction signatures of the wallet double, and `relayed` its relay requests for payments with their answers.
+ * `beside`, a world this function made, links another buyer to that world's app and node instead of starting its own.
  */
-export async function declinedPaymentWorld(t) {
-  const node = Object.assign(signedNode(), { reads: [] }), scripted = node.fetch;
-  const world = await admittedSessionWorld(t, { node }), { h } = world;
+export async function declinedPaymentWorld(t, { beside = null } = {}) {
+  const node = beside?.node ?? Object.assign(signedNode(), { reads: [] }), scripted = node.fetch;
+  const world = beside ? { ...beside } : await admittedSessionWorld(t, { node }), { h } = world;
   // admittedSessionWorld answers every nonce read with 0; this node answers its own count, and the reads it has no script for.
-  node.fetch = async (input, init) => {
-    const message = init?.body && JSON.parse(init.body).params?.[0]?.message;
+  if (!beside) node.fetch = async (input, init) => {
+    const { message, data } = (init?.body && JSON.parse(init.body).params?.[0]) || {};
     if (message === 'getAddressInfo') return answered({ balance: BALANCE_OS });
+    if (message === 'getAddressNonce') { node.calls.push(message); return answered(nonceOf(node, data.address)); }
     return scripted(input, init);
   };
   const buyer = await world.linkBuyer(), { accountId, user: { wallet } } = buyer, { address } = wallet;
   const services = () => h.app.services, sdk = () => services().switchOn, portal = () => sdk().routeInputs.portal;
-  const requests = buyerRequests({ wallet: () => wallet, clock: { now: () => Date.now() }, origin: () => h.origin, publicOrigin: h.config.publicOrigin });
+  const unsigned = buyerRequests({ wallet: () => wallet, clock: { now: () => Date.now() }, origin: () => h.origin, publicOrigin: h.config.publicOrigin });
+  // Each relay request carries the buyer's own sign-in, as from the buyer's page.
+  const signedIn = () => ({ ...unsigned.header(), authorization: `Bearer ${buyer.user.token()}` });
+  const requests = { ...unsigned, post: (path, body, options) => unsigned.post(path, body, { headers: signedIn(), ...options }) };
   const counts = { dialogs: 0, signatures: 0 }, relayed = [];
   async function post(path, body, options) {
     const { status, body: answer } = await requests.post(path, body, options);
@@ -65,7 +72,7 @@ export async function declinedPaymentWorld(t) {
     const { ops } = services(), { delivery, starts } = sdk(), { terms, state } = ops.get(accountId, id), { jobId, transportBinding } = terms.protocol;
     ops.transition(id, 'agreement_pending', 'agreement_pending', { event: 'TEST_agreement_planned', state: { protocol: { ...state.protocol, stage: 'agreement-signing' } } });
     sdk().reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementSubmit' });
-    const { request, content } = createRequest({ w: { transportBinding }, wallet }, { jobId, nonce: node.nonce + 1 });
+    const { request, content } = createRequest({ w: { transportBinding }, wallet }, { jobId, nonce: nonceOf(node, address) + 1 });
     const stored = await delivery.walletFactoryFor(id)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT);
     assert.equal(stored.error.code, 'outcome_unknown', JSON.stringify(stored));
     const start = starts.issue(ops.get(accountId, id), address);
@@ -83,7 +90,7 @@ export async function declinedPaymentWorld(t) {
   // Stands in for the handoff answer: the approval, the saved payment, the status, the capability and the grant commit together.
   function handOut({ id }) {
     const { ops, coordinates, challenges } = services(), { db } = h.app, { terms, termsHash } = read({ id }), { payee } = terms.seller, { amountOs } = terms.price;
-    const nonceFence = node.nonce, expectedNonce = nonceFence + 1;
+    const nonceFence = nonceOf(node, address), expectedNonce = nonceFence + 1;
     const payload = buildNativeTransferPayload({ from: address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: h.config.demAmountEncoding });
     const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address, accountId, binding: { operation: id } }), signature = wallet.signHex(message);
     const relay = transaction(db, () => {
@@ -116,9 +123,9 @@ export async function declinedPaymentWorld(t) {
    * The wallet double pays `order` as the page's wallet does: the fee read, the dialog, bind, signature, signing, confirmation,
    * claim and broadcast. It ends after the step `last`, and at the first step that `fails` names or the relay refuses. Resolves
    * `{ hash, refused }`: the signed payment's hash once there is one, and that step's `[step, status, code]`. `inDialog` runs
-   * while the dialog is open.
+   * while the dialog is open, and `whileSigned` between the signature and the confirmation, while this wallet holds the node connection.
    */
-  async function pay({ content, transfer, steps }, { last = 'broadcastTx', fails = null, inDialog } = {}) {
+  async function pay({ content, transfer, steps }, { last = 'broadcastTx', fails = null, inDialog, whileSigned } = {}) {
     const paid = { hash: undefined, refused: null };
     let tx, binding, leaseId, confirmation;
     const relay = (request, keep = () => {}) => async () => {
@@ -130,7 +137,7 @@ export async function declinedPaymentWorld(t) {
       dialog: async () => { counts.dialogs += 1; await inDialog?.(); },
       bind: relay(() => steps.bind(), (body) => { ({ binding } = body); }),
       signature: relay(() => steps.signature(binding, transfer), (body) => { ({ leaseId } = body); }),
-      sign: () => { counts.signatures += 1; tx = requests.signTx(signedContent(content)); paid.hash = tx.hash; },
+      sign: async () => { counts.signatures += 1; tx = requests.signTx(signedContent(content)); paid.hash = tx.hash; await whileSigned?.(); },
       confirmTx: relay(() => steps.confirm(tx), (body) => { confirmation = body; }),
       claim: relay(() => steps.claim(leaseId, tx.hash)),
       broadcastTx: relay(() => steps.broadcast(confirmation)) };
@@ -160,7 +167,15 @@ export async function declinedPaymentWorld(t) {
     coordinates: ({ id }) => services().coordinates.get(id),
     /** The page's report that the wallet stopped with `code`. */
     report: (order, code) => portalPost(order, 'report', { walletError: `TEST ${code}`, walletErrorCode: code }),
+    /** The page's report of the payment's hash. */
+    reportHash: (order, txHash) => portalPost(order, 'report', { txHash }),
     recheck: (order) => portalPost(order, 'protocol/recheck'),
+    /** The status the buyer's client reads. */
+    async readStatus({ id }) {
+      const { isError, content, structuredContent } = await toolRaw(h, buyer.user, 'get_purchase_status', { operationId: id });
+      assert.ok(!isError, JSON.stringify(content));
+      return structuredContent.status;
+    },
     /** The buyer's cancel through the tool: its `{ cancelled, status }`. */
     async cancel({ id }) {
       const { isError, content, structuredContent } = await toolRaw(h, buyer.user, 'cancel_wallet_handoff', { operationId: id });
@@ -172,6 +187,6 @@ export async function declinedPaymentWorld(t) {
     /** The session protocol's own cancel of the payment, which the client calls before it marks the purchase cancelled. */
     cancelAtSource(order) {
       const { protocol } = world.captured.serviceOptions.at(-1), coordinates = services().coordinates.get(order.id);
-      return protocol.cancelNativePayment(read(order), coordinates, node.nonce);
+      return protocol.cancelNativePayment(read(order), coordinates, nonceOf(node, address));
     } });
 }

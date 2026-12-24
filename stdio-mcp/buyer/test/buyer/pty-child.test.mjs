@@ -44,7 +44,8 @@ async function runtime(real, env, deps) {
   const s = state;
   record(env.DACS_BUYER_WALLET_MODE);
   const original = await real(env, deps ?? { fetchImpl: localReplies() });
-  assert.equal(original.actions.mode, 'keystore-purchase-only');
+  assert.equal(original.actions, undefined);
+  assert.equal(original.purchaseConfig.walletMode, 'keystore');
   s.runtime = recordedRuntime(original, record, s.simulated);
   return s.modify?.(s.runtime) ?? s.runtime;
 }
@@ -96,7 +97,7 @@ export function directory(t) {
 /** Use a local block pair and an address-only keystore. Reject unexpected reads. */
 export function keyless(dir, mismatch) {
   const key = join(dir, 'wallet.json');
-  fs.writeFileSync(key, JSON.stringify({ address: '0x' + 'b'.repeat(64) }));
+  fs.writeFileSync(key, JSON.stringify({ version: 1, address: '0x' + 'b'.repeat(64) }));
   const env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key,
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_NETWORK: 'testnet',
     DEMOS_RPC_URL: RPC, DACS_DIRECTORY_ORIGIN: DIRECTORY };
@@ -208,7 +209,8 @@ async function controller({ held, detached, elicit, duplicate, delay }) {
       result.status = await call('dacs_purchase_status', { purchaseId: result.again.structuredContent.purchaseId ?? 'pur_' + '0'.repeat(16) });
     }
     await client.close();
-    assert.equal(diagnostics, '');
+    assert.match(diagnostics, /^(dacs-buyer dacs_(buy|purchase_status): [a-z][a-z0-9_]{0,63} at call\n)*$/);
+    assert.ok(!links.some(url => diagnostics.includes(url.slice(-43))));
     assert.ok(!links.some(url => JSON.stringify(result).includes(url.slice(-43))));
     console.log(JSON.stringify({ ...result, events: seen(), pages: links.length }));
   } finally {

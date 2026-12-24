@@ -1,0 +1,189 @@
+// Stop-file effect guard and durable per-purchase suspension records.
+// Split into pre-authorization `middleware` (refuses while stopped and saves a pause
+// only when the request's token belongs to the purchase) and post-authorization checks.
+// `beginResume` is the explicit resume: its row goes only once the client has taken the call.
+// Inside an effect transaction callers use `checkEffect` and commit outside via `commitObservation`.
+import { closeSync, constants, lstatSync, openSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { OperationError } from './operations.mjs';
+import { transaction } from './store/database.mjs';
+import { handoffExpiry } from './wallet/relay-access.mjs';
+
+const MARKER_NAME = 'KILL.unrecorded';
+const MAX_BODY_BYTES = 64 * 1024;
+const MESSAGES = Object.freeze({
+  writes_stopped: 'writes are stopped while the stop file is present; readback stays available',
+  writes_suspended: 'this purchase was paused while writes were stopped; open it and continue',
+});
+
+export class WritesStopped extends OperationError {
+  constructor(code = 'writes_stopped', details) {
+    super(code, MESSAGES[code] ?? MESSAGES.writes_stopped, details);
+  }
+}
+
+/**
+ * Returns the `authorize(req, token)` of a guard's middleware: the id of the request's purchase when the open token is its own and its
+ * wallet is still linked to its account, else null. Without a configured purchase service the saved purchase in `operations` decides.
+ */
+export function createStopOwner({ purchases, operations = null, accounts, now = () => Date.now() }) {
+  const saved = (id, token) => {
+    const operation = operations?.getByHandoff(id, token);
+    return operation?.kind === 'purchase' && handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now()) ? operation : null;
+  };
+  return ({ params: { id } }, token) => {
+    try {
+      let operation;
+      try { operation = purchases.portalOperation(id, token); } catch (error) { operation = error?.code === 'not_configured' ? saved(id, token) : null; }
+      return operation?.id === id && (!accounts || accounts.walletOwner(operation.terms?.buyer?.wallet) === operation.accountId) ? id : null;
+    } catch { return null; }
+  };
+}
+
+export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), logger }) {
+  if (typeof stopped !== 'function') throw new TypeError('stop guard requires a synchronous stopped callback');
+  const markerPath = join(dataDir, MARKER_NAME);
+  let unrecorded = false, stopsSeen = 0;
+  const observed = new Map();
+  const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
+  const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
+  const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
+  const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
+    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
+  const deleteRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ?');
+  const summary = db.prepare(`SELECT MIN(observed_at) AS since,
+    SUM(CASE WHEN operation_id = '*' THEN 0 ELSE 1 END) AS purchases FROM stop_suspensions`);
+  const isoNow = () => new Date(now()).toISOString();
+
+  function rawStopped() {
+    try { if (stopped() === false) return false; } catch { /* An unreadable stop counts as a stop. */ }
+    stopsSeen++;
+    return true;
+  }
+  const stoppedNow = () => unrecorded || rawStopped();
+  function markerPresent() {
+    try { lstatSync(markerPath); return true; } catch (error) { return error?.code !== 'ENOENT'; }
+  }
+  function writeMarker() {
+    try { closeSync(openSync(markerPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)); }
+    catch (error) { if (error?.code !== 'EEXIST') logger?.error?.('stop_suspension_marker_failed', { path: markerPath, code: error?.code ?? 'unknown' }); }
+  }
+  function clearMarker() {
+    try { unlinkSync(markerPath); }
+    catch (error) { if (error?.code !== 'ENOENT') logger?.warn?.('stop_suspension_marker_clear_failed', { path: markerPath, code: error?.code ?? 'unknown' }); }
+  }
+  function failCommit(error) {
+    unrecorded = true;
+    writeMarker();
+    logger?.error?.('stop_suspension_commit_failed', { code: error?.code ?? 'unknown' });
+    return false;
+  }
+  function commitRows(rows) {
+    try {
+      transaction(db, () => { for (const row of rows) insertRow.run(...row); });
+      if (unrecorded) { unrecorded = false; clearMarker(); }
+      return true;
+    } catch (error) { return failCommit(error); }
+  }
+  function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}) {
+    if (operationId) observed.set(operationId, (observed.get(operationId) ?? 0) + 1);
+    const at = isoNow();
+    let exists, existingIds = null;
+    try {
+      exists = Boolean(operationId && purchaseExists.get(operationId));
+      if (unrecorded) existingIds = allPurchases.all().map((r) => r.id);
+    } catch (error) { return failCommit(error); }
+    if (existingIds) return commitRows([['*', at, cause, route], ...existingIds.map((id) => [id, at, cause, route])]) && exists;
+    return exists ? commitRows([[operationId, at, cause, route]]) : false;
+  }
+  const isSuspended = (operationId) => Boolean(operationId && hasRow.get(operationId));
+  function checkEffect({ operationId, route = 'unknown', automatic = false }) {
+    if (stoppedNow()) throw new WritesStopped('writes_stopped', { operationId, route });
+    if (automatic && isSuspended(operationId)) throw new WritesStopped('writes_suspended', { operationId, route });
+  }
+  function afterAuthorization({ operationId, route = 'unknown', automatic = false }) {
+    try { checkEffect({ operationId, route, automatic }); }
+    catch (error) {
+      if (error instanceof WritesStopped && error.code === 'writes_stopped') commitObservation({ operationId, route, cause: 'stopped' });
+      throw error;
+    }
+  }
+  // Refuses while stopped and leaves the row. `taken()` removes it, unless a stop was seen since; `kept()` has it there again
+  // after a refusal, a failure or a call that only read. Neither writes anything for a purchase that was not suspended.
+  // `still()`, for a click that waits, refuses once a pause of this purchase was saved since; an older one does not count.
+  function beginResume({ operationId, route }) {
+    afterAuthorization({ operationId, route });
+    const count = () => observed.get(operationId) ?? 0, suspended = isSuspended(operationId), seen = stopsSeen, opSeen = count();
+    return Object.freeze({
+      still() { if (count() !== opSeen) throw new WritesStopped('writes_suspended', { operationId, route }); },
+      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && count() === opSeen) deleteRow.run(operationId); },
+      kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
+    });
+  }
+  /** For work without a request: true while stopped or paused. A stop met here is kept as a pause. Call it outside a transaction. */
+  function isPaused({ operationId, route }) {
+    if (stoppedNow()) { commitObservation({ operationId, route, cause: 'stopped' }); return true; }
+    return isSuspended(operationId);
+  }
+  const noteObserved = ({ operationId, cause = 'seller_stopped', route = 'sdk' }) => commitObservation({ operationId, route, cause });
+  function readToken(req, done) {
+    const tokenFrom = (value) => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) return typeof value.token === 'string' && value.token ? value.token : null;
+      if (typeof value === 'string') {
+        try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.token === 'string' && parsed.token ? parsed.token : null; }
+        catch { return null; }
+      }
+      return null;
+    };
+    if (req.body !== undefined) {
+      return done(Buffer.isBuffer(req.body) ? (req.body.length <= MAX_BODY_BYTES ? tokenFrom(req.body.toString('utf8')) : null) : tokenFrom(req.body));
+    }
+    if (typeof req.on !== 'function' || req.readableEnded || req.headers?.['content-encoding']) return done(null);
+    let size = 0, settled = false;
+    const chunks = [];
+    const finish = (token) => { if (!settled) { settled = true; done(token); } };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) { finish(null); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => finish(tokenFrom(Buffer.concat(chunks, size).toString('utf8'))));
+    req.on('error', () => finish(null));
+    req.on('aborted', () => finish(null));
+  }
+  function middleware({ formatError, authorize } = {}) {
+    return (req, res, next) => {
+      if (!stoppedNow()) return next();
+      const route = req.path.startsWith('/portal/api/purchase/') ? req.path.split('/').slice(5).join('/') : req.path;
+      const error = new WritesStopped('writes_stopped');
+      const { status, body } = formatError ? formatError(error) : { status: 409, body: { error: error.code, message: error.message } };
+      readToken(req, (token) => {
+        let operationId = null;
+        if (token && typeof authorize === 'function') {
+          try { operationId = authorize(req, token) ?? null; } catch { operationId = null; }
+        }
+        if (operationId) commitObservation({ operationId, route, cause: 'stopped' });
+        if (!res.writableEnded) res.status(status).json(body);
+      });
+    };
+  }
+  function start() {
+    const hadMarker = markerPresent();
+    if (!hadMarker && !rawStopped()) return;
+    const at = isoNow(), cause = hadMarker ? 'unrecorded_stop' : 'stopped_at_start';
+    let ids;
+    try { ids = allPurchases.all().map((r) => r.id); } catch (error) { failCommit(error); return; }
+    if (commitRows([['*', at, cause, 'startup'], ...ids.map((id) => [id, at, cause, 'startup'])]) && hadMarker) clearMarker();
+  }
+  function status() {
+    const stoppedFlag = stoppedNow();
+    try {
+      const row = summary.get();
+      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded, since: row?.since ?? null, purchases: Number(row?.purchases ?? 0) } };
+    } catch {
+      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };
+    }
+  }
+  return Object.freeze({ stoppedNow, rawStopped, isSuspended, isPaused, assertEffect: afterAuthorization, middleware, afterAuthorization, beginResume, checkEffect, commitObservation, noteObserved, status, start });
+}

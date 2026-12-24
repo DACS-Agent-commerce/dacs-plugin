@@ -22,10 +22,17 @@ const allowed = {
     names: ['../fixtures/client-hold-open.mjs'], preloads: []},
   'test/helpers/fee-ceiling-hook.mjs': {replaces: 'the client package in the fee test',
     names: ['../fixtures/fee-ceiling-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
+  // The test that imports it holds one test and runs in a process of its own.
+  'test/helpers/sdk-export-hook.mjs': {replaces: 'the client package, by itself with a fee limit that the test can change',
+    names: ['../fixtures/sdk-export-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/buyer/budget.test.mjs': {replaces: 'nothing itself: it starts a child with the fee hook',
     names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
     names: [], preloads: ['../helpers/activation-hook.mjs']},
+  // It loads server.mjs once more to note which port the real runtime.mjs hands out. The hooks of its children are strings, so `names` does not list them.
+  'test/buyer/runtime.test.mjs': {replaces: 'in its children: the purchase factory, the fee limits, the display checker and the Listing reader as server.mjs imports them, observed or stood in for',
+    names: ['../../src/runtime.mjs', './runtime.mjs', '/src/server.mjs?noting-ports', '?noting-ports', 'module'],
+    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs']},
   'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
     names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/keystore-lock.test.mjs': {replaces: 'nothing itself: it starts the purchase server with its worker loaded first, which answers the admission reads',
@@ -33,6 +40,11 @@ const allowed = {
   // It loads the readers once more beside a client in which one or two functions are recorded, missing or malformed.
   'test/buyer/wallet-journal.test.mjs': {replaces: 'the client package, for the recovery readers only',
     names: ['?client=', '@kynesyslabs/dacs-client'], preloads: []},
+  // It wraps the keystore entry as the step wallet alone calls it. The real entry runs.
+  'test/helpers/keystore-entry-hook.mjs': {replaces: 'nothing: it notes what the step wallet asks of the client\'s keystore entry',
+    names: ['*?entry', '/src/step-wallet.mjs', '?entry', '@kynesyslabs/dacs-client/node-wallet', 'module'], preloads: []},
+  'test/buyer/step-wallet.test.mjs': {replaces: 'nothing itself: it starts children with the fee hook',
+    names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
   // It wraps one export of five modules that the wallet imports. The real one runs unless a test sets an observer.
   'test/helpers/wallet-spies.mjs': {replaces: 'one observed factory in each of five modules of the wallet',
     names: ['*?spy=*', '../dist/spend.js', './guards.mjs', './journal.mjs', './reservation-lane.mjs', './wallet-seam.mjs', '/src/', '?spy=',
@@ -49,6 +61,13 @@ const allowed = {
       'native-agreement-payment-consumer.mjs', 'protocol-purchases.mjs', 'seller-https-connector.mjs',
       'seller-sr2-agreement-consumer.mjs', 'sellerConnector'],
     preloads: []},
+  // It observes two exports of the client as buyer-adapter.mjs imports it, in start tests only.
+  'test/helpers/start-client.mjs': {replaces: "two exports of the client as buyer-adapter.mjs imports it, for start tests",
+    names: ['*?double=adapter', '/buyer/src/buyer-adapter.mjs', '?double=', '@kynesyslabs/dacs-client', 'adapter', 'module'],
+    preloads: []},
+  // It keeps the parts that buyer-adapter.mjs hands to one function of the purchase server. The real function runs.
+  'test/helpers/start-resume-parts.mjs': {replaces: 'nothing: it notes the parts and the calls of the start resume',
+    names: ['*?observe=start-resume', './start-resume.mjs', '/buyer/src/buyer-adapter.mjs', '?observe=', 'module', 'start-resume'], preloads: []},
   // It runs alone in a process that install-archive.test.mjs starts.
   'test/helpers/seller-held-entry.mjs': {replaces: "one function of the client's seller connector, and one text of its protocol code when the caller names a cut",
     names: ['* holds the replaced text once', 'dacs/*'], preloads: []},
@@ -71,6 +90,7 @@ const allowed = {
   // The child notes what the server loads without a wallet mode. The other preload answers one Directory search.
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},
+  'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
   // It appends one call to two files of the wallet SDK and returns every other module as it was loaded.
   'test/buyer/key-call-probe.mjs': {replaces: "the key entries of the wallet SDK's two signing classes, to count their calls",
     names: ['/@kynesyslabs/demosdk/build/', 'Cryptography', 'Demos', 'encryption/Cryptography.js', 'utf8', 'websdk/demosclass.js'],

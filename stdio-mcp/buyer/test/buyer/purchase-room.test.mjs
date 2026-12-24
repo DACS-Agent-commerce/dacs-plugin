@@ -9,6 +9,7 @@ import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {addBinding, largestRest, MAX_APPROVAL_SECTION_BYTES, NEW_TEXT_BYTES, requireTextSizes} from '../../src/approval-records.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 import {laneView, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom} from '../../src/journal.mjs';
+import {approvalRecordHasRoom, createPurchaseGates} from '../../src/purchase-gates.mjs';
 import {approvalsOf, DAY, filesOf, fillTo, finish, idOf, leaveRoom} from './approval-archive-child.mjs';
 import {
   CREATE_COST, createWorld, makePurchase, MESSAGE_KINDS, NOW, paidStep, refuses, sendsOnce, serveRows, signedCreate, START_KINDS, startRows,
@@ -569,6 +570,120 @@ row('an older journal with longer values opens and stays readable, and only new 
     await w.guard.recordApproval2(owner, paidFor(next).approval2);
     await w.guard.closeBinding(owner, {purchaseId: older, approval: 1});
   });
+});
+
+row('a closed purchase that is not over passes the gate, then approval 1 refuses before any signature or request to sign', async t => {
+  const w = await createWorld(t), purchase = w.add(makePurchase({id: idOf(7002)})), {id} = purchase, kept = idOf(7001);
+  await w.journal.withLock(async owner => {
+    await finish(w, owner, kept, {padding: 60_000, operation: {status: 'payment_uncertain'}});
+    await leaveRoom(w.journal, owner, id, {bound: 'section', short: 1});
+  });
+  const saved = document(w), startEffects = w.effects(), startArtifacts = w.artifacts(), startPermits = w.permits;
+  assert.equal(approvalRecordHasRoom(saved), true);
+  const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}});
+  await gates.beforeNew();
+  assert.deepEqual(w.effects(), startEffects);
+  await w.journal.withLock(async owner => {
+    await refuses(w, FULL, () => w.guard.recordApproval1(owner, purchase.approval1));
+  });
+  assert.equal(document(w).approvals?.[id], undefined);
+  assert.ok(kept in document(w).approvals);
+  assert.deepEqual([w.guard.lastRefusal(id).code, w.permits, w.artifacts(), w.effects()], [FULL, startPermits, startArtifacts, startEffects]);
+});
+
+row('a missing archive passes beforeNew unchanged and approval 1 refuses before any signature or request to sign', async t => {
+  const w = await createWorld(t), movedId = idOf(7001), pendingId = idOf(7002), purchase = w.add(makePurchase({id: idOf(7003)})), {id} = purchase;
+  const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}});
+  await w.journal.withLock(async owner => {
+    await finish(w, owner, movedId);
+    await finish(w, owner, pendingId, {padding: 60_000});
+    await leaveRoom(w.journal, owner, id, {bound: 'section', short: 5_000});
+    assert.equal(await w.journal.archiveApprovals(owner, each => each === movedId, id), 1);
+  });
+  const archiveFile = filesOf(w.dir + '/keys').archive;
+  fs.unlinkSync(archiveFile);
+  const startEffects = w.effects(), startArtifacts = w.artifacts(), startPermits = w.permits;
+  assert.equal(purchaseRoom(document(w), id).room, false);
+  assert.equal(approvalRecordHasRoom(document(w)), true);
+  await gates.beforeNew();
+  assert.equal(fs.existsSync(archiveFile), false);
+  assert.deepEqual(w.effects(), startEffects);
+  await w.journal.withLock(owner => refuses(w, 'approval_archive_missing', () => w.guard.recordApproval1(owner, purchase.approval1)));
+  assert.equal(document(w).approvals?.[id], undefined);
+  assert.ok(pendingId in document(w).approvals);
+  assert.deepEqual([w.guard.lastRefusal(id).code, w.permits, w.artifacts(), w.effects()], ['approval_archive_missing', startPermits, startArtifacts, startEffects]);
+});
+
+row('payment reservation unreleased is counted, and movable and unmovable bounds match recordApproval1 at both limits', async t => {
+  for (const bound of BOUNDS) for (const over of [0, 1]) {
+    const label = `unreleased ${bound} +${over}`;
+    const w = await createWorld(t), purchase = w.add(makePurchase({id: idOf(7002)})), {id} = purchase, kept = idOf(7001);
+    const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}});
+    await w.journal.withLock(async owner => {
+      await finish(w, owner, kept, {padding: 60_000, stages: ['anchor'], issued: ['1:anchor-create'], operation: {status: 'cancelled'}});
+      await leaveRoom(w.journal, owner, id, {bound, short: over});
+    });
+    assert.equal(free(w, id, bound) + over, 0, label);
+    const saved = document(w), startEffects = w.effects(), startArtifacts = w.artifacts(), startPermits = w.permits;
+    assert.equal(approvalRecordHasRoom(saved), !over, label);
+    if (!over) {
+      await gates.beforeNew();
+      assert.deepEqual(w.effects(), startEffects, label);
+      await w.journal.withLock(owner => w.guard.recordApproval1(owner, purchase.approval1));
+      assert.ok(id in document(w).approvals && kept in document(w).approvals, label);
+    } else {
+      await assert.rejects(gates.beforeNew(), {code: 'approval_record_full'}, label);
+      assert.deepEqual(w.effects(), startEffects, label);
+      await w.journal.withLock(owner => refuses(w, FULL, () => w.guard.recordApproval1(owner, purchase.approval1)));
+      assert.equal(document(w).approvals?.[id], undefined, label);
+      assert.ok(kept in document(w).approvals, label);
+      assert.deepEqual([w.guard.lastRefusal(id).code, w.permits, w.artifacts(), w.effects()], [FULL, startPermits, startArtifacts, startEffects], label);
+    }
+  }
+
+  for (const bound of BOUNDS) for (const over of [0, 1]) {
+    const label = `movable ${bound} +${over}`;
+    const w = await createWorld(t), purchase = w.add(makePurchase({id: idOf(7002)})), {id} = purchase, movedId = idOf(7001);
+    const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}});
+    await w.journal.withLock(async owner => {
+      await finish(w, owner, movedId);
+      const afterMove = doc => {
+        const drop = map => Object.fromEntries(Object.entries(map ?? {}).filter(([k]) => k !== movedId));
+        return {...doc, approvals: drop(doc.approvals), useIntents: drop(doc.useIntents), approvalArchive: '0'.repeat(64)};
+      };
+      if (bound === 'section') {
+        for (let n = 8001; ; n++) {
+          const cur = afterMove(document(w)), {approvals, useIntents} = cur, rest = largestRest(cur, id).section;
+          const left = MAX_APPROVAL_SECTION_BYTES - bytesOf({approvals, useIntents}) - rest + over;
+          if (left <= 0) break;
+          const section = w.journal.approvalView(owner), empty = bytesOf(bind(idOf(n), 0)(section)) - bytesOf(section);
+          await w.journal.updateApprovals(owner, bind(idOf(n), (left > 55_000 ? 50_000 : left) - empty));
+        }
+      } else {
+        const saved = document(w), nextRev = {...saved, revision: saved.revision + 1};
+        const projected = afterMove({...nextRev, revision: nextRev.revision + 1});
+        const rest = largestRest(projected, id);
+        const growBy = PURCHASE_JOURNAL_MAX_BYTES - bytesOf(projected) - rest.section - rest.other + over;
+        await fillTo(w.journal, bytesOf(nextRev) + growBy, change => w.journal.updateUnderOwner(owner, change));
+      }
+    });
+    const saved = document(w), startEffects = w.effects(), startArtifacts = w.artifacts(), startPermits = w.permits;
+    assert.equal(purchaseRoom(saved, id).room, false, label);
+    assert.equal(approvalRecordHasRoom(saved), !over, label);
+    if (!over) {
+      await gates.beforeNew();
+      assert.deepEqual(w.effects(), startEffects, label);
+      await w.journal.withLock(owner => w.guard.recordApproval1(owner, purchase.approval1));
+      assert.ok(id in document(w).approvals && !(movedId in document(w).approvals), label);
+      assert.ok(movedId in JSON.parse(fs.readFileSync(filesOf(w.dir + '/keys').archive, 'utf8')).moved, label);
+    } else {
+      await assert.rejects(gates.beforeNew(), {code: 'approval_record_full'}, label);
+      assert.deepEqual(w.effects(), startEffects, label);
+      await w.journal.withLock(owner => assert.rejects(() => w.guard.recordApproval1(owner, purchase.approval1), {code: FULL}));
+      assert.equal(document(w).approvals?.[id], undefined, label);
+      assert.deepEqual([w.guard.lastRefusal(id).code, w.permits, w.artifacts()], [FULL, startPermits, startArtifacts], label);
+    }
+  }
 });
 
 row('every limit is exact in bytes', () => {

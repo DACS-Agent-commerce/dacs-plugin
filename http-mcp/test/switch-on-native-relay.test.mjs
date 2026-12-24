@@ -67,6 +67,8 @@ const { startHarness } = await import('./helpers/harness.mjs');
 const { FIXTURE_CHAIN, NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { BINDING_PATH, RPC_PATH, BUYER, OTHER_WALLET, START, HOUR, mountedRelay, nodeRead, release, recordingLogger,
   retainCreate, signedCreate, startRelay } = await import('./helpers/relay-world.mjs');
+const { tenant } = await import('./helpers/two-tenants.mjs');
+const { createSdkWallet } = await import('./helpers/embedded-wallet-flow-fixtures.mjs');
 observations.deregister();
 
 const origin = 'https://127.0.0.1:9443';
@@ -172,7 +174,9 @@ test("an admitted buyer capability resolves the registered keyless transport for
     assert.equal(trace.views.at(-1).options.walletAddress, wallet);
     assert.equal(trace.views.at(-1).options.owner, sdk.owner);
   }
+  w.signedIn.account = 'another';
   assert.equal((await w.post(RPC_PATH, reads(OTHER_WALLET)[2], second)).status, 200);
+  w.signedIn.account = 'buyer';
   assert.equal(trace.sessions.at(-1), w.services[1].service);
   assert.deepEqual(w.node.reads.splice(0), [...prefix, 'getAddressNonce']);
   await retainCreate(w.h, 'first', fixture);
@@ -304,6 +308,88 @@ test("native relay rechecks capability wallet link operation session and binding
   assert.equal(trace.views.length, trace.closed.length);
 });
 
+/** The mounted relay with the app's own account lookup: two buyers with real sign-ins, the first one with the wallet of the stored CREATE. */
+async function signedInPair(t) {
+  const fixture = await stored(), wallet = await createSdkWallet(await import('../public/portal/embedded-wallet/demos-runtime.mjs'), { mnemonic: Array(11).fill('abandon').concat('about').join(' ') });
+  assert.equal(wallet.address, fixture.wallet);
+  const w = await world(t, { account: null, env: { DACS_TRUST_PROXY: '1' } });
+  const [a, b] = [await tenant(w.h, { wallet }), await tenant(w.h)];
+  const capability = w.purchase('first', a.address, a.accountId), other = w.purchase('second', b.address, b.accountId);
+  await w.bind('first', a.accountId);
+  await w.bind('second', b.accountId);
+  await retainCreate(w.h, 'first', fixture);
+  const browser = buyer => ({ cookie: buyer.jar.header(origin + '/portal/api') }), db = w.h.app.db;
+  trace.views.length = trace.closed.length = w.node.reads.length = 0;
+  return Object.assign(w, { fixture, a, b, browser, other,
+    rpc: (headers, body = nodeRead) => w.post(RPC_PATH, body, capability, headers), retained: headers => w.post(BINDING_PATH, readback(fixture), capability, headers),
+    /** Ends every browser sign-in; the answer brings them back. */
+    signOut() {
+      const rows = db.prepare("SELECT * FROM oidc_models WHERE model = 'Session'").all();
+      db.prepare("DELETE FROM oidc_models WHERE model = 'Session'").run();
+      return () => { for (const row of rows) db.prepare(`INSERT INTO oidc_models (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row)); };
+    } });
+}
+
+test("native relay takes live reads and retained readback only with the buyer's own sign-in, before and after a restart", async t => {
+  const w = await signedInPair(t), { a, b, browser } = w;
+  const foreign = [{}, b.bearer(), browser(b), { ...a.bearer(), ...browser(b) }, { ...b.bearer(), ...browser(a) }, { authorization: 'Bearer unknown' }];
+  const refusedBefore = async () => {
+    const sessions = trace.sessions.length;
+    for (const headers of foreign) for (const work of [w.rpc, w.retained]) await refuse(work(headers));
+    assert.equal(trace.sessions.length, sessions, 'no buyer session was looked up');
+    assert.deepEqual(w.node.reads, []);
+    closedViews(0);
+  };
+  await refusedBefore();
+  await refuse(w.post(BINDING_PATH, readback(w.fixture), w.other, b.bearer()));
+  for (const headers of [a.bearer(), browser(a)]) {
+    assert.equal((await w.rpc(headers, reads(a.address)[2])).status, 200);
+    retainedResult(await w.retained(headers), w.fixture);
+  }
+  closedViews(4);
+  await w.h.restart();
+  trace.views.length = trace.closed.length = w.node.reads.length = 0;
+  await refusedBefore();
+  await refuse(w.rpc(a.bearer()));
+  for (const headers of [a.bearer(), browser(a)]) retainedResult(await w.retained(headers), w.fixture);
+  closedViews(2);
+});
+
+test("native relay reads the sign-in again at the queue turn, after the transport is built and after its answer", async t => {
+  const w = await signedInPair(t), { a, browser } = w;
+  // During the transport's own call.
+  for (const [method, work] of [['rpc', w.rpc], ['binding', w.retained]]) {
+    let back;
+    await duringRead(method, () => work(browser(a)), () => { back = w.signOut(); });
+    back();
+    assert.equal((await work(browser(a))).status, 200, method);
+  }
+  // Behind an earlier call of the same purchase, which goes on with its own bearer.
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  trace.gate = async kind => { if (kind === 'rpc') { started.resolve(); await resume.promise; } };
+  const first = w.rpc(a.bearer());
+  await Promise.race([started.promise, first.then(answer => assert.fail(JSON.stringify(answer)))]);
+  const views = trace.views.length, second = w.retained(browser(a));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const back = w.signOut();
+  trace.gate = null;
+  resume.resolve();
+  assert.equal((await first).status, 200);
+  await refuse(second);
+  assert.equal(trace.views.length, views, 'the waiting call built no transport');
+  back();
+  // While the transport is being built.
+  w.node.reset();
+  w.node.mode = 'gated';
+  const building = w.rpc(browser(a)), calls = trace.rpc.length;
+  await Promise.race([w.node.requested, building.then(answer => assert.fail(JSON.stringify(answer)))]);
+  w.signOut();
+  w.node.release();
+  await refuse(building);
+  assert.equal(trace.rpc.length, calls, 'the transport was not called');
+  assert.deepEqual(trace.closed.length, trace.views.length);
+});
+
 test("native relay readback after expiry or restart uses only retained state and never resends", async t => {
   const w = await seeded(t);
   w.clock.at += HOUR;
@@ -343,7 +429,7 @@ test("native relay refuses an unregistered transport and supplies no buyer key",
   assert.equal(options.admission.currentLocal, w.sdk().owner.currentLocal);
   const portal = w.sdk().routeInputs.portal;
   assert.throws(() => createWalletRpcRouter({ ...portal, nativeTransport: view }), TypeError);
-  const relay = await startRelay({ db: w.h.app.db, clock: w.clock, relayAccess: portal.relayAccess,
+  const relay = await startRelay({ db: w.h.app.db, clock: w.clock, relayAccess: portal.relayAccess, requestAccount: async () => 'buyer',
     nativeTransportFor: async () => ({ ...view, rpc: () => assert.fail('unregistered view') }), nativeProfile: portal.nativeProfile });
   t.after(relay.close);
   await refuse(relay.post(RPC_PATH, nodeRead, w.capability));
@@ -500,6 +586,7 @@ test("native relay reuses the process transport owner and never opens a second k
   for (const [id, wallet] of [['one', BUYER], ['two', OTHER_WALLET]]) {
     const cap = w.purchase(id, wallet, id);
     await w.bind(id, id);
+    w.signedIn.account = id;
     assert.equal((await w.post(RPC_PATH, nodeRead, cap)).status, 200);
     assert.equal(trace.views.at(-1).options.journal, journal);
     assert.equal(trace.views.at(-1).options.owner, sdk.owner);
@@ -643,7 +730,10 @@ test("the portal passes both signed options unchanged to the wallet router", asy
     for (const pair of [{ signedAdmission: null, signedTransport: null }, { signedAdmission: Object.freeze({}), signedTransport: Object.freeze({}) }]) {
       const check = (call, direct = false) => assert.throws(call, captured => {
         assert.equal(captured.marker, wallet);
-        for (const key of ['nativeTransportFor', 'relayAccess', 'nativeProfile']) assert.equal(captured.raw[key], portal[key]);
+        for (const key of ['nativeTransportFor', 'relayAccess', 'nativeProfile', 'requestAccount', 'operations', 'accounts']) {
+          assert.ok(portal[key]);
+          assert.equal(captured.raw[key], portal[key]);
+        }
         for (const key of ['signedAdmission', 'signedTransport']) {
           if (!direct) {
             assert.ok(Object.hasOwn(captured.raw, key));

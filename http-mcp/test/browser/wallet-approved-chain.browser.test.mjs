@@ -1,6 +1,7 @@
 // A testnet-tp1 payment or Agreement CREATE is signed, confirmed and broadcast only on the chain that was approved: one
 // view of the node's network answer is taken at approval and compared again at the key, before the confirmation and
-// before the broadcast. Through the real session, boundary, durable records and runtime.
+// before the broadcast. The chain itself is named by its genesis block, read from the node before the approval and again
+// before the signature. Through the real session, boundary, durable records and runtime.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
@@ -19,21 +20,95 @@ function change(answer, path, value) {
   return answer;
 }
 
-// Every member the view holds: dropped, of another type, and another value of the right type.
+// Every member the view holds: dropped, of another type, and another value of the right type. A node need not name its
+// chain, but a chain it names must be the pinned one.
 const difference = (path, value) => ({ name: `${path} ${value === DROPPED ? 'missing' : JSON.stringify(value)}`, apply: (w) => change(w.network, path, value) });
 const UNUSABLE = [
-  difference('chainId', DROPPED), difference('chainId', '7'),
-  difference('chainIdentity', DROPPED), difference('chainIdentity', 7), difference('chainIdentity', OTHER_IDENTITY),
+  difference('chainId', '7'), difference('chainId', -1),
+  difference('chainIdentity', null), difference('chainIdentity', 7), difference('chainIdentity', OTHER_IDENTITY),
+  // The runtime hands over an object, so the member can be there without a value.
+  difference('chainIdentity', undefined),
   difference('forks', DROPPED), difference('forks', 'none'),
   difference('forks.osDenomination', DROPPED), difference('forks.osDenomination.activated', DROPPED), difference('forks.osDenomination.activated', 1),
   difference('forks.signatureDomain', DROPPED), difference('forks.signatureDomain.activated', DROPPED), difference('forks.signatureDomain.activated', 0),
   { name: 'the whole answer unreadable', apply: (w) => { w.network = () => {}; } },
 ];
 // These could be approved, but none of them is what was approved.
-const DIFFERENCES = [...UNUSABLE, difference('chainId', 8), difference('forks.osDenomination.activated', false), difference('forks.signatureDomain.activated', true)];
+const DIFFERENCES = [...UNUSABLE, difference('chainId', DROPPED), difference('chainId', null), difference('chainId', 8),
+  difference('forks.osDenomination.activated', false), difference('forks.signatureDomain.activated', true)];
+// What the server's reading of the genesis block can turn into, and the wallet's answer to it.
+const GENESIS = [
+  { name: 'another genesis', code: 'tp1_identity_unapproved', apply: (w) => { w.genesis = OTHER_IDENTITY; } },
+  { name: 'a failed read', code: 'tp1_authority_failed', apply: (w) => { w.onRead = () => { throw new TypeError('connection reset'); }; } },
+];
 
 for (const kind of KINDS) {
-  test(`${kind}: a network answer that does not name the pinned chain is refused before the approval`, async (t) => {
+  test(`${kind}: the answer a node really gives, which names no chain, is approved, signed and sent`, async (t) => {
+    for (const { name, apply } of [{ name: 'unchanged', apply() {} }, difference('chainId', 1), difference('chainId', 0),
+      // Without an active signature fork no signature holds the chain number.
+      difference('chainId', null), difference('chainId', DROPPED),
+      { name: 'the pinned chain named', apply: (w) => { w.network.chainIdentity = w.binding.chainIdentity; } }]) {
+      const w = await transactionWallet(t, kind);
+      assert.deepEqual(Object.keys(w.network).sort(), ['chainId', 'forkScheduleDigest', 'forks', 'nodeVersion']);
+      apply(w);
+      const answer = await w.send();
+      assert.equal(answer.success, true, name + JSON.stringify(answer.error));
+      assert.deepEqual([w.prompts.length, w.inputs, posts(w)], [1, [w.signed.hash], ['confirmTx', 'broadcastTx']], name);
+      w.restore();
+    }
+  });
+
+  test(`${kind}: with the signature fork active, an answer without a chain number gets no approval page`, async (t) => {
+    for (const { name, apply } of [difference('chainId', null), difference('chainId', DROPPED)]) {
+      const w = await transactionWallet(t, kind);
+      w.network.forks.signatureDomain.activated = true;
+      apply(w);
+      const answer = await w.send();
+      assert.deepEqual([answer.success, answer.error.code, answer.data.state], [false, 'payload_mismatch', 'held'], name);
+      assert.deepEqual([w.prompts, w.inputs, w.auths, w.rows(), posts(w)], [[], [], [], [], []], name);
+      w.restore();
+    }
+  });
+
+  test(`${kind}: the genesis block is read again before the approval page; another one or a failed read shows no page`, async (t) => {
+    for (const { name, code, apply } of GENESIS) {
+      const w = await transactionWallet(t, kind);
+      // A first request ends at its approval page and leaves a genesis reading that is only a moment old.
+      w.onConsent = () => { throw new Error('the page was closed'); };
+      await w.send();
+      assert.deepEqual([w.prompts.length, w.reads > 0, w.rows()], [1, true, []]);
+      w.onConsent = undefined;
+      apply(w);
+      const answer = await w.send();
+      assert.deepEqual([w.prompts.length, w.inputs, w.rows(), posts(w)], [1, [], [], []], name);
+      assert.deepEqual([answer.success, answer.error.code, answer.data.state], [false, code, 'held'], name);
+      w.restore();
+    }
+  });
+
+  test(`${kind}: a genesis block that changes or cannot be read between the approval and the signature gets no signature`, async (t) => {
+    for (const { name, code, apply } of GENESIS) for (const after of ['the approval', 'the signature lease']) {
+      const w = await transactionWallet(t, kind);
+      if (after === 'the approval') w.onConsent = () => apply(w);
+      else w.phase = (phase) => { if (phase === 'signature') apply(w); };
+      const answer = await w.send();
+      assert.deepEqual([answer.success, answer.error.code], [false, code], `${name} after ${after}`);
+      // The runtime is not asked to sign at all.
+      assert.deepEqual([w.prompts.length, w.events.includes('sign'), w.inputs, posts(w)], [1, false, [], []], `${name} after ${after}`);
+      assert.deepEqual(kindsOf(w), after === 'the approval' ? [] : ['signing-started'], `${name} after ${after}`);
+      w.restore();
+    }
+  });
+
+  test(`${kind}: a chain number that is missing at approval and there when the signer asks gets no signature`, async (t) => {
+    const w = await transactionWallet(t, kind);
+    w.network.chainId = null;
+    w.answer = async () => ({ ...structuredClone(w.network), chainId: 7 });
+    const answer = await w.send();
+    assert.deepEqual([answer.error?.code, w.prompts.length, w.inputs, posts(w)], ['payload_mismatch', 1, [], []]);
+  });
+
+  test(`${kind}: a network answer that names another chain or no usable signing rules is refused before the approval`, async (t) => {
     for (const { name, apply } of UNUSABLE) {
       const w = await transactionWallet(t, kind);
       apply(w);
@@ -140,6 +215,36 @@ for (const kind of KINDS) {
     assert.ok(height > 3016, String(height));
   });
 }
+
+test('create: a network answer that differs once the approval is given leaves no record at all', async (t) => {
+  for (const { name, apply } of DIFFERENCES) {
+    const w = await transactionWallet(t, 'create');
+    w.onConsent = () => apply(w);
+    const answer = await w.send();
+    assert.deepEqual([w.prompts.length, w.rows(), w.events.includes('sign'), w.inputs, posts(w)], [1, [], false, [], []], name);
+    assert.equal(w.events.includes('bind'), false, `${name}: the relay lane is not bound`);
+    assert.deepEqual([answer.success, answer.data.state], [false, 'held'], name);
+    assert.ok(['payload_mismatch', 'upstream_unavailable'].includes(answer.error.code), name + answer.error.code);
+    w.restore();
+  }
+});
+
+test('create: a node route that changes after the approval binds no relay lane and leaves no record', async (t) => {
+  const w = await transactionWallet(t, 'create'), { get } = w.journal;
+  // The journal is read after the pass's own connection check, so only the check before the bind can see this change.
+  w.journal.get = (key) => { w.demos.rpc_url = 'https://other.invalid/'; return get(key); };
+  const answer = await w.send();
+  assert.deepEqual([answer.success, answer.data.state, answer.error.code], [false, 'held', 'payload_mismatch'], answer.error.message);
+  assert.deepEqual([w.prompts.length, w.events.includes('bind'), w.rows(), w.inputs, posts(w)], [1, false, [], [], []]);
+});
+
+test('create: an earlier transaction still open in the nonce lane binds no relay lane and leaves no record', async (t) => {
+  const w = await transactionWallet(t, 'create'), earlier = { stage: 'broadcast-started', hash: 'f'.repeat(64), nonce: 0 };
+  await w.journal.put(w.nonceLane, earlier);
+  const answer = await w.send();
+  assert.deepEqual([answer.success, answer.data.state, answer.error.code, answer.data.hash, answer.data.nonce], [false, 'unknown', 'outcome_unknown', earlier.hash, earlier.nonce], answer.error.message);
+  assert.deepEqual([w.prompts.length, w.events.includes('bind'), w.rows(), w.inputs, posts(w)], [1, false, [], [], []]);
+});
 
 test('the write profile lists exactly what sendTransaction accepts, with and without a journal', async (t) => {
   for (const journalled of [true, false]) {

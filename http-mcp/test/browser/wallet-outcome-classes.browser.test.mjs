@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
 import { FAILED_JOURNAL_SAVES, FAILED_SAVES, REFUSED_CONFIRMATIONS, UNCLEAR_CONFIRMATIONS, loseHistory, takenBroadcast } from '../helpers/unknown-outcome-cases.mjs';
 import { refuse } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
-import { EmbeddedWalletError, boundaryAnswer, confirmationClass, knownRefusal } from '../../public/portal/embedded-wallet/outcome-classes.mjs';
+import { EmbeddedWalletError, boundaryAnswer, broadcastTaken, confirmationClass, knownRefusal } from '../../public/portal/embedded-wallet/outcome-classes.mjs';
+import { nodeTook } from '../helpers/node-broadcast-answer.mjs';
 
 const KINDS = ['pay', 'create'];
 const USED_UP = {
@@ -60,10 +61,10 @@ for (const kind of KINDS) {
     });
   }
 
-  test(`${kind}: a save that fails before the confirm request can leave stays a refusal and sends nothing`, async (t) => {
+  test(`${kind}: a save that fails before the confirm request can leave stays a refusal when readable and answers unknown when unreadable`, async (t) => {
     const unsaved = 'The wallet could not save its record of this payment, so it sent nothing.';
     const unopened = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
-    // Once signing may have started, records that cannot be read are answered as a used-up lane, never as an unused one.
+    // Only a readable history can prove that nothing left the wallet; unreadable records always answer unknown.
     for (const [saved, state, message, hold] of [['signing-started', 'held', unopened], ['signed', 'withheld', USED_UP[kind]], ['signed-held', 'withheld', unsaved, true], ['confirm-started', 'withheld', unsaved]]) for (const readable of [true, false]) {
       const w = await transactionWallet(t, kind);
       if (hold) w.onStop = () => { if (kindsOf(w).at(-1) === 'signed') w.stopped = true; };
@@ -73,8 +74,11 @@ for (const kind of KINDS) {
         return true;
       }, new Error('the disk is full'));
       const answer = await w.send();
-      assert.deepEqual([answer.success, answer.error, answer.data.state], [false,
-        { code: 'eb_persist_failed', message: readable ? message : USED_UP[kind] }, readable ? state : 'withheld'], saved);
+      if (readable) {
+        assert.deepEqual([answer.success, answer.error, answer.data.state], [false, { code: 'eb_persist_failed', message }, state], saved);
+      } else {
+        assert.deepEqual([answer.success, answer.error.code, answer.error.cause, answer.data.state], [false, 'outcome_unknown', 'eb_persist_failed', 'unknown'], saved);
+      }
       assert.equal(w.inputs.length, Number(saved !== 'signing-started'));
       assert.deepEqual(posts(w), []);
       w.restore();
@@ -325,4 +329,45 @@ test('a refusal without the kinds of its lane is never reported as unsent', () =
   assert.equal(boundaryAnswer(stopped, { lane: 'l', kinds: ['signed', 'confirm-started'], hash }).state, 'unknown');
   const shown = boundaryAnswer(stopped, { lane: 'l', kinds: [], suspended: { lane: 'l', kind: 'signed-held', code: 'made_up' } });
   assert.equal(shown.data.suspended, undefined);
+});
+
+test('broadcastTaken accepts real node and loopback answers and refuses extra.txHash mismatch, published false and non-mempool dispositions', () => {
+  const hash = 'a'.repeat(64), other = 'b'.repeat(64);
+  const native = nodeTook({ hash, content: { type: 'native' } });
+  const create = nodeTook({ hash, content: { type: 'storageProgram' } });
+  for (const accepted of [
+    native,
+    create,
+    { result: 200, response: { hash, txHash: hash }, require_reply: false, extra: null },
+    { result: 200, response: null, extra: { txHash: hash, disposition: 'mempool', published: true } },
+  ]) assert.equal(broadcastTaken(accepted, hash), true, JSON.stringify(accepted));
+  for (const refused of [
+    { result: 200, response: { hash }, extra: { txHash: other } },
+    { result: 200, response: null, extra: { txHash: hash } },
+    { result: 200, response: null, extra: { hash } },
+    { ...native, extra: { ...native.extra, published: false } },
+    { result: 200, response: { hash }, extra: { disposition: 'rejected' } },
+    { result: 200, response: { hash }, extra: { disposition: null } },
+    { result: 200, response: { hash }, extra: { disposition: '' } },
+    { result: 200, response: { hash }, extra: { published: false } },
+  ]) assert.equal(broadcastTaken(refused, hash), false, JSON.stringify(refused));
+});
+
+test('broadcastTaken refuses top-level answer failures and any own error property even when falsy', () => {
+  const hash = 'a'.repeat(64);
+  const native = nodeTook({ hash, content: { type: 'native' } });
+  for (const refused of [
+    { ...native, error: 'mempool full' },
+    { ...native, success: false },
+    { ...native, published: false },
+    { ...native, error: null },
+    { ...native, error: '' },
+    { ...native, error: false },
+    { ...native, error: 0 },
+    { ...native, error: undefined },
+    { ...native, response: { error: null } },
+    { ...native, response: { error: '' } },
+    { ...native, extra: { ...native.extra, error: null } },
+    { ...native, extra: { ...native.extra, error: 0 } },
+  ]) assert.equal(broadcastTaken(refused, hash), false, JSON.stringify(refused));
 });

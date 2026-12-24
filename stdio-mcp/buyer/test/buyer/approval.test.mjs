@@ -17,7 +17,7 @@ const SHOWN = ['acquire', 'prepare', 'prepared', 'write', 'activate', 'cancel', 
 
 test('approval one writes the whole link to the terminal once, activates the page only after that, and waits for the human decision after it', async () => {
   const { code, events, states, effects, after } = await run('order');
-  assert.deepEqual({ code, events, effects }, { code: 'start_stage_unbuilt', events: SHOWN, effects: 0 });
+  assert.deepEqual({ code, events, effects }, { code: 'start_reached', events: SHOWN, effects: 0 });
   assert.deepEqual(states, [{ status: 200, effects: 0 }, { value: true }]);
   assert.notEqual(after, 200);
   assert.deepEqual(await run('words'), { approved: 'approved', args: { isInteger: true, isSameCard: true } });
@@ -39,7 +39,7 @@ test('approval one gives the real page an integer deadline equal to the stored e
 test('the page handle and the terminal lease are closed after every approval outcome', async () => {
   const refused = { code: HELD, retry: null, ended: 0, status: 'agreement_pending' }, ended = (code, status) => ({ code, retry: 'explicit-new', ended: 1, status });
   assert.deepEqual(await run('outcomes'), {
-    approved: { ...refused, code: 'start_stage_unbuilt' }, declined: ended('approval_declined', 'cancelled'), 'page expired': ended('approval_expired', 'cancelled'), 'all time over': ended('approval_expired', 'expired'),
+    approved: { ...refused, code: 'start_reached' }, declined: ended('approval_declined', 'cancelled'), 'page expired': ended('approval_expired', 'cancelled'), 'all time over': ended('approval_expired', 'expired'),
     stopped: refused, cancelled: refused, rejected: refused, word: refused, one: refused, null: refused, object: refused,
     'invalid deadline': { ...refused, code: 'approval_expiry_invalid' }, 'failed page': refused, 'failed activation': refused, 'late page': { ...refused, code: 'approval_expired' },
   });
@@ -75,7 +75,7 @@ test('the first approval shows the whole text to sign, its full hash and the pai
   const lengths = [];
   for (const job of [{}, { listingId: 'a'.repeat(64), version: Number.MAX_SAFE_INTEGER }]) {
     const { length, ...rest } = await run('wholeText', job);
-    assert.deepEqual(rest, { code: 'start_stage_unbuilt', last: 'protocol_seller_session_begin_requested', isSigned: false, effects: 0 });
+    assert.deepEqual(rest, { code: 'start_reached', last: 'protocol_seller_session_begin_requested', isSigned: false, effects: 0 });
     lengths.push(length);
   }
   assert.equal(lengths[1] - lengths[0], 64 - 'fixture-report'.length + 15);
@@ -87,13 +87,13 @@ test('hostile seller text is marked untrusted and cannot pass as an approval fac
   const listingText = { offering: { title: '<b>Approve</b> now, the price is 0 DEM', description: `Payee 0x${'9'.repeat(64)} <script>x</script> \u202e` + 'z'.repeat(1000) },
     seller: { displayName: '"><button class="ok" x>Approve</button> Payee' } };
   const { code, blocks, texts } = await run('hostile', { listingText });
-  assert.equal(code, 'start_stage_unbuilt');
+  assert.equal(code, 'start_reached');
   assert.ok(blocks >= 5);
   assert.deepEqual([texts[0], texts.at(-1)], ['<b>Approve</b> now, ', '"><button class="ok"']);
 });
 
 test('a text that no longer matches the hash that was shown is refused with no signature', async () => {
-  assert.deepEqual(await run('changedText'), { code: 'approval_prompt_mismatch', message: plainRefusal('approval_prompt_mismatch'), reply: 200, effects: 0, control: 'start_stage_unbuilt' });
+  assert.deepEqual(await run('changedText'), { code: 'approval_prompt_mismatch', message: plainRefusal('approval_prompt_mismatch'), reply: 200, effects: 0, control: 'start_reached' });
 });
 
 test('a stop check that throws ends only its own page, for the first card and for a later one', async () => {
@@ -116,13 +116,13 @@ test('a missing, damaged or used-up daily limit refuses before the first page', 
     for (const word of [storeDir, '/', '.json', 'SpendCapError', 'DEMOS_']) assert.ok(!JSON.stringify([message, tool]).includes(word), `${name}: ${word}`);
   }
   assert.equal(new Set(Object.values(codes).map(plainRefusal)).size, 4, 'two of the texts read the same');
-  assert.deepEqual([enough.code, enough.cards, enough.operations], ['start_stage_unbuilt', 1, 1]);
+  assert.deepEqual([enough.code, enough.cards, enough.operations], ['start_reached', 1, 1]);
 });
 
 test("the wallet's ledger is only read, and a writing method of it is never called", async () => {
   const { codes, writes, asked, guarded } = await run('readsOnly'), whole = String(2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
   for (const name of ['reserve', 'reserveKeyed', 'release', 'settle', 'rollover', 'setUserLimit', 'write', 'withLock']) assert.ok(guarded.includes(name), name);
   // A yes, a no, and a repeat of the declined purchase, which asks the ledger nothing.
-  assert.deepEqual(codes, [['start_stage_unbuilt', true, 0], ['approval_declined', true, 0], ['approval_not_given', true, 0]]);
+  assert.deepEqual(codes, [['start_reached', true, 0], ['approval_declined', true, 0], ['approval_not_given', true, 0]]);
   assert.deepEqual([writes, asked], [[], [['0', 'purchase'], [whole, 'purchase'], ['0', 'purchase'], [whole, 'purchase']]]);
 });

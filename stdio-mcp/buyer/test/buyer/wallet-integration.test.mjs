@@ -7,11 +7,13 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {PAID_WRITE_FEE_CEILING_OS as FEE} from '@kynesyslabs/dacs-client';
+import {createLocalPurchaseAccount, createPurchaseOperations, networkIdentityLabel, PAID_WRITE_FEE_CEILING_OS as FEE, PURCHASE_STATUS_HELP} from '@kynesyslabs/dacs-client';
+import {TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
 import {loadConfig} from '../../dist/config.js';
 import {SpendCapError, SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
-import {capWriter} from '../helpers/cap-worker.mjs';
+import {PURCHASE_ROW_TTL_MS} from '../../src/purchase-store.mjs';
+import {capWriter, statusBuyer} from '../helpers/cap-worker.mjs';
 import {observe} from '../helpers/wallet-spies.mjs';
 import {STAGES, binding, code, dem, gate, purchase} from './settlement-fixture.mjs';
 import {FIELDS, openStoredWallet} from './store-fixture.mjs';
@@ -23,7 +25,6 @@ await import('../helpers/activation-hook.mjs');
 const wallet = await import('../../src/wallet.mjs');
 const seam = await import('../../src/wallet-seam.mjs');
 const {createReservationLane} = await import('../../src/reservation-lane.mjs');
-const {createBuyer} = await import('../../src/engine.mjs');
 
 const DAY = 86_400_000, storage = 2n * dem, payee = '0x' + 'a'.repeat(64);
 const A = purchase('first'), B = purchase('second');
@@ -70,7 +71,7 @@ async function world(t, {cap = 100n * dem, limit = cap, paid = {[A]: {}}, start 
     fences: {beforeSignature: unexpected('signature'), beforeBroadcast: unexpected('broadcast')}, ...options};
   // Each open binds the store of the same keystore. It gets the entries that were written before.
   w.open = async changes => {
-    ({wallet: w.wallet} = await openStoredWallet(t, options => wallet.createKeystoreWalletActions({...w.options, ...changes, ...options}), key));
+    ({wallet: w.wallet, store: w.store} = await openStoredWallet(t, options => wallet.createKeystoreWalletActions({...w.options, ...changes, ...options}), key));
     return w.wallet;
   };
   w.ledger = (path = w.budget) => new SpendLedger(path, 1000n * dem, now);
@@ -2072,17 +2073,56 @@ const inventory = async writer => {
   return {matched: [...new Set(matched.map(r => r.purchaseId))].sort(), unmatched: unmatched.map(r => r.purchaseId).sort()};
 };
 const lanePay = id => [{price: {amountOs: String(dem)}, seller: {payee}}, FEE, storage, id];
+const STATUS_DOMAIN = Object.freeze({network: 'testnet', rail: 'demos-native:DEM', mode: 'public-chain-read',
+  chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity});
+/** Saves a full purchase operation in the wallet's SQLite store at `awaiting_approval` after Agreement commitment. */
+function saveOperation(w) {
+  const now = () => w.time, {address} = JSON.parse(fs.readFileSync(w.key, 'utf8'));
+  const {secret: handoffSecret} = w.store.db.prepare('SELECT handoff_secret AS secret FROM stdio_store_identity').get();
+  const {accountId} = createLocalPurchaseAccount({db: w.store.db, store: w.store.store, wallet: address, now});
+  const ops = createPurchaseOperations({db: w.store.db, store: w.store.store, handoffSecret, handoffTtlMs: PURCHASE_ROW_TTL_MS, now});
+  const expiresAt = new Date(w.time + DAY).toISOString();
+  const terms = {domain: STATUS_DOMAIN, approvalExpiresAt: expiresAt, buyer: {accountId, wallet: address},
+    seller: {claim: 'did:demos:agent:' + 'a'.repeat(64), payee}, listing: {listingId: 'held-listing', version: 1, contentHash: 'd'.repeat(64)},
+    price: {amount: '1', currency: 'DEM', amountOs: String(dem)}, rail: 'demos-native:DEM'};
+  const {operation: {id}} = ops.createIdempotent({accountId, kind: 'purchase', idempotencyKey: 'held-purchase', request: {listingId: 'held-listing'},
+    status: 'agreement_pending', terms, termsHash: 'a'.repeat(64), expiresAt, state: {protocol: {stage: 'identity'}}});
+  ops.transition(id, 'agreement_pending', 'awaiting_approval', {state: {protocol: {stage: 'seller-committed', planned: true}},
+    event: 'protocol_commitment', data: {stage: 'seller-committed'}});
+  return id;
+}
+/** A held purchase whose full operation is saved in the SQLite purchase store beside B. */
+async function heldOperation(t, how) {
+  const w = await world(t, {paid: {[B]: {}}, cap: 500n * dem, options: evidence});
+  const id = saveOperation(w);
+  await save(w, id, payEntry(id));
+  await reserveDirect(w, B);
+  await HELD[how](w, id);
+  return {w, id};
+}
+const storeRows = w => JSON.stringify(['accounts', 'operations', 'operation_events', 'stdio_saved_purchases', 'stdio_purchase_charges', 'stdio_handoff_ended']
+  .map(name => w.store.db.prepare(`SELECT * FROM ${name}`).all()));
+const heldStatusView = id => ({
+  purchaseId: id,
+  outcome: {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null},
+  status: 'awaiting_approval',
+  stage: 'seller-committed',
+  approvals: {1: 'approved', 2: 'open'},
+  labels: {network: networkIdentityLabel(STATUS_DOMAIN), status: PURCHASE_STATUS_HELP.awaiting_approval},
+  next: 'none',
+  message: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for '
+    + 'it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
+});
 
 test('an unmatched purchase stays held after a restart, a day change and a status call', async t => {
   quick(t);
   for (const how of Object.keys(HELD)) await t.test(how, async t => {
     {
-      const w = await heldWorld(t, how);
-      await w.wallet.store.savePurchase(A, {status: 'agreement_anchored'});
-      const before = w.bytes(), expected = {matched: [B], unmatched: [A]};
+      const {w, id} = await heldOperation(t, how);
+      const before = w.bytes(), beforeStore = storeRows(w), expected = {matched: [B], unmatched: [id]};
       const list = () => w.wallet.journal.withLock(owner => w.wallet.lane.reconcileAtOpen(owner));
       await w.open();
-      assert.deepEqual((await list()).unmatched.map(r => r.purchaseId), [A]);
+      assert.deepEqual((await list()).unmatched.map(r => r.purchaseId), [id]);
       /** Everything is read again from the files, by modules that have seen nothing before. */
       const restart = async () => {
         const writer = await capWriter(t, w, 'wallet', {cap: 500n * dem});
@@ -2091,14 +2131,16 @@ test('an unmatched purchase stays held after a restart, a day change and a statu
       };
       const check = async writer => {
         assert.deepEqual(w.bytes(), before);
+        assert.equal(storeRows(w), beforeStore);
         assert.deepEqual(await writer.call('effects'), []);
       };
       await check(await restart());
       w.time += DAY;
       const writer = await restart();
       await check(writer);
-      await assert.rejects(writer.call('status', randomUUID()), code('purchase_record_refused'));
-      assert.equal((await writer.call('status', A)).status, 'agreement_anchored');
+      await assert.rejects(writer.call('status', randomUUID()), code('purchase_id_invalid'));
+      await assert.rejects(writer.call('status', purchase('unknown')), code('purchase_not_found'));
+      assert.deepEqual(await writer.call('status', id), heldStatusView(id));
       await check(writer);
       assert.deepEqual(await inventory(writer), expected);
       await check(writer);
@@ -2377,16 +2419,22 @@ test('a repair of a held purchase refuses another purchase, a new payment and a 
 
   await t.test('not by itself', async t => {
     for (const how of Object.keys(HELD)) {
-      const w = await heldWorld(t, how), before = w.bytes();
+      const {w, id} = await heldOperation(t, how), before = w.bytes(), beforeStore = storeRows(w);
       for (let day = 0; day < 2; day++) {
         await w.open();
-        const {ledger, lane, journal, status = createBuyer({wallet: w.wallet}).status} = w.wallet;
+        const {ledger, lane, journal} = w.wallet;
         for (const name of ['reserveKeyed', 'rollover', 'settle']) ledger[name] = () => assert.fail(name);
-        const calls = [() => journal.withLock(owner => lane.reconcileAtOpen(owner)), () => status(A),
-          () => journal.withLock(() => lane.coverage({purchaseId: A, stage: 'anchor'})), () => check(w),
-          () => journal.withLock(owner => lane.checkBudget(...lanePay(A), {owner, termsHash: 'a'.repeat(64)}))];
+        const buyer = await statusBuyer({
+          wallet: w.wallet, store: w.store, keystorePath: w.key, now: () => new Date(w.time),
+          unexpected: name => () => assert.fail(name),
+        });
+        assert.deepEqual(await buyer.status(id), heldStatusView(id));
+        const calls = [() => journal.withLock(owner => lane.reconcileAtOpen(owner)),
+          () => journal.withLock(() => lane.coverage({purchaseId: id, stage: 'anchor'})), () => check(w, id),
+          () => journal.withLock(owner => lane.checkBudget(...lanePay(id), {owner, termsHash: 'a'.repeat(64)}))];
         for (const call of calls) await call().catch(error => assert.ok(!(error instanceof assert.AssertionError), error.message));
         assert.deepEqual(w.bytes(), before, how);
+        assert.equal(storeRows(w), beforeStore, how);
         w.time += DAY;
       }
     }

@@ -10,13 +10,21 @@ const ENDED = new Set(['cancelled', 'expired', 'agreement_rejected']);
 // The release state of each refusal of the client; any other one is uncertain.
 const REFUSED = new Map([['agreement_handoff_issued', 'may-have-been-sent'], ['agreement_signed_record_present', 'may-have-been-sent'],
   ['agreement_anchor_unproven', 'may-have-been-sent'], ['agreement_delivery_unproven', 'record-unreadable'], ['agreement_handoff_unproven', 'cannot-be-proven'],
-  ['agreement_lane_held', 'held-by-another'], ['journal-busy', 'try-again'], ['journal-reentrant', 'try-again']]);
+  ['agreement_lane_held', 'held-by-another'], ['journal-busy', 'try-again'], ['journal-reentrant', 'try-again'],
+  // The stop is asked before a release starts.
+  ['writes_stopped', 'try-again'], ['stop_check_failed', 'try-again'], ['stop_check_invalid', 'try-again']]);
 
 const isPast = ({ expiresAt }, now) => Date.parse(expiresAt) <= Math.max(now(), Date.now());
 const elapsed = (operation, now) => operation.status === 'agreement_pending' && isPast(operation, now);
+/** Whether a purchase is saved as ended unpaid. */
+export const hasEnded = ({ status }) => ENDED.has(status);
 /** Whether a purchase has ended unpaid, or its time has passed and nobody saved that yet. */
-export const hasRunOut = (operation, now) => ENDED.has(operation.status) || elapsed(operation, now);
+export const hasRunOut = (operation, now) => hasEnded(operation) || elapsed(operation, now);
 const isAnchored = operation => Boolean(operation.state.protocol?.agreement);
+// A paid purchase's stages with nothing more to ask the seller for; the client's own text stands for them.
+const DELIVERY_OVER = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed']);
+const deliveryOpen = ({ status, terms, state: { protocol } }) => status === 'settled_verified' && Boolean(terms.protocol)
+  && !protocol?.sellerSuspension && !DELIVERY_OVER.has(protocol?.stage) && !/-(rejected|failed)$/.test(protocol?.stage ?? '');
 /** Returns the last wallet anchor event of a purchase, or undefined. */
 export const lastAnchorEvent = (ops, id) => ops.history(id).findLast(({ type }) => type === ANCHOR_INTENT || type === ANCHOR_NOT_ISSUED);
 /** Whether the last anchor event says that another purchase held the wallet, so this one made no plan. */
@@ -24,13 +32,15 @@ export const stoppedByLock = event => event?.type === ANCHOR_NOT_ISSUED && event
 /** Whether the last anchor event is an intent that no later event took back. */
 export const anchorStands = event => event?.type === ANCHOR_INTENT;
 
-// The wallet's purchases that may hold it, newest first. One the lock itself stopped made no plan.
-function* plannedPurchases({ ops, accountId, wallet }) {
+// The wallet's purchases that may hold it, newest anchor event first (unanchored first on a tie). One the lock itself stopped made no plan.
+function plannedPurchases({ ops, accountId, wallet }) {
+  const planned = [];
   for (const operation of ops.list(accountId, NEWEST)) {
     if (operation.kind !== 'purchase' || operation.terms.buyer?.wallet !== wallet) continue;
     const event = lastAnchorEvent(ops, operation.id);
-    if (event && !stoppedByLock(event)) yield { operation, event };
+    if (event && !stoppedByLock(event)) planned.push({ operation, event });
   }
+  return planned.sort((a, b) => Date.parse(b.event.at) - Date.parse(a.event.at) || Number(isAnchored(a.operation)) - Number(isAnchored(b.operation)));
 }
 
 /** Returns the id of the purchase that holds the wallet by the app's own records, or null when they do not name one. */
@@ -51,30 +61,33 @@ function fetchState(delivery, args) {
 /**
  * Returns how a purchase read as `status` is shown: `{ status }`, or `{ status, outcomeUnknown: true }` with the status it waited in
  * when its time to approve is over and nothing proves that no wallet got its request. The client reads and saves every such
- * purchase as expired; some answers still carry the saved row, so the time is checked here too. Writes nothing.
+ * purchase as expired; some answers still carry the saved row, so the time is checked here too. A paid purchase whose delivery is
+ * not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
  */
 export function shownPurchase({ ops, delivery, accountId, operationId, status, now }) {
   const operation = ops.get(accountId, operationId), { status: saved, state: { protocol } } = operation;
+  if (deliveryOpen(operation)) return { status, deliveryOpen: true };
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) return { status };
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
   if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {
     // The client sets its mark before it gives the request to the server. The stored request then says whether a wallet fetched it;
     // with the mark but no stored request nothing says so.
     const request = fetchState(delivery, { accountId, operationId });
-    if (request === 'waiting' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status };
+    if (request === 'waiting' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status: 'expired' };
   }
   return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
 }
 
 /**
  * Ends one purchase whose request no wallet fetched, in one write transaction, so a signature, a stored request or a fetch of the
- * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, or `expired`.
- * Returns `{ state, page, buyerSigned }`; every state but `ended` wrote nothing. Throws only what the purchase's own store throws.
+ * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, `expired`, or
+ * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what
+ * the purchase's own store throws.
  */
 export function endAgreement({ db, ops, delivery, accountId, operationId, why, now }) {
   return transaction(db, () => {
     const operation = ops.get(accountId, operationId), protocol = operation?.state.protocol;
-    const answer = (state, page = why) => ({ state, page, buyerSigned: Boolean(protocol?.sessionDelegation?.signature || protocol?.sessionBegin?.body || protocol?.buyerBundle || protocol?.signatures) });
+    const answer = (state, page = why) => ({ state, page });
     const pending = operation?.status === 'agreement_pending';
     if (!operation || isAnchored(operation) || !(pending || ENDED.has(operation.status))) return answer('not-pending');
     const fetched = fetchState(delivery, { accountId, operationId });
@@ -83,7 +96,7 @@ export function endAgreement({ db, ops, delivery, accountId, operationId, why, n
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'expired' && !elapsed(operation, now)) return answer('not-pending');
     ops.transition(operationId, 'agreement_pending', why === 'expired' ? 'expired' : 'cancelled',
-      { data: { reason: why === 'expired' ? 'approval window elapsed' : 'the buyer declined; no wallet fetched the Agreement request' } });
+      { data: { reason: why === 'expired' ? 'approval window elapsed' : `the buyer ${why === 'withdrawn' ? 'withdrew the approval' : 'declined'}; no wallet fetched the Agreement request` } });
     return answer('ended');
   });
 }
@@ -91,22 +104,25 @@ export function endAgreement({ db, ops, delivery, accountId, operationId, why, n
 /**
  * Asks the client to free the wallet from the newest ended purchase that may hold it, and goes on to the next older one while the
  * answer is that a purchase holds nothing. `act` runs a purchase action through the facade's own steps, and `end` saves the expiry
- * of a purchase nobody opened again. Returns null, or a frozen `{ state, purchaseId }`. A refusal never throws.
+ * of a purchase nobody opened again. A stop that comes up in the waits of this loop is met before each write: `act` asks for it
+ * itself, and `stopped` is asked before `end`, so that purchase stays as it was for a later pass. Returns null, or a frozen
+ * `{ state, purchaseId }`. A refusal never throws.
  */
-export async function releaseUnsentAgreement({ act, end, delivery, ops, accountId, wallet, now, pathHeld }) {
+export async function releaseUnsentAgreement({ act, end, delivery, ops, accountId, wallet, now, pathHeld, stopped }) {
   if (pathHeld()) return null;
   let unread = null, purchaseId = null;
   const tell = state => Object.freeze({ state, purchaseId });
   try {
     for (const { operation } of plannedPurchases({ ops, accountId, wallet })) {
+      if (isAnchored(operation)) return unread;
       const ended = ENDED.has(operation.status), args = { accountId, operationId: operation.id };
       if (!ended && !elapsed(operation, now)) continue;
-      if (isAnchored(operation)) return unread;
       purchaseId = operation.id;
       const fetched = fetchState(delivery, args);
       if (fetched === 'fetched') return tell('may-have-been-sent');
       if (fetched === 'unreadable') { unread ??= tell('record-unreadable'); continue; }
       if (!ended) {
+        if (stopped()) return tell('try-again');
         const { state } = end({ ...args, why: 'expired' });
         if (state === 'already-started') return tell('may-have-been-sent');
         if (state === 'record-unreadable') unread ??= tell(state);

@@ -4,7 +4,7 @@
  * off, a small daily cap.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { demToOs } from './amount.js';
@@ -206,6 +206,63 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
     approvalPublicUrl,
     codeFallback,
   };
+}
+
+export function assertPrivateFile(path: string, what: string): void {
+  const st = statSync(path);
+  if (!st.isFile()) throw new Error(`${what} is not a regular file`);
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+    throw new Error(`${what} must not be readable by group/others (chmod 600 ${path})`);
+  }
+}
+
+/** The most bytes a passphrase file may have. */
+const PASSPHRASE_FILE_MAX_BYTES = 4096;
+
+/**
+ * The text of a small private file, or undefined when there is none. It is opened once, without following a link and without waiting for a
+ * pipe. Its type, owner, mode and bytes all come from that one open file, so a change of the path meanwhile has no effect.
+ */
+function readPrivateText(path: string, what: string, maxBytes: number): string | undefined {
+  if (process.platform === 'win32') {
+    if (!existsSync(path)) return undefined;
+    assertPrivateFile(path, what);
+    return readFileSync(path, 'utf8');
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    if (code === 'ELOOP' || code === 'EMLINK') throw new Error(`${what} must not be a link (${path})`);
+    throw e;
+  }
+  const bytes = Buffer.alloc(maxBytes + 1);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`${what} is not a regular file`);
+    if (st.uid !== process.geteuid?.()) throw new Error(`${what} must belong to the user who runs this server (${path})`);
+    if ((st.mode & 0o077) !== 0) throw new Error(`${what} must not be readable by group/others (chmod 600 ${path})`);
+    let length = 0;
+    for (let read = -1; read !== 0 && length < bytes.length; length += read) read = readSync(fd, bytes, length, bytes.length - length, null);
+    if (length > maxBytes) throw new Error(`${what} is too large (at most ${maxBytes} bytes)`);
+    return bytes.toString('utf8', 0, length);
+  } finally {
+    bytes.fill(0);
+    closeSync(fd);
+  }
+}
+
+/** The keystore's passphrase, for both servers: the setting, then `session`, then the private file. An error can name the file. */
+export function readPassphrase(cfg: Pick<Config, 'keystorePassphrase' | 'keystorePassphraseFile'>, session?: string | null): string {
+  let pass = cfg.keystorePassphrase ?? session ?? undefined;
+  if (!pass && cfg.keystorePassphraseFile) {
+    // the file holds the passphrase plus one trailing newline; onboarding refuses passphrases with edge whitespace
+    pass = readPrivateText(cfg.keystorePassphraseFile, 'keystore passphrase file', PASSPHRASE_FILE_MAX_BYTES)?.replace(/\r?\n$/, '');
+  }
+  if (!pass) throw new Error('the keystore needs a passphrase (DEMOS_KEYSTORE_PASSPHRASE or DEMOS_KEYSTORE_PASSPHRASE_FILE)');
+  return pass;
 }
 
 /**

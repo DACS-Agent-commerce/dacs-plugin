@@ -41,7 +41,20 @@ const legacy = {
   // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
-  'portal.js': '24ab38c8bacc0fd4538c484a3df5f362b5ef98b843b6eb14db7e59b3251a04fc',
+  // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
+  // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
+  // Before a payment or delayed purchase signature, the page compares the wallet object, address and payment network with the ones it checked, and keeps an unasked handed-over payment in memory so the buyer can continue with the right wallet.
+  // Fence-wait timeouts never prove nothing was sent, and an unknown-outcome view ends any unsent proof.
+  // A payment_recovery_uncertain refusal on Re-check ends any live unsent proof and redraws the last view.
+  // Shared endProof helper also covers /auto/recheck; pending wallet-error reports keep checking and stop refusals read /view once.
+  // Log unknown-outcome wallet error before follow-up, end unsent proof on refused /report, draw Re-check at deadline and after stop refusal, and keep non-DACS pending poll.
+  // A payment handed out while the wallet changed is kept for the right wallet, a retry reads the purchase first, and each request of the Agreement broker compares the wallet.
+  // A repeated payment shows the purchase as it was just read, and a settled purchase drops the kept payment.
+  // A click on a kept payment goes on only while the purchase it just read and drew still keeps that payment.
+  // The default page offers Re-check DACS steps for open native payments, shows pause/limit wait times, and directs buyers to the click.
+  // Its texts name that button only while the page shows it, and a click refused by a stop or a saved pause draws the saved state.
+  // A payment that no wallet was asked for offers no Re-check unless it is paused, a check that ran out of time draws its view before it logs, and a page that goes on checking by itself names no button.
+  'portal.js': '4b17c377e0425abd5a88e704d4bfdf2c473f6205f7c7a201ae8ce95cc62d612f',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

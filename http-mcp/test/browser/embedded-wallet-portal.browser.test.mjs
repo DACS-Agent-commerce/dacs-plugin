@@ -17,8 +17,10 @@ import http from 'node:http';
 import { auth } from '@modelcontextprotocol/client';
 import { startHarness, CALLBACK_ORIGIN } from '../helpers/harness.mjs';
 import { TestOAuthProvider } from '../helpers/oauth.mjs';
-import { tool, seedSellerListing, linkedUser } from '../helpers/flows.mjs';
-import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
+import { tool, linkedUser } from '../helpers/flows.mjs';
+import { openWalletLink } from '../helpers/wallet-link.mjs';
+import { accountOf, seedHandoffPurchase, switchOnHarness } from '../helpers/switch-on-world.mjs';
+import { openPortal, seededPurchaseTerms, testBrowser } from '../helpers/portal-tp1.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import {
   SDK_MODULES, UI_MODULES, UI, EMBEDDED_WALLET_ASSET_PATH, modulePresence, blockedUnless, chromeSkipReason, launchTestChrome,
@@ -97,7 +99,7 @@ async function expectState(p, state) {
 
 test('default: extension discovery stays the default, nothing embedded loads, no key field exists, and the extension connects as before [browser-real + SIMULATED extension]', gate, async () => {
   const user = await linkedUser(h);
-  const link = (await tool(h, user, 'start_wallet_link')).linkUrl;
+  const link = await tool(h, user, 'start_wallet_link');
   const added = createEphemeralWallet();
   const p = await portalPage({ announce: 'never' });
   // The simulated extension answers connect with its own address.
@@ -108,7 +110,7 @@ test('default: extension discovery stays the default, nothing embedded loads, no
       window.dispatchEvent(new CustomEvent('demosAnnounceProvider', { detail: { provider } }));
     });
   });
-  const response = await p.page.goto(link);
+  const response = await openWalletLink(p.page, link);
   assert.match(response.headers()['content-security-policy'], /script-src 'self'/);
   await p.page.getByText('Wallet found. Connect to continue.').waitFor({ timeout: 8000 });
   await p.page.getByRole('button', { name: 'Use the experimental embedded wallet' }).waitFor();
@@ -172,23 +174,28 @@ test('opt-in: create with the real SDK, connect, lock clears the connection, unl
   await p.context.close();
 });
 
-test('opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]', gate, async () => {
+test('opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]', gate, async (t) => {
+  const { h: sw } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   // A phrase from a fresh wallet created by the SDK on the standalone page.
   const source = await openRecordedPage(browser, cleanups);
-  await source.page.goto(`${h.origin}${EMBEDDED_WALLET_ASSET_PATH}`);
+  await source.page.goto(`${sw.origin}${EMBEDDED_WALLET_ASSET_PATH}`);
   const created = await uiCreate(source.page, freshPassword());
   const phrase = await uiShownPhrase(source.page);
   await source.context.close();
 
-  await requireSdkPurchases(h.origin);
   const seller = createEphemeralWallet();
-  seedSellerListing(h, seller, { listingId: 'embedded-portal', price: '3' });
-  const buyer = await linkedUser(h);
-  const purchase = await tool(h, buyer, 'prepare_purchase', { listingId: 'embedded-portal', version: 1, seller: seller.claim, idempotencyKey: `embedded-portal-${Date.now()}` });
-  assert.equal(purchase.status, 'awaiting_approval');
+  const buyer = await linkedUser(sw);
+  const { id, token } = seedHandoffPurchase(sw, {
+    accountId: accountOf(sw, buyer),
+    wallet: buyer.wallet.address,
+    key: `embedded-portal-${Date.now()}`,
+    status: 'awaiting_approval',
+    protocol: null,
+    terms: seededPurchaseTerms(sw, { seller, listingId: 'embedded-portal', price: '3', amountOs: '3000000000' }),
+  });
 
   const p = await portalPage({ announce: 'later' });
-  await p.page.goto(purchase.approvalUrl);
+  await p.page.goto(`${sw.origin}/portal/purchase/${id}#t=${token}`);
   await expectState(p, 'searching');
   await chooseEmbedded(p);
   // Now let the extension answer the discovery retries that are still running.
@@ -206,18 +213,16 @@ test('opt-in: a deliberate embedded choice survives later extension discovery; r
   await p.page.getByRole('button', { name: 'Approve exact terms' }).click();
   await p.page.locator('#log').getByText(NO_WRITES).waitFor({ timeout: 8000 });
   assert.equal(await p.page.locator('dialog').count(), 0, 'no signature is requested for a flow that needs a transaction');
-  assert.equal((await tool(h, buyer, 'get_purchase_status', { operationId: purchase.operationId })).status, 'awaiting_approval');
+  assert.equal((await tool(sw, buyer, 'get_purchase_status', { operationId: id })).status, 'awaiting_approval');
 
   assert.deepEqual(p.extensionCalls, [], 'the extension was never asked anything');
   assert.equal(await sentinel(p.page), 'existing-extension-stand-in', 'window.demos is untouched');
   assert.deepEqual(p.requests.filter((r) => /\/(challenge|approve|handoff|report)$/.test(new URL(r.url).pathname)), [], 'no purchase challenge, approval, handoff or report request');
   assertNoSecrets([...p.requests, ...p.consoleAll, p.page.url()], [phrase, password], 'portal requests, console and URL');
-  assertNoSecrets(h.logs, [phrase, password], 'plugin server logs');
+  assertNoSecrets(sw.logs, [phrase, password], 'plugin server logs');
   assert.deepEqual(p.consoleErrors, []);
   await p.context.close();
 });
-
-import { openPortal, testBrowser } from '../helpers/portal-tp1.mjs';
 
 test("the shipped purchase approval click dispatches once through the mounted embedded provider; the extension gate refuses before signing", gate, async (t) => {
   const browser = await testBrowser(t);

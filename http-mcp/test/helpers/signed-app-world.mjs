@@ -15,12 +15,13 @@ import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { loadPurchase, seedAgreement } from './create-delivery-world.mjs';
 import { HOUR, recordingLogger } from './relay-world.mjs';
 import { buyerRequests, signedNode } from './signed-relay-world.mjs';
-import { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } from './switch-on-world.mjs';
+import { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, saveRow, tp1Node } from './switch-on-world.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 /**
  * Starts the enabled app over `node`; `relay: 'reject'` makes the keyless relay factory fail. `portal` and `agreementCreate` are the
- * options the composition gave its routers, and `passive` lists the phase of each request the passive resolver served.
+ * options the composition gave its routers, and `passive` lists the phase of each request the passive resolver served. Each relay
+ * request is signed in as the seeded buyer, 'acct-relay'.
  */
 export async function enabledApp(t, { relay, node = tp1Node(), dataDir } = {}) {
   const dir = dataDir ?? mkdtempSync(join(tmpdir(), 'signed-app-')), logger = recordingLogger(), captured = {}, passive = [];
@@ -33,7 +34,7 @@ export async function enabledApp(t, { relay, node = tp1Node(), dataDir } = {}) {
   } };
   function portal(options) {
     captured.portal = options;
-    return createPortalRouter({ ...options, nativeTransportFor: (lane, request) => { passive.push(request.phase); return options.nativeTransportFor(lane, request); } });
+    return createPortalRouter({ ...options, requestAccount: async () => 'acct-relay', nativeTransportFor: (lane, request) => { passive.push(request.phase); return options.nativeTransportFor(lane, request); } });
   }
   const routerFactories = { portal, agreementCreate: options => createAgreementCreateRouter(captured.agreementCreate = options) };
   const app = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, logger, fetchImpl: routedFetch(node),
@@ -51,10 +52,10 @@ export async function enabledApp(t, { relay, node = tp1Node(), dataDir } = {}) {
 /** The signed world over an enabled app: it takes the flows of signed-relay-world.mjs. `close()` closes the app itself. */
 export async function appWorld(t, previous) {
   const node = signedNode(), wallet = previous?.wallet ?? createEphemeralWallet(), clock = { now: () => Date.now() };
-  const { app: { db }, sdk, portal, logger, config, origin, passive, close } = await enabledApp(t, { node, dataDir: previous?.dataDir });
+  const { app, sdk, portal, logger, config, origin, passive, close } = await enabledApp(t, { node, dataDir: previous?.dataDir }), { db } = app;
   if (!previous) {
     seedAgreement(db, wallet, { at: clock.now(), handoffExpiresAt: clock.now() + HOUR });
-    sdk.reserveEffectIds({ operationId: 'purchase', accountId: 'acct-relay', wallet: wallet.address, effect: 'prepareHandoff' });
+    saveRow({ app }, { operationId: 'purchase', accountId: 'acct-relay', wallet: wallet.address });
   }
   const load = () => loadPurchase(db, 'purchase');
   const w = { db, wallet, load, delivery: sdk.delivery, relayAccess: sdk.relayAccess, admission: portal.signedAdmission, nativeTransport: portal.signedTransport,

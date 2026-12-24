@@ -1,5 +1,6 @@
 // The two wallet settings a purchase cannot start without. This only checks that they are set; the wallet's spend ledger does the counting.
-const refusal = code => Object.assign(new Error(code), {code});
+import {markRefusalProof} from './seller-output.mjs';
+const refusal = code => markRefusalProof(Object.assign(new Error(code), {code}), 'before-approval');
 
 /**
  * Throws `purchase_limit_invalid` unless `dailyCapOs` is a bigint of zero or more, in the smallest unit, and `keystore_path_required`

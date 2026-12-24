@@ -13,6 +13,7 @@ import { createAgreementCreateRouter } from '../../src/portal/agreement-create-r
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createChallengeService } from '../../src/wallet/challenges.mjs';
 import { createRelayAccess } from '../../src/wallet/relay-access.mjs';
+import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { seedPurchase, testClock, recordingLogger, PUBLIC_ORIGIN, HOUR } from './relay-world.mjs';
@@ -22,6 +23,16 @@ import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 export const hashOf = (value) => createHash('sha256').update(value).digest('hex');
 export const SIGNED_HASH = 'd3'.repeat(32);
 export const signedHistory = [{ seq: 1, kind: 'signed', passId: 'approval' }];
+/** What the wallet saves before it uses its key, alone and with the `signed` of the same pass after it. */
+export const startedHistory = [{ seq: 1, kind: 'signing-started', passId: 'approval' }];
+export const openedHistory = [...startedHistory, { seq: 2, kind: 'signed', passId: 'approval' }];
+/** Histories that open in an order no wallet writes. */
+export const MISORDERED_HISTORIES = [
+  ['signed', 'signing-started'], ['signing-started', 'signing-started', 'signed'], ['signing-started', 'signed', 'signed'],
+  ['signing-started', 'signed-held', 'signed'], ['signing-started', 'signed-held'], ['signing-started', 'confirm-started'], ['signing-started', 'observed'],
+].map(kinds => kinds.map((kind, index) => ({ seq: index + 1, kind, passId: 'approval', ...(['signed-held', 'confirm-started'].includes(kind) && { stage: 'confirm' }) }))).concat([
+  [startedHistory[0], { ...openedHistory[1], passId: 'another' }], [{ ...startedHistory[0], stage: 'signing' }, openedHistory[1]],
+]);
 
 /** The fixture chain's network fee including gas, in OS. */
 export const WORLD_NETWORK_FEE_OS = 2_000_000_000n;
@@ -32,12 +43,12 @@ function feeReader(networkFeeOs) {
 }
 
 /** Adds `wallet`'s linked account and its purchase 'purchase', whose Agreement is ready to sign. */
-export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'testnet' }) {
-  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt });
-  const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId: 'job-purchase' } };
+export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'testnet', jobId = 'job-purchase' }) {
+  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt, linkId: 'link-challenge' });
+  const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId } };
   db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
-  db.prepare("INSERT INTO wallets VALUES (?, 'acct-relay', 'ed25519', ?, 'link-challenge')").run(wallet.address, new Date(at).toISOString());
+  db.prepare('UPDATE wallets SET linked_at = ? WHERE address = ?').run(new Date(at).toISOString(), wallet.address);
 }
 
 /** The purchase `id` as the operation store returns it, or undefined. */
@@ -49,10 +60,10 @@ export function loadPurchase(db, id) {
 
 /** A real app database and challenge service, with purchase, fee and gate inputs controlled by the test. */
 export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true, network = 'testnet',
-  feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, networkFeeOs = WORLD_NETWORK_FEE_OS, signedLane = null } = {}) {
+  jobId = 'job-purchase', feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, networkFeeOs = WORLD_NETWORK_FEE_OS, signedLane = null } = {}) {
   const db = openDatabase(path), logger = recordingLogger();
   const ops = createOperationStore({ db, handoffSecret: 'TEST-only-delivery'.repeat(2), now: clock.now });
-  if (seed) seedAgreement(db, wallet, { at: clock.now(), network });
+  if (seed) seedAgreement(db, wallet, { at: clock.now(), network, jobId });
   const load = (id = 'purchase') => loadPurchase(db, id);
   const purchases = {
     portalOperation(id, token) {
@@ -67,12 +78,12 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
   const gateState = { on: true, cause: null, stopped: false, held: false };
   const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane, now: clock.now });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: signedLane ?? createSignedLaneReader({ db }), now: clock.now });
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
   const relayAccess = createRelayAccess({ db, now: clock.now });
   const start = () => starts.issue(load(), wallet.address);
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network, owner: `did:demos:agent:${wallet.address.slice(2)}`,
-    artifactKind: 'Agreement', jobId: 'job-purchase', logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
+    artifactKind: 'Agreement', jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const send = (value = request, options = TEST_FEE_LIMIT) => delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [value] }, options);
   let closed = false;
   return { db, ops, chain: feeReader(networkFeeOs), feeCeilingOs, logger, load, wallet, clock, purchases, accounts, starts, start,
@@ -157,13 +168,13 @@ function approvalReader(world, { admission: { binding } }) {
 
 /**
  * The parts that make the installed protocol's service available: Listing eligibility, a fee reader and a declared seller transport
- * to `endpoint`, whose session reads the buyer's approval with `world.load`.
+ * to `endpoint`, whose session reads the buyer's approval with `world.load`, or with the reader that `approvalFor(operation)` returns.
  */
-export function serviceParts(world, held, endpoint = UNREACHABLE_SELLER) {
+export function serviceParts(world, held, endpoint = UNREACHABLE_SELLER, approvalFor = null) {
   const unused = name => () => { throw new Error(`Agreement submission does not use ${name}`); };
   const approval = approvalReader(world, held);
   return { listingVerifier: { verify: unused('the Listing verifier') }, service: { kind: 'fixed-text' }, chain: { getTransactionFees: async () => 1n },
-    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint, approval }),
+    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: operation => ({ endpoint, approval: approvalFor?.(operation) ?? approval }),
       sessionPolicyFor: unused('a session policy'), endpointProofFor: unused('an endpoint proof'), effectBoundary: { signerFor: unused('a session signer') } }) };
 }
 

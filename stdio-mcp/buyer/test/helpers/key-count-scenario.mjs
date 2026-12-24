@@ -17,13 +17,15 @@ syncBuiltinESMExports();
 count(subtle, ['generateKey', 'sign']);
 count(subtle, ['importKey'], (format, key, algorithm, extractable, usages) => usages.includes('sign') || format === 'pkcs8');
 
-const { newest, openBuyer, settle } = await import('./buyer-world.mjs');
+const { newest, openBuyer, settle } = await import('./buyer-world.mjs'), { openServer } = await import('./registered-server.mjs');
 // An Ed25519 private key as text: its fixed first bytes in hex and base64, and the words of a PEM file.
 const START = Buffer.from('302e020100300506032b657004220420', 'hex'), traces = [START, START.toString('hex'), START.toString('hex').toUpperCase(), START.subarray(0, 15).toString('base64'), 'PRIVATE KEY', '"seed"', 'secretKey'];
 
+/** `job.kind` is 'buyer', 'restart' on the same files, or 'server' for a new purchase and one status call through the registered tools. */
 export default async function run(world) {
-  const { keystoreRealPath, isRestart } = world.job, b = openBuyer(world), codes = [];
-  if (!isRestart) codes.push((await settle(b.buyer.buy(b.request))).code, (await settle(b.buyer.resume({ purchaseId: newest(world).id }))).code);
+  const { keystoreRealPath, kind } = world.job, s = kind === 'server' ? await openServer(world) : null, b = s ? s.b : openBuyer(world), codes = [];
+  if (s) codes.push((await s.buy({ new_purchase: true })).answer.code, (await s.status(newest(world).id)).answer.outcome.code);
+  else if (kind === 'buyer') codes.push((await settle(b.buyer.buy(b.request))).code, (await settle(b.buyer.resume({ purchaseId: newest(world).id }))).code);
   else codes.push((await b.buyer.buy(b.request)).outcome.code, (await b.buyer.status(newest(world).id)).outcome.code);
   const used = { ...counts }, files = ['.purchases.json', '.purchases.sqlite', '.purchases.sqlite-wal'].map(end => keystoreRealPath + end).filter(existsSync).map(path => readFileSync(path));
   const found = traces.filter(trace => files.some(file => file.includes(trace))).map(String);

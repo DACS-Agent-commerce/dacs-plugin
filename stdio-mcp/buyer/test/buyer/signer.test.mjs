@@ -319,22 +319,26 @@ row('the monotonic clock passing the pass deadline during the use-intent write s
 });
 
 row("the binder fence runs inside the request's remaining deadline, and a fence answer after it signs no message and leaves the slot unused", async t => {
-  const w = await createWorld(t);
-  await everyKind(w, async ({owner, purchase, input, sign}) => {
+  const w = await createWorld(t), step = () => ({deadlineAt: NOW + 10_000});
+  await everyKind(w, async ({owner, purchase, sign}) => {
     const reached = new Promise(resolve => { w.onFence = () => { resolve(); return new Promise(() => {}); }; });
     Object.assign(w, {now: NOW + 9_995, elapsed: 9_995});
     await refuses(w, 'unavailable', sign);
     await reached;
-    Object.assign(w, {now: NOW, elapsed: 0});
+    assert.deepEqual(w.intents(owner, purchase), []);
+  }, step);
+  await everyKind(w, async ({owner, purchase, input}) => {
+    await w.guard.expect(owner, input);
     // The calendar follows as far as a correction may leave it behind, so only the counter ends the step.
     w.onFence = () => { Object.assign(w, {now: NOW + 5_000, elapsed: 10_000}); };
     await refuses(w, 'unavailable', () => w.request(input.walletRequest.message));
     assert.deepEqual(w.intents(owner, purchase), []);
-    w.reset();
+  }, step);
+  await everyKind(w, async ({sign}) => {
     w.trace.length = 0;
     await sign();
     assert.deepEqual(w.trace, ['bind', 'fence'], 'each use observes the network afresh, then checks that observation');
-  }, () => ({deadlineAt: NOW + 10_000}));
+  }, step);
 });
 
 row('a connection that changes during the fence refuses tp1_local_binding_changed before the approval', async t => {
@@ -1696,6 +1700,184 @@ row('a step refused because its clocks moved apart stays refused when they come 
   await w.journal.withLock(owner => w.step(owner, purchase, 1, () => w.sign(owner, input)));
 });
 
+row('a step refuses when a clock cannot be read or the monotonic counter runs backwards, and stays refused afterwards', async t => {
+  const broken = [null, undefined, NaN, Infinity, -Infinity, '0', false, -1, () => { throw new Error('clock_unreadable'); }];
+  const valueOf = reading => typeof reading === 'function' ? reading() : reading;
+  let readNow = () => w.now, readSteady = () => w.elapsed;
+  const w = await createWorld(t, {ports: {clock: {now: () => readNow()}, monotonic: () => readSteady()}});
+  const purchase = makePurchase();
+  await w.journal.withLock(async owner => {
+    await w.prepare(owner, purchase);
+    await w.guard.recordReapproval(owner, await w.renewal(purchase));
+    for (const bad of broken) {
+      readNow = () => valueOf(bad);
+      for (const approval of [1, 2, 'R']) await refuses(w, 'approval_expired', () => w.guard.requireOpenApproval({purchaseId: purchase.id, approval}, owner));
+      await refuses(w, 'approval_expired', () => w.step(owner, purchase, 1, assert.fail));
+      readNow = () => w.now;
+      readSteady = () => valueOf(bad);
+      await refuses(w, 'unavailable', () => w.step(owner, purchase, 1, assert.fail));
+      readSteady = () => w.elapsed;
+    }
+  });
+  for (const which of ['wall', 'steady']) for (const bad of [null, NaN, Infinity, -1, () => { throw new Error('clock_unreadable'); }]) {
+    const p = makePurchase(), msg = await w.input(p, 'delegation');
+    await inStep(w, 1, async ({owner}) => {
+      await w.guard.expect(owner, msg);
+      if (which === 'wall') readNow = () => valueOf(bad); else readSteady = () => valueOf(bad);
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+      readNow = () => w.now; readSteady = () => w.elapsed;
+      // Once a clock read failed in the step, the step stays refused after the clock recovers.
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    }, {purchase: p});
+  }
+  // A counter that reads normally in timeLeft and then fails in checkClocks still refuses and marks the step.
+  for (const bad of [null, () => { throw new Error('clock_unreadable'); }]) {
+    const p = makePurchase(), msg = await w.input(p, 'delegation');
+    await inStep(w, 1, async ({owner}) => {
+      await w.guard.expect(owner, msg);
+      let calls = 0;
+      readSteady = () => (++calls === 2 ? valueOf(bad) : w.elapsed);
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+      readSteady = () => w.elapsed;
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    }, {purchase: p});
+  }
+  // A monotonic counter that drops by even one millisecond below its start refuses and stays refused when it recovers.
+  for (const kind of PAID_KINDS) for (const phase of PHASES) {
+    const paidWorld = await createWorld(t);
+    paidWorld.elapsed = 10_000;
+    await paidStep(paidWorld, kind, async ({owner, input}) => {
+      await stopsAt(paidWorld, await paidWorld.runPaid(owner, input), phase, 'unavailable', async () => {
+        paidWorld.elapsed = 9_999;
+        await refusesPhases(paidWorld, 'unavailable');
+        paidWorld.elapsed = 10_000;
+        await refusesPhases(paidWorld, 'unavailable');
+      });
+    }, {purchase: makePurchase()});
+  }
+  // A monotonic counter that advances mid-step and then drops back together with the calendar (zero gap) refuses and stays refused.
+  const mid = makePurchase(), midMsg = await w.input(mid, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    Object.assign(w, {now: NOW + 3_000, elapsed: 3_000});
+    await w.guard.expect(owner, midMsg);
+    Object.assign(w, {now: NOW + 2_000, elapsed: 2_000});
+    await refuses(w, 'unavailable', () => w.request(midMsg.walletRequest.message));
+    Object.assign(w, {now: NOW + 3_000, elapsed: 3_000});
+    await refuses(w, 'unavailable', () => w.request(midMsg.walletRequest.message));
+  }, {purchase: mid});
+});
+
+row('a monotonic counter that drops between the two reads of one check refuses and marks the step, while running out of time leaves no mark', async t => {
+  let readSteady = () => w.elapsed;
+  const w = await createWorld(t, {ports: {monotonic: () => readSteady()}});
+  const p = makePurchase(), msg = await w.input(p, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    Object.assign(w, {now: NOW + 1_000, elapsed: 1_000});
+    await w.guard.expect(owner, msg);
+    w.now = NOW + 3_000;
+    let calls = 0;
+    readSteady = () => (++calls === 1 ? 4_000 : 2_000);
+    await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    readSteady = () => w.elapsed;
+    w.elapsed = 4_000;
+    await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+  }, {purchase: p});
+  w.reset();
+  // Running out of time alone does not keep the out-of-range counter value or mark the step.
+  const timed = makePurchase(), timedMsg = await w.input(timed, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    Object.assign(w, {now: NOW + 1_000, elapsed: 1_000});
+    await w.guard.expect(owner, timedMsg);
+    Object.assign(w, {now: NOW + 12_000, elapsed: 12_000});
+    await refuses(w, 'unavailable', () => w.request(timedMsg.walletRequest.message));
+    Object.assign(w, {now: NOW + 2_000, elapsed: 2_000});
+    await w.request(timedMsg.walletRequest.message);
+  }, {purchase: timed});
+});
+
+row('an unreadable calendar read during the approval expiry check of an open step refuses approval_expired and stays refused, while plain expiry leaves no mark', async t => {
+  const valueOf = reading => typeof reading === 'function' ? reading() : reading;
+  let readNow = () => w.now;
+  const w = await createWorld(t, {ports: {clock: {now: () => readNow()}}});
+  for (const bad of [null, NaN, Infinity, -1, () => { throw new Error('clock_unreadable'); }]) {
+    const p = makePurchase(), msg = await w.input(p, 'delegation');
+    await inStep(w, 1, async ({owner}) => {
+      await w.guard.expect(owner, msg);
+      let calls = 0;
+      readNow = () => (++calls === 2 ? valueOf(bad) : w.now);
+      await refuses(w, 'approval_expired', () => w.request(msg.walletRequest.message));
+      readNow = () => w.now;
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    }, {purchase: p});
+    w.reset();
+  }
+  // A valid calendar reading past the approval expiry refuses approval_expired without marking the step.
+  const exp = makePurchase({expiresAt: NOW + 5_000}), expMsg = await w.input(exp, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    await w.guard.expect(owner, expMsg);
+    Object.assign(w, {now: NOW + 5_000, elapsed: 5_000});
+    await refuses(w, 'approval_expired', () => w.request(expMsg.walletRequest.message));
+    w.now = NOW + 4_000;
+    await w.request(expMsg.walletRequest.message);
+  }, {purchase: exp});
+});
+
+row('beginStep refuses when only its third monotonic counter read fails', async t => {
+  const valueOf = reading => typeof reading === 'function' ? reading() : reading;
+  let readSteady = () => w.elapsed;
+  const w = await createWorld(t, {ports: {monotonic: () => readSteady()}});
+  const purchase = makePurchase();
+  await w.journal.withLock(async owner => {
+    await w.prepare(owner, purchase);
+    for (const bad of [null, () => { throw new Error('clock_unreadable'); }]) {
+      let calls = 0;
+      readSteady = () => (++calls === 3 ? valueOf(bad) : w.elapsed);
+      await refuses(w, 'unavailable', () => w.step(owner, purchase, 1, assert.fail));
+      readSteady = () => w.elapsed;
+    }
+  });
+});
+
+row('the network fence timer uses the later of the current and kept monotonic counter values', async t => {
+  let readSteady = () => w.elapsed;
+  const w = await createWorld(t, {ports: {monotonic: () => readSteady()}});
+  const p = makePurchase(), msg = await w.input(p, 'delegation');
+  await inStep(w, 1, async ({owner}) => {
+    await w.guard.expect(owner, msg);
+    Object.assign(w, {now: NOW + 5_000, elapsed: 9_995});
+    let calls = 0, fenceTimer, fenceAnswered = false;
+    readSteady = () => (++calls >= 3 ? 5_000 : w.elapsed);
+    w.onFence = () => new Promise(resolve => {
+      fenceTimer = setTimeout(() => { fenceAnswered = true; resolve(); }, 300);
+    });
+    try {
+      await refuses(w, 'unavailable', () => w.request(msg.walletRequest.message));
+    } finally {
+      clearTimeout(fenceTimer);
+      w.onFence = null;
+      readSteady = () => w.elapsed;
+    }
+    assert.equal(fenceAnswered, false);
+  }, {purchase: p});
+});
+
+row('a renewed delegation step refuses when the two clocks move apart and signs in a new step', async t => {
+  for (const gap of GAPS) {
+    const w = await createWorld(t), purchase = makePurchase();
+    let input;
+    await renewed(w, async ({owner, input: renewalInput}) => {
+      input = renewalInput;
+      w.onFence = () => { w.now = NOW + gap; };
+      await refuses(w, 'unavailable', () => w.sign(owner, input));
+      assert.deepEqual(w.intents(owner, purchase), []);
+      w.now = NOW;
+      w.onFence = null;
+      await refuses(w, 'unavailable', () => w.sign(owner, input));
+    }, {purchase});
+    await w.journal.withLock(owner => w.step(owner, purchase, 'R', () => w.sign(owner, input), {stages: ['anchor']}));
+  }
+});
+
 row('KILL created during the fence read refuses the paid write, because the stop check reruns after the await', t => savesRefuse(t, [
   ['writes_stopped', ({w}) => { w.onFence = w.stop; }],
   ['tp1_local_binding_changed', ({w}) => { w.onFence = () => { w.localReader = () => ({...w.owner.currentLocal(), connectionId: randomUUID()}); }; }],
@@ -1838,9 +2020,14 @@ row('A fresh guard checks the saved transfer against its preview', async t => {
     later.reset();
     assert.deepEqual(later.effects(), start);
     await later.journal.withLock(fresh => later.step(fresh, purchase, input.approval, async () => {
-      const again = await later.preview(await later.paidInput(fresh, purchase, input.kind));
-      for (const call of [() => later.record(fresh, again.shown), () => later.refresh(fresh, again.shown), () => later.claim(fresh, again.shown)])
+      const again = await later.preview(await later.paidInput(fresh, purchase, input.kind)), isPayment = input.kind === 'payment';
+      for (const call of [() => later.record(fresh, again.shown), ...isPayment ? [] : [() => later.refresh(fresh, again.shown)], () => later.claim(fresh, again.shown)])
         await refuses(later, SPENT, call);
+      // The preview of a CREATE names no connection and is the same in every process. The one of a payment is saved anew before its claim.
+      if (!isPayment) return assert.deepEqual(again.shown, shown);
+      assert.deepEqual(await later.guard.retained(input), expected);
+      await later.refresh(fresh, again.shown);
+      expected.content = again.shown.content;
     }));
     assert.deepEqual(await later.guard.retained(input), expected);
   });

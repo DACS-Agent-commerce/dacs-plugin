@@ -6,8 +6,8 @@ the buyer server. [BUYER.md](BUYER.md) explains how to install and run it.
 **Funded purchases are closed.** `STDIO_PURCHASE_ACTIVATION` in
 `buyer/src/activation.mjs` is `held`. In keystore mode, `buyer/src/wallet-seam.mjs`
 refuses `start` and `purchase` with `funded_purchase_unavailable` without loading a
-key, and `buyer/src/engine.mjs` refuses `buy` and `resume` before asking for an
-approval.
+key, and `dacs_buy` answers with the same code before it opens a page, a store or a
+wallet.
 
 ## The signing and transmission seam
 
@@ -32,17 +32,18 @@ SDK client:  prepare ──> [guarded signer] ──> transmit ──> read back
   transmits signed bytes and reads results back. `createDemosPublicChainReader`
   holds no key and reads testnet only; the purchase service decides settlement.
 - **Today:** `buyer/package.json` depends on `@kynesyslabs/dacs-client`, and the
-  guard and reservation lane exist as modules, but `buyer/src/server.mjs` still
-  wires `buyer/src/engine.mjs`, not the client purchase service or the guard. With
-  a keystore, nothing signs or sends.
+  guard and reservation lane exist as modules. `buyer/src/server.mjs` wires
+  `buyer/src/buyer-adapter.mjs`, but over `unboundPurchasePorts()`, which refuse every
+  call, not over the client purchase service or the guard. With a keystore, nothing
+  signs or sends.
 
 ## Where each check runs
 
 | Check | Module | Today |
 | --- | --- | --- |
 | Pinned testnet chain | `createTestnetAdmission` (`buyer/src/admission.mjs`) | `admit` runs at keystore startup and before chain reads; `approval-guard.mjs` calls `beforeSignature`, not wired to `server.mjs` |
-| Local human approval | `bindBuyerSession` (`buyer/src/server.mjs`), `page.mjs`, `approval-terminal.mjs` | Runs on `/dev/tty` and loopback HTTP; links live in memory |
-| Terms unchanged | `buyer/src/engine.mjs` | Re-reads and compares terms before and after each approval |
+| Local human approval | `createBuyerServerFromEnv` (`buyer/src/server.mjs`), `page.mjs`, `approval-terminal.mjs` | Runs on `/dev/tty` and loopback HTTP; links live in memory |
+| Terms unchanged | `buyer/src/buyer-adapter.mjs` | Reads and checks the Listing again before the first approval page; the page shows the saved terms. Runs only once purchases open |
 | Single unresolved write and budget hold | `buyer/src/journal.mjs`, `buyer/src/reservation-lane.mjs` | Keystore mode opens journal and ledger; funded writes are held |
 
 ## What is kept
@@ -64,10 +65,9 @@ opens it, but `buyer/src/server.mjs` doesn't call it yet.
 - In keystore mode, reopening `<keystore>.purchases.json` checks its schema and
   `<keystore>.purchase-initialized`, and refuses if `<keystore>.purchase-lock` was
   left behind (locks are never removed by age).
-- Before a wallet call, `engine.mjs` saves `start_outcome_unknown` or
-  `wallet_outcome_unknown`, and in the journal an `issued` write keeps `active` so
-  nothing overwrites it. A crash in between leaves the purchase unknown, not
-  refused. No write is repeated; recovery reads the chain instead, and
+- No shipped path calls a wallet yet. In the journal an `issued` write keeps
+  `active` so nothing overwrites it: a crash after it leaves the purchase unknown,
+  not refused. No write is repeated; recovery reads the chain instead, and
   no MCP tool here performs that readback.
 
 ## Trust boundaries

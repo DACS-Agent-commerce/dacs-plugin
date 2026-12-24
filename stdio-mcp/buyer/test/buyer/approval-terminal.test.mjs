@@ -42,7 +42,7 @@ test("an unavailable controlling terminal refuses before approval registration a
   let opens = 0, registrations = 0, walletCalls = 0;
   const terminal = createApprovalTerminal({ openSync() { opens++; throw cause; }, closeSync: assert.fail });
   assert.throws(() => terminal.acquire(), refused(cause));
-  const buyer = { buy() { terminal.acquire(); registrations++; walletCalls++; }, status: assert.fail };
+  const buyer = { buy() { terminal.acquire(); registrations++; walletCalls++; }, resume: assert.fail, status: assert.fail };
   const register = t.mock.method(McpServer.prototype, 'registerTool');
   const server = createBuyerServer({ buyer, terminal, projectListing: assert.fail });
   const buy = register.mock.calls.find(call => call.arguments[0] === 'dacs_buy').arguments[2];
@@ -144,9 +144,9 @@ test('each approval needs a finished terminal write and a local decision before 
     // A stop before the call, while the page is open and right after the yes. Afterwards every new buy is refused before the Listing is read.
     assert.deepEqual(rows[fault + ' before'], { code: 'writes_stopped', isError: true, cards: 0, replies: [], ended: 0, next: 'writes_stopped', effects: 0 });
     assert.deepEqual(rows[fault + ' open'], { code: 'buyer_operation_refused', isError: true, cards: 1, replies: [null], ended: 0, next: 'writes_stopped', effects: 0 });
-    assert.deepEqual(rows[fault + ' approved'], { code: 'start_stage_unbuilt', isError: true, cards: 1, replies: [200], ended: 0, next: 'writes_stopped', effects: 0 });
+    assert.deepEqual(rows[fault + ' approved'], { code: SEAM.code, isError: true, cards: 1, replies: [200], ended: 0, next: 'writes_stopped', effects: 0 });
   }
-  for (const moment of ['before', 'open', 'approved']) assert.deepEqual(rows['none ' + moment], { code: 'start_stage_unbuilt', isError: true, cards: 1, replies: [200], ended: 0, next: 'start_stage_unbuilt', effects: 0 });
+  for (const moment of ['before', 'open', 'approved']) assert.deepEqual(rows['none ' + moment], { code: SEAM.code, isError: true, cards: 1, replies: [200], ended: 0, next: SEAM.code, effects: 0 });
   assert.deepEqual([expired.answer.outcome.code, expired.events, approved.answer, approved.events], ['approval_expired', PAGE, SEAM, PAGE]);
   for (const row of [expired, approved]) dead(row);
 });
@@ -176,7 +176,7 @@ test('a client that disconnects ends its open approval and nothing is approved',
   assert.deepEqual(await runRole(t, 'leaves', { when: 'answered' }), { ...LEFT, seen: [200, 200] });
   // A stop alone ends it too, and with neither the yes counts.
   assert.deepEqual(await runRole(t, 'leaves', { when: 'stop' }), { ...LEFT, seen: [200, 404] });
-  assert.deepEqual(await runRole(t, 'leaves'), { ...LEFT, code: 'start_stage_unbuilt', seen: [200, 200] });
+  assert.deepEqual(await runRole(t, 'leaves'), { ...LEFT, code: 'start_reached', seen: [200, 200] });
 
   const { stopWithClient, watchClientClose } = await import('../../src/server.mjs');
   for (const members of [['prepare'], ['prepare', 'prepareReapproval']]) {
@@ -207,7 +207,11 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   // The wallet that the shipped start opens, asked for the most that one paid write may cost.
   async function composed(cap) {
     const { env, clock, runtimeDeps } = keyless(directory(t));
-    const { runtime: { actions } } = await session(t, { env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
+    const { runtime } = await session(t, { env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
+    assert.equal(runtime.actions, undefined);
+    const { createKeystoreWalletActions } = await import('../../src/wallet-seam.mjs');
+    const actions = await createKeystoreWalletActions({ stateDir: runtime.config.stateDir, config: runtime.config,
+      admitTestnet: () => runtime.admission.admit(), bindTestnet: () => runtime.admission.bind(), fences: runtime.admission.fences });
     assert.equal(actions.mode, 'keystore-purchase-only');
     return (anchor, id) => actions.checkBudget(terms, PAID_WRITE_FEE_CEILING_OS, anchor, id);
   }
@@ -222,5 +226,6 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   // Through dacs_buy a spent limit refuses before the page, gives no amount and never reads as an approval.
   const { spent, enough } = await runRole(t, 'limits');
   const spentCode = 'purchase_budget_cap_exceeded', usedUp = refusal(spentCode, { message: plainRefusal(spentCode) });
-  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0 }, { answer: SEAM, cards: 1, terminals: 1, effects: 0 }]);
+  const line = code => [`dacs-buyer dacs_buy: ${code} at call\n`];
+  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0, log: line(spentCode) }, { answer: SEAM, cards: 1, terminals: 1, effects: 0, log: line('start_reached') }]);
 });

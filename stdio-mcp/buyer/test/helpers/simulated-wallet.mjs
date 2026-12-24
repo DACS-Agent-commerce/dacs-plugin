@@ -1,5 +1,5 @@
 // A wallet for tests that signs and spends nothing. Nothing under buyer/src imports this file.
-import {NETWORK} from '../../src/adapters.mjs';
+const NETWORK = 'demos-testnet';
 
 /** Return simulated actions that record calls without signing or spending. */
 export function createOfflineWallet() {

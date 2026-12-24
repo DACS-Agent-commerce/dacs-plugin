@@ -60,10 +60,12 @@ for (const kind of KINDS) {
     assert.deepEqual([reached(w), w.inputs, kindsOf(w)], [['bind'], [], ['signing-started']]);
   });
 
-  test(`${kind}: a lane that cannot be read back after a failed first save counts as used up`, async (t) => {
+  test(`${kind}: a lane that cannot be read back after a failed first save answers unknown`, async (t) => {
     const w = await transactionWallet(t, kind);
     w.indexedDB.abortAt((rows) => saving('signing-started')(rows) && (w.indexedDB.failReads(), true), FULL);
-    checkUsedUp(w, kind, await w.send(), 'eb_persist_failed');
+    const answer = await w.send();
+    assert.deepEqual([answer.success, answer.error.code, answer.error.cause, answer.data],
+      [false, 'outcome_unknown', 'eb_persist_failed', { lane: w.lane, state: 'unknown' }]);
     assert.deepEqual([reached(w), w.inputs], [['bind'], []]);
   });
 
@@ -133,8 +135,9 @@ for (const kind of KINDS) {
     const records = w.rows();
     const { data } = await w.session.request({ method: 'readEffectHistory', params: [{ lane: w.lane }] });
     assert.deepEqual(data, { lane: w.lane, identity, hash, records: [{ seq: 1, kind: 'signed', passId: 'pass' }] });
+    // resumeEffect takes no wallet fence, so another pass's open `signed` row may still be live.
     const resumed = await w.resume();
-    assert.deepEqual([resumed.error.code, resumed.data], ['signed_relay_recovery_unavailable', { lane: w.lane, hash, state: 'withheld' }]);
+    assert.deepEqual([resumed.error.code, resumed.data], ['signed_relay_recovery_unavailable', { lane: w.lane, hash, state: 'unknown' }]);
     const answer = await w.send();
     assert.deepEqual([answer.error.code, answer.data.hash, answer.data.state], ['eb_lane_not_empty', hash, 'withheld']);
     assert.deepEqual([w.inputs, w.posts, w.rows()], [[], [], records]);

@@ -42,6 +42,59 @@ export async function capWriter(t, w, kind, {hold, cap = 100n * 1_000_000_000n, 
   return {call, release, gone, paused: () => reach(PAUSED), contended: () => reach(SEEN)};
 }
 
+/**
+ * Builds the shipped buyer adapter over one test wallet's real journal, ledger, lane and purchase store for status reads.
+ * `heldStep` answers from the lane's own inventory, read once here under the journal lock, by the rule of a full reconciliation run.
+ * Any port that `status` does not need calls `unexpected(name)` when touched.
+ */
+export async function statusBuyer({wallet, store, keystorePath, now, unexpected}) {
+  const {createLocalPurchaseAccount, createPurchaseOperations} = await import('@kynesyslabs/dacs-client');
+  const {createBuyerAdapter} = await import('../../src/buyer-adapter.mjs');
+  const {PURCHASE_ROW_TTL_MS, PURCHASE_SERVICE_MEMBERS} = await import('../../src/purchase-store.mjs');
+  const port = (prefix, names) => Object.freeze(Object.fromEntries(names.map(name => [name, unexpected(`${prefix}.${name}`)])));
+  const forbidCalls = (prefix, target) => new Proxy({}, {
+    get(_, prop) {
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? (...args) => { unexpected(`${prefix}.${String(prop)}`)(); return value.apply(target, args); } : value;
+    },
+  });
+  const clock = {now: () => now().getTime()};
+  const {unmatched} = await wallet.journal.withLock(owner => wallet.lane.reconcileAtOpen(owner));
+  const heldStep = id => unmatched.some(row => row.purchaseId === id) ? 'unmatched-reservation' : null;
+  const {address} = JSON.parse(fs.readFileSync(keystorePath, 'utf8'));
+  const {secret: handoffSecret} = store.db.prepare('SELECT handoff_secret AS secret FROM stdio_store_identity').get();
+  const {accountId} = createLocalPurchaseAccount({db: store.db, store: store.store, wallet: address, now: clock.now});
+  const ops = createPurchaseOperations({db: store.db, store: store.store, handoffSecret, handoffTtlMs: PURCHASE_ROW_TTL_MS, now: clock.now});
+  return createBuyerAdapter({
+    accountId,
+    service: port('service', PURCHASE_SERVICE_MEMBERS),
+    protocol: port('protocol', ['supportsMode']),
+    readers: Object.freeze({
+      operation: id => ops.get(accountId, id),
+      history: id => ops.history(id),
+      operationByKey: unexpected('readers.operationByKey'),
+      token: unexpected('readers.token'),
+    }),
+    getListing: unexpected('getListing'),
+    walletFor: unexpected('walletFor'),
+    guard: port('guard', ['beginStep', 'reapproval']),
+    lane: forbidCalls('lane', wallet.lane),
+    reconciliation: Object.freeze({...port('reconciliation', ['requireReconciled', 'run']), heldStep}),
+    journal: forbidCalls('journal', wallet.journal),
+    page: port('page', ['prepare']),
+    terminal: port('terminal', ['acquire']),
+    guards: port('guards', ['effectsStopped', 'effectsStoppedReason']),
+    verifier: port('verifier', ['verify']),
+    mode: 'keystore',
+    clock,
+    assertPayeeAllowed: unexpected('assertPayeeAllowed'),
+    ledger: forbidCalls('ledger', wallet.ledger),
+    anchorPermit: port('anchorPermit', ['withStep']),
+    savedPurchases: port('savedPurchases', ['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']),
+    binding: Object.freeze({}),
+  });
+}
+
 async function writer({cells, kind, hold, cap, key, stateDir, time}) {
   const lock = join(stateDir, 'spend-ledger.json.lock'), {openSync, renameSync} = fs;
   fs.openSync = (path, ...rest) => {
@@ -72,23 +125,24 @@ async function writer({cells, kind, hold, cap, key, stateDir, time}) {
   }
   Object.assign(process.env, {NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1'});
   await import('./activation-hook.mjs');
-  const {createKeystoreWalletActions} = await import('../../src/wallet.mjs'), {createBuyer} = await import('../../src/engine.mjs');
+  const {createKeystoreWalletActions} = await import('../../src/wallet.mjs');
   const {openStoredWallet} = await import('../buyer/store-fixture.mjs');
   const effects = [], unexpected = name => () => { effects.push(name); throw Error(name); };
   // The store closes when this thread ends.
-  const {wallet} = await openStoredWallet({after() {}}, store => createKeystoreWalletActions({stateDir, now, ...store,
+  const {wallet, store} = await openStoredWallet({after() {}}, s => createKeystoreWalletActions({stateDir, now, ...s,
     config: {network: 'testnet', writesEnabled: true, keystorePath: key, stateDir, dailyCapOs: cap},
     admitTestnet: unexpected('admission'), loadKeystore: unexpected('key load'), openWallet: unexpected('wallet open'),
     fences: {beforeSignature: unexpected('signature'), beforeBroadcast: unexpected('broadcast')},
     settlementEvidence: () => ({isVerifiedEvidence: () => true, currentHistorySeq: () => 5}),
     readUnsentStart: () => JSON.parse(fs.readFileSync(join(stateDir, 'start-proof.json'), 'utf8'))}), key);
+  let buyer;
   Object.assign(calls, {
     effects: () => effects,
     check: (...args) => wallet.checkBudget(...args),
     /** Calls one lane method under a live owner. */
     lane: (method, request) => wallet.journal.withLock(owner => ['coverage', 'egressAllowed'].includes(method)
       ? wallet.lane[method](request) : wallet.lane[method](owner, request)),
-    status: id => createBuyer({wallet}).status(id),
+    status: async id => (buyer ??= await statusBuyer({wallet, store, keystorePath: key, now, unexpected})).status(id),
   });
   return (name, args) => calls[name](...args);
 }

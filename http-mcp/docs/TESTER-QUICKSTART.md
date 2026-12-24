@@ -40,7 +40,7 @@ description of the embedded wallet's local key-entry screen.
 
 Once your wallet holds an account:
 
-1. Open the portal link the plugin gives you, in the browser where the wallet is installed.
+1. In the browser where the wallet is installed, open the portal link and enter the link code the plugin shows with it.
 2. Click **Connect wallet**. The portal only receives your **public address**.
 3. Sign the one-time challenge. It names the site, the purpose and the account, and it does not move funds.
 

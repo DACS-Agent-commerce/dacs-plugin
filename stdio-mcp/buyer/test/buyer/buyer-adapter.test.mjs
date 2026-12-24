@@ -2,13 +2,13 @@
 // processes; a second child is a restart or a second process of the same wallet. The step frame and the two tool calls run here over
 // recording functions. Nothing in this file can sign, send or reach a seller.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { createBuyerAdapter, createPurchaseTools, createStepFrame, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
-import { createBuyer, KEYSTORE_MODE } from '../../src/engine.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
+import { markRefusalProof } from '../../src/seller-output.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
 import { MANY, settle } from '../helpers/buyer-world.mjs';
 import { createScenarioFixture, resultOf } from '../helpers/scenario-fixture.mjs';
@@ -24,7 +24,7 @@ async function open(t) {
 const only = async (t, role, job) => (await open(t)).run(role, job);
 /** What creating one purchase touches: one Listing read, its check here and in the client, one text and one page. The fee is read here, and by
  * the client when it saves the purchase and when it makes the text. */
-const CREATED = { listing: 1, verifier: 2, fee: 3, operations: 1, prompts: 1, cards: 1, terminals: 1 }, IN_PROGRESS = { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false, next: 'resume', message: null };
+const CREATED = { listing: 1, verifier: 2, fee: 3, operations: 1, prompts: 1, cards: 1, terminals: 1 }, IN_PROGRESS = { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: false, next: 'none', message: null };
 /** What a repeat says about a purchase that ended without a yes. The saved purchase does not say whether the person declined or did not answer. */
 const NOT_GIVEN = { code: 'approval_not_given', message: 'This purchase ended before anything was sent, and nothing was paid.' };
 
@@ -60,6 +60,10 @@ test('the step frame runs reconcile, mark, preflight, rollover, record, coverage
   assert.deepEqual({ ...opened, stillCovers: null }, { purchaseId: id, operationId: 'step-1', priceOs: 5n, stages, deadlineAt: 7000, approval: 1, stillCovers: null });
   assert.equal(guarded.stillCovers, opened.stillCovers);
   assert.equal(guarded.deadlineAt, 7000);
+  // A preflight deadline later than the caller's never extends the step's deadline.
+  const later = framePorts();
+  await createStepFrame(later.ports)(later.step({ preflight: ({ deadlineAt }) => ({ deadlineAt: deadlineAt + 1000 }) }));
+  assert.deepEqual([later.of('guard')[0][0].deadlineAt, later.of('wallet')[0][0].deadlineAt], [9000, 9000]);
   assert.deepEqual(Object.keys(worked).sort(), ['historyMark', 'markHistory', 'operation', 'owner', 'token', 'wallet']);
   assert.deepEqual([worked.owner, worked.operation.state, worked.token, worked.historyMark], [f.owner, 'recorded', 'a token', 2]);
 
@@ -197,7 +201,7 @@ test('a cancel refused because time ran out still ends the purchase', async t =>
   // Without a finished purchase there is nothing new to start.
   assert.deepEqual([noAccess.first.code, noAccess.first.status, noAccess.first.retry, noAccess.last], ['approval_declined', 'agreement_pending', 'none', 'protocol_seller_session_begin_requested']);
   assert.deepEqual([noAccess.again.code, noAccess.again.class], ['purchase_in_progress', 'progress']);
-  assert.deepEqual([moved.first.code, moved.first.status, moved.first.retry, moved.again.retry], ['approval_declined', 'broadcast_reported', 'none', 'resume']);
+  assert.deepEqual([moved.first.code, moved.first.status, moved.first.retry, moved.again.retry], ['approval_declined', 'broadcast_reported', 'none', 'none']);
   // A payment result cannot come from a purchase that was never approved, so it is shown as it is saved.
   assert.deepEqual([settled.first.class, settled.first.code, settled.first.retry], ['readback-only', 'payment_failed', 'none']);
 });
@@ -222,7 +226,7 @@ test('one purchase with an unknown outcome blocks every new purchase on the wall
       assert.deepEqual(rows, [{}, { byKey: 1 }, {}].map(touched => ({ ...refused, touched })), stage);
       assert.deepEqual([repeat, sameView], [{ byKey: 1 }, true]);
     }
-    assert.deepEqual(settled, { code: 'start_stage_unbuilt', cards: 1 });
+    assert.deepEqual(settled, { code: 'start_reached', cards: 1 });
   }));
 });
 
@@ -237,6 +241,20 @@ test('a write left by another process after the approval stops the next step', a
   }
 });
 
+test('while one process runs a step of a purchase, another process gets no step of it and opens no wallet', async t => {
+  const { run } = await open(t), [held, asked] = await Promise.all(['holdsStep', 'asksDuringStep'].map(role => run(role, { barrier: 2 })));
+  for (const kind of ['start', 'pay', 'renewal']) assert.deepEqual(asked.rows[kind], { code: 'journal_locked', calls: [] }, kind);
+  assert.deepEqual(held, { value: 'worked', calls: ['preflight', 'rollover', 'record', 'coverage', 'register', 'guard', 'wallet', 'close', 'end', 'release'] });
+  assert.equal(asked.after, 'worked');
+});
+
+test('a step whose save fails opens no wallet and leaves the purchase as it was, also after a restart', async t => {
+  const { run } = await open(t), { id: purchaseId, before, rows, after, effects } = await run('failedSave');
+  assert.deepEqual(before, { purchaseId, status: 'agreement_pending', ...IN_PROGRESS });
+  assert.deepEqual(rows, ['start', 'pay'].flatMap(kind => ['purchase_journal_write_refused', 'purchase_journal_commit_uncertain'].map(code => ({ kind, code, calls: ['preflight', 'rollover'], view: before }))));
+  assert.deepEqual([after, effects, await run('statusAgain', { id: purchaseId })], ['worked', 0, before]);
+});
+
 test("a seller whose address is not on the user's list gets no page and no signature", async t => {
   const NOT = 'purchase_payee_not_allowed', BAD = 'purchase_allowlist_invalid', before = { byKey: 1, listing: 1, verifier: 2, fee: 2, operations: 1 }, stopped = code => ({ code, calls: [] });
   const [refused, malformed, allowed] = [await only(t, 'payees', { allowed: ['0x' + '1'.repeat(64)] }), await only(t, 'payees', { allowed: 'malformed' }), await open(t)];
@@ -246,7 +264,7 @@ test("a seller whose address is not on the user's list gets no page and no signa
   }
   const own = await allowed.run('payees', { allowed: 'own' }), restarted = await allowed.run('payees', { allowed: ['0x' + '1'.repeat(64)] }), none = await only(t, 'payees', { allowed: null });
   for (const answer of [own, none]) {
-    assert.deepEqual(answer.rows, { new: { code: 'start_stage_unbuilt', touched: { byKey: 1, ...CREATED } }, repeat: { code: 'purchase_in_progress', touched: { byKey: 1 } } });
+    assert.deepEqual(answer.rows, { new: { code: 'start_reached', touched: { byKey: 1, ...CREATED } }, repeat: { code: 'purchase_in_progress', touched: { byKey: 1 } } });
     assert.equal(answer.steps['as given'].code, null);
     assert.deepEqual([answer.steps.removed, answer.steps.malformed], [stopped(NOT), stopped(BAD)]);
   }
@@ -259,28 +277,20 @@ test('a saved purchase without an Agreement cannot be started, paid or resumed',
   assert.deepEqual(await only(t, 'noAgreement'), { buy: { code: 'agreement_mode_required', touched: { byKey: 1 } }, steps: { start: refused, pay: refused, renewal: refused, page: refused }, control: 'worked', status: true, isUnchanged: true, effects: 0 });
 });
 
-test('the old engine never gets a wallet that can sign', async () => {
-  const touched = [], untouchable = (name, own = {}) => new Proxy(own, { get(target, key) { if (key in target) return target[key]; touched.push(`${name}.${String(key)}`); return undefined; } });
-  const store = Object.fromEntries(['savePurchase', 'getPurchase', 'listPurchases'].map(name => [name, () => { touched.push(name); }]));
-  const old = createBuyer({ wallet: untouchable('wallet', { mode: KEYSTORE_MODE }), store, chain: untouchable('chain'), listing: untouchable('listing'), directory: untouchable('directory'), buyerAddress: '0x' + 'b'.repeat(64), stateDir: '/nowhere' });
-  touched.length = 0;
-  const approve = () => { touched.push('page'); };
-  for (const call of [() => old.buy({ ...LISTING }, approve), () => old.resume(id, approve)]) assert.equal((await settle(call())).message, 'funded_purchase_unavailable');
-  assert.deepEqual(touched, []);
-  for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /engine\.mjs|createBuyer\b|wallet(-seam)?\.mjs/, name);
-});
-
 test('the buyer never creates, stores or uses a session key', async t => {
   const { fixture } = await open(t), counting = new URL('../helpers/key-count-scenario.mjs', import.meta.url).href, codes = [];
-  for (const isRestart of [false, true]) {
-    const { used, files, found, effects, ...rest } = await resultOf(fixture, counting, { isRestart, purchaseLimits: MANY });
+  for (const kind of ['buyer', 'restart', 'server']) {
+    const { used, files, found, effects, ...rest } = await resultOf(fixture, counting, { kind, purchaseLimits: MANY });
     assert.ok(Object.keys(used).length >= 7 && Object.values(used).every(count => count === 0), JSON.stringify(used));
     assert.ok(files >= 2);
     assert.deepEqual([found, effects], [[], 0]);
     codes.push(...rest.codes);
   }
-  assert.deepEqual(codes, ['start_stage_unbuilt', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress']);
-  assert.doesNotMatch(source('buyer-adapter.mjs'), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/);
+  // The registered tool shows the closed code in place of the internal one.
+  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
+  for (const name of readdirSync(new URL('../../src/', import.meta.url))) assert.doesNotMatch(source(name), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/, name);
+  // A wallet reaches the buyer only through its port.
+  for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /wallet(-seam)?\.mjs/, name);
 });
 
 test('a held activation refuses buy with funded_purchase_unavailable before any key read, listing read, approval or wallet call', async t => {
@@ -303,8 +313,8 @@ test('two processes racing the first prepare leave one operation row and one App
   const { fixture, run } = await open(t), both = await Promise.all([1, 2].map(() => run('race', { barrier: 2, purchaseLimits: undefined }))), { operations } = await fixture.inspect();
   assert.deepEqual([operations, both[0].cards + both[1].cards, both[0].effects + both[1].effects], [1, 1, 0]);
   const [winner, loser] = both.toSorted((a, b) => b.cards - a.cards);
-  assert.equal(winner.code, 'start_stage_unbuilt');
-  // The loser finds the purchase, or it meets the lock that the winner holds for one read.
+  // Each one may meet the lock that the other holds for one read. The loser else finds the purchase.
+  assert.ok(['start_reached', 'journal_locked'].includes(winner.code), winner.code);
   assert.ok(['purchase_in_progress', 'journal_locked'].includes(loser.code), loser.code);
   assert.equal(loser.terminals, 0);
   if (loser.id) assert.equal(loser.id, winner.saved);
@@ -313,7 +323,7 @@ test('two processes racing the first prepare leave one operation row and one App
 test('a unique-key conflict is retried once, a second conflict refuses idempotency_conflict, and a different request under the same key refuses at once', async t => {
   const [{ code, touched, twice, once }, overtaken] = await Promise.all([only(t, 'conflicts'), only(t, 'overtaken')]);
   assert.deepEqual(twice, { code: 'idempotency_conflict', touched: { byKey: 1, listing: 1, verifier: 3, fee: 1 }, effects: 0 });
-  assert.deepEqual(once, { code: 'start_stage_unbuilt', touched: { byKey: 1, ...CREATED, verifier: 3 }, effects: 0 });
+  assert.deepEqual(once, { code: 'start_reached', touched: { byKey: 1, ...CREATED, verifier: 3 }, effects: 0 });
   assert.deepEqual([code, touched], ['idempotency_conflict', { byKey: 1 }]);
   const { isWinner, touched: read, purchaseId, ...view } = overtaken;
   assert.ok(isWinner && purchaseId);
@@ -342,7 +352,18 @@ test('a repeat after Approval 1 was declined or expired returns the first purcha
   assert.deepEqual(named(true), ['without the text', 'expired without the text', 'with the text']);
   assert.deepEqual(named(true).map(name => [rows[name].code, rows[name].message, rows[name].retry]), Array(3).fill([NOT_GIVEN.code, NOT_GIVEN.message, 'explicit-new']));
   for (const name of named(false)) assert.deepEqual([rows[name].class, rows[name].retry], ['readback-only', 'none'], name);
-  assert.deepEqual(fresh, { code: 'start_stage_unbuilt', created: 1, isNew: true });
+  assert.deepEqual(fresh, { code: 'start_reached', created: 1, isNew: true });
+});
+
+test('a repeat of an expired or a cancelled purchase whose records do not match shows the hold, as its status does', async t => {
+  const { rows, effects } = await only(t, 'endedAndHeld');
+  assert.deepEqual([Object.keys(rows), effects], [['expired', 'cancelled'], 0]);
+  for (const [status, { isSame, before, again, touched, asStatus }] of Object.entries(rows)) {
+    const { purchaseId } = before, ended = { purchaseId, status, class: 'refused', ...NOT_GIVEN, retry: 'explicit-new', transportInvoked: false, next: 'none' };
+    assert.deepEqual([isSame, before], [true, ended], status);
+    assert.deepEqual(again, { purchaseId, status, class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null, next: 'none', message: plainRefusal('purchase_held_unmatched') }, status);
+    assert.deepEqual([touched, asStatus], [{ byKey: 1 }, true], status);
+  }
 });
 
 test('the composed account id reaches prepare and cancel, and a different or missing account id fails', async t => {
@@ -354,7 +375,7 @@ test('the composed account id reaches prepare and cancel, and a different or mis
 
 test('a repeat of an existing purchase returns it even after its Listing is withdrawn or refused', async t => {
   const { run } = await open(t), first = await run('listed'), { rows, foreign, foreignListings } = await run('withdrawn');
-  assert.deepEqual([first.result, first.isError, first.touched], [{ code: 'start_stage_unbuilt' }, true, { byKey: 1, ...CREATED, ended: 0 }]);
+  assert.deepEqual([first.result, first.isError, first.touched], [{ code: 'start_reached' }, true, { byKey: 1, ...CREATED, ended: 0 }]);
   const codes = { withdrawn: 'listing_not_found', unread: 'directory_origin_required', held: 'profile_not_admitted', mismatch: 'listing_mismatch', unsold: 'listing_not_transactable' };
   assert.deepEqual(rows.map(({ name }) => name), Object.keys(codes));
   for (const { name, again } of rows) assert.deepEqual(again, { isError: false, isSame: true, code: 'purchase_in_progress', touched: { byKey: 1 } }, name);
@@ -367,7 +388,7 @@ test('a repeat of an existing purchase returns it even after its Listing is with
   assert.deepEqual([foreign, foreignListings], ['listing_not_transactable', 1]);
 });
 
-test('buy ends after Approval 1 with start_stage_unbuilt before any reservation, wallet or seller request, and resume refuses resume_unbuilt before any read', async t => {
+test('buy goes from Approval 1 to the first locked step of the start before any reservation, wallet or seller request, and resume refuses resume_unbuilt before any read', async t => {
   const { effects, resumed, view, stage, approvals } = await only(t, 'seam');
   assert.equal(effects, 0);
   assert.deepEqual([resumed.code, resumed.touched], ['resume_unbuilt', {}]);
@@ -389,7 +410,7 @@ test("status reports the client's readback state and never reports paid from loc
     // The history holds a reported payment here, and the journal a claimed one. Neither is a result.
     assert.deepEqual([row.purchaseId, row.status], [purchaseId, status]);
     assert.ok(['unknown', 'readback-only'].includes(row.class), `${status}: ${row.class}`);
-    assert.ok(['resume', 'none'].includes(row.retry) && row.transportInvoked === null && row.message === null, status);
+    assert.ok(row.retry === 'none' && row.transportInvoked === null && row.message === null, status);
   }
   assert.deepEqual([unknown.code, malformed.code], ['purchase_not_found', 'purchase_id_invalid']);
 });
@@ -409,7 +430,7 @@ test('diagnostics reports availability, activation, wallet mode and stop on ever
   const inputs = { ...unboundPurchasePorts(), async getListing() {}, page: {}, terminal: {}, guards: { effectsStopped: () => false, effectsStoppedReason: () => null }, mode: 'keystore', clock: { now: () => 0 } };
   assert.deepEqual(createBuyerAdapter(inputs).diagnostics(), { ...on, fundedPurchaseAvailable: false, activation: 'held' });
   // A missing input stops the start of the buyer, and not a purchase later on.
-  for (const name of ['getListing', 'walletFor', 'assertPayeeAllowed', 'readers', 'ledger', 'journal', 'service']) assert.throws(() => createBuyerAdapter({ ...inputs, [name]: undefined }), { code: HELD }, name);
+  for (const name of ['getListing', 'walletFor', 'assertPayeeAllowed', 'readers', 'ledger', 'journal', 'service', 'anchorPermit', 'savedPurchases', 'binding']) assert.throws(() => createBuyerAdapter({ ...inputs, [name]: undefined }), { code: HELD }, name);
   assert.throws(() => createBuyerAdapter({ ...inputs, ledger: { reserve() {} } }), { code: HELD }, 'a ledger that cannot compare');
 });
 
@@ -419,13 +440,13 @@ const answers = () => shared ??= (async () => {
   const fixture = await createScenarioFixture();
   try { const given = await resultOf(fixture, scenario, { role: 'answers', purchaseLimits: MANY }); return { ...given.views, again: await resultOf(fixture, scenario, { role: 'statusAgain', id: given.id }) }; } finally { await fixture.dispose(); }
 })();
-const shows = ({ class: cls, code, retry, transportInvoked, message }) => ({ class: cls, code, retry, transportInvoked, message }), UNKNOWN = { class: 'unknown', code: 'payee_unknown', retry: 'resume', transportInvoked: true, message: null };
+const shows = ({ class: cls, code, retry, transportInvoked, message }) => ({ class: cls, code, retry, transportInvoked, message }), UNKNOWN = { class: 'unknown', code: 'payee_unknown', retry: 'none', transportInvoked: true, message: null };
 
 test("a first request's authenticated refusal is reported as refused when no earlier request was made", async () => {
   assert.deepEqual(shows((await answers()).first), { class: 'refused', code: 'payee_unknown', retry: 'none', transportInvoked: true, message: null });
 });
-test('status on that purchase is not refused, releases nothing and shows unknown with retry resume', async () => {
-  assert.deepEqual(shows((await answers()).status), { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: null, message: null });
+test('status on that purchase is not refused, releases nothing and shows unknown without a retry', async () => {
+  assert.deepEqual(shows((await answers()).status), { class: 'unknown', code: 'purchase_in_progress', retry: 'none', transportInvoked: null, message: null });
 });
 test('one clean restart shows the same status as before the restart', async () => {
   const { status, again } = await answers();
@@ -447,7 +468,7 @@ test('an unreadable history mark makes every answer unknown', async () => {
 test('a purchase whose fees and storage could pass the limit is refused before anything is prepared', async t => {
   const { rows, said, found } = await only(t, 'cost'), read = { listing: 1, verifier: 1, fee: 1 };
   assert.deepEqual(rows, {
-    'at the limit': { code: 'start_stage_unbuilt', touched: CREATED, effects: 0 }, over: { code: 'purchase_charge_cap', touched: read, effects: 0 },
+    'at the limit': { code: 'start_reached', touched: CREATED, effects: 0 }, over: { code: 'purchase_charge_cap', touched: read, effects: 0 },
     unread: { code: 'fee_read_failed', touched: read, effects: 0 }, malformed: { code: 'payment_network_fee_invalid', touched: read, effects: 0 },
   });
   assert.deepEqual(said, { result: { code: 'purchase_charge_cap', message: plainRefusal('purchase_charge_cap') }, isError: true });
@@ -457,15 +478,32 @@ test('a purchase whose fees and storage could pass the limit is refused before a
 test('the two tool calls pass the agreed arguments and return only a view or a closed refusal', async () => {
   const given = [], view = Object.freeze({ purchaseId: id });
   let answer = async () => view;
-  const tools = createPurchaseTools({ async buy(...args) { given.push(args); return answer(); }, async status(...args) { given.push(args); return answer(); } }), { listingId, version, seller } = LISTING;
+  const buyer = {
+    async buy(...args) { given.push(['buy', this === buyer, ...args]); return answer(); },
+    async resume(...args) { given.push(['resume', this === buyer, ...args]); return answer(); },
+    async status(...args) { given.push(['status', this === buyer, ...args]); return answer(); },
+  };
+  const tools = createPurchaseTools(buyer), { listingId, version, seller } = LISTING;
   for (const [flag, newPurchase] of [[{}, false], [{ new_purchase: false }, false], [{ new_purchase: true }, true]]) assert.deepEqual(await tools.buy({ ...LISTING, ...flag }), { result: view, isError: false }, String(newPurchase));
+  assert.deepEqual(await tools.buy({ purchaseId: id }), { result: view, isError: false });
   assert.deepEqual(await tools.status({ purchaseId: id }), { result: view, isError: false });
-  assert.deepEqual(given, [[{ listingId, version, seller, newPurchase: false }], [{ listingId, version, seller, newPurchase: false }], [{ listingId, version, seller, newPurchase: true }], [id]]);
+  assert.deepEqual(given, [
+    ['buy', true, { listingId, version, seller, newPurchase: false }],
+    ['buy', true, { listingId, version, seller, newPurchase: false }],
+    ['buy', true, { listingId, version, seller, newPurchase: true }],
+    ['resume', true, { purchaseId: id }],
+    ['status', true, id],
+  ]);
+  assert.ok(Object.isFrozen(given[3][2]));
 
   given.length = 0;
   for (const extra of [{ approve: true }, { request: 'x' }, { newPurchase: true }, { purchaseId: id }, { new_purchase: 'yes' }]) {
     const { result, isError } = await tools.buy({ ...LISTING, ...extra });
     assert.deepEqual([result.code, isError, Object.keys(result)], ['buy_input_invalid', true, ['code', 'message', 'fields']]);
+  }
+  for (const badId of ['', 1, null, {}, '550e8400-e29b-41d4-a716-446655440000', 'bad_' + 'a'.repeat(16)]) {
+    const { result, isError } = await tools.buy({ purchaseId: badId });
+    assert.deepEqual([result, isError], [{ code: 'purchase_id_invalid' }, true], String(badId));
   }
   for (const args of [undefined, null, 'text']) assert.equal((await tools.buy(args)).result.code, 'buy_input_invalid');
   assert.deepEqual(given, []);
@@ -474,13 +512,16 @@ test('the two tool calls pass the agreed arguments and return only a view or a c
   for (const [thrown, result] of [
     [new OperationError('listing_mismatch', 'a private message'), { code: 'listing_mismatch' }], ...PASSED.map(code => [coded(code), { code }]), [coded('ENOENT'), { code: HELD }], [coded('seller_said_no'), { code: HELD }],
     [Error('approval_expired'), { code: HELD }], ['approval_expired', { code: HELD }], [null, { code: HELD }], [new OperationError('approval_expired', 'a private message'), { code: 'approval_expired' }],
-    [new OperationError('approval_expired', 'a private message', { beforeSigning: true }), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
-    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
+    [markRefusalProof(new OperationError('approval_expired', 'a private message'), 'before-signing'), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
+    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full' }],
+    [markRefusalProof(new OperationError('approval_record_full', 'a private message'), 'before-approval'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
   ]) {
     answer = async () => { throw thrown; };
-    for (const call of [tools.buy({ ...LISTING }), tools.status({ purchaseId: id })]) assert.deepEqual(await call, { result, isError: true });
+    for (const call of [tools.buy({ ...LISTING }), tools.buy({ purchaseId: id }), tools.status({ purchaseId: id })]) assert.deepEqual(await call, { result, isError: true });
   }
-  for (const buyer of [undefined, {}, { buy() {} }, { status() {} }]) assert.throws(() => createPurchaseTools(buyer), { code: HELD });
+  for (const incomplete of [undefined, {}, { buy() {} }, { status() {} }, { resume() {} }, { buy() {}, status() {} }, { buy() {}, resume() {} }, { resume() {}, status() {} }]) {
+    assert.throws(() => createPurchaseTools(incomplete), { code: HELD });
+  }
 });
 
 test('without a purchase store buy stays held and status says the store is unavailable', async t => {
@@ -514,5 +555,63 @@ test('once a request may have left, buy answers a view and never a refusal', asy
     assert.notEqual(row.retry, 'explicit-new', name);
     assert.equal(row.message?.includes('Nothing was signed') ?? false, false, name);
   }
-  assert.deepEqual([rows.stopped.class, rows.stopped.retry, rows.failed.class], ['unknown', 'resume', 'unknown']);
+  assert.deepEqual([rows.stopped.class, rows.stopped.retry, rows.failed.class], ['unknown', 'none', 'unknown']);
+});
+
+test('the status of a held purchase says that it is held and changes nothing', async t => {
+  const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. '
+    + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.';
+  const heldOutcome = { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null };
+  const { run } = await open(t), { idA, idB, idC, idD, idE, requestA, requestC, requestD, requestE } = await run('setupHeld');
+  const got = await run('heldStatus', { idA, idB, idC, idD, idE, requestA, requestC, requestD, requestE });
+
+  // Before reconciliation runs in the new process: saved views without naming the hold, zero side effects.
+  const withoutError = ({ isError, ...view }) => { assert.equal(isError, false); return view; };
+  const preA = withoutError(got.preA), preB = withoutError(got.preB), preC = withoutError(got.preC), preD = withoutError(got.preD), preE = withoutError(got.preE);
+  assert.equal(preA.outcome.code, 'purchase_in_progress');
+  assert.equal(preB.outcome.code, 'purchase_in_progress');
+  assert.equal(preC.outcome.code, 'cancelled_unpaid');
+  assert.match(preC.message, /Nothing was paid/);
+  assert.deepEqual([preD.outcome, preD.next, preD.status, preD.stage], [{ class: 'result', code: 'settled_verified', retry: 'none', transportInvoked: true }, 'none', 'settled_verified', 'completed']);
+  assert.deepEqual([preE.outcome, preE.next, preE.status, preE.stage], [{ class: 'unknown', code: 'payment_uncertain', retry: 'none', transportInvoked: null }, 'none', 'payment_uncertain', 'seller-committed']);
+
+  // After one full run: adapter status, tool status and registered MCP status all name the hold for A, C, D and E, leave B unchanged.
+  const keptFields = ({ status, stage, labels, approvals }) => ({ status, stage, labels, approvals });
+  const checkHeld = (view, expectedId, unheld) => {
+    assert.equal(view.purchaseId, expectedId);
+    assert.deepEqual(view.outcome, heldOutcome);
+    assert.equal(view.next, 'none');
+    assert.equal(view.message, HELD_TEXT);
+    assert.doesNotMatch(view.message, /nothing was (signed or )?paid/i);
+    assert.deepEqual(keptFields(view), keptFields(unheld));
+  };
+  assert.equal(got.toolA.isError, false);
+  for (const view of [got.directA, got.toolA.result, withoutError(got.regA)]) checkHeld(view, idA, preA);
+  for (const view of [got.directB, withoutError(got.regB)]) assert.deepEqual(view, preB);
+  for (const view of [got.directC, withoutError(got.regC)]) checkHeld(view, idC, preC);
+  for (const view of [got.directD, withoutError(got.regD)]) checkHeld(view, idD, preD);
+  for (const view of [got.directE, withoutError(got.regE)]) checkHeld(view, idE, preE);
+
+  // Status did not start "serving", so a second full run directly after it is still accepted.
+  assert.equal(got.secondRunCode, null);
+
+  // Neither pre-run nor post-run status took locks, ran reconciliation, read the node or changed any file.
+  assert.deepEqual(got.preMeta, { heldCalls: [idA, idB, idC, idD, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+  assert.deepEqual(got.postMeta, { heldCalls: [idA, idA, idA, idB, idB, idC, idC, idD, idD, idE, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+
+  // Activated, unstopped default buy of A, C, D and E replays saved state with the held answer and zero new work.
+  for (const [repeat, pid, unheld] of [[got.repeatA, idA, preA], [got.repeatC, idC, preC], [got.repeatD, idD, preD], [got.repeatE, idE, preE]]) {
+    assert.equal(repeat.code, null);
+    checkHeld(repeat.value, pid, unheld);
+    assert.deepEqual(repeat.touched, { byKey: 1 });
+  }
+  assert.deepEqual(got.repeatMeta, { operationsDelta: 0, effects: 0, cards: 0 });
+
+  // Other held steps leave the durable views alone.
+  for (const [step, same] of Object.entries(got.otherSteps)) assert.deepEqual(same, { aSame: true, cSame: true, dSame: true, eSame: true }, step);
+
+  // Missing or non-function heldStep refuses construction; unbound port throws purchase_store_unavailable.
+  assert.deepEqual(got.mapperRefusals, Array(5).fill(HELD));
+  assert.deepEqual(got.adapterRefusals, Array(3).fill(HELD));
+  assert.equal(got.unboundCode, 'purchase_store_unavailable');
 });

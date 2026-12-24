@@ -244,14 +244,17 @@ test('a part or a step that does not finish closing is reported after its limit,
     'only a close with something still stuck ends the program, never unwind, and never with code 0');
 
   // An existing non-zero exitCode is kept when the closer ends the program.
+  // Node also takes the text '0', which is no such code.
   const prior = process.exitCode;
   try {
-    process.exitCode = 2;
-    const preset = setup({...shortLimits(), closes: {page: hang}});
-    await assert.rejects(preset.closer.close(), incomplete(['page']));
-    const waitPreset = performance.now() + 5_000;
-    while (!preset.exits.length && performance.now() < waitPreset) await sleep(20);
-    assert.deepEqual(preset.exits, [2]);
+    for (const [set, ended] of [[2, 2], ['0', 1]]) {
+      process.exitCode = set;
+      const preset = setup({...shortLimits(), closes: {page: hang}});
+      await assert.rejects(preset.closer.close(), incomplete(['page']));
+      const waitPreset = performance.now() + 5_000;
+      while (!preset.exits.length && performance.now() < waitPreset) await sleep(20);
+      assert.deepEqual(preset.exits, [ended]);
+    }
   } finally { process.exitCode = prior; }
 });
 
@@ -317,8 +320,10 @@ test('a program whose part or step never ends still closes its records and ends 
     assert.ok(closedAfter >= PURCHASE_CLOSE_PART_MS - 50 && closedAfter < PURCHASE_CLOSE_PART_MS + 3_000, `closed after ${closedAfter} ms`);
     assert.ok(took < closedAfter + 4_000, `ended after ${took} ms`);
   }
+  // What is stuck gets its whole second to save a result.
+  for (const {closedAfter, took} of [part, step]) assert.ok(took >= closedAfter + 900, `ended ${took - closedAfter} ms after the close`);
   assert.ok(quiet.took < quiet.closedAfter + 500, `quiet ended after ${quiet.took} ms`);
-  assert.ok(clean.took < 500, `clean ended after ${clean.took} ms`);
+  assert.ok(clean.took < clean.closedAfter + 500, `clean ended after ${clean.took} ms`);
   assert.deepEqual([clean.code, clean.order, clean.isStoreOpen, clean.isWalletClosed, clean.isLocked],
     [null, IN_ORDER.filter(name => name !== 'step' && name !== 'enrollments'), false, true, false]);
   for (const {code, failed, causes, order, isStoreOpen, isWalletClosed, isLocked} of [part, quiet]) {
@@ -474,4 +479,53 @@ test('a renewal goes to the page unchanged, and it is let go when it is cancelle
   assert.equal(await cancels({}, (link, answer) => answer.reject(Error('stopped'))), 0);
   assert.deepEqual(seen, Array(5).fill([true, 1, true]));
   await assert.rejects(cancels({takeSelection: undefined}, () => {}), invalid('takeSelection'));
+});
+
+test('a step lets go of the renewals of its operation that were approved before it, and one that cannot be revoked stays with the close', async () => {
+  const failure = Error('cancel'), own = setup({names: []});
+  /** Hands out one renewal of this operation. */
+  async function open(operationId, change) {
+    const {handle, calls, answer} = pageDouble({takeSelection() {}, ...change});
+    const link = await trackPageApprovals({prepare() {}, prepareReapproval: async () => handle}, own.closer).prepareReapproval({operationId});
+    return {link, calls, async approve() { answer.resolve('approved'); await turn(); }};
+  }
+  const [mine, other, unanswered, later] = [await open('one'), await open('two'), await open('one'), await open('one')];
+  await mine.approve();
+  await other.approve();
+  const release = own.closer.trackRenewal('one');
+  await later.approve();
+  assert.equal(mine.calls.cancel, 0, 'nothing is revoked while the step runs');
+  release();
+  release();
+  const cancels = () => [mine, other, unanswered, later].map(({calls}) => calls.cancel);
+  assert.deepEqual(cancels(), [1, 0, 0, 0]);
+  own.closer.trackRenewal(undefined)();
+  assert.deepEqual(cancels(), [1, 0, 0, 0], 'without an operation nothing is revoked');
+
+  let tries = 0;
+  const stubborn = await open('three', {cancel() { tries++; throw failure; }});
+  await stubborn.approve();
+  own.closer.trackRenewal('three')();
+  assert.equal(tries, 1);
+  const held = own.closer.trackRenewal('two');
+  await assert.rejects(own.closer.close(), error => { assert.equal(error.cause, failure); return assert.deepEqual(error.details, {failed: ['approval']}) ?? true; });
+  held();
+  assert.deepEqual([cancels(), tries], [[1, 1, 1, 1], 2], 'the close revokes each one that is left, once');
+
+  for (const returned of [() => Promise.resolve(), () => Promise.reject(failure)]) {
+    const asyncOwn = setup({names: []});
+    let lateTries = 0;
+    const {handle, answer} = pageDouble({takeSelection() {}, cancel() { lateTries++; return returned(); }});
+    await trackPageApprovals({prepare() {}, prepareReapproval: async () => handle}, asyncOwn.closer).prepareReapproval({operationId: 'four'});
+    answer.resolve('approved');
+    await turn();
+    asyncOwn.closer.trackRenewal('four')();
+    await turn();
+    assert.equal(lateTries, 1);
+    await assert.rejects(asyncOwn.closer.close(), error => {
+      assert.deepEqual([error.code, error.details, error.cause.code, error.cause.details], ['purchase_close_incomplete', {failed: ['approval']}, 'purchase_composition_invalid', {field: 'cancel'}]);
+      return true;
+    });
+    assert.equal(lateTries, 2, 'a thenable cancel stays registered for the close');
+  }
 });

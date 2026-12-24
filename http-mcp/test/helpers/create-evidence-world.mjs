@@ -11,11 +11,11 @@ import { TP1_APPROVED_IDENTITY_RECORD as identity } from '@kynesyslabs/dacs/wire
 import * as recorderNamespace from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
-import { walletLane } from '../../src/portal/agreement-create-lane.mjs';
+import { canonicalWithPreserved, walletLane } from '../../src/portal/agreement-create-lane.mjs';
 import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { fixtureIdentityBundle } from '../fixtures/listings.mjs';
 import { startHarness } from './harness.mjs';
-import { switchedOn, routedFetch, tp1Node } from './switch-on-world.mjs';
+import { switchedOn, routedFetch, saveRow, tp1Node } from './switch-on-world.mjs';
 import { BUYER, HOUR, testClock } from './relay-world.mjs';
 import { deliveryWorld, UNREACHABLE_SELLER } from './create-delivery-world.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
@@ -51,7 +51,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const plan = { contentHash: sha256Hex(jobId), envelopeHash: sha256Hex(id), logicalAddress: `dacs3:agreement:${jobId}` };
   const value = request ?? { ...plan, kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
     owner: `did:demos:agent:${address.slice(2)}`, jobId, network, transaction: { content: { nonce, chainIdentity } } };
-  h.app.services.switchOn.reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementSubmit' });
+  saveRow(h, { operationId: id, accountId, wallet: address });
   const wallet = delivery.walletFactoryFor(id)();
   if (issue) record = await issue({ id, jobId });
   else assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');
@@ -72,7 +72,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const send = async (route, body, header = capability, origin = h.origin, discard = false) => {
     const response = await fetch(`${origin}/portal/api/purchase/${id}/agreement-create/${route}`, {
       method: 'POST', headers: { 'content-type': 'application/json', connection: 'close', [CREATE_JOURNAL_HEADER]: header },
-      body: typeof body === 'string' || Buffer.isBuffer(body) ? body : canonicalize({ token, ...body }) });
+      body: typeof body === 'string' || Buffer.isBuffer(body) ? body : canonicalWithPreserved({ token, ...body }, body?.record?.signedTransaction?.content) });
     if (discard) {
       // The server has committed. Discard its reply without parsing it.
       await response.body.cancel();
@@ -226,6 +226,7 @@ function requestFor(buyer, alternate) {
 }
 
 // A node double signs the wallet's planned transaction with the four SDK edits.
+// `orderContent` is an optional test-only sorter (defaults to identity; callers like wideSignedEnvelope sort tx.content before signing).
 // The two fees are safe whole-DEM integers. Their OS values are 25
 // digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
 // `feeOs` replaces both fees in the signed content.
@@ -258,11 +259,11 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
   };
 }
 
-/** Signs a claimed CREATE request as the buyer's wallet does, with `feeOs` for each fee, and returns the first journal record the browser stores for it. */
+/** Test helper: signs a claimed CREATE request with `feeOs` for each fee, sorting `signed.content` canonically before hashing and signing. */
 export async function signedCreateRecord(buyer, request, feeOs) {
   const { network, transaction } = request, { nonce } = transaction.content;
   const node = new (signingNode(buyer, nonce, 7, undefined, feeOs))(), signed = await node.sign(structuredClone(transaction));
-  // The projected journal stores canonical JSON, so the wallet signs that exact key order.
+  // Test helper sorts signed.content before hashing/signing; real unsorted Demos.sign() coverage is in agreement-create-signed-form.test.mjs.
   signed.content = JSON.parse(canonicalize(signed.content));
   signed.hash = sha256Hex(JSON.stringify(signed.content));
   signed.signature = node.signMessage(signed.hash);
@@ -303,6 +304,7 @@ export async function largeAgreement(alternate) {
 
 // Keep the original maximal request's authority field and sign a document
 // just below the artifact limit. The signed transaction repeats the payload.
+// Test helper sorts `tx.content` canonically via `signingNode`'s `orderContent` before hashing and signing.
 export async function wideSignedEnvelope() {
   const buyer = party('buyer'), request = requestFor(buyer, false);
   const artifact = signedAgreement(buyer, party('seller'), request.jobId, 24575, '"');

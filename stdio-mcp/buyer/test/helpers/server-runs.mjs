@@ -23,7 +23,7 @@ export function sharedRole(role, job) {
 
 /** A refusal of a purchase tool, as registered-server.mjs reads it. */
 export const refusal = (code, more) => ({ code, ...more, isError: true });
-/** What a buy answers after the first approval: the next step is not built. */
-export const SEAM = refusal('start_stage_unbuilt');
+/** What a buy answers after the first approval: the unbuilt seam code is hidden behind the closed refusal. */
+export const SEAM = refusal('buyer_operation_refused');
 /** The order in which one shown page and its terminal are used. */
 export const PAGE = ['acquire', 'prepare', 'prepared', 'write', 'activate', 'cancel', 'close'];

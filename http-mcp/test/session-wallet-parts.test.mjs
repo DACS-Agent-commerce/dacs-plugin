@@ -49,7 +49,7 @@ const { createLogger } = await import('../src/util/log.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { fixtureListing } = await import('./fixtures/listings.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
-const { NODE_ORIGIN, TRANSPORT_AUTHORITY, postJson, prepareRefused, purchaseArgs, recoveryRow, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, TRANSPORT_AUTHORITY, postJson, prepareRefused, purchaseArgs, recoveryRow, routedFetch, saveRow, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { LISTING, SELLER, SELLER_ENDPOINT, admittedSessionWorld, fixtureVerifier, sessionProtocolClient, verifiedListing } = await import('./helpers/admitted-session.mjs');
 
 const quiet = createLogger({ level: 'error', sink: () => {} });
@@ -114,13 +114,13 @@ function countingBridges() {
  * A switch-on composition the test builds itself over the world's database and stores, with no recovery gate and no
  * journal bound. `protocols` lists the options of each session protocol it builds.
  */
-async function directDescriptor(t, world, { config = world.h.config, preparedOwner = null, fetchImpl = routedFetch(world.node, world.origins), walletBridgeNamespace } = {}) {
+async function directDescriptor(t, world, { config = world.h.config, preparedOwner = null, fetchImpl = routedFetch(world.node, world.origins), walletBridgeNamespace, chain = world.h.app.services.chain } = {}) {
   const protocols = [];
   const purchaseClientNamespace = { ...installedClient, createProtocolPurchases(options) {
     if (options.passiveOnly !== true) protocols.push(options);
     return installedClient.createProtocolPurchases(options);
   } };
-  const { db, services: { accounts, ops, coordinates, challenges, directory, chain } } = world.h.app;
+  const { db, services: { accounts, ops, coordinates, challenges, directory } } = world.h.app;
   const composed = await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now: () => Date.now(), logger: quiet,
     stopped: () => false, preflight: await preflightSwitchOn({ config, walletBridgeNamespace }), preparedOwner, nodeWalletNamespace: world.nodeWalletNamespace,
     purchaseClientNamespace });
@@ -336,7 +336,9 @@ test("the session protocol reaches the node at the source's own pinned endpoint 
   const preparedOwner = prepareSwitchOnOwner({ config, fetchImpl });
   config.chain.rpcUrl = `${NODE_ORIGIN}/`;
   const { built, walletBridgeNamespace } = countingBridges();
-  const { composed, protocols } = await directDescriptor(t, world, { config, preparedOwner, fetchImpl, walletBridgeNamespace });
+  // The process reader is on the owner's host too: a session never joins two nodes.
+  const chain = { ...world.h.app.services.chain, rpcOrigin: new URL(ALIAS).origin };
+  const { composed, protocols } = await directDescriptor(t, world, { config, preparedOwner, fetchImpl, walletBridgeNamespace, chain });
   assert.equal(composed.startupResult.ok, true);
   composed.createSwitchOnEvidencePorts({ journal: scratchJournal(t) });
   await assert.rejects(composed.purchases.prepare(world.prepareArgs(buyer)), prepareRefused);
@@ -1006,6 +1008,9 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   const committed = purchaseArgs(world.h, user.user, { jobId: 'job-recheck' });
   committed.state.protocol.commitment = { contentHash: 'c'.repeat(64) };
   const { operation, handoffToken: token } = world.h.app.services.ops.createIdempotent(committed);
+  // Each of these purchases is saved with its recovery row, as `prepare` saves it.
+  const rowOf = ({ id: operationId }) => saveRow(world.h, { operationId, accountId: user.accountId, wallet: user.wallet });
+  rowOf(operation);
   let rowAtSource;
   world.hooks.beforeSource = () => { rowAtSource = recoveryRow(world.h, operation.id); };
   const post = () => postJson(world.h, `/portal/api/purchase/${operation.id}/auto/recheck`, { token });
@@ -1020,6 +1025,7 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   early.state.protocol.listing = LISTING;
   early.terms.protocol.sellerAgent = SELLER_ENDPOINT;
   const uncommitted = world.h.app.services.ops.createIdempotent(early), saved = uncommitted.operation;
+  rowOf(saved);
   listingAnswer = { transactable: true, checks: [], ...saved.terms.listing, seller: saved.terms.seller.claim, listing: LISTING };
   const gated = await postJson(world.h, `/portal/api/purchase/${saved.id}/auto/recheck`, { token: uncommitted.handoffToken });
   assert.deepEqual([gated.status, gated.body.error], [409, 'seller_session_policy_invalid']);
@@ -1033,7 +1039,7 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1], 'a held purchase is only read');
   // A row being recovered refuses even while the purchase is not in the held map.
   const other = world.h.app.services.ops.createIdempotent(purchaseArgs(world.h, user.user, { key: 'recovering', jobId: 'job-recovering' }));
-  world.h.app.services.switchOn.reserveEffectIds({ operationId: other.operation.id, accountId: user.accountId, wallet: user.wallet, effect: 'protocolRecheck' });
+  rowOf(other.operation);
   createRecoveryRows({ db: world.h.app.db }).advance(other.operation.id, 'recovering', 1);
   assert.equal(world.h.app.services.purchases.status(user.accountId, other.operation.id).recoveryHeld, false, 'the purchase is not in the held map');
   const refused = await postJson(world.h, `/portal/api/purchase/${other.operation.id}/auto/recheck`, { token: other.handoffToken });
@@ -1046,11 +1052,13 @@ test("with the purchase path open the page's automatic recheck of a prepared pur
   const purchaseClientNamespace = sessionProtocolClient(installedClient, { recheck: async (operation) => { rechecked.push([operation.id, recoveryRow(world.h, operation.id)?.state]); return operation; } });
   const world = await admittedSessionWorld(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' }, appOptions: { purchaseClientNamespace } });
   const { prepared, approvalUrl } = await world.openSession(await world.linkBuyer());
-  assert.equal(recoveryRow(world.h, prepared.id), undefined);
+  const saved = recoveryRow(world.h, prepared.id);
+  assert.deepEqual([saved?.state, saved?.revision], ['active', 1], 'the purchase was saved with its row');
   const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
   const { status, body } = await postJson(world.h, `/portal/api/purchase/${prepared.id}/auto/recheck`, { token });
   assert.deepEqual([status, body.error], [200, undefined]);
   assert.deepEqual(rechecked, [[prepared.id, 'active']], 'one recheck, of a purchase that was reserved first');
+  assert.deepEqual(recoveryRow(world.h, prepared.id), saved, 'the recheck writes no row');
   assert.deepEqual([world.counters.sellerRequests, world.counters.walletRequests], [0, 0]);
 });
 

@@ -1002,19 +1002,22 @@ test('a restart between stage releases frees only the remaining debit', async t 
   assert.equal(w.spent(), 0n);
 });
 
-test('no shipped module but the lane and the reconciliation names the settlement calls, and a journal without settlements stays byte-identical until a stage settles', async t => {
-  const shipped = [], naming = [];
+test('no shipped module but the lane and the reconciliation names the settlement calls, and only the lane and buyer adapter name releaseUnsentStart', async t => {
+  const shipped = [], naming = [], unsent = [];
   for (const name of ['stdio-mcp/buyer', 'stdio-mcp', 'http-mcp']) {
     const root = fileURLToPath(new URL(`../../../../${name}/`, import.meta.url));
     const [{files}] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'],
       {cwd: root, encoding: 'utf8', timeout: 30_000}));
     for (const {path} of files) {
       shipped.push(`${name}/${path}`);
-      if (/settleStage|reconcileAtOpen|releaseUnsentStart/.test(readFileSync(join(root, path), 'utf8'))) naming.push(`${name}/${path}`);
+      const text = readFileSync(join(root, path), 'utf8');
+      if (/settleStage|reconcileAtOpen/.test(text)) naming.push(`${name}/${path}`);
+      if (/releaseUnsentStart/.test(text)) unsent.push(`${name}/${path}`);
     }
   }
   for (const path of ['stdio-mcp/buyer/src/wallet-seam.mjs', 'stdio-mcp/dist/spend.js']) assert.ok(shipped.includes(path), path);
   assert.deepEqual(naming.sort(), ['stdio-mcp/buyer/src/reconcile.mjs', 'stdio-mcp/buyer/src/reservation-lane.mjs']);
+  assert.deepEqual(unsent.sort(), ['stdio-mcp/buyer/src/buyer-adapter.mjs', 'stdio-mcp/buyer/src/reservation-lane.mjs']);
 
   // The saved purchase has both stages reserved, bound and rolled over to the second day, and no settlement section.
   const w = await world(t);

@@ -14,6 +14,7 @@ import {isAbsolute, join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
+import {SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL} from '../../src/seller-data.mjs';
 import {archiveProblems, lockedArchives} from './scripted-node-purchase.mjs';
 
 const REPO = fileURLToPath(new URL('../../../..', import.meta.url)), STDIO = join(REPO, 'stdio-mcp');
@@ -84,8 +85,17 @@ export function childRefusals({activation, info, identity}, settings) {
   return refusals;
 }
 
-/** Lists why the Listing that the plugin read may not be bought. */
-export function listingRefusals({verified, price, payee}, settings) {
+/** Returns the value inside one seller-data block of an answer. A value without its block, with the wrong label, cut, or invalid JSON is undefined. */
+function opened(block) {
+  if (block?.label !== SELLER_DATA_LABEL || block?.truncated !== false || typeof block?.text !== 'string') return undefined;
+  const [begin, line, end, ...more] = block.text.split('\n');
+  if (begin !== SELLER_DATA_BEGIN || end !== SELLER_DATA_END || more.length !== 0) return undefined;
+  try { return JSON.parse(line); } catch { return undefined; }
+}
+
+/** Lists why the Listing in this answer of the plugin may not be bought. */
+export function listingRefusals(answer, settings) {
+  const [verified, price, payee] = [answer.verified, answer.price, answer.payee].map(opened);
   const inDem = price?.currency === 'DEM' && /^[1-9][0-9]*$/.test(price.amountOs), refusals = [];
   if (verified !== true) refusals.push('the Listing is not verified');
   if (!inDem || BigInt(price.amountOs) > MAX_PRICE_OS) refusals.push('the price is not a DEM price of at most 1 DEM');

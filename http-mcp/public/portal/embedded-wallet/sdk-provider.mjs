@@ -60,14 +60,18 @@
 
 import { txSignatureText } from './tx-signature.mjs';
 import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
-import { canonicalValue, sha256Hex as sha256HexOfText } from './canonical-value.mjs';
+import { canonicalValue, sha256Hex as sha256HexOfText, utf8Length } from './canonical-value.mjs';
+import {
+  AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES,
+  AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES, AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES,
+} from '../agreement-create-limits.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { boundedJson } from './bounded-http.mjs';
 import { TP1_IDENTITY_RECORD } from '../tp1-identity-record.mjs';
-import { EmbeddedWalletError, SAVED_CAUSES, boundaryAnswer, confirmationClass, knownRefusal } from './outcome-classes.mjs';
+import { EmbeddedWalletError, SAVED_CAUSES, boundaryAnswer, broadcastTaken, confirmationClass, knownRefusal } from './outcome-classes.mjs';
 import { authHeaders, installEffectTransport } from './effect-transport.mjs';
 import { createRpcAuthClock } from './rpc-auth-clock.mjs';
 
@@ -83,6 +87,13 @@ const RANDOM_ID = /^[A-Za-z0-9_-]{22}$/;
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{16}$/;
 const PURCHASE_ID = /^pur_[A-Za-z0-9_-]{16}$/;
 const SELLER_CLAIM_PREFIX = 'did:demos:agent:';
+const SESSION_BEGIN_PREFIX = 'dacs-session-begin:v1:';
+const SESSION_BEGIN_KEYS = Object.freeze(['buyer', 'expiresAt', 'jobId', 'listingPin', 'requestId', 'scopeHash', 'seller']);
+const SESSION_BEGIN_LISTING_KEYS = Object.freeze(['contentHash', 'listingId', 'version']);
+const SESSION_BEGIN_UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const SESSION_BEGIN_JOB_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+const SESSION_BEGIN_LISTING_ID = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/;
+const SESSION_BEGIN_DID = new RegExp(`^${SELLER_CLAIM_PREFIX}[0-9a-f]{64}$`);
 // A challenge's `binding` lists each field in the order the server sorts them,
 // with the form of its value: a pattern, or a function that writes the only
 // value allowed from the message's other fields.
@@ -1000,14 +1011,17 @@ function readableForkAnswer(answer) {
     && typeof answer.forks.signatureDomain.activated === 'boolean';
 }
 
-// What a testnet-tp1 approval holds of the node's network answer: the chain it names, its chain number and the forks that
-// decide the signature form and the unit. A member that is missing or of another type, or a chain other than `pinned`,
-// gives null. A fork's `currentHeight` moves with every block, so it is left out.
+// What a testnet-tp1 approval holds: the chain `pinned`, which the authority route read from the node's genesis block, and
+// of the node's network answer its chain number and the forks that decide the signature form and the unit. A node need not
+// name its chain there; a named chain other than `pinned` gives null, and so does a fork without a boolean `activated`.
+// The chain number may be missing or null only while the signatureDomain fork is inactive. A fork's `currentHeight` moves
+// with every block, so it is left out.
 function chainView(answer, pinned) {
   if (!isPlainObject(answer) || !establishesSigningRules(answer) || !readableForkAnswer(answer)) return null;
-  const { chainId, chainIdentity, simulated, forks } = answer;
-  if (!Number.isSafeInteger(chainId) || chainId < 0 || typeof pinned !== 'string' || chainIdentity !== pinned) return null;
-  return canonicalValue({ chainId, chainIdentity, simulated, postFork: forks.osDenomination.activated,
+  const { simulated, forks } = answer, chainId = answer.chainId ?? null;
+  if (chainId !== null && (!Number.isSafeInteger(chainId) || chainId < 0)) return null;
+  if (typeof pinned !== 'string' || (Object.hasOwn(answer, 'chainIdentity') && answer.chainIdentity !== pinned)) return null;
+  return canonicalValue({ chainId, chainIdentity: pinned, simulated, postFork: forks.osDenomination.activated,
     signatureDomain: { ...forks.signatureDomain, currentHeight: undefined } });
 }
 
@@ -1044,8 +1058,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   // Explicit caller-owned atomic journal. RAM implementations are offline
   // evidence only; production persistence/recovery is a separate integration.
   const journal = anchorJournal && ['get', 'put', 'withWalletLock'].every((k) => typeof anchorJournal[k] === 'function') ? anchorJournal : null;
+  let boundJournal = null;
+  const activeJournal = () => (pin ? (boundJournal?.journal ?? journal) : journal);
   // The CREATE kinds a testnet-tp1 session sends. sendTransaction and the write profile both read this.
-  const tp1CreateKinds = transport?.tp1 && journal ? [DEVNET_AGREEMENT_STORAGE_KIND] : [];
+  const tp1CreateKinds = () => (transport?.tp1 && activeJournal() ? [DEVNET_AGREEMENT_STORAGE_KIND] : []);
+  const anchorLane = (address) => JSON.stringify([transport.network,
+    transport.tp1 ? transport.chainIdentity : transport.devnetAgreement ? transport.transportBinding.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY, address]);
 
   // Live authority: the SDK instance holding the keypair, and the phrase kept
   // only for the explicit local backup view. Both are dropped by lock().
@@ -1065,6 +1083,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
 
   function discard() {
     generation += 1;
+    boundJournal = null;
     pin?.reset();
     const previous = live;
     live = null;
@@ -1202,6 +1221,25 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       && validChallengeSuffix(...lines.slice(binding.length));
   }
 
+  function isSessionBeginProof(message, address) {
+    if (!message.startsWith(`${SESSION_BEGIN_PREFIX}{`)) return false;
+    let body;
+    try { body = JSON.parse(message.slice(SESSION_BEGIN_PREFIX.length)); } catch { return false; }
+    if (!isPlainObject(body) || Object.keys(body).length !== SESSION_BEGIN_KEYS.length || !SESSION_BEGIN_KEYS.every((k) => Object.hasOwn(body, k))) return false;
+    const pin = body.listingPin;
+    if (!isPlainObject(pin) || Object.keys(pin).length !== SESSION_BEGIN_LISTING_KEYS.length || !SESSION_BEGIN_LISTING_KEYS.every((k) => Object.hasOwn(pin, k))) return false;
+    const buyer = `${SELLER_CLAIM_PREFIX}${address.slice(2)}`;
+    return body.buyer === buyer && typeof body.seller === 'string' && SESSION_BEGIN_DID.test(body.seller) && body.seller !== buyer
+      && typeof body.jobId === 'string' && SESSION_BEGIN_JOB_ID.test(body.jobId)
+      && typeof body.requestId === 'string' && SESSION_BEGIN_UUID_V4.test(body.requestId)
+      && typeof body.scopeHash === 'string' && HASH.test(body.scopeHash)
+      && Number.isSafeInteger(body.expiresAt) && body.expiresAt >= 0
+      && typeof pin.listingId === 'string' && SESSION_BEGIN_LISTING_ID.test(pin.listingId)
+      && Number.isSafeInteger(pin.version) && pin.version >= 1
+      && typeof pin.contentHash === 'string' && HASH.test(pin.contentHash)
+      && `${SESSION_BEGIN_PREFIX}${canonicalValue(body)}` === message;
+  }
+
   async function sign(params, effect) {
     const message = Array.isArray(params) ? params[0] : undefined;
     if (!Array.isArray(params) || params.length !== 1 || typeof message !== 'string') {
@@ -1215,6 +1253,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     // Only the approved DACS protocol formats need the upstream raw signing option.
     const raw = /^dacs-(?:bundle-presentation|payee-bound-agreement|listing|evidence|composite|finality-commitment):v1:[0-9a-f]{64}$/.test(message)
       || message.startsWith('dacs-seller-http:v1:delegation:{')
+      || isSessionBeginProof(message, live.address)
       || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:')
       || isPortalLogin(message, live.address)
       || isPortalLink(message, live.address)
@@ -1328,8 +1367,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   const readNetwork = (demos, started) => nodeRead(demos, started, 'getNetworkInfo', {}, () => true);
 
   // The pinned chain's view in `answer`. An answer without one, or with another view than the `approved` one, refuses.
+  // The view to approve needs the node's genesis read now; a cached reading is enough to compare a later answer with it.
   async function pinnedView(answer, approved) {
-    const view = chainView(answer, (await pin.ensure()).chainIdentity);
+    const { chainIdentity } = await (approved === undefined ? pin.refresh() : pin.ensure());
+    const view = chainView(answer, chainIdentity);
     if (view === null || (approved !== undefined && view !== approved)) throw new EmbeddedWalletError('payload_mismatch', 'the node does not answer for the approved chain');
     return view;
   }
@@ -1365,15 +1406,15 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   // Exactly one SDK broadcast. From here on nothing is retried and a lock no
   // longer changes the answer: the request may already have reached the node.
   async function broadcastOnce(demos, validity, nonce) {
-    const hash = validity.response.data.transaction.hash.toLowerCase().replace(/^0x/, '');
+    const sentHash = validity.response.data.transaction.hash, hash = sentHash.toLowerCase().replace(/^0x/, '');
     let res;
     try {
       res = await demos.broadcast(validity);
     } catch {
       res = null;
     }
-    const status = res && typeof res === 'object' ? res.result : null;
-    if (status === 200) return { hash, nonce, status: 'broadcast_accepted', ...(transport.devnetNative && res.writeProof?.disposition==='included' && res.writeProof.receipt?.hash===hash ? {writeProof:structuredClone(res.writeProof)} : {}), evidenceMode: transport.devnetNative ? DEVNET_NATIVE_EVIDENCE_MODE : TRANSPORT_EVIDENCE_MODE };
+    // An acceptance names the transaction that was sent.
+    if (broadcastTaken(res, sentHash)) return { hash, nonce, status: 'broadcast_accepted', ...(transport.devnetNative && res.writeProof?.disposition==='included' && res.writeProof.receipt?.hash===hash ? {writeProof:structuredClone(res.writeProof)} : {}), evidenceMode: transport.devnetNative ? DEVNET_NATIVE_EVIDENCE_MODE : TRANSPORT_EVIDENCE_MODE };
     // Any other answer, also a refusal, comes after the node or a relay was given the transaction: only the chain settles it.
     throw broadcastUnknown(hash, nonce);
   }
@@ -1414,23 +1455,27 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     stillCurrent(started);
   }
 
-  // Sets the request's lane and reads its saved record kinds before anything can be signed. A failed read signs nothing.
+  // Sets the request's lane and reads its saved records before anything can be signed. A failed read signs nothing.
   async function openLane(operationId, plan, started, context) {
     if (!pin) return;
     Object.assign(context, { lane: transactionLane(operationId, plan), boundary: live.boundary });
-    const { hash, records } = await context.boundary.history(context.lane);
-    Object.assign(context, { openingHash: hash, openingKinds: records.map(({ kind }) => kind) });
+    context.openingHash = (await context.boundary.history(context.lane)).hash;
     await checkOpenBroadcast(operationId, plan, started);
   }
 
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
-  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, openingKinds, resume }) {
-    const history = await boundary.history(lane).catch(() => null), records = history?.records;
+  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, passId, resume }) {
+    const laneBusy = await boundary.laneHeld(lane);
+    const history = await boundary.history(lane).catch(() => null), records = history?.records, last = records?.at(-1);
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
-    // `hash` is set before the confirm request can leave. Without it this request sent nothing, and the kinds read
-    // before signing still show all that can have been sent; with it, only a readable history can prove anything.
+    // Another tab may still sign or send: it kept the wallet, held this lane's lock before the read, or its record
+    // leaves the next step open. `eb_lane_not_empty` was found while this tab held the wallet.
+    const open = last?.kind === 'signing-started' || last?.kind === 'signed';
+    const elsewhere = error?.code === 'tp1_fence_timeout' || (open && last.passId !== passId && error?.code !== 'eb_lane_not_empty')
+      || (records?.length === 0 && laneBusy);
+    // Only a readable history read after the lane was free proves that nothing left the wallet. Unreadable records answer unknown.
     const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? openingHash ?? undefined, nonce,
-      kinds: records ? records.map(({ kind }) => kind) : hash ? undefined : openingKinds,
+      kinds: elsewhere || !records ? undefined : records.map(({ kind }) => kind),
       suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });
     const code = resume ? error.code : answer.code, cause = answer.cause !== code && answer.cause;
     return { success: false, data: { ...answer.data, state: answer.state }, error: { code, message: resume ? error.message : answer.message, ...(cause && { cause }) } };
@@ -1459,13 +1504,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     stillCurrent(started);
     const approval = () => generation === started || 'locked';
     const { boundary, innerSigner } = live;
-    const sign = handle => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction' }));
-    const prepare = async () => {
-      await steps.prepare();
-      // The next save uses the lane up. Unless its records can be read afterwards, no answer may call it unused.
-      context.openingKinds = ['signing-started'];
-    };
-    const { outcomes } = await boundary.transaction({ ...steps, prepare, sign, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
+    const sign = (handle, journalLock) => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction' }), { handle, journalLock });
+    // Every record of this pass carries this id, so its records can be told from another tab's.
+    const passId = context.passId = crypto.randomUUID();
+    const { outcomes } = await boundary.transaction({ ...steps, sign, passId, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
     const final = outcomes.at(-1);
     if (final.state === 'unknown') throw attempt.confirmation ?? attempt.failure ?? final.cause;
     return final.result;
@@ -1480,18 +1522,22 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view }) {
+  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope }) {
     const tx = structuredClone(transaction);
     let network;
     if (pin) {
-      const { chainIdentity } = await pin.ensure();
+      // The node's genesis is read again before the runtime is asked to sign; another one, or a failed read, refuses here.
+      const { chainIdentity } = await pin.refresh();
       // The inner signer runs both in the tick in which it uses the key, on the one answer the runtime signs with.
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
           if (chainView(network, chainIdentity) !== view) return 'payload_mismatch';
           if (!matches(content) || !consent.matches(content) || !heightFixesUnit(network, content.reference_block)) return false;
-          const artifact = JSON.stringify({ ...tx, signature: signatureShape });
-          return new TextEncoder().encode(artifact).length <= maxSignedBytes || 'eb_signed_bytes_invalid';
+          const contentText = JSON.stringify(content);
+          if (typeof contentText !== 'string' || JSON.stringify(JSON.parse(contentText)) !== contentText) return 'payload_mismatch';
+          const candidate = { ...tx, signature: signatureShape };
+          if (utf8Length(JSON.stringify(candidate)) > maxSignedBytes) return 'eb_signed_bytes_invalid';
+          return checkEnvelope ? checkEnvelope(candidate) : true;
         } });
     }
     try {
@@ -1544,8 +1590,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const debit = nativeDebit(plan, fee);
     if (!debit) throw new EmbeddedWalletError('unsupported', 'the node reported fees this wallet cannot show exactly before signing; nothing was signed');
     const consent = await transactionConsent(operationId, plan, debit, address, tx);
-    const pinned = pin && await pin.ensure();
     const view = pin && await pinnedView(await readNetwork(demos, started));
+    const pinned = pin && await pin.ensure();
     await approvedWrite(started, {
       method: 'sendTransaction',
       address,
@@ -1572,7 +1618,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         && c.custom_charges == null && nativeEditsMatch(c.gcr_edits, plan, address, postFork)
         && feesMatch(c.transaction_fee, debit, postFork) && c.transaction_fee.rpc_address === null;
     };
-    const prepare = async () => { if (pin) await bind(); };
+    const prepare = async () => {
+      if (!pin) return;
+      await recheckFees(demos, started, debit);
+      if (await nextNonce(demos, started, address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan', 'the native nonce changed during approval; nothing was signed');
+      await bind();
+    };
     const sign = async arm => {
       if (transport.devnetNative) {
         // Only a timestamped payload has a stable transfer digest. Otherwise the SDK stamps it.
@@ -1635,7 +1686,26 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   }
 
   async function storageProgramAnchor(request, operationId, context, feeCeilingOs) {
-    if (pin ? !tp1CreateKinds.includes(request.kind) : !journal) throw new EmbeddedWalletError('not_configured', 'an explicit atomic anchor journal is required');
+    const anchorStore = activeJournal();
+    if (pin ? !tp1CreateKinds().includes(request.kind) : !anchorStore) throw new EmbeddedWalletError('not_configured', 'an explicit atomic anchor journal is required');
+    const usingBound = Boolean(pin && boundJournal && anchorStore === boundJournal.journal);
+    if (usingBound && operationId !== boundJournal.purchaseId) throw new EmbeddedWalletError('not_configured', 'the bound create journal belongs to another purchase; nothing was signed');
+    const asJournalError = (error) => (error instanceof EmbeddedWalletError || error instanceof EffectBoundaryRefusal || error instanceof Tp1PinError
+      ? error : new EmbeddedWalletError(typeof error?.code === 'string' ? error.code : 'journal_error', typeof error?.message === 'string' ? error.message : 'journal error'));
+    const storeGet = async (key) => { try { return await anchorStore.get(key); } catch (error) { throw usingBound ? asJournalError(error) : error; } };
+    const storePut = async (key, value) => { try { return await anchorStore.put(key, value); } catch (error) { throw usingBound ? asJournalError(error) : error; } };
+    const storeLock = async (key, work, step) => {
+      let workError, fromWork = false;
+      try {
+        return await anchorStore.withWalletLock(key, async () => {
+          try { return await work(); } catch (error) { fromWork = true; workError = error; throw error; }
+        }, step);
+      } catch (error) {
+        if (fromWork && error === workError) throw error;
+        throw usingBound ? asJournalError(error) : error;
+      }
+    };
+    const liveSendStep = () => { const s = live?.boundary?.sendStep?.(); return s ? Object.freeze({ handle: s.handle, journalLock: s.journalLock }) : undefined; };
     const { demos, address, auth: rpcAuth } = live;
     const started = generation;
     const source = transport.devnetAgreement || transport.tp1, tp1 = transport.profile === TP1_TRANSPORT_PROFILE;
@@ -1668,10 +1738,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         throw new EmbeddedWalletError('network_binding_required','fresh binding differs from signed source terms');
       }
     }
-    const lane = JSON.stringify([transport.network, chainIdentity, address]);
+    const lane = anchorLane(address);
     let network, view, postFork, debit, approvedDebitRecord, consent;
     async function checkNonceLane() {
-      const previous = await journal.get(lane);
+      const previous = await storeGet(lane);
       if (previous && previous.stage !== 'broadcast-accepted') throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'an issued anchor owns this wallet nonce lane; no other payload may be issued'), { data: { hash: previous.hash, nonce: previous.nonce } });
     }
     async function prepare() {
@@ -1707,8 +1777,22 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     let signed, answer, validity, issued, originalSignedBytes;
     const matches = content => anchorContentMatches(content, plan, debit, address, postFork);
+    const issuedRecord = (signedTransaction) => ({
+      lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signedTransaction.hash, signedTransaction,
+      approved: { ...structuredClone(plan), storageFeeOs: plan.storageFeeOs.toString(), debit: approvedDebitRecord },
+    });
+    // Both sizes belong to the bound journal. With the constructor's journal only the limit on signed bytes applies.
+    const checkEnvelope = (signedCandidate) => {
+      if (!usingBound) return true;
+      if (utf8Length(JSON.stringify(signedCandidate)) + AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES > AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES) {
+        return 'agreement_too_large';
+      }
+      // The accepted form is the longest record this wallet puts.
+      const bytes = utf8Length(canonicalValue({ ...issuedRecord(signedCandidate), stage: 'broadcast-accepted' }));
+      return bytes + AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES <= AGREEMENT_CREATE_JOURNAL_MAX_BYTES || 'journal_envelope_too_large';
+    };
     const prepareSigning = async () => {
-      if (tp1) takeBinding(await sourcePhase({ phase: 'bind' }));
+      // Read before the wallet saves that signing starts, so a failed read leaves the purchase usable.
       if (pin) await checkNonceLane();
       if (demos.rpc_url !== transport.rpcUrl) throw new EmbeddedWalletError('payload_mismatch', 'the approved anchor RPC route changed; nothing was signed');
       const recheckedNetwork = await nodeRead(demos, started, 'getNetworkInfo', {}, (v) => isPlainObject(v));
@@ -1718,10 +1802,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (pin) await pinnedView(recheckedNetwork, view);
       if (await nextNonce(demos, started, address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan', 'the wallet nonce changed during approval; nothing was signed');
       if (pin) await recheckFees(demos, started, debit, feeLimitOs);
+      if (tp1) takeBinding(await sourcePhase({ phase: 'bind' }));
     };
-    const sign = async arm => {
+    const sign = async (arm, signStep) => {
+      if (usingBound) await storeLock(lane, () => checkNonceLane(), signStep && Object.freeze({ handle: signStep.handle, journalLock: signStep.journalLock }));
       if (source) lease = await sourcePhase({ phase: 'signature', binding });
-      ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view }));
+      ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view, checkEnvelope: pin ? checkEnvelope : undefined }));
       stillCurrent(started);
       return signed;
     };
@@ -1730,6 +1816,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (pin) Object.assign(context, { hash: signed?.hash, nonce: plan.nonce });
       if (demos.rpc_url !== transport.rpcUrl || !matches(signed?.content) || !await anchorSignatureMatches(signed, address, answer, activatedChains, transport.tp1)) {
         throw new EmbeddedWalletError('payload_mismatch', 'the signed anchor differs from the approved scope, CREATE, network or debit; nothing was sent');
+      }
+      const signedContentText = JSON.stringify(signed?.content);
+      if (typeof signedContentText !== 'string' || JSON.stringify(JSON.parse(signedContentText)) !== signedContentText) {
+        throw new EmbeddedWalletError('payload_mismatch', 'the signed anchor content cannot survive JSON round trip; nothing was sent');
       }
       originalSignedBytes = JSON.stringify(signed);
       if (pin) {
@@ -1764,29 +1854,34 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       stillCurrent(started);
       // A failed/ambiguous persistence operation prevents sending. Preserve
       // the issued lane even when the broadcast answer is lost or refused.
-      const storageFeeOs = plan.storageFeeOs.toString();
-      issued = { lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signed.hash, signedTransaction: structuredClone(signed),
-        approved: { ...structuredClone(plan), storageFeeOs, debit: approvedDebitRecord } };
-      await journal.put(lane, issued);
-      const retained = await journal.get(lane);
-      if (JSON.stringify(retained) !== JSON.stringify(issued)) throw new EmbeddedWalletError('journal_error', 'the issued anchor was not retained exactly; nothing was sent');
+      issued = issuedRecord(structuredClone(signed));
+      if (usingBound) await storeLock(lane, () => storePut(lane, issued), liveSendStep());
+      else await storePut(lane, issued);
+      const retained = usingBound ? await storeLock(lane, () => storeGet(lane), liveSendStep()) : await storeGet(lane);
+      if (retained === undefined || canonicalValue(retained) !== canonicalValue(issued)
+        || JSON.stringify(retained.signedTransaction?.content) !== JSON.stringify(issued.signedTransaction.content)) {
+        throw new EmbeddedWalletError('journal_error', 'the issued anchor was not retained exactly; nothing was sent');
+      }
       stillCurrent(started);
     };
     const broadcast = async () => {
       const result = await broadcastOnce(demos, validity, plan.nonce);
       try {
-        await journal.put(lane, { ...issued, stage: 'broadcast-accepted' });
+        const accepted = { ...issued, stage: 'broadcast-accepted' };
+        if (usingBound) await storeLock(lane, () => storePut(lane, accepted), liveSendStep());
+        else await storePut(lane, accepted);
       } catch {
         throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'the sent anchor outcome was not durably recorded; the nonce lane remains fenced'), { data: { hash: signed.hash, nonce: plan.nonce } });
       }
       return result;
     };
     const attempt = {};
+    const runAnchor = async () => {
+      await prepare();
+      return runTransaction(consent, started, attempt, context, { prepare: prepareSigning, sign, beforeConfirm, confirm, beforeBroadcast, broadcast });
+    };
     try {
-      return await journal.withWalletLock(lane, async () => {
-        await prepare();
-        return runTransaction(consent, started, attempt, context, { prepare: prepareSigning, sign, beforeConfirm, confirm, beforeBroadcast, broadcast });
-      });
+      return await (usingBound ? runAnchor() : anchorStore.withWalletLock(lane, runAnchor));
     } catch (error) {
       throw sendFailure(attempt, error, signed?.hash, plan.nonce);
     } finally {
@@ -1944,7 +2039,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if(transport.devnetNative && !transport.devnetAgreement) return run();
     if (!journal || (method === 'sendTransaction' && [DACS_STORAGE_ANCHOR_KIND,DEVNET_AGREEMENT_STORAGE_KIND,DEVNET_SETTLEMENT_STORAGE_KIND,DEVNET_DELIVERY_STORAGE_KIND,DEVNET_DEMO_STORAGE_KIND].includes(params?.[0]?.kind))) return run();
     const started = generation;
-    const lane = JSON.stringify([transport.network, transport.devnetAgreement ? transport.transportBinding.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY, live.address]);
+    const lane = anchorLane(live.address);
     return journal.withWalletLock(lane, async () => {
       stillCurrent(started);
       const previous = await journal.get(lane);
@@ -1989,8 +2084,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         return { profile: HELD_TRANSPORT_PROFILE, network: transport.network, evidenceMode: HELD_EVIDENCE_MODE, methods: [], transactionKinds: [], held: true, gates: [...HELD_GATES] };
       }
       if (transport.tp1) {
+        const createKinds = tp1CreateKinds();
         return { profile: TP1_TRANSPORT_PROFILE, network: transport.network, chainIdentity: transport.chainIdentity, pinVersion: transport.pinVersion, evidenceMode: TP1_EVIDENCE_MODE,
-          methods: ['sendTransaction', 'readNativeTransfer'], transactionKinds: ['native-send', ...tp1CreateKinds], nativeOnly: tp1CreateKinds.length === 0 };
+          methods: ['sendTransaction', 'readNativeTransfer'], transactionKinds: ['native-send', ...createKinds], nativeOnly: createKinds.length === 0 };
       }
       if(transport.devnetAgreement) return {profile:DEVNET_AGREEMENT_TRANSPORT_PROFILE,network:transport.network,evidenceMode:DEVNET_NATIVE_EVIDENCE_MODE,methods:['sendTransaction','readNativeTransfer'],transactionKinds:['native-send',...(journal?[DEVNET_AGREEMENT_STORAGE_KIND,...(transport.devnetSettlement?[DEVNET_SETTLEMENT_STORAGE_KIND]:[]),...(transport.devnetDelivery?[DEVNET_DELIVERY_STORAGE_KIND]:[]),...(transport.devnetDemo?[DEVNET_DEMO_STORAGE_KIND]:[])]:[])],transportBinding:transport.transportBinding,...(transport.devnetSettlement?{settlementPublication:transport.settlementPublication}:{}),...(transport.devnetDelivery?{deliveryPublication:transport.deliveryPublication}:{}),...(transport.devnetDemo?{demoArtifactPublication:transport.demoArtifactPublication}:{}),nativeOnly:false};
       if(transport.devnetNative) return { profile:DEVNET_NATIVE_TRANSPORT_PROFILE,network:transport.network,evidenceMode:DEVNET_NATIVE_EVIDENCE_MODE,methods:['sendTransaction','readNativeTransfer'],transactionKinds:['native-send'],nativeOnly:true };
@@ -2002,6 +2098,20 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     exportMnemonicForUser() {
       if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
       return live.mnemonic;
+    },
+
+    // Binds one purchase's create journal. While it is bound, only that purchase's CREATE is signed.
+    bindCreateJournal(candidate, purchaseId) {
+      if (!candidate || typeof candidate !== 'object' || ['get', 'put', 'withWalletLock'].some((k) => typeof candidate[k] !== 'function')) {
+        throw new EmbeddedWalletError('invalid_params', 'a create journal must provide get, put and withWalletLock');
+      }
+      if (!nonempty(purchaseId)) throw new EmbeddedWalletError('invalid_params', 'a create journal is bound for one purchase id');
+      if (!transport?.tp1) throw new EmbeddedWalletError('unsupported', 'binding a create journal requires the testnet-tp1 transport');
+      if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
+      if (boundJournal !== null) throw new EmbeddedWalletError('journal_bound', 'a create journal is already bound in this wallet session');
+      const binding = { journal: candidate, purchaseId };
+      boundJournal = binding;
+      return { lane: anchorLane(live.address), unbind() { if (boundJournal === binding) boundJournal = null; } };
     },
 
     // `options.feeCeilingOs` is the fee limit of a testnet Agreement CREATE, in OS.

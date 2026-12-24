@@ -20,7 +20,7 @@ import { databaseRows } from './database-rows.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 import { toolRaw } from './flows.mjs';
 import { agreementParts } from './installed-purchases.mjs';
-import { recoveryRow } from './switch-on-world.mjs';
+import { recoveryRow, saveRow } from './switch-on-world.mjs';
 
 const HOUR = 3_600_000, NETWORK = 'demos-testnet';
 const PLAN_PREFIX = 'sr2/adapter/';
@@ -146,6 +146,7 @@ export async function openPurchase(w, buyer, { planned: isPlanned = true, signed
   const { operation, handoffToken } = ops.createIdempotent({ accountId: buyer.accountId, kind: 'purchase', idempotencyKey: `stranded-${++orders}`, request: { orders },
     status: 'agreement_pending', subjectId: `${SELLER.claim}/${LISTING.listingId}/v${LISTING.listingVersion}`, terms, termsHash: contentHash(terms), jobId,
     expiresAt: new Date(expiresAt).toISOString(), state: { preparedVerification: { checks: [], evidence: { chainMode: domain.mode } }, protocol } });
+  saveRow(w.h, { operationId: operation.id, accountId: buyer.accountId, wallet: buyer.wallet });
   return { operationId: operation.id, token: handoffToken, jobId, artifact, signature, expiresAt };
 }
 
@@ -168,7 +169,7 @@ export async function strandedAgreement(w, buyer, { purchase, read = 'handoff', 
   const { jobId, artifact } = purchase, logicalAddress = fixedPriceAgreementLogicalAddress(jobId), agreementHash = contentHash(artifact);
   const input = { logicalAddress, artifact, writer: buyer.user.wallet.claim, artifactKind: 'Agreement', jobId, receiptContentHash: agreementHash };
   saveAnchor(w, buyer, purchase, input, ANCHOR_INTENT, { logicalAddress, agreementHash });
-  // The open purchase refuses its release, but the call writes the recovery row and opens the buyer's session.
+  // The open purchase refuses its release, but the call opens the buyer's session.
   await assert.rejects(w.retire(buyer, purchase), { code: held ? 'purchase_path_held' : 'invalid_state' });
   const bridge = w.bridgeOf(buyer, purchase);
   w.nonces.pass = { handoff: 1, plan: 0 }[read] ?? Infinity;
@@ -188,9 +189,7 @@ export async function strandedAgreement(w, buyer, { purchase, read = 'handoff', 
 
 /** Asks the real delivery to store a create request for a purchase that has no plan. Returns the delivery's answer. */
 export function storeRequest(w, buyer, { operationId, jobId }) {
-  const { accountId, wallet } = buyer;
-  // The delivery takes its id from the recovery row, which the first purchase action writes.
-  if (!w.row({ operationId })) w.h.app.services.switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'agreementSubmit' });
+  // The delivery takes its id from the recovery row, which was saved with the purchase.
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: NETWORK, owner: buyer.user.wallet.claim, jobId,
     logicalAddress: fixedPriceAgreementLogicalAddress(jobId), contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['TEST request'] } };
   return w.h.app.services.switchOn.delivery.walletFactoryFor(operationId)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT);

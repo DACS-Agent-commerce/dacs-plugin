@@ -16,9 +16,10 @@ const { linkedUser, tool, toolRaw } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
 const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, outsideRecovery, postJson, prepareArgs, purchaseArgs, recordingClient,
-  recoveryRow, recoveryWorld, seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+  recoveryRow, recoveryWorld, saveRow, seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
-const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
+const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
+const { START_ROUTES, startBody } = await import('./helpers/start-routes.mjs');
 
 const clientRefusal = code => error => error.code === code && error.cause === undefined;
 // A step of a new order on a purchase that saved no Listing stops at the seller gate, before the client.
@@ -27,11 +28,12 @@ const sessionRefusals = {
   nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'seller_listing_unverified',
   agreementPlan: 'seller_listing_unverified', agreementSubmit: 'seller_listing_unverified', completionRequest: 'invalid_state',
   completionCountersign: 'invalid_state', protocolRecheck: 'seller_listing_unverified',
+  agreementDelegation: 'seller_listing_unverified', agreementIdentityAccept: 'seller_listing_unverified', agreementContextAccept: 'seller_listing_unverified',
 };
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 // Every purchase action except prepare, each called with a purchase id and its handoff token.
 const ACTIONS = ['issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel', 'agreementIdentity',
-  'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck'];
+  'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Each passive reader of `purchases` refuses not_configured naming the missing passive reader, as with purchases off. */
@@ -224,6 +226,7 @@ test("a restart in the middle of a purchase recovers by readback only: the saved
   const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
   const world = await recoveryWorld(t), { h, entries, effects, node, accountId, wallet } = world;
   const { args, send } = await signingPurchase(world), { operationId } = args;
+  world.reserve(args);
   const before = effects();
   await h.app.services.purchases.prepareHandoff(args).catch(() => {});
   assert.equal(entries.length, 1);
@@ -268,16 +271,16 @@ test("a restart in the middle of a purchase recovers by readback only: the saved
 
 function startRegistry() {
   const address = 'buyer';
-  const terms = { buyer: { wallet: address }, domain: { mode: 'public-chain-read' },
-    protocol: { profile: OFFLINE_PROFILE, jobId: '0'.repeat(26), transportBinding: { source: DEVNET_SOURCE } } };
-  const operation = id => ({ id, accountId: 'buyer', terms, termsHash: 'terms', expiresAt: new Date(10000).toISOString(),
-    state: { protocol: { listing: {}, identity: { bundle: {} } } } });
-  const purchases = { portalOperation: operation, agreementIdentity: async ({ operationId }) => ({ operation: operation(operationId) }) };
-  const records = createStartIntents({ purchases, accounts: { walletOwner: () => 'buyer' }, chain: { getAddressNonce: async () => 0 },
-    maxRecords: 2, reservedStartId: id => 'reserved-' + id, now: () => 1 });
+  const terms = { buyer: { wallet: address }, protocol: { jobId: '0'.repeat(26), wireProfile: tp1WireProfile(), sellerTransport: { delegation: 'TEST' } } };
+  // A purchase whose begin ended: its Start needs no session and no client step, only a record.
+  const operation = id => ({ id, accountId: 'buyer', status: 'agreement_rejected', terms, termsHash: 'terms', expiresAt: new Date(10000).toISOString(), handoffExpiresAt: new Date(Date.now() + 60000).toISOString(),
+    state: { protocol: { listing: {}, bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } } });
+  const unused = () => assert.fail('a Start of an ended begin calls no client step'), steps = ['agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit'];
+  const records = createStartIntents({ purchases: Object.fromEntries(steps.map(name => [name, unused])), accounts: { walletOwner: () => 'buyer' }, chain: { getAddressNonce: unused },
+    readPurchase: operation, admittedBindingFor: unused, paidWriteFeeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, maxRecords: 2, reservedStartId: id => 'reserved-' + id, now: () => 1 });
   const routes = new Map();
-  records.mount({ post: (path, _json, action) => routes.set(path.split('/').at(-1), action) },
-    { api: x => x, json: null, purchaseView: (_op, extra) => extra, address: x => x });
+  records.mount({ use() {}, post: (path, _json, action) => routes.set(path.split('/').at(-1), action) },
+    { api: (handler, { beforeRead }) => req => { beforeRead(req); return handler(req); }, json: null, answerView: (_op, extra) => ({ delivery: null, ...extra }), address: x => x });
   const start = async id => (await routes.get('start')({ params: { id }, body: { address, token: 'token' } })).start.intent.id;
   return { records, start };
 }
@@ -310,7 +313,7 @@ test("a failed Start consumes the reserved id before the record is built", () =>
   const address = 'buyer', operation = { id: 'purchase', state: { protocol: {} }, expiresAt: new Date(5000).toISOString() };
   let offers = 0;
   const registry = createStartIntents({ reservedStartId: () => { offers++; return 'reserved'; } });
-  assert.throws(() => registry.issue({ ...operation, state: null }, address), TypeError);
+  assert.throws(() => registry.issue({ ...operation, get expiresAt() { throw new TypeError('TEST unreadable expiry'); } }, address), TypeError);
   assert.notEqual(registry.issue(operation, address).id, 'reserved');
   assert.equal(offers, 1);
 });
@@ -331,13 +334,14 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const rows = outsideRecovery(h);
   // The recheck of a purchase with no seller commitment is a new order step, and this one saved no Listing to verify.
-  const expected = { 'protocol/recheck': 'seller_listing_unverified', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
+  const expected = { 'protocol/recheck': 'seller_listing_unverified', ...Object.fromEntries(START_ROUTES.map(route => [route, route === 'intent/start' ? 'intent_unsupported' : 'intent_refused'])),
     'agreement-create/challenge': 'start_not_live', 'agreement-create/claim': 'delivery_missing', 'agreement-create/pass': 'not_found' };
   const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's', feeCeilingOs: '1' },
     'agreement-create/pass': { hash: 'h', history: [], start: 's' } };
   for (const [route, code] of Object.entries(expected)) {
+    const holder = { address: user.wallet.address, token: purchase.token };
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`,
-      { ...bodies[route] ?? { address: user.wallet.address, intent: 'intent', signature: 'signature' }, token: purchase.token });
+      START_ROUTES.includes(route) ? startBody(route, holder) : { ...bodies[route] ?? holder, token: purchase.token });
     assert.equal(answer.body.error, code, route);
   }
   assert.equal(rechecks, 0, 'the seller gate refused before the client');
@@ -368,6 +372,23 @@ test('a wrong link stops the three delivery routes at the purchase lookup, with 
   for (const table of ['relay_capabilities', 'agreement_create_events']) assert.equal(h.app.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
 });
 
+// The hold is lifted here too: as shipped, the Start routes answer it before they look up a purchase.
+test('a wrong link stops the recheck and the six Start routes at the purchase lookup, with no Start, buyer session, relay capability or write', async (t) => {
+  const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const user = await linkedUser(h), address = user.wallet.address, buyer = { accountId: accountOf(h, user), wallet: address };
+  const purchase = seedHandoffPurchase(h, { ...buyer, key: 'own' }), other = seedHandoffPurchase(h, { ...buyer, key: 'other' });
+  const check = observe();
+  for (const route of ['protocol/recheck', ...START_ROUTES]) {
+    for (const token of ['x'.repeat(purchase.token.length), other.token]) {
+      const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, START_ROUTES.includes(route) ? startBody(route, { address, token }) : { address, token });
+      assert.deepEqual(answer, { status: 404, body: { error: 'not_found', message: 'operation not found' } }, route);
+      check(0);
+    }
+  }
+  assert.equal(h.app.services.switchOn.starts.current(purchase.id), null, 'no Start was made');
+  assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
+});
+
 const notFound = { code: 'not_found' };
 const autoEnv = { DACS_PORTAL_AUTO_ADVANCE: 'on', DACS_INTENT_APPROVAL: 'off', DACS_SDK_PURCHASES: 'off' };
 const scopes = 'dacs.account.read dacs.purchases.write';
@@ -382,10 +403,12 @@ async function readerApp(t, { env, ...overrides } = {}) {
   const { purchases, ops } = h.app.services;
   const accountId = accountOf(h, user), wallet = user.wallet.address;
   const unlink = () => h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(wallet);
-  const save = (options = {}, change = {}) => {
+  // A purchase of the linked wallet gets its recovery row as `prepare` saves it, unless `row` is false.
+  const save = (options = {}, change = {}, { row = true } = {}) => {
     const input = purchaseArgs(h, user, { at: clock.value, ...options });
     const { operation, handoffToken: token } = ops.createIdempotent({ ...input, ...change });
     const operationId = operation.id;
+    if (row && operation.kind === 'purchase' && operation.terms.buyer.wallet === wallet) saveRow(h, { operationId, accountId, wallet });
     return { operation, operationId, token, lane: { operationId, token, key: 'lane' },
       portal: route => postJson(h, '/portal/api/purchase/' + operationId + '/' + route, { token }),
       raw: (name, args = {}) => toolRaw(h, user, name, { operationId, ...args }) };
@@ -565,12 +588,12 @@ function committedState(h, user) {
 
 async function revokeDuringBinding(t, page, expire) {
   const { h, user, purchases, save, calls, node, unlink, clock, accountId } = await readerApp(t);
-  const { lane, operationId } = save({}, page ? { state: committedState(h, user) } : {});
+  const { lane, operationId } = save({}, page ? { state: committedState(h, user) } : {}, { row: page });
   node.reset();
   node.mode = 'gated';
   const work = page ? purchases.verifyDeal({ operationId, accountId, attachOnly: true }) : purchases.nativePaymentLaneRead(lane);
   await Promise.race([node.requested, work]);
-  // The page reserves the purchase before it opens the session; the lane read reserves nothing.
+  // The page's purchase has its row before the session opens; the lane read writes none.
   const reserved = recoveryRow(h, operationId);
   assert.deepEqual(page ? [reserved?.state, reserved?.revision] : reserved, page ? ['active', 1] : undefined);
   if (expire) clock.value += 7 * DAY_MS;
@@ -762,7 +785,8 @@ test('evidence and planRunning answer only for a purchase an authenticated call 
 
 test('after restart a cold reader rejects old objects and authenticates the stored purchase again', async t => {
   const { h, node, purchases, save, accountId, factories } = await readerApp(t);
-  const { operationId, token, lane } = save();
+  // Without a recovery row the restart itself writes nothing, so every write would be the reader's.
+  const { operationId, token, lane } = save({}, {}, { row: false });
   const old = purchases.portalOperation(operationId, token);
   await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'native_payment_lane_held' });
   const rows = databaseRows(h.app.db);
@@ -829,7 +853,7 @@ test('verify_deal always reads from the passive service and never starts, approv
   const sent = origins.length;
   for (const warm of [false, true]) {
     if (warm) {
-      // The action that opens the session reserves its recovery ids; nothing else changes and verify_deal adds no row.
+      // The action that opens the session finds its saved recovery ids; nothing changes and verify_deal adds no row.
       assert.equal(databaseRows(h.app.db), rows);
       const others = outsideRecovery(h);
       await purchases.prepareHandoff({ operationId: signed.operationId, token: signed.token });
@@ -980,7 +1004,7 @@ test('the composed client service refuses a second unpaid purchase for the same 
 
 test('a session opened by the payment lane reader cannot authorize native relay calls', async t => {
   const { h, purchases, save } = await readerApp(t, { session: { nativePaymentLaneRead: async () => ({}) } });
-  const { operationId, lane } = save();
+  const { operationId, lane } = save({}, {}, { row: false });
   const { relayAccess, routeInputs } = h.app.services.switchOn;
   const { capability } = relayAccess.mint({ operationId, phases: ['rpc'] });
   const admit = () => relayAccess.admit({ presented: capability, phase: 'rpc', wallet: null });

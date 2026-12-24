@@ -157,7 +157,10 @@ test('the pinned purchase factories take the same synchronous stop source and th
     assert.equal(options.feeCeilingOs, installedClient.PAID_WRITE_FEE_CEILING_OS);
     assert.equal(options.feeCeilingOs, '18000000000');
     assert.deepEqual(Object.keys(options).filter((key) => /fee|ceiling/i.test(key)), options === protocol ? ['feeCeilingOs', 'receiptFeeCeilings'] : ['feeCeilingOs'], 'no other fee input');
-    assert.equal(options.chain, h.app.services.chain, 'the one chain reader');
+    assert.equal(options.chain, service.chain, "the session's one chain reader");
+    assert.notEqual(options.chain, h.app.services.chain, "not the process's shared reader");
+    for (const name of ['network', 'rpcOrigin', 'pinnedIdentity']) assert.equal(options.chain[name], h.app.services.chain[name], name);
+    assert.equal(typeof options.chain.getTransactionFees, 'function');
   }
   assert.deepEqual(protocol.receiptFeeCeilings, { payFeeCeilingOs: service.feeCeilingOs, anchorFeeCeilingOs: service.feeCeilingOs }, 'both receipt ceilings are the paid write ceiling');
   assert.equal(service.protocol, protocolObject, 'the service is built over the session protocol');
@@ -365,10 +368,13 @@ test('one buyer session builds one protocol and one purchase service that share 
   assert.equal(service.stopped, protocol.stopped, 'one stop source');
   for (const options of [service, protocol]) {
     assert.equal(options.feeCeilingOs, installedClient.PAID_WRITE_FEE_CEILING_OS);
-    assert.equal(options.chain, h.app.services.chain, 'one fee-capable chain reader');
+    assert.equal(options.chain, service.chain, "the session's one chain reader");
+    assert.notEqual(options.chain, h.app.services.chain, "not the process's shared reader");
+    for (const name of ['network', 'rpcOrigin', 'pinnedIdentity']) assert.equal(options.chain[name], h.app.services.chain[name], name);
   }
   assert.equal(typeof service.chain.getTransactionFees, 'function');
   assert.equal(service.protocol, protocolObject, 'the service runs over the session protocol');
+  assert.notEqual(calls.service[1].options.chain, service.chain, 'another session has its own reader');
 
   // A purchase read back from the store gets one bridge over the session's journal and source, and the same one again.
   const accountId = h.app.services.accounts.walletOwner(a.wallet.address);

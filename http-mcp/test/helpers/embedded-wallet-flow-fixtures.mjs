@@ -19,6 +19,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { RUNTIME_SDK } from '../../scripts/embedded-wallet-runtime.mjs';
+import { linkOverHttp } from './wallet-link.mjs';
 
 export const REQUIRE = process.env.DACS_EMBEDDED_WALLET_REQUIRE === '1';
 
@@ -171,11 +172,11 @@ export async function loadInstalledSdk() {
   return { Demos, Identities, validateMnemonic, version };
 }
 
-// A fresh SDK wallet (tier S): the SDK derives the key and signs. The mnemonic
+// An SDK wallet (tier S), fresh unless a test names its mnemonic: the SDK derives the key and signs. The mnemonic
 // stays in this closure and is only exposed for secret-absence probes.
-export async function createSdkWallet(sdk, { rpcUrl } = {}) {
+export async function createSdkWallet(sdk, { rpcUrl, mnemonic: given } = {}) {
   const demos = new sdk.Demos();
-  const mnemonic = demos.newMnemonic(256);
+  const mnemonic = given ?? demos.newMnemonic(256);
   await demos.connectWallet(mnemonic, { algorithm: 'ed25519' });
   if (rpcUrl) await demos.connect(rpcUrl);
   const address = String(demos.getAddress()).toLowerCase();
@@ -416,15 +417,11 @@ async function post(h, path, body) {
 }
 
 // Links an SDK-held wallet to an existing account through the one-time wallet
-// link (start_wallet_link + /portal/api/link/*), signed by `signHex`.
-export async function linkWalletViaPortal(h, linkUrl, { address, signHex }) {
-  const f = new URLSearchParams(new URL(linkUrl).hash.slice(1));
-  const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-  const challenge = await post(h, '/portal/api/link/challenge', { ...body, address });
-  if (challenge.httpStatus !== 200) throw new Error(`link challenge failed: ${challenge.error}`);
-  const done = await post(h, '/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature: await signHex(challenge.message) });
-  if (done.httpStatus !== 200) throw new Error(`link complete failed: ${done.error}`);
-  return done;
+// link and its code (start_wallet_link + /portal/api/link/*), signed by the wallet's `signHex`.
+export async function linkWalletViaPortal(h, link, wallet) {
+  const { status, body } = await linkOverHttp(h.origin, link, wallet);
+  if (status !== 200) throw new Error(`link complete failed: ${body.error}`);
+  return { ...body, httpStatus: status };
 }
 
 export { post as portalPost };

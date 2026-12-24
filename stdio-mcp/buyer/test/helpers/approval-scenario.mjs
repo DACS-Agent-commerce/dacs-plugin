@@ -51,7 +51,7 @@ const roles = {
   },
   async deadline(world) {
     const b = openBuyer(world), first = await settle(b.buyer.buy(b.request)), { expiresAt } = newest(world);
-    assert.equal(first.code, 'start_stage_unbuilt');
+    assert.equal(first.code, 'start_reached');
     assert.equal(b.cards[0].expiresAt, Date.parse(expiresAt));
     assert.ok(Number.isSafeInteger(b.cards[0].expiresAt));
     const rows = [];
@@ -97,7 +97,7 @@ const roles = {
       let allow;
       const { clock } = world.fixture, isAllowed = new Promise(resolve => { allow = resolve; }), later = async link => { await isAllowed; return answer(link); };
       const answers = [person.approve, later], b = openBuyer(world, { answer: (link, n) => answers[n - 1](link) });
-      assert.equal((await settle(b.buyer.buy({ ...b.request, ...more }))).code, 'start_stage_unbuilt');
+      assert.equal((await settle(b.buyer.buy({ ...b.request, ...more }))).code, 'start_reached');
       const first = b.events.splice(0), { operations, prompts, ended } = b.touched(), expiresAt = clock.now() + MINUTE;
       let isSettled = false;
       const asked = boundTo(b)({ card, expiresAt }).finally(() => { isSettled = true; });
@@ -122,7 +122,7 @@ const roles = {
   },
   async secondFaults(world) {
     const rows = {}, { clock } = world.fixture, b = openBuyer(world);
-    assert.equal((await settle(b.buyer.buy(b.request))).code, 'start_stage_unbuilt');
+    assert.equal((await settle(b.buyer.buy(b.request))).code, 'start_reached');
     const { ended } = b.touched();
     const leave = { answer: person.leave }, decision = make => ({ ...leave, wrapHandle: handle => ({ ...handle, decision: make() }) });
     for (const [name, options, at = MINUTE] of [
@@ -179,7 +179,7 @@ const roles = {
   /** A text to sign that the page cannot show as it is, and one that the client does not give. */
   async unshowable(world) {
     const first = openBuyer(world);
-    assert.equal((await settle(first.buyer.buy(first.request))).code, 'start_stage_unbuilt');
+    assert.equal((await settle(first.buyer.buy(first.request))).code, 'start_reached');
     const { sessionBegin } = newest(world).state.protocol, { chainState } = world.fixture, read = 'SELECT state FROM operations WHERE id = ?';
     const save = id => { const state = JSON.parse(world.db.prepare(read).get(id).state); state.protocol.sessionBegin = { ...sessionBegin, buyerProofMessage: sessionBegin.buyerProofMessage + '\u202e' }; world.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), id); };
     const run = async readers => { const b = openBuyer(world, { ports: { readers } }), { code, message } = await settle(b.buyer.buy({ ...b.request, ...more })); return { code, message, events: b.events, status: newest(world).status }; };
@@ -233,7 +233,7 @@ const roles = {
     const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), rows = [], put = text => file => writeFileSync(file, text), limit = { version: 1, dailyCapOs: '1', setAt: '2026-01-01T00:00:00.000Z' };
     const spent = (file, { totalsFile }) => { mkdirSync(dirname(totalsFile), { recursive: true }); writeFileSync(totalsFile, '{"version":1'); };
     for (const [name, limitOs, change] of [['missing', DEM, file => rmSync(file)], ['malformed', DEM, put('{"version":1')], ['another version', DEM, put(JSON.stringify({ ...limit, version: 2 }))], ['an unknown member', DEM, put(JSON.stringify({ ...limit, more: 1 }))],
-      ['too large', DEM, put(' '.repeat(5000))], ['a folder', DEM, file => { rmSync(file); mkdirSync(file); }], ['exceeded', need - 1n], ['nothing left', 0n], ['enough', need], ['damaged record', need, spent]]) {
+      ['too large', DEM, put(JSON.stringify(limit) + ' '.repeat(5000))], ['a folder', DEM, file => { rmSync(file); mkdirSync(file); }], ['exceeded', need - 1n], ['nothing left', 0n], ['enough', need], ['damaged record', need, spent]]) {
       const b = openBuyer(world, { limitOs }), tools = createPurchaseTools(b.buyer);
       change?.(b.limitFile, b);
       const before = b.totals(), { prompts, operations, listing } = b.touched(), { code, message } = await settle(b.buyer.buy({ ...b.request, ...more })), touched = b.touched();

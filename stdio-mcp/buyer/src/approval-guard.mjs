@@ -39,6 +39,12 @@ const matches = (a, b, keys) => keys.every(key => same(a[key], b[key]));
 const digest = value => sha256Hex(canonicalize(value));
 const utf8 = bytes => Buffer.from(bytes).toString('utf8');
 const isTime = value => Number.isSafeInteger(value) && value >= 0;
+/** Read a clock port. Any failure, or anything other than a non-negative finite number, becomes NaN so every check refuses. */
+function readClock(read) {
+  let value;
+  try { value = read(); } catch { return NaN; }
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : NaN;
+}
 
 /** Run a comparison. Any failure inside it, a missing member included, means the material does not match. */
 function matching(compare) {
@@ -127,10 +133,13 @@ const CHECKS = {
  * - expect(owner, input) checks and remembers one request. approve(request) resolves true for exactly that request.
  * - recordPreparedWrite(owner, {purchaseId, approval, kind, operationId, content, material, originalRequest}) resolves {revision} once
  *   the wallet's preview of a paid write is stored. A stored one refuses every repeat, identical bytes included.
- * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. Only the
- *   height, the network fee and its totals may differ, and for the anchor CREATE its fee limit. The buyer approves each preview first.
+ * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. A payment that was
+ *   approved on an earlier connection and never claimed may be replaced in a new step too. Only the height, the network fee and its totals
+ *   may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be the current one. The buyer approves
+ *   each preview first.
  * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once the write is marked `issued`. A step
- *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back.
+ *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back in this
+ *   step, or on this connection.
  * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
  *   requireOpenApproval({purchaseId, approval}, owner) reads under exactly that live owner, also before a step, and compares the approval
@@ -167,9 +176,14 @@ export function createApprovalGuard(ports) {
     if (reason !== null) refuse(reason === 'plugin_held' ? 'funded_purchase_unavailable' : 'writes_stopped');
     checkLocal();
   }
+  const wall = () => readClock(() => clock.now()), steady = () => readClock(monotonic);
   const checkPayee = payee => demand(assertPayeeAllowed(payee) === undefined, 'purchase_payee_not_allowed');
   // Written so that a time which is not a number counts as past.
-  const checkUnexpired = (expiresAt, code = 'approval_expired') => demand(clock.now() < expiresAt, code);
+  function checkUnexpired(expiresAt, code = 'approval_expired') {
+    const now = wall();
+    if (Number.isNaN(now) && current) current.clocksParted = true;
+    demand(now < expiresAt, code);
+  }
 
   /** Read one stored approval under a live owner. `approved` holds the buyer's own terms, which a renewal takes from Approval 1. */
   function stored(owner, purchaseId, approval) {
@@ -190,17 +204,22 @@ export function createApprovalGuard(ports) {
   }
 
   // The calendar clock can be set back, and the counter can stand still while the computer sleeps. The first to run out ends the step.
-  // checkClocks compares the two.
-  function timeLeft({deadlineAt, endsAt}) {
-    const left = Math.min(endsAt - monotonic(), deadlineAt - clock.now());
+  // checkClocks compares the two and refuses a counter that ran backwards.
+  function timeLeft(step) {
+    const {deadlineAt, endsAt} = step, counter = steady(), now = wall();
+    // A counter that ran backwards never extends the timer; checkClocks still runs last and refuses the step.
+    const left = Math.min(endsAt - Math.max(counter, step.lastSteady), deadlineAt - now);
+    if (Number.isNaN(left)) step.clocksParted = true;
     demand(left > 0, 'unavailable');
+    step.lastSteady = Math.max(step.lastSteady, counter);
     return left;
   }
-  // The clocks started together. If they moved apart, one of them stood still or was set, and the time of the step is not known.
-  // The step remembers that, so it stays refused when the clocks come together again.
+  // The clocks started together. If they moved apart, a clock could not be read or the counter ran backwards, the time of the step is
+  // not known. The step remembers that, so it stays refused when the clocks come together again.
   function checkClocks(step) {
-    const {deadlineAt, endsAt} = step, gap = (endsAt - monotonic()) - (deadlineAt - clock.now());
-    if (!(Math.abs(gap) <= MAX_CLOCK_GAP_MS)) step.clocksParted = true;
+    const {deadlineAt, endsAt} = step, counter = steady(), gap = (endsAt - counter) - (deadlineAt - wall());
+    if (!(counter >= step.lastSteady && Math.abs(gap) <= MAX_CLOCK_GAP_MS)) step.clocksParted = true;
+    else step.lastSteady = counter;
     demand(!step.clocksParted, 'unavailable');
   }
   function checkStep(step) {
@@ -344,7 +363,7 @@ export function createApprovalGuard(ports) {
       checkPayee(approved.agreement.payee);
       return matching(() => {
         const operation = readOperation(purchaseId), original = operation.state.protocol.sessionDelegation.payload;
-        return operation.id === operationId && renews(payload, original, approved) && clock.now() < original.expiresAt &&
+        return operation.id === operationId && renews(payload, original, approved) && wall() < original.expiresAt &&
           {approved, saved: canonicalize(original)};
       });
     }
@@ -371,9 +390,10 @@ export function createApprovalGuard(ports) {
     // A step whose owner is gone was left behind by a failed callback and cannot sign.
     demand(!current || !journal.isLive(current.owner), 'approval_step_active');
     demand(isTime(deadlineAt), 'unavailable');
-    const left = deadlineAt - clock.now(), endsAt = monotonic() + left;
-    const step = {owner, purchaseId, operationId, deadlineAt, endsAt, approval, stillCovers, bindingHash: record.bindingHash, expected: null};
+    const start = steady(), left = deadlineAt - wall(), endsAt = start + left;
+    const step = {owner, purchaseId, operationId, deadlineAt, endsAt, lastSteady: start, approval, stillCovers, bindingHash: record.bindingHash, expected: null};
     timeLeft(step);
+    checkClocks(step);
     current = step;
     return Object.freeze({end() { if (current === step) current = null; }});
   }
@@ -452,7 +472,7 @@ export function createApprovalGuard(ports) {
     const {record} = stored(lastOwner, purchaseId, 'R');
     if (!record) return null;
     const {round, sessionPublicKey, expiresAt, closed: isClosed} = record;
-    return Object.freeze({round, sessionPublicKey, expiresAt, open: !isClosed && clock.now() < expiresAt});
+    return Object.freeze({round, sessionPublicKey, expiresAt, open: !isClosed && wall() < expiresAt});
   }
 
   async function retained({purchaseId, approval, kind}) {
@@ -488,7 +508,7 @@ export function createApprovalGuard(ports) {
   /** Remember why a purchase was refused, without delaying or changing the refusal itself. */
   const noted = (method, purchaseOf = (owner, input) => input?.purchaseId) => (...args) => {
     const purchaseId = purchaseOf(...args);
-    const note = error => { refusals.set(purchaseId, Object.freeze({code: error.code ?? error.name, at: clock.now()})); };
+    const note = error => { refusals.set(purchaseId, Object.freeze({code: error.code ?? error.name, at: wall()})); };
     try {
       const result = method(...args);
       result?.catch?.(note);

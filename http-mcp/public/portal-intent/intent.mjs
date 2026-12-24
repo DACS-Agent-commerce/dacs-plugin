@@ -87,8 +87,8 @@ export const WRITES = Object.freeze({
 });
 
 export class IntentMismatch extends Error {
-  constructor(field, reason) {
-    super(`Nothing was signed: ${reason}`);
+  constructor(field, reason, { prefix = 'Nothing was signed: ' } = {}) {
+    super(`${prefix}${reason}`);
     this.name = 'IntentMismatch';
     this.code = 'intent_mismatch';
     this.field = field;
@@ -446,7 +446,9 @@ export function describeIntent(intent) {
     ? `Limit for this whole purchase, the Agreement record and the payment together, with fees, gas and storage: ${total} DEM. The price is paid on top.`
     : `Fee ceiling: ${perWrite} DEM per write, ${total} DEM in total.`;
   const lines = [
-    `Start this purchase with one approval (purchase ${intent.purchase}).`,
+    tp1
+      ? `Step 2 of 2: Confirm this purchase start (purchase ${intent.purchase}). Once the session request proof (step 1 of 2) is in place, this allows the wallet to sign the session delegation, identity presentation, DACS Agreement and Agreement record claim below; it does not send payment.`
+      : `Start this purchase with one approval (purchase ${intent.purchase}).`,
     '',
     `Listing: ${intent.listing.listingId}, version ${intent.listing.version}`,
     `Listing hash: ${intent.listing.contentHash}`,
@@ -481,7 +483,7 @@ export function describeIntent(intent) {
       : 'Wallet writes covered: none (no network fee from this wallet).',
     tp1 ? TP1_VET_LABEL : 'Vet records: not performed in this profile; only the fixed placeholder references are accepted.',
     `Valid until ${new Date(intent.expiresAt).toISOString()}, for this purchase, account and wallet only.`,
-    ...(tp1 ? ['Reject ends this purchase.'] : []),
+    ...(tp1 ? ["Reject signs nothing in this step and asks to end this purchase. If that doesn't work, the purchase runs out by itself."] : []),
     '',
     `${intent.steps.includes('agreementCreate') ? 'Before each purchase signature the wallet checks the exact bytes against these values; it builds the operator RPC auth messages itself.' : 'Before each signature the wallet checks the exact bytes against these values.'} Anything different stops with nothing signed, and you are told why. Sending funds is not included: it needs its own approval.`,
   ];
@@ -662,8 +664,9 @@ export function createClaimMessage(intent, served, { origin, start, agreementHas
   if (start !== intent.record || !plainOrigin(origin)) bad('is for another Start or origin');
   const delivery = served?.delivery;
   if (!exactKeys(served, ['challengeId', 'message', 'expiresAt', 'delivery']) || typeof served.challengeId !== 'string' || !/^chl_[A-Za-z0-9_-]{16}$/.test(served.challengeId)
-    || !exactKeys(delivery, ['id', 'state', 'requestHash', 'feeCeilingOs']) || typeof delivery.id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(delivery.id) || !isHex64(delivery.requestHash)) bad('has an unexpected shape');
+    || !exactKeys(delivery, ['id', 'state', 'requestHash', 'feeCeilingOs', 'retirement']) || typeof delivery.id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(delivery.id) || !isHex64(delivery.requestHash)) bad('has an unexpected shape');
   if (delivery.state !== 'issued') bad('was already used, or its delivery ended');
+  if (delivery.retirement !== null) bad('is for a request that may have been withdrawn');
   createFeeLimit(intent, delivery.feeCeilingOs);
   const { message, expiresAt } = served;
   if (typeof message !== 'string' || message.length > 4096 || message.includes('\r')) bad('is not a readable message');
@@ -737,4 +740,19 @@ export async function checkAgreementCreate(intent, content, { agreementHash, spe
   if (fee > BigInt(intent.fees.perWriteOs)) refuse('fee', `the Agreement CREATE costs ${formatDem(fee)} DEM, above the ${formatDem(BigInt(intent.fees.perWriteOs))} DEM ceiling per write`);
   if (spentOs + total > BigInt(intent.fees.totalOs)) refuse('fee', 'the wallet writes would exceed the approved total fee ceiling');
   return { chargedOs: total };
+}
+
+const RECOVERY_MESSAGES = Object.freeze({
+  readback_only: "The state of this purchase's Agreement creation has not been verified. Nothing was signed or sent now.",
+  'signed-held': 'The signed request to create this Agreement has no recorded broadcast. Nothing was signed or sent now.',
+  'broadcast-unknown': 'It is unclear whether the signed request to create this Agreement reached the network. Nothing was signed or sent now.',
+  'pending-retirement': 'The request to create this Agreement is awaiting retirement. Nothing was signed or sent now.',
+  retired: 'The request to create this Agreement has been retired. Nothing was signed or sent now.',
+});
+
+/** Fixed plain-language message for a recovery dialog answer, plus a code line when present. */
+export function describeRecovery(answer) {
+  const message = Object.hasOwn(RECOVERY_MESSAGES, answer?.answer) ? RECOVERY_MESSAGES[answer.answer] : null;
+  if (!message) throw new TypeError('describeRecovery needs a known recovery answer');
+  return typeof answer.code === 'string' && answer.code.length > 0 ? `${message}\nCode: ${answer.code}` : message;
 }

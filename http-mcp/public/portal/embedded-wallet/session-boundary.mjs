@@ -17,6 +17,13 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
   const store = createDurableRecordStore({ indexedDB, locks });
   let fence;
   const walletFence = () => fence ??= createWalletFence({ walletId: address, locks, clock });
+  // A transaction holds its lane's lock from before its first wait, then the wallet's lock inside it; the wallet's lock
+  // is released first. So a tab can tell whether another one works on the same lane before any record is saved.
+  const laneFence = (lane) => createWalletFence({ walletId: `${address}:${lane}`, locks, clock });
+  // Whether another tab works on this lane now. A browser that cannot tell counts as yes.
+  async function laneHeld(lane) {
+    try { return await laneFence(lane).held(); } catch { return true; }
+  }
   let active = false, step = null, tail = null;
   // The store keeps at most one signed record in a lane.
   const signedRow = (rows) => rows.find(({ kind }) => kind === 'signed');
@@ -55,7 +62,8 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     const { hash, content } = JSON.parse(new TextDecoder().decode(signedRow(rows).bytes));
     return { hash, nonce: content.nonce };
   }
-  async function run({ lane, identity, purpose, bytes, approval, approvalRefresh, approvedHash, prepare, sign, submit,
+  // `passId` names the records of a transaction's pass; without it the pass makes its own.
+  async function run({ lane, identity, passId, purpose, bytes, approval, approvalRefresh, approvedHash, prepare, sign, submit,
     beforeConfirm, confirm, beforeBroadcast, broadcast }, resume, transaction = false) {
     const [kind, operationId, retainedPurpose] = JSON.parse(lane);
     const transactionLane = kind === 'pay' || kind === 'create';
@@ -86,7 +94,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         }
       },
     };
-    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks });
+    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks, newPassId: passId && (() => passId) });
     if (transaction) {
       function underFence(work, handle) {
         const hold = handle === undefined ? undefined : passHoldFor(handle, operationId);
@@ -108,10 +116,13 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         } finally { step = null; }
       }) });
       const own = tail = { checks, revision: identity.approvalRevision, digest: checks.connectionDigest() };
-      return pass.runPass({ ...identity, lane, approvedHash, prepare: prepare && (() => callback('sign', prepare)), sign: handle => callback('sign', async () => {
-        const signed = await sign(handle, journalLock);
-        signedText = JSON.stringify(signed) ?? '';
-      }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] }).finally(() => { if (tail === own) tail = null; });
+      try {
+        return await laneFence(lane).run(operationId, () => pass.runPass({ ...identity, lane, approvedHash,
+          prepare: prepare && (() => callback('sign', prepare)), sign: handle => callback('sign', async () => {
+            const signed = await sign(handle, journalLock);
+            signedText = JSON.stringify(signed) ?? '';
+          }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] }));
+      } finally { if (tail === own) tail = null; }
     }
     // A submission still open at the deadline ends its stage unknown and frees the wallet. Its late answer is dropped.
     const request = { ...identity, lane, stages: [{ name: 'dispatch', send: (handle, signed) =>
@@ -128,6 +139,6 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     return pass.runPass(request);
   }
   return { transaction: spec => run(spec, false, true), replaceConnection: work => walletFence().replaceConnection(work),
-    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, inCallback: () => Boolean(active),
-    sendStep: () => step, authTail };
+    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, laneHeld,
+    inCallback: () => Boolean(active), sendStep: () => step, authTail };
 }

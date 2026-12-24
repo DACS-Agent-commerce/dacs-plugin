@@ -313,8 +313,8 @@ export function createListingVerifier({ directory, chain, now = Date.now, wallet
  * What the Listing tool shows for a reader's result. A Listing the reader did not call purchasable keeps its own reasons and is not
  * checked again. Any other is checked once more by `verifier`, against the request and never against the coordinates in the result, and
  * is offered only with purchases switched on and the keystore wallet. A held check shows the Listing as not for sale with the
- * check's message. Throws listing_mismatch when the check does not cover the requested Listing or read other signed content than the
- * result shows, and the check's other errors.
+ * check's message, and a check that got no answer from the chain with listing_read_unavailable. Throws listing_mismatch when the check
+ * does not cover the requested Listing or read other signed content than the result shows, and the check's other errors.
  */
 export async function projectBuyerListing(result, { request: { listingId, version, seller }, verifier, activation, mode }) {
   const shown = { ...result, purchasable: false, fundedPurchaseAvailable: false };
@@ -326,11 +326,13 @@ export async function projectBuyerListing(result, { request: { listingId, versio
     if (error?.code !== 'profile_not_admitted') throw error;
     return { ...shown, reason: error.message, purchaseReason: error.message };
   }
-  const { transactable, listing, checks, contentHash: checkedHash } = verdict ?? {};
+  const { transactable, listing, checks, contentHash: checkedHash, chainAnswered } = verdict ?? {};
   const matches = Array.isArray(checks) ? checks.filter(check => check?.name === 'directory-coordinates-match') : [];
-  if (transactable !== true || !matches.length || !matches.every(check => check.ok === true) || listing?.listingId !== listingId
-    || listing.listingVersion !== version || listing.seller?.identity?.presentedBy !== seller
-    || typeof checkedHash !== 'string' || checkedHash !== result.contentHash) {
+  const isSame = matches.length > 0 && matches.every(check => check.ok === true) && typeof checkedHash === 'string' && checkedHash === result.contentHash;
+  // Without the chain's answer nothing shows that the Listing changed.
+  if (isSame && chainAnswered === false) return { ...shown, reason: 'listing_read_unavailable', purchaseReason: 'listing_read_unavailable' };
+  if (transactable !== true || !isSame || listing?.listingId !== listingId
+    || listing.listingVersion !== version || listing.seller?.identity?.presentedBy !== seller) {
     throw new OperationError('listing_mismatch', 'the checked Listing is not the requested one');
   }
   if (activation !== 'testnet-tp1' || mode !== 'keystore') return { ...shown, purchaseReason: 'funded_purchase_unavailable' };
