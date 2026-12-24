@@ -627,7 +627,7 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
  * approved network record. An approved `buy` goes on until the order record is verified on the network. It never asks for the payment.
- * `purchasesOf({listingId, version, seller})` answers the IDs of all saved purchases of a Listing.
+ * `purchasesOf({listingId, version, seller})` answers `{id, status, expiresAt}` of each saved purchase of a Listing.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  */
@@ -741,8 +741,8 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : `stdio-first:${createHash('sha256').update(JSON.stringify([listingId, version, seller])).digest('hex')}`;
       const known = newPurchase ? null : readers.operationByKey(idempotencyKey), isKnown = known !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       // No repeat finds a purchase that was started as a new one, so each call first ends the overdue ones of its Listing. A failure ends nothing.
-      for (const id of orElse(() => purchasesOf(request), [])) if (id !== known?.id) {
-        try { const kept = readers.operation(id); if (isOverdue(kept)) await endOverdue(kept); } catch { /* It stays as it is. */ }
+      for (const found of orElse(() => purchasesOf(request), [])) if (found.id !== known?.id) {
+        try { if (isOverdue(found)) await endOverdue(readers.operation(found.id)); } catch { /* It stays as it is. */ }
       }
       if (isKnown && isOverdue(known)) {
         // A failure ends nothing, and the saved purchase says how far it came.
