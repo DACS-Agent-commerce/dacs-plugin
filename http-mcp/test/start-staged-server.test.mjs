@@ -208,6 +208,49 @@ test('a refused Start removes the record it issued and leaves no record to conti
   assert.deepEqual([current.id, current.stage], [newer.body.start.intent.id, 'begin']);
 });
 
+test('an agreement_pending purchase whose time is over and that ranOut did not end is refused before a session opens and before the reserved Start id is used', async (t) => {
+  let reserved = 0, endedCalls = 0;
+  const world = await stagedWorld(t, {
+    options: { reservedStartId: () => { reserved += 1; return 'reserved-start-id'; } },
+    routerOptions: { endPurchase: async () => { endedCalls += 1; return { ended: { state: 'record-unreadable' }, walletRelease: null }; } },
+  });
+  const openExpiry = world.row().expiresAt;
+  world.clock.at += 31 * MINUTE;
+  assert.deepEqual(refused(await world.start()), REFUSED, 'elapsed by the server clock');
+  assert.deepEqual([endedCalls, reserved, world.record()], [1, 0, null]);
+  world.quiet();
+  world.clock.at -= 31 * MINUTE;
+
+  // Elapsed by the wall clock while the server clock still stands before it.
+  world.write({ expires_at: new Date(Date.now() - 1000).toISOString() });
+  world.clock.at -= HOUR;
+  assert.deepEqual(refused(await world.start()), REFUSED, 'elapsed by the wall clock');
+  assert.deepEqual([endedCalls, reserved, world.record()], [2, 0, null]);
+  world.quiet();
+  world.clock.at += HOUR;
+
+  // Once still open, the reserved Start id has not been spent and is issued to the first real Start.
+  world.write({ expires_at: openExpiry });
+  const started = await world.start();
+  assert.deepEqual([started.status, started.body.start.intent.id, reserved], [200, 'reserved-start-id', 1]);
+});
+
+test('a missing buyer binding after the purchase closed or its link ended answers 409 or 404 and not 503', async (t) => {
+  const cases = [
+    ['closed purchase', (world) => world.write({ status: 'cancelled' }), REFUSED],
+    ['ended handoff link', (world) => world.write({ handoff_expires_at: new Date(world.clock.at - 1).toISOString() }), [404, 'not_found']],
+  ];
+  for (const [name, change, expected] of cases) {
+    const world = await stagedWorld(t), gate = world.hold('selector'), pending = world.start();
+    await gate.reached;
+    world.binding = null;
+    change(world);
+    gate.release();
+    assert.deepEqual(refused(await pending), expected, name);
+    assert.deepEqual([world.record(), world.actions(), world.nonces], [null, [], []], name);
+  }
+});
+
 test('an older Start request that finishes after a newer Start answers refused and changes nothing', async (t) => {
   const world = await stagedWorld(t), gate = world.hold('selector'), older = world.start();
   await gate.reached;

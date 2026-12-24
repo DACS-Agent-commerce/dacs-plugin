@@ -179,7 +179,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {
-      if (saved(operation).bootstrapEnd || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed') throw refused('the purchase ended or moved on');
+      if (saved(operation).bootstrapEnd || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed'
+        || (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now())))) throw refused('the purchase ended or moved on');
       return operation;
     }
     // The body and the purchase hold come before any read of the purchase.
@@ -190,8 +191,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const fresh = () => stillOpen(recordChecks(first.operationId, token, first.id).operation);
       let binding = null, nonce = null;
       try { binding = await admittedBindingFor(operation); } catch { /* A failed selection admits nobody. */ }
+      const checked = fresh();
       if (!binding) throw notConfigured('an admitted buyer session');
-      if (!stepsSaved(saved(fresh()))) {
+      if (!stepsSaved(saved(checked))) {
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet })).catch((error) => { fresh(); throw error; });
         if (result.message !== saved(fresh()).sessionBegin?.buyerProofMessage) throw refused('the begin message is not the saved one');
       }
