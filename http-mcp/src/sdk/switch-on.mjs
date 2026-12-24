@@ -78,7 +78,12 @@ import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, sh
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
 import { createRestartCancel } from './restart-readback.mjs';
+import { paymentIsOut } from './restart-payment-cancel.mjs';
+import { paymentKeptText } from './purchase-refusals.mjs';
 
+// The refusal of the store's trigger native_payment_cancel_proven, and nothing else that the store refuses.
+const SQLITE_CONSTRAINT_TRIGGER = 1811, CANCEL_UNPROVEN = 'native_payment_cancel_unproven';
+const isUnprovenCancel = (error) => error?.code === 'ERR_SQLITE_ERROR' && error.errcode === SQLITE_CONSTRAINT_TRIGGER && error.message === CANCEL_UNPROVEN;
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
 const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
@@ -1115,9 +1120,18 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitBuyer('cancel', { accountId, operationId }), ended = end({ accountId, operationId, why });
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
+  // The answer to a cancel of a payment that the store has no proof for: the payment is held. The purchase stays open, saved as
+  // uncertain as the client saves one whose cancel it refuses itself, and it keeps its wallet. Anything but an open payment throws.
+  const keepPaymentHeld = ({ accountId, operationId }, refusal) => transaction(db, () => {
+    const operation = ops.get(accountId, operationId), { id, status } = operation;
+    if (!paymentIsOut(status)) throw refusal;
+    return { cancelled: false, message: paymentKeptText(id), operation: status === 'payment_uncertain' ? operation
+      : ops.transition(id, status, 'payment_uncertain', { data: { reason: 'cancel refused: nothing on record proves that this payment can no longer be made; readback only' } }) };
+  });
   async function cancelPurchase(name, args) {
     if (!held.has(args?.operationId)) {
       try { return await actAndRelease(name, args); } catch (error) {
+        if (isUnprovenCancel(error)) return keepPaymentHeld(args, error);
         // The cancel after a restart ends the recovery row, which refuses every later action. Asked again, it only says so.
         if (error?.code !== 'recovery_held' || error.details?.cause !== 'terminal') throw error;
         const { operation } = buyerFor(args);

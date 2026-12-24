@@ -67,6 +67,18 @@ is missing is in the client:
   transaction. The store refuses its cancellation of such a payment without that event;
 - a client package with these three has to be installed.
 
+## Cancels that the store does not end
+
+The store ends a handed-out native payment as cancelled only with its proof. Where the
+installed client would end one without that proof, the cancel answers `payment_uncertain`
+with the sentence for a payment that is held. The purchase is saved as `payment_uncertain`
+and keeps its wallet:
+
+- **A signed payment that the wallet source refused, while another transaction of the wallet
+  took its number.** The proof is the close of its grant, and nothing closes it in the
+  running server (see above). After a restart the payer nonce is no longer the saved one, so
+  it stays held.
+
 ## A purchase whose wallet was linked again
 
 A purchase keeps the wallet link it was prepared under. After a new link of the same wallet every

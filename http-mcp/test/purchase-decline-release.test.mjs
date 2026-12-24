@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
-const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
+const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs'), { toolRaw } = await import('./helpers/flows.mjs');
 
 // Longer than the client's 30-second signature lease.
 const PAST_LEASE_MS = 31_000;
@@ -94,6 +94,76 @@ test('once the relay took a signed step the wallet stays held', async (t) => {
       assert.deepEqual(w.seen(), seen);
     });
   }
+});
+
+// The buyer's cancel through the tool, with the sentence of its answer. The purchase's own number reads as `<id>`.
+async function cancelText(w, { id }) {
+  const { isError, content, structuredContent } = await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: id });
+  return { isError: isError === true, status: structuredContent?.status, cancelled: structuredContent?.cancelled, text: content.map(({ text }) => text).join('\n').replaceAll(id, '<id>') };
+}
+
+test('a cancel that the store refuses for want of proof is answered as a payment that is held', async (t) => {
+  // The sentence for a payment that the client keeps open itself.
+  const bound = await declinedPaymentWorld(t), signed = await bound.handedOut('first');
+  await bound.pay(signed, { last: 'bind' });
+  const held = await cancelText(bound, signed);
+  assert.deepEqual([held.isError, held.status, held.cancelled], [false, 'payment_uncertain', false]);
+  assert.match(held.text, /^Not cancelled: .*<id> is read back only/);
+
+  await t.test('a payment that failed on the chain', async (t) => {
+    const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), { node } = w, scripted = node.fetch, { hash } = await w.pay(a);
+    // The node shows the payment as included and failed, and the payer's number as unused.
+    node.fetch = async (input, init) => {
+      const { message, data } = (init?.body && JSON.parse(init.body).params?.[0]) || {}, answer = (response) => Response.json({ result: 200, response, require_reply: false, extra: null });
+      if (message === 'getTxByHash' && data.hash === hash) return answer({ ...node.applied.get(hash), status: 'failed', blockNumber: 1 });
+      if (message === 'getAddressNonce') return answer(a.transfer.nonce - 1);
+      return scripted(input, init);
+    };
+    await w.reportHash(a, hash);
+    assert.equal((await w.recheck(a)).status, 'payment_uncertain');
+    const seen = w.seen(), saved = w.coordinates(a);
+    assert.deepEqual([saved.reportedTxHash, saved.observation.txHash, saved.observation.txStatus, saved.verifiedAt], [hash, hash, 'failed', null]);
+    for (const time of ['first', 'second']) assert.deepEqual(await cancelText(w, a), held, `the ${time} cancel`);
+    assert.deepEqual([w.status(a), w.laneOf(a), w.coordinates(a).reportedTxHash, w.coordinates(a).verifiedAt], ['payment_uncertain', 'signed', hash, null]);
+    await assert.rejects(w.prepare('next'), unresolved(a));
+    assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
+  });
+
+  await t.test('a payment that the wallet source refused, with its number used by another transaction', async (t) => {
+    const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), { clientJournal: journal, ops } = w.h.app.services;
+    await w.pay(a, { last: 'bind' });
+    // The wallet journal keeps an earlier cancelled payment with the same terms, so the source refuses this one, and another
+    // transfer of the wallet that took this payment's number.
+    const { network, domain: { chainIdentity } } = ops.get(w.buyer.accountId, a.id).terms, { from, nonce } = a.content, hash = 'c'.repeat(64);
+    const other = { hash, content: { ...a.content, amount: '1', data: ['native', { nativeOperation: 'send', args: [a.content.to, '1'] }] } };
+    await journal.put(`devnet/cancelled-payments/${JSON.stringify([network, chainIdentity, from])}`, { cancelledPayments: 'dacs-chatgpt-plugin/cancelled-native-payments/v2',
+      transfers: [{ ...a.transfer, operationId: 'pur_TEST-earlier', cancelledAt: new Date().toISOString() }] });
+    await journal.put(`devnet/native-transfer/${hash}`, { stage: 'observed', hash, nonce, signedTransaction: other, networkBinding: { network, chainIdentity } });
+    w.node.applied.set(hash, other);
+    const seen = w.seen();
+    assert.equal(w.status(a), 'payment_handoff');
+    for (const time of ['first', 'second']) assert.deepEqual(await cancelText(w, a), held, `the ${time} cancel`);
+    assert.deepEqual([w.status(a), w.laneOf(a), await w.readStatus(a)], ['payment_uncertain', 'signed', 'payment_uncertain']);
+    assert.equal(w.events(a, 'cancelled').length, 0);
+    await assert.rejects(w.prepare('next'), unresolved(a));
+    assert.deepEqual(w.seen(), seen);
+  });
+});
+
+test('any other refusal of the store during a cancel stays an error and changes nothing', async (t) => {
+  const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+  await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } });
+  await w.report(a, 'user_rejected');
+  for (const message of ['TEST another refusal', 'native_payment_cancel_unproven of another kind']) {
+    w.h.app.db.exec(`CREATE TEMP TRIGGER test_refusal BEFORE UPDATE ON operations WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, '${message}'); END`);
+    const answer = await cancelText(w, a);
+    assert.deepEqual([answer.isError, answer.status, answer.cancelled], [true, undefined, undefined], message);
+    assert.match(answer.text, /The server failed to complete this request/);
+    assert.equal(w.status(a), 'payment_handoff');
+    await assert.rejects(w.prepare('next'), unresolved(a));
+    w.h.app.db.exec('DROP TRIGGER temp.test_refusal');
+  }
+  assert.deepEqual(await w.cancel(a), FREED);
 });
 
 test('one wallet\'s signature keeps no other buyer waiting for a cancel or a status, and a recheck of theirs works afterwards', async (t) => {
