@@ -876,10 +876,19 @@ test('a missing, unreadable, malformed, zero or relative daily limit refuses eve
     mkdirSync(`${targetKs}.purchase-budget`, { mode: 0o700 });
     writeFileSync(join(`${targetKs}.purchase-budget`, 'spend-ledger.json'), '{corrupt');
     assert.throws(() => assertDailyLimit({ stateDir, keystorePath: linkKs, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
-    // Dangling keystore symlink propagates lookup failure (ENOENT) directly.
+    // Missing keystore file and dangling keystore symlink refuse with a closed code, leak no path, and keep ENOENT as cause.
+    const missingKs = join(targetDir, 'missing.keystore');
     const danglingKs = join(linkDir, 'dangling.keystore');
-    symlinkSync(join(targetDir, 'missing.keystore'), danglingKs);
-    assert.throws(() => assertDailyLimit({ stateDir, keystorePath: danglingKs, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'ENOENT' });
+    symlinkSync(missingKs, danglingKs);
+    for (const badKs of [missingKs, danglingKs]) {
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath: badKs, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'keystore_address_unavailable');
+        assert.equal(error.message, 'keystore_address_unavailable');
+        assertNoPathLeak(error, [targetDir, linkDir, 'missing.keystore', 'dangling.keystore']);
+        assert.equal(error.cause?.code, 'ENOENT');
+        return true;
+      });
+    }
   }
 
   // Damaged purchase-budgets.json preserves purchase_budget_reconciliation_required (never mapped to purchase_limit_invalid).

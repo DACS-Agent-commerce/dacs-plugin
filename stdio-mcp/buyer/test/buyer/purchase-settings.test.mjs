@@ -206,6 +206,34 @@ test('purchaseToolsConfig freezes valid active and no-mode plain data and refuse
   assert.equal(thrown(() => purchaseToolsConfig(validActiveConfig({approvalPort: 0}))).code, 'purchase_config_invalid');
   assert.equal(thrown(() => purchaseToolsConfig(validActiveConfig({[Symbol('x')]: 1}))).code, 'purchase_config_invalid');
 
+  // Missing or non-string required string fields, optional string fields, and non-bigint dailyCapOs.
+  for (const field of ['stateDir', 'expectedChainIdentity']) {
+    const missing = validActiveConfig();
+    delete missing[field];
+    for (const cfg of [missing, validActiveConfig({[field]: undefined}), validActiveConfig({[field]: 123})]) {
+      const err = thrown(() => purchaseToolsConfig(cfg));
+      assert.ok(err instanceof TypeError, field);
+      assert.equal(err.code, 'purchase_config_invalid', field);
+      assert.equal(err.message, 'purchase_config_invalid', field);
+    }
+  }
+  for (const field of ['keystorePath', 'keystorePassphrase', 'directoryOrigin', 'chainRpcUrl']) {
+    for (const badVal of [123, true, {}]) {
+      const err = thrown(() => purchaseToolsConfig(validActiveConfig({[field]: badVal})));
+      assert.ok(err instanceof TypeError, field);
+      assert.equal(err.code, 'purchase_config_invalid', field);
+    }
+  }
+  assert.equal(thrown(() => purchaseToolsConfig({walletMode: undefined, directoryOrigin: 123})).code, 'purchase_config_invalid');
+  assert.equal(Object.hasOwn(purchaseToolsConfig(validActiveConfig({dailyCapOs: undefined})), 'dailyCapOs'), false);
+  assert.equal(purchaseToolsConfig(validActiveConfig({dailyCapOs: 0n})).dailyCapOs, 0n);
+  for (const badCap of ['10', 10, null, true, {}, {fn: () => 1}, NaN]) {
+    const err = thrown(() => purchaseToolsConfig(validActiveConfig({dailyCapOs: badCap})));
+    assert.ok(err instanceof TypeError, String(badCap));
+    assert.equal(err.code, 'purchase_config_invalid', String(badCap));
+    assert.equal(err.message, 'purchase_config_invalid', String(badCap));
+  }
+
   // Missing or non-boolean writesEnabled.
   const withoutWrites = validActiveConfig();
   delete withoutWrites.writesEnabled;
@@ -239,15 +267,26 @@ test('standaloneSettings parses active settings, allowlist inputs, raw buyer var
   const dir = mkdtempSync(join(tmpdir(), 'settings-env-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
 
-  // No-mode branch and invalid modes.
+  // No-mode branch, invalid modes, and DACS_BUYER_NETWORK enforcement.
   assert.deepEqual(standaloneSettings({}), {walletMode: undefined});
   assert.deepEqual(standaloneSettings({DACS_BUYER_WALLET_MODE: '', DACS_DIRECTORY_ORIGIN: DIR_ORIGIN}), {walletMode: undefined, directoryOrigin: DIR_ORIGIN});
   assert.deepEqual(standaloneSettings({DACS_BUYER_WALLET_MODE: '', DACS_DIRECTORY_ORIGIN: '${user_config.directory_origin}'}), {walletMode: undefined});
+  assert.deepEqual(standaloneSettings({DACS_BUYER_NETWORK: 'demos-testnet'}), {walletMode: undefined});
+  assert.deepEqual(standaloneSettings({DACS_BUYER_NETWORK: ''}), {walletMode: undefined});
   for (const mode of ['offline', ' keystore', 'full', null]) {
     const err = thrown(() => standaloneSettings({DACS_BUYER_WALLET_MODE: mode}));
     assert.equal(err.code, 'wallet_mode_invalid');
     assertNoLeak(err, [String(mode)]);
   }
+  for (const net of ['mainnet', 'testnet', ' demos-testnet', 'DEMOS-TESTNET', 'other', null]) {
+    for (const env of [{DACS_BUYER_NETWORK: net}, validEnv(dir, {DACS_BUYER_NETWORK: net})]) {
+      const err = thrown(() => standaloneSettings(env));
+      assert.equal(err.code, 'non_testnet_refused', String(net));
+      assert.equal(err.message, 'non_testnet_refused', String(net));
+    }
+  }
+  assert.equal(standaloneSettings(validEnv(dir, {DACS_BUYER_NETWORK: 'demos-testnet'})).network, 'testnet');
+  assert.equal(standaloneSettings(validEnv(dir, {DACS_BUYER_NETWORK: ''})).network, 'testnet');
 
   // Active settings: writesEnabled, approvalOrigin, chainRpcUrl separate from DEMOS_RPC_URL, no approvalBind/Port/PublicUrl.
   for (const port of ['0', '43210']) {
@@ -539,6 +578,7 @@ test('loadResolutionSettings reads only public settings, never touches passphras
   // Leaving out each required setting alone refuses before opening any purchase file.
   for (const [label, overrides, code] of [
     ['missing wallet mode', {DACS_BUYER_WALLET_MODE: undefined}, 'wallet_mode_required'],
+    ['contradictory buyer network', {DACS_BUYER_NETWORK: 'mainnet'}, 'non_testnet_refused'],
     ['missing purchase-only', {DEMOS_WALLET_MODE: undefined}, 'purchase_only_mode_required'],
     ['missing directory origin', {DACS_DIRECTORY_ORIGIN: undefined}, 'directory_origin_required'],
     ['missing chain RPC (legacy DEMOS_RPC_URL alone does not satisfy)', {DACS_CHAIN_RPC_URL: undefined, DEMOS_RPC_URL: `${RPC_ORIGIN}/`}, 'rpc_endpoint_mismatch'],
@@ -551,5 +591,95 @@ test('loadResolutionSettings reads only public settings, never touches passphras
       return true;
     }, label);
   }
+  assert.equal((await loadResolutionSettings(envWithSentinels({DACS_BUYER_NETWORK: 'demos-testnet'}))).network, 'testnet');
   assert.equal(secretReads, 0);
+});
+
+test('standaloneSettings refuses a missing keystore passphrase before opening anything, while loadResolutionSettings needs none', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'settings-pass-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const passFile = join(dir, 'wallet.passphrase');
+  const fileSecret = 'unopened-file-secret-value';
+  writeFileSync(passFile, `${fileSecret}\n`, {mode: 0o600});
+
+  // Neither setting set.
+  {
+    const err = thrown(() => standaloneSettings(validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined})));
+    assert.equal(err.code, 'keystore_passphrase_required');
+    assert.equal(err.message, 'keystore_passphrase_required');
+  }
+
+  // Empty, whitespace or unsubstituted value without a file setting.
+  for (const empty of ['', '   ', '${user_config.keystore_passphrase}']) {
+    const err = thrown(() => standaloneSettings(validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: empty, DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined})));
+    assert.equal(err.code, 'keystore_passphrase_required', String(empty));
+    assert.equal(err.message, 'keystore_passphrase_required', String(empty));
+    assertNoLeak(err, [empty]);
+  }
+
+  // Only DEMOS_KEYSTORE_PASSPHRASE_FILE given: same code and fixed sentence naming DEMOS_KEYSTORE_PASSPHRASE, leaking no path or file value.
+  for (const missingDirect of [undefined, '', '  ']) {
+    const err = thrown(() => standaloneSettings(validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: missingDirect, DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile})));
+    assert.equal(err.code, 'keystore_passphrase_required');
+    assert.match(err.message, /DEMOS_KEYSTORE_PASSPHRASE/);
+    assert.match(err.message, /DEMOS_KEYSTORE_PASSPHRASE_FILE/);
+    assertNoLeak(err, [passFile, dir, fileSecret]);
+  }
+
+  // Complete settings pass and omit keystorePassphraseFile.
+  const complete = standaloneSettings(validEnv(dir));
+  assert.equal(complete.walletMode, 'keystore');
+  assert.equal(complete.keystorePassphrase, 'secret-passphrase-value');
+  assert.equal(Object.hasOwn(complete, 'keystorePassphraseFile'), false);
+
+  // Resolution settings still need neither passphrase setting.
+  const resEnv = validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined});
+  const resolved = await loadResolutionSettings(resEnv);
+  assert.equal(Object.hasOwn(resolved, 'keystorePassphrase'), false);
+
+  // Nothing was opened (no fs, no fetch, no sqlite) in any of the refused cases.
+  const srcUrl = new URL('../../src/purchase-settings.mjs', import.meta.url);
+  const child = `
+    import fs from 'node:fs';
+    import {syncBuiltinESMExports} from 'node:module';
+    const touched = [];
+    const watch = (owner, label) => {
+      for (const name of Object.keys(owner)) {
+        if (typeof owner[name] === 'function' && !/^[A-Z_]/.test(name)) {
+          owner[name] = (...args) => { touched.push(label + name + ':' + String(args[0] ?? '')); throw Error('fs_blocked'); };
+        }
+      }
+    };
+    const write = process.stdout.write.bind(process.stdout);
+    const mod = await import(process.env.SETTINGS_MOD);
+    watch(fs, 'fs.'); watch(fs.promises, 'fs.promises.'); syncBuiltinESMExports();
+    globalThis.fetch = () => { touched.push('fetch'); throw Error('fetch_blocked'); };
+    const cases = JSON.parse(process.env.TEST_CASES);
+    const results = cases.map(env => {
+      try { mod.standaloneSettings(env); return {threw: false}; }
+      catch (err) { return {threw: true, code: err.code, message: err.message}; }
+    });
+    write(JSON.stringify({
+      touched,
+      results,
+      sqliteLoaded: process.moduleLoadList.some(entry => entry.includes('sqlite')),
+    }));`;
+  const cases = [
+    validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined}),
+    validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: '', DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined}),
+    validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile}),
+  ];
+  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', child], {
+    env: {PATH: process.env.PATH, SETTINGS_MOD: srcUrl.href, TEST_CASES: JSON.stringify(cases)},
+    timeout: 60_000,
+  });
+  const parsed = JSON.parse(stdout);
+  assert.deepEqual(parsed.touched, []);
+  assert.equal(parsed.sqliteLoaded, false);
+  assert.deepEqual(parsed.results.map(r => [r.threw, r.code]), [
+    [true, 'keystore_passphrase_required'],
+    [true, 'keystore_passphrase_required'],
+    [true, 'keystore_passphrase_required'],
+  ]);
+  assert.match(parsed.results[2].message, /DEMOS_KEYSTORE_PASSPHRASE/);
 });

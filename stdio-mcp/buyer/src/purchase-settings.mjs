@@ -10,7 +10,7 @@ export const BUYER_APPROVAL_ORIGIN = 'https://stdio.invalid';
 const NO_MODE_KEYS = ['walletMode', 'directoryOrigin'];
 const ACTIVE_KEYS = ['walletMode', 'stateDir', 'keystorePath', 'keystorePassphrase', 'directoryOrigin', 'chainRpcUrl',
   'network', 'expectedChainIdentity', 'trustedNode', 'dailyCapOs', 'writesEnabled', 'recipientAllowlist', 'approvalOrigin'];
-const PUBLIC_ENV_KEYS = ['DACS_BUYER_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_ALLOW_MAINNET', 'DEMOS_RPC_URL', 'DEMOS_DAILY_CAP_DEM',
+const PUBLIC_ENV_KEYS = ['DACS_BUYER_WALLET_MODE', 'DACS_BUYER_NETWORK', 'DEMOS_NETWORK', 'DEMOS_ALLOW_MAINNET', 'DEMOS_RPC_URL', 'DEMOS_DAILY_CAP_DEM',
   'DEMOS_RECIPIENT_ALLOWLIST', 'DEMOS_CONFIRM_CHANNELS', 'DEMOS_CONFIRM_WEBHOOK_URL', 'DEMOS_CONFIRM_TTL_SEC', 'DEMOS_STATE_DIR',
   'DEMOS_FAUCET_AMOUNT_DEM', 'DEMOS_FAUCET_API_URL', 'DEMOS_FAUCET_PAGE_URL', 'DEMOS_APPROVAL_BIND', 'DEMOS_APPROVAL_PORT',
   'DEMOS_APPROVAL_PUBLIC_URL', 'DEMOS_APPROVAL_PAGE', 'DEMOS_CODE_FALLBACK', 'DEMOS_WALLET_MODE', 'DACS_DIRECTORY_URL',
@@ -89,6 +89,7 @@ export function purchaseToolsConfig(config) {
   for (const k of ['keystorePath', 'keystorePassphrase', 'directoryOrigin', 'chainRpcUrl']) {
     if (snap[k] !== undefined && typeof snap[k] !== 'string') throw configError();
   }
+  if (snap.dailyCapOs !== undefined && typeof snap.dailyCapOs !== 'bigint') throw configError();
   const out = {
     walletMode: 'keystore', stateDir: snap.stateDir, network: 'testnet', expectedChainIdentity: snap.expectedChainIdentity,
     writesEnabled: snap.writesEnabled, approvalOrigin: snap.approvalOrigin,
@@ -125,11 +126,11 @@ function snapshotEnv(source, keys) {
   return snap;
 }
 
-/** Parses one snapshot of the standalone buyer environment into a frozen `PurchaseToolsConfig`. */
-export function standaloneSettings(env) {
-  const snap = snapshotEnv(env, ALL_ENV_KEYS);
+function parseStandaloneSettings(snap, {requirePassphrase}) {
   const mode = snap.DACS_BUYER_WALLET_MODE;
   if (mode !== undefined && mode !== '' && mode !== 'keystore') throw refusal('wallet_mode_invalid');
+  const buyerNetwork = snap.DACS_BUYER_NETWORK;
+  if (buyerNetwork !== undefined && buyerNetwork !== '' && buyerNetwork !== 'demos-testnet') throw refusal('non_testnet_refused');
   if (!mode) {
     const dir = rawOrigin(snap.DACS_DIRECTORY_ORIGIN);
     return purchaseToolsConfig({walletMode: undefined, ...(dir !== undefined && {directoryOrigin: dir})});
@@ -139,6 +140,11 @@ export function standaloneSettings(env) {
   if (config.purchaseOnly !== true) throw refusal('purchase_only_mode_required');
   if (config.mnemonicFile) throw refusal('mnemonic_file_refused');
   if (typeof config.keystorePath !== 'string' || !config.keystorePath) throw refusal('keystore_path_required');
+  if (requirePassphrase && (typeof config.keystorePassphrase !== 'string' || !config.keystorePassphrase)) {
+    throw cleanTrimmed(snap.DEMOS_KEYSTORE_PASSPHRASE_FILE) !== undefined
+      ? Object.assign(new Error('DEMOS_KEYSTORE_PASSPHRASE is required; this entry does not read DEMOS_KEYSTORE_PASSPHRASE_FILE'), {code: 'keystore_passphrase_required'})
+      : refusal('keystore_passphrase_required');
+  }
   const directoryOrigin = parseDirectoryOrigin(rawOrigin(snap.DACS_DIRECTORY_ORIGIN));
   if (cleanTrimmed(snap.DACS_DIRECTORY_URL) !== undefined && config.directoryUrl !== directoryOrigin) throw refusal('purchase_configuration_refused');
   const expectedChainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
@@ -155,9 +161,14 @@ export function standaloneSettings(env) {
   });
 }
 
+/** Parses one snapshot of the standalone buyer environment into a frozen `PurchaseToolsConfig`. */
+export function standaloneSettings(env) {
+  return parseStandaloneSettings(snapshotEnv(env, ALL_ENV_KEYS), {requirePassphrase: true});
+}
+
 /** Loads public settings for purchase resolution without reading passphrase settings, checks RPC and pin, and builds factory config. */
 export async function loadResolutionSettings(env) {
-  const settings = standaloneSettings(snapshotEnv(env, PUBLIC_ENV_KEYS));
+  const settings = parseStandaloneSettings(snapshotEnv(env, PUBLIC_ENV_KEYS), {requirePassphrase: false});
   if (settings.walletMode !== 'keystore') throw refusal('wallet_mode_required');
   const [{assertPurchaseRpcEndpoint}, {purchaseConfigOf}] = await Promise.all([import('./rpc-binding.mjs'), import('./runtime.mjs')]);
   const chainRpcUrl = assertPurchaseRpcEndpoint(settings.chainRpcUrl, {network: settings.network});

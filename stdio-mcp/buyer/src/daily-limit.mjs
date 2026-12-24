@@ -8,15 +8,21 @@ const refusal = (code, cause) => Object.assign(new Error(code, cause && {cause})
 
 /**
  * Throws `purchase_limit_invalid` unless `dailyCapOs` is a non-negative bigint, `stateDir` is an absolute path, and every counted
- * spend ledger is readable and well formed; `keystore_path_required` without a keystore path; `purchase_budget_cap_exceeded` when the
- * onboarding limit is missing, malformed, exceeded or effectively zero. Preserves other typed ledger holds and real-path lookup errors.
- * Takes no lock and creates no file or folder.
+ * spend ledger is readable and well formed; `keystore_path_required` without a keystore path; `keystore_address_unavailable` (with the
+ * system error as `cause`) when `keystorePath` cannot be resolved; `purchase_budget_cap_exceeded` when the onboarding limit is missing,
+ * malformed, exceeded or effectively zero. Preserves other typed ledger holds. Takes no lock and creates no file or folder.
  */
 export function assertDailyLimit({stateDir, keystorePath, dailyCapOs} = {}, now = () => new Date()) {
   if (typeof dailyCapOs !== 'bigint' || dailyCapOs < 0n) throw refusal('purchase_limit_invalid');
   if (typeof keystorePath !== 'string' || !keystorePath) throw refusal('keystore_path_required');
   if (typeof stateDir !== 'string' || !isAbsolute(stateDir)) throw refusal('purchase_limit_invalid');
-  const buyerDir = `${realpathSync(keystorePath)}.purchase-budget`;
+  let realKeystorePath;
+  try {
+    realKeystorePath = realpathSync(keystorePath);
+  } catch (cause) {
+    throw refusal('keystore_address_unavailable', cause);
+  }
+  const buyerDir = `${realKeystorePath}.purchase-budget`;
   try {
     new SpendLedger(buyerDir, dailyCapOs, now, stateDir).checkPurchase(0n, 'purchase');
   } catch (error) {
