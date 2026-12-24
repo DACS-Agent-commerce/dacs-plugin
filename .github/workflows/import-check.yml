@@ -1,0 +1,125 @@
+name: import-check
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  import-check:
+    name: import-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DACS_IMPORT_CHECK_MODE: candidate
+      DACS_IMPORT_CHECK_TARGET_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Create the run folder and its private list
+        run: |
+          set -o noclobber
+          run_root="$(mktemp -d "$RUNNER_TEMP/import-check.XXXXXXXX")"
+          printf '%s\n' "$GITHUB_WORKSPACE" "$run_root" "import-check-fixture-$DACS_IMPORT_CHECK_TARGET_COMMIT" > "$run_root/private-list.txt"
+          echo "DACS_IMPORT_CHECK_RUN_ROOT=$run_root" >> "$GITHUB_ENV"
+          echo "DACS_IMPORT_CHECK_PRIVATE_LIST=$run_root/private-list.txt" >> "$GITHUB_ENV"
+      # The checker compares this tree with the commit file by file and allows no difference.
+      - name: Write the tree of the target commit from Git objects
+        run: |
+          tree="$DACS_IMPORT_CHECK_RUN_ROOT/candidate-tree"
+          mkdir "$tree"
+          git archive --output="$tree.tar" "$DACS_IMPORT_CHECK_TARGET_COMMIT"
+          tar -xf "$tree.tar" -C "$tree"
+          echo '[]' > "$DACS_IMPORT_CHECK_RUN_ROOT/metadata-changes.json"
+          echo "DACS_IMPORT_CHECK_EXTERNAL_PREPARATION=$tree" >> "$GITHUB_ENV"
+          echo "DACS_IMPORT_CHECK_METADATA_CHANGES=$DACS_IMPORT_CHECK_RUN_ROOT/metadata-changes.json" >> "$GITHUB_ENV"
+          echo "DACS_IMPORT_CHECK_CANDIDATE_DIR=$RUNNER_TEMP/stdio-sdk-candidate" >> "$GITHUB_ENV"
+      # The Node release that packs the pinned SDK commit; the archives are shared with lint.yml and stdio-buyer.yml.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.22.2"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stdio-sdk-candidate
+          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
+      - id: sdk_archives
+        run: node scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "22.23.3"
+      # Each preparation checks every SDK input before it runs npm. A failed step never stops the later ones from reporting.
+      - id: prepare_http
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/import-check.mjs prepare --plugin http-mcp
+      - id: prepare_stdio
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/import-check.mjs prepare --plugin stdio
+      - id: checker_suite
+        if: ${{ !cancelled() }}
+        run: |
+          [ "${{ steps.prepare_stdio.outcome }}" = success ] || { echo "unverifiable: stdio must be prepared" >&2; exit 2; }
+          cd "$DACS_IMPORT_CHECK_RUN_ROOT/stdio/preparation/source/stdio-mcp" && npm run test:thin-plugin
+      - id: checker_capability
+        if: ${{ !cancelled() }}
+        run: |
+          [ "${{ steps.prepare_http.outcome }} ${{ steps.prepare_stdio.outcome }}" = "success success" ] || { echo "unverifiable: both plugins must be prepared" >&2; exit 2; }
+          node scripts/ci/import-check-capability.mjs --http-root "$DACS_IMPORT_CHECK_RUN_ROOT/http-mcp/preparation/source" --stdio-root "$DACS_IMPORT_CHECK_RUN_ROOT/stdio/preparation/source/stdio-mcp" --fixtures test/fixtures/import-check-capability
+      # The plugins are scanned only by a checker that has just told a forbidden import from an allowed one.
+      - id: check_http
+        if: ${{ !cancelled() && steps.checker_capability.outcome == 'success' }}
+        run: |
+          node scripts/ci/import-check.mjs check --plugin http-mcp && status=0 || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"
+      - id: check_stdio
+        if: ${{ !cancelled() && steps.checker_capability.outcome == 'success' }}
+        run: |
+          node scripts/ci/import-check.mjs check --plugin stdio && status=0 || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"
+      - id: finalize
+        if: always()
+        run: |
+          node scripts/ci/import-check.mjs finalize && status=0 || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"
+      - id: real_graph
+        if: always()
+        run: node --test test/ci/import-check-real-graph.mjs
+      - id: upload_http
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: import-check-http-mcp
+          path: ${{ env.DACS_IMPORT_CHECK_RUN_ROOT }}/import-check-http-mcp.json
+          if-no-files-found: error
+          overwrite: true
+      - id: upload_stdio
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: import-check-stdio-mcp
+          path: ${{ env.DACS_IMPORT_CHECK_RUN_ROOT }}/import-check-stdio-mcp.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Exit 0 for a pass or known findings, 1 for a violation and 2 for anything that did not finish
+        if: always()
+        env:
+          RESULTS: sdk-archives=${{ steps.sdk_archives.outcome }} prepare-http-mcp=${{ steps.prepare_http.outcome }} prepare-stdio-mcp=${{ steps.prepare_stdio.outcome }} checker-suite=${{ steps.checker_suite.outcome }} checker-capability=${{ steps.checker_capability.outcome }} real-graph=${{ steps.real_graph.outcome }} upload-http-mcp=${{ steps.upload_http.outcome }} upload-stdio-mcp=${{ steps.upload_stdio.outcome }}
+          CHECKS: ${{ steps.finalize.outputs.status }} ${{ steps.check_http.outputs.status }} ${{ steps.check_stdio.outputs.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          REF: ${{ github.ref }}
+        run: |
+          for result in $RESULTS; do [ "${result#*=}" = success ] || { echo "unverifiable: $result" >&2; exit 2; }; done
+          exact=()
+          if { [ "$EVENT_NAME" = pull_request ] && [ "$BASE_REF" = main ]; } || { [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; }; then exact=(--exact); fi
+          out="$(node scripts/ci/import-check-known.mjs --run-root "$DACS_IMPORT_CHECK_RUN_ROOT" --known scripts/ci/import-check-known-findings.json --checks "$CHECKS" "${exact[@]}")" && status=0 || status=$?
+          [ -z "$out" ] || printf '%s\n' "$out"
+          [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$out" ] && printf '%s\n' "$out" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
