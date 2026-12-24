@@ -49,7 +49,8 @@ const legacy = {
   // Shared endProof helper also covers /auto/recheck; pending wallet-error reports keep checking and stop refusals read /view once.
   // Log unknown-outcome wallet error before follow-up, end unsent proof on refused /report, draw Re-check at deadline and after stop refusal, and keep non-DACS pending poll.
   // A payment handed out while the wallet changed is kept for the right wallet, a retry reads the purchase first, and each request of the Agreement broker compares the wallet.
-  'portal.js': '80f6fd00b6b38e40fa54fbdbe25c362dc5c24d8d5f6f1da3d7e6bcf5260f00b4',
+  // A repeated payment shows the purchase as it was just read, and a settled purchase drops the kept payment.
+  'portal.js': '143a36f9a996d35b9383af6e8133dd320d779f3511c068d5535b3db856eb256c',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

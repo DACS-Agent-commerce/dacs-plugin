@@ -901,8 +901,9 @@ async function purchaseFlow(id) {
     catch (error) { if (error.message === NO_APPROVAL) refuse(NO_APPROVAL); throw new Error(kept.reason); }
     // The old reason stops being true once the wallet is asked. A new refusal keeps the payment again.
     keptPayment = null;
-    render(kept.view);
-    await payHanded(kept.view);
+    render(now);
+    // Only the payment and its relay access come from the answer that handed it out; the rest is what was just read.
+    await payHanded({ ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess });
   };
   // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
   const payHanded = async (next, checked = provider, checkedAddress = address) => {
@@ -951,7 +952,7 @@ async function purchaseFlow(id) {
     lastSuspensionId = view.sellerSuspension?.id ?? null;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
     else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
-    if (ENDED.has(view.status)) approvedPayments.remove(id);
+    if (ENDED.has(view.status)) { approvedPayments.remove(id); keptPayment = null; }
     const ev = view.evidence ?? {};
     if (typeof unsent === 'object') {
       lastView = view;

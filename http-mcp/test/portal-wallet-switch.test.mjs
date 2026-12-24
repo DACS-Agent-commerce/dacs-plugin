@@ -14,6 +14,8 @@ const NATIVE = { evidence: { protocol: { stage: 'agreement-anchored', nativePaym
 const LANE = '["pay","TEST",7]';
 const SEND_LABEL = 'Send payment from wallet';
 const APPROVE_LABEL = 'Approve exact terms';
+const RECHECK_LABEL = 'Re-check DACS steps';
+const PAUSED = 'Checking this payment was paused while writes were stopped.';
 const CHANGED = 'The wallet was changed before it was asked, so no wallet was asked.';
 const NEXT_SIGNATURE = 'The wallet was changed, so it was not asked for the next signature.';
 const emptyHistory = (lane = LANE) => ({ success: true, data: { lane, hash: null, records: [] } });
@@ -82,10 +84,11 @@ function setWallet(h, { provider, source = 'embedded', address = BUYER }) {
 
 /** Opens a native-payment purchase page backed by a single-handoff server double. */
 function openNative({ auto = false, initial = 'approved', shared = tabStorage(), storage = tabStorage(), locks = gatedLocks(shared),
-  wallet = embeddedWallet(), capability = 'TEST-relay-cap', onReport, serverState, during = () => {}, onView = () => {}, changePayment = (payment) => payment } = {}) {
+  wallet = embeddedWallet(), capability = 'TEST-relay-cap', onReport, serverState, during = () => {}, onView = () => {}, changePayment = (payment) => payment, changeTerms = (terms) => terms } = {}) {
   const state = serverState ?? { handed: false, status: initial, reportedTxHash: null };
   // The harness answers /view from this object, so it follows the server state.
-  const h = portalHarness({ get status() { onView(); return state.status; }, get evidence() { return { ...NATIVE.evidence, ...state.evidence }; } }, async (path, body, enrich) => {
+  const h = portalHarness({ get status() { onView(); return state.status; }, get evidence() { return { ...NATIVE.evidence, ...state.evidence }; },
+    get writesSuspended() { return Boolean(state.pause); }, get sellerSuspension() { return state.pause ?? null; } }, async (path, body, enrich) => {
     await during(path);
     if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST-challenge', expiresAt: new Date(Date.now() + 60_000).toISOString() } };
     if (path.endsWith('/approve')) {
@@ -97,7 +100,8 @@ function openNative({ auto = false, initial = 'approved', shared = tabStorage(),
       if (state.handed) return { ok: false, status: 409, data: { error: 'native_payment_already_issued', message: 'The native payment was delivered once.' } };
       state.handed = true;
       state.status = 'payment_handoff';
-      return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...NATIVE }), payload: changePayment(enrich.payment({ nonce: 7 })), relayAccess: { capability } } };
+      const view = enrich({ status: 'payment_handoff', ...NATIVE });
+      return { ok: true, data: { ...view, terms: changeTerms(view.terms), payload: changePayment(enrich.payment({ nonce: 7 })), relayAccess: { capability } } };
     }
     if (path.endsWith('/report')) {
       if (body.txHash) { state.reportedTxHash = body.txHash; state.status = 'settled_verified'; }
@@ -202,6 +206,73 @@ for (const auto of [false, true]) {
     if (auto) h.destroy();
   });
 
+  test(`${entry} page: a payment handed out with other terms than the approved ones is not kept when the wallet changes during /handoff`, async () => {
+    for (const [name, changeTerms] of [['another network', (terms) => ({ ...terms, network: 'TEST-other' })],
+      ['another chain', (terms) => ({ ...terms, domain: { ...terms.domain, chainIdentity: 'c'.repeat(64) } })]]) {
+      const other = embeddedWallet(), right = embeddedWallet();
+      const h = openNative({ auto, changeTerms, during: (path) => { if (path.endsWith('/handoff')) setWallet(h, { provider: other.provider }); } });
+      await h.start();
+      await h.click(SEND_LABEL);
+      setWallet(h, { provider: right.provider });
+      assert.match(h.log(), /The payment does not match the purchase you approved \(network\)/, name);
+      assert.ok(!h.buttons().includes(SEND_LABEL), `${name}: ${JSON.stringify(h.buttons())}`);
+      assert.ok(!h.text().includes(CHANGED), `${name}: ${h.text()}`);
+      assert.deepEqual([...other.calls, ...right.calls, ...h.reports()], [], name);
+      if (auto) h.destroy();
+    }
+  });
+
+  test(`${entry} page: a repeated payment shows the pause the page just read, while the wallet is asked, after its /report fails and when the wallet changes again`, async () => {
+    const ext = extensionWallet(), second = embeddedWallet();
+    let shown = null;
+    const right = embeddedWallet({ answer: async () => { shown = h.text(); return { success: true, data: { hash: HASH, nonce: 7 } }; } });
+    const h = openNative({ auto, onReport: () => ({ ok: false, status: 503, data: { message: 'TEST report failed' } }) });
+    await h.start();
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    assert.ok(h.text().includes(CHANGED) && !h.text().includes(PAUSED), h.text());
+    h.state.pause = { id: 'TEST-pause' };
+
+    setWallet(h, { provider: second.provider });
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    assert.ok(h.text().includes(CHANGED) && h.text().includes(PAUSED), h.text());
+    assert.deepEqual(h.buttons(), [SEND_LABEL, RECHECK_LABEL]);
+    assert.deepEqual([...second.calls, ...ext.calls, ...h.reports()], []);
+
+    setWallet(h, { provider: right.provider });
+    await h.click(SEND_LABEL);
+    assert.deepEqual(right.relayAccess, ['TEST-relay-cap']);
+    assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
+    assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
+    for (const text of [shown, h.text()]) assert.ok(text.includes(PAUSED) && !text.includes(CHANGED), text);
+    assert.deepEqual(h.buttons(), [RECHECK_LABEL]);
+
+    // The click resumes the pause that the page read.
+    await h.click(RECHECK_LABEL);
+    assert.deepEqual(h.requests.filter((r) => r.path.endsWith('/protocol/recheck')).map((r) => ({ ...r.body })), [{ token: 'TEST', resume: true, resumeSuspensionId: 'TEST-pause' }]);
+    assert.equal(right.calls.length, 1);
+    assert.equal(h.handoffs(), 1);
+    if (auto) h.destroy();
+  });
+
+  test(`${entry} page: a settled purchase drops the kept payment, also when a later answer shows an earlier state`, async () => {
+    const ext = extensionWallet(), right = embeddedWallet();
+    const h = openNative({ auto });
+    await h.start();
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    setWallet(h, { provider: right.provider });
+    h.state.status = 'settled_verified';
+    await h.click(SEND_LABEL);
+    assert.ok(h.text().includes('settled_verified') && h.text().includes('TEST-hash'), h.text());
+
+    h.state.status = 'payment_handoff';
+    await h.click(RECHECK_LABEL);
+    assert.ok(h.text().includes('payment_handoff'), h.text());
+    assert.ok(!h.buttons().includes(SEND_LABEL), JSON.stringify(h.buttons()));
+    assert.ok(!h.text().includes(CHANGED), h.text());
+    assert.deepEqual([...right.calls, ...right.relayAccess, ...ext.calls, ...h.reports()], []);
+    if (auto) h.destroy();
+  });
+
   test(`${entry} page: while a kept payment is asked for and after its /report fails, the page does not say that no wallet was asked`, async () => {
     const first = embeddedWallet(), ext = extensionWallet();
     let shown = null;
@@ -246,7 +317,8 @@ for (const auto of [false, true]) {
     const h = openNative({ auto, wallet: first });
     await h.start();
     await refuseOnce(h, CHANGES[0][1], {});
-    for (const [name, change] of CHANGES.filter(([way]) => way !== 'another wallet has the same address')) {
+    const unconnected = ['the embedded wallet is unlocked but not connected', () => { h.context.__nextProvider = other.provider; vm.runInContext("walletSource = 'embedded'; onEmbeddedProvider(__nextProvider)", h.context); }];
+    for (const [name, change] of [...CHANGES.filter(([way]) => way !== 'another wallet has the same address'), unconnected]) {
       change(h, { first, other, ext });
       const before = h.log().length;
       await h.click(SEND_LABEL);
