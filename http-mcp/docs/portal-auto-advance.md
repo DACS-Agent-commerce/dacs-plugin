@@ -34,7 +34,10 @@ The portal answers almost every other refusal with 409 too, so a 409 alone
 triggers nothing: every other refusal (an insufficient balance and its funding sentence, `unsupported_node_fee` (a node additional fee this wallet version cannot sign; not retried),
 purchase limits, wallet, signature, seller delegation, Agreement context or
 terms, network identity, an unavailable protocol) is final for the buyer and
-the page logs the server's text, as the manual page does. Automatic reads
+the page logs the server's text, as the manual page does. When a check itself is
+refused this way, automatic reads end and every button except “Re-check DACS
+steps” is locked until a read of the purchase succeeds; the page adds that
+button where the view has none and keeps it when the view is drawn again. Automatic reads
 continue only where the purchase is in a readback stage or this tab already
 asked the wallet for that step. `buyer_access_closed` goes further: the page
 shows the refusal message on first load or during a later read, stops automatic
