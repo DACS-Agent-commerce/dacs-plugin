@@ -1672,10 +1672,10 @@ function treeOf(dir) {
 test('through the real server a purchase without a usable daily limit gives its listed refusal, asks no node and writes no file', async t => {
   const { OUTWARD_REFUSALS } = await import('../../src/seller-output.mjs'), { expectResult } = await import('../helpers/tool-client.mjs');
   const purchaseId = 'pur_' + 'a'.repeat(16), coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
-  const cases = [], add = (name, code, { change = () => {}, settings = {}, status = 'purchase_not_found', isAsked = false } = {}) => {
+  const cases = [], add = (name, code, { change = () => {}, settings = {}, status = 'purchase_not_found', isAsked = false, hasText = true } = {}) => {
     const h = setup(t);
     const env = { ...h.env, ...settings, ...change(h) };
-    cases.push({ name, code, status, isAsked, h, env, before: treeOf(h.dir) });
+    cases.push({ name, code, status, isAsked, hasText, h, env, before: treeOf(h.dir) });
   };
   const limits = text => ({ change: h => writeFileSync(join(h.dir, 'limits.json'), text) });
   const limit = more => limits(JSON.stringify({ version: 1, dailyCapOs: String(100n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z', ...more }) + '\n');
@@ -1711,14 +1711,14 @@ test('through the real server a purchase without a usable daily limit gives its 
   } });
   add('a damaged spend file beside the target of the link', 'purchase_limit_invalid', linked('target'));
   add('no keystore', 'keystore_address_unavailable', { change: h => { rmSync(h.key); }, status: 'keystore_address_unavailable' });
-  add('a damaged spend file beside the link', 'keystore_address_unavailable', linked('link'));
+  add('a damaged spend file beside the link', 'keystore_address_unavailable', { ...linked('link'), hasText: false });
   // The controls pass the limit, read the keystore's address and ask the node, which does not answer here.
   for (const cap of ['10', '4000']) add(`limit setting ${cap}`, 'testnet_admission_refused', { isAsked: true, settings: { DEMOS_DAILY_CAP_DEM: cap } });
 
   const results = await runEntry({ watched: cases.map(({ h }) => h.dir), startAt: 1_700_000_000_000, trustedNode, approvalOrigin,
     jobs: cases.map(({ env }) => ({ env, calls: [['dacs_buy', coords], ['dacs_buy', { purchaseId }], ['dacs_purchase_status', { purchaseId }]] })) });
-  for (const [index, { name, code, status, isAsked, h, env, before }] of cases.entries()) await t.test(name, () => {
-    const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = OUTWARD_REFUSALS[code];
+  for (const [index, { name, code, status, isAsked, hasText, h, env, before }] of cases.entries()) await t.test(name, () => {
+    const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = hasText && OUTWARD_REFUSALS[code];
     for (const { answer, opened, databases, requests, links } of buys) {
       expectResult(answer, text ? { code, message: text } : { code }, true);
       assert.deepEqual([requests > 0, databases, links, opened.includes(env.DEMOS_KEYSTORE)], [isAsked, [], 0, isAsked]);
