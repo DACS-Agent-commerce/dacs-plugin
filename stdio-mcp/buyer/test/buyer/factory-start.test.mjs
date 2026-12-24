@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -328,7 +329,8 @@ async function createFactoryWorld(t, {
     purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN },
   };
   const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
-  const answerFetch = (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init);
+  let asked = 0;
+  const answerFetch = (input, init) => { asked++; return new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init); };
   /** The tools of the real server over the same files, node and Directory. */
   const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps, fetchImpl: answerFetch } }));
   /** Runs jobs of entry-child.mjs in another process, over the same files, node and Directory. */
@@ -410,7 +412,7 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild };
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild, asked: () => asked };
 }
 
 const NO_PASSWORD = {
@@ -798,6 +800,19 @@ function saveForAnotherWallet(t, w, id) {
   return number;
 }
 
+/** Runs `run` and makes `change` right after look number `at` for the stop file. The server looks for that file between its own check of the daily
+ * limit and the factory's, and the factory looks only behind its own. Resolves the value of `run`, the number of looks and the files opened. */
+async function afterStopLook(t, w, change, run, at = 1) {
+  const { lstatSync, openSync: open } = fs, stop = join(w.stateDir, 'STOP'), opened = [];
+  let looks = 0;
+  const watched = [t.mock.method(fs, 'lstatSync', (path, ...rest) => {
+    const isLook = path === stop && ++looks === at;
+    try { return Reflect.apply(lstatSync, fs, [path, ...rest]); } finally { if (isLook) change(); }
+  }), t.mock.method(fs, 'openSync', (path, ...rest) => { opened.push(String(path)); return Reflect.apply(open, fs, [path, ...rest]); })];
+  syncBuiltinESMExports();
+  try { return { value: await run(), looks, opened }; } finally { for (const { mock } of watched) mock.restore(); syncBuiltinESMExports(); }
+}
+
 test('through the real server a limit of 4000 DEM lets a purchase reach its first page, 10 DEM do not cover its fees, and without a limit setting nobody is asked', async t => {
   for (const [cap, code, pages] of [['4000', 'approval_declined', 1], ['10', 'purchase_budget_cap_exceeded', 0], [undefined, 'purchase_limit_invalid', 0], ['', 'purchase_limit_invalid', 0], ['${user_config.daily_cap_dem}', 'purchase_limit_invalid', 0]]) {
     const w = await createFactoryWorld(t, { settings: { DEMOS_DAILY_CAP_DEM: cap }, answer: () => 'deny' }), answer = await (await w.serverTools())('dacs_buy', w.request);
@@ -864,6 +879,33 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     }
   });
 
+  await t.test('and another refusal of the factory stays as it is', async t => {
+    const call = await w.serverTools(), stop = join(w.stateDir, 'STOP'), before = files(), requests = w.asked();
+    for (const args of repeats) {
+      let seen;
+      try { seen = await afterStopLook(t, w, () => writeFileSync(stop, ''), () => call('dacs_buy', args)); } finally { rmSync(stop, { force: true }); }
+      expectResult(seen.value, { code: 'writes_stopped' }, true);
+      assert.deepEqual([seen.looks, files(), effects(), w.asked()], [2, before, done, requests]);
+    }
+  });
+
+  await t.test('and requests that meet one refusal of the factory together each get their own answer', async t => {
+    const call = await w.serverTools(), store = w.keystorePath + '.purchases.sqlite', records = readFileSync(store), others = [{ ...w.request, new_purchase: true }];
+    for (const [name, [code, file, text]] of Object.entries(faults)) for (const isReadable of [true, false]) {
+      const kept = readFileSync(file, 'utf8'), numbered = isReadable ? { purchaseId: 'pur_' + 'a'.repeat(16) } : { purchaseId };
+      let seen;
+      try {
+        if (!isReadable) writeFileSync(store, 'x');
+        seen = await afterStopLook(t, w, () => put(file, text), () => Promise.all([numbered, ...others].map(args => call('dacs_buy', args))), 2);
+      } finally { put(file, kept); writeFileSync(store, records); }
+      const [alone, whole] = seen.value;
+      // The text of this one code says nothing about a purchase.
+      expectResult(alone, !isReadable && code === invalid ? refusal(code) : { code }, true);
+      expectResult(whole, OUTWARD_REFUSALS[code] ? refusal(code) : { code }, true);
+      assert.deepEqual([seen.looks, effects()], [2, done], `${name} ${isReadable}`);
+    }
+  });
+
   await t.test('and with records that cannot be read it only names the limit', async t => {
     const call = await w.serverTools(), output = watchOutput(t);
     const faults = { '.purchases.sqlite': 'purchase_store_unavailable', '.purchases.json': 'purchase_journal_unreadable', '': 'keystore_address_unavailable' };
@@ -893,6 +935,28 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
       expectResult(await call('dacs_buy', args), view);
       assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
       assert.deepEqual([files(), effects()], [before, done], name);
+    }
+  });
+
+  await t.test('also when the limit changes between the check of the server and the one of the factory', async t => {
+    const foreign = saveForAnotherWallet(t, w, purchaseId), call = await w.serverTools(), output = watchOutput(t), before = files(), requests = w.asked();
+    for (const [name, [code, file, text]] of Object.entries(faults)) for (const [args, expected] of asked(foreign)) {
+      const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
+      let seen;
+      try { seen = await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', args)); } finally { put(file, kept); }
+      expectResult(seen.value, expected(code), !repeats.includes(args));
+      assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
+      assert.deepEqual([seen.looks, seen.opened.filter(path => /lock|wallet-journal/.test(path)), files(), effects(), w.asked()], [1, [], before, done, requests], name);
+    }
+    // With the limit as it was, the same server builds its factory and answers from it.
+    const { value: { structuredContent: later }, looks } = await afterStopLook(t, w, () => {}, () => call('dacs_buy', w.request));
+    assert.deepEqual([later.purchaseId, later.status, later.verified, later.labels.verification, looks > 1, w.asked() > requests], [purchaseId, 'awaiting_approval', undefined, undefined, true, true]);
+    assert.deepEqual(effects(), done);
+    // From then on an error of the call itself is answered as such, also when the limit changes behind the check of the server.
+    for (const [name, [, file, text]] of Object.entries(faults)) {
+      const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
+      try { expectResult((await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value, { code: 'buyer_operation_refused' }, true); } finally { put(file, kept); }
+      assert.deepEqual([output.stderr.slice(written).split('\n')[0], effects()], ['dacs-buyer dacs_buy: resume_unbuilt at call', done], name);
     }
   });
 });

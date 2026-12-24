@@ -171,19 +171,19 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
   const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
   const heldStep = id => factory?.heldStep(id) ?? null;
-  /** The code of `refusal` alone, as an error of its own. */
+  /** The code of `refusal` alone, as an error of its own, because calls that build the factory together share one refusal. */
   const codeOnly = refusal => Object.assign(Error(refusal.code), { code: refusal.code });
   /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands. For a purchase number that this wallet
    * has not saved, and while the records cannot be read, it says nothing about a purchase. Both errors are noted. */
   const startedOr = async (refusal, asked) => {
     const { startedPurchase } = await import('./cold-status.mjs');
-    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(refusal, 'before-signing'); });
+    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(codeOnly(refusal), 'before-signing'); });
     if (!view) throw asked.purchaseId ? codeOnly(refusal) : refusal;
     noteRefusal('dacs_buy', refusal, 'call');
     return view;
   };
   const runPurchase = async (call, asked) => {
-    const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit }, { createGuards }] = await Promise.all([
+    const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit, isLimitRefusal }, { createGuards }] = await Promise.all([
       import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
     assertPurchaseRuntime();
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
@@ -194,7 +194,10 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
     factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
     if (disconnect.signal.aborted) closeBehind(factory);
-    return call((await factory.get()).adapter);
+    let adapter;
+    // The factory checks the limit again before it opens anything, and the limit may have changed since the check above.
+    try { ({ adapter } = await factory.get()); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
+    return call(adapter);
   };
   const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords), coords), resume: input => runPurchase(a => a.resume(input), input),
     status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, heldStep))(id) });
