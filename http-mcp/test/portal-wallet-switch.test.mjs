@@ -882,6 +882,47 @@ test('automatic page: the next check of a purchase cancelled elsewhere removes t
   h.destroy();
 });
 
+for (const noted of [false, true]) test(`automatic page: a kept payment stays locked when another tab ${noted ? 'notes the payment' : 'changes its note'} after a dropped and a refused check, and Re-check DACS steps is offered once`, async () => {
+  const right = embeddedWallet(), ext = extensionWallet();
+  const checks = [() => { throw new Error('TEST connection down'); }, () => ({ ok: false, status: 409, data: { error: 'payment_recovery_uncertain', message: 'TEST refused' } })];
+  const h = openNative({ auto: true, onCheck: () => checks.shift()?.() });
+  const flowButtons = () => h.document.getElementById('flow').querySelectorAll('button');
+  const event = { key: 'dacs:payment:TEST', storageArea: h.shared };
+  const locked = async (labels) => {
+    assert.deepEqual(h.buttons(), labels);
+    const before = h.requests.length;
+    for (const b of flowButtons()) if (b.text !== RECHECK_LABEL) { assert.equal(b.disabled, true, b.text); await b.fire('click'); }
+    assert.equal(h.requests.length, before);
+    assert.deepEqual([...right.calls, ...ext.calls], []);
+  };
+  try {
+    await h.start();
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    setWallet(h, { provider: right.provider });
+    const nextCheck = () => h.clock.advance(Math.min(...[...h.clock.timers.values()].map((timer) => timer.ms)));
+    await nextCheck();
+    await h.window.fire('storage', event);
+    await locked([SEND_LABEL]);
+    assert.equal(h.clock.timers.size, 1);
+    await nextCheck();
+    assert.ok(h.log().includes('TEST refused'), h.log());
+    await locked([SEND_LABEL, RECHECK_LABEL]);
+
+    if (noted) h.shared.setItem(event.key, JSON.stringify({ nonce: 7, txHash: null }));
+    await h.window.fire('storage', event);
+    await locked(noted ? ['Check this payment in your wallet', RECHECK_LABEL] : [SEND_LABEL, RECHECK_LABEL]);
+    assert.equal(h.clock.timers.size, 0);
+    assert.notEqual(flowButtons().at(-1).disabled, true);
+
+    await h.click(RECHECK_LABEL);
+    for (const b of flowButtons()) assert.notEqual(b.disabled, true, b.text);
+    if (noted) return assert.ok(!h.buttons().includes(SEND_LABEL), JSON.stringify(h.buttons()));
+    await h.click(SEND_LABEL);
+    assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
+    assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
+  } finally { h.destroy(); }
+});
+
 test('automatic page: after a dropped and a refused check a kept payment is not sent, and Re-check DACS steps reads the purchase once', async () => {
   const first = embeddedWallet(), right = embeddedWallet(), ext = extensionWallet();
   const refusedCheck = (error) => () => ({ ok: false, status: 409, data: { error, message: `TEST ${error}` } });

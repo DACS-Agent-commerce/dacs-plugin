@@ -12,7 +12,7 @@ import {protocolView} from '@kynesyslabs/dacs-client';
 import {OperationError} from '../src/operations.mjs';
 import {createPurchaseAutoAdvance,purchasePhase,recoverable} from '../src/portal/purchase-auto-advance.mjs';
 import {fakeClock,flush} from './helpers/portal-auto-dom.mjs';
-import {portalHarness} from './helpers/portal-auto-harness.mjs';
+import {portalHarness,tabStorage} from './helpers/portal-auto-harness.mjs';
 import {reportProjection} from './helpers/purchased-report-dom.mjs';
 
 const notSaved={savedRevision:3,savedStage:'agreement-anchored'};
@@ -313,6 +313,86 @@ test('once the automatic checks have ended and the purchase was read, a dropped 
       for(const id of all)assert.notEqual(button(h,id).disabled,true,`${id} stays usable`);
     }
     assert.ok(h.document.getElementById('log').text.includes('TEST connection down'));assert.deepEqual(h.wallet,[]);
+  }finally{h.destroy();}
+});
+
+// Every view of a purchase that has not ended: each status and stage, an unknown outcome, a step this tab already asked the
+// wallet for, a payment noted in this browser, and a page whose first read got no answer.
+const unknown=status=>({status,evidence:{outcomeUnknown:true,next:'TEST outcome unknown'}});
+const OPEN_VIEWS=[
+  ['no first answer',{status:'awaiting_approval'},{unanswered:true}],
+  ['awaiting_approval',{status:'awaiting_approval'}],
+  ['awaiting_approval, asked in this tab',{status:'awaiting_approval'},{asked:'approval'}],
+  ['approved',{status:'approved'}],
+  ['approved, payment asked in this tab',{status:'approved'},{asked:'payment'}],
+  ['approved, payment noted in this browser',{status:'approved'},{noted:true}],
+  ['agreement_pending at identity',{...HELD,canDecline:true}],
+  ['agreement_pending at agreement-signing',{...agreement({stage:'agreement-signing'},true),canDecline:true}],
+  ['agreement_pending at agreement-signing, asked in this tab',agreement({stage:'agreement-signing'},true),{asked:'agreement-signature'}],
+  ['agreement_pending waiting for its CREATE',agreement({stage:'agreement-signing'},false),{broker:true}],
+  ['agreement_pending at agreement-anchored',agreement({stage:'agreement-anchored'},false)],
+  ...['payment_handoff','broadcast_reported','payment_uncertain'].flatMap(status=>[[status,{status}],[`${status}, native payment`,{status,evidence:{protocol:{stage:'agreement-anchored',nativePayment:{}}}}]]),
+  ['payment_uncertain, payment noted in this browser',{status:'payment_uncertain'},{noted:true}],
+  ...['agreement_pending','awaiting_approval','approved','payment_handoff','broadcast_reported','payment_uncertain'].map(status=>[`${status}, outcome unknown`,unknown(status)]),
+  ...['payment-evidenced','delivery-ready','delivered'].map(stage=>[`settled_verified at ${stage}`,{status:'settled_verified',evidence:{protocol:{stage}}}]),
+  ['settled_verified, bundle to counter-sign',bundle({bundle:{counterSigned:false}},true)],
+  ['settled_verified, bundle asked in this tab',bundle({bundle:{counterSigned:false}},true),{asked:'bundle'}],
+  ['settled_verified, bundle counter-signed',bundle({bundle:{counterSigned:true}},false)],
+];
+
+for(const [name,view,{unanswered,asked,noted,broker}={}] of OPEN_VIEWS)test(`after a dropped and a finally refused check the page offers Re-check DACS steps once and locks every other button: ${name}`,async()=>{
+  const storage=tabStorage(),shared=tabStorage();
+  if(asked)storage.setItem(`dacs:auto:TEST:${asked}`,'asked');
+  if(noted)shared.setItem('dacs:payment:TEST',JSON.stringify({nonce:7,txHash:null}));
+  const refusedCheck=()=>({ok:false,status:409,data:{error:'payment_recovery_uncertain',message:'TEST refused'}});
+  let down=unanswered===true,answer=refusedCheck;
+  const h=portalHarness(view,async(_path,_body,enrich)=>answer(enrich),{storage,shared}),scripted=h.context.fetch;
+  h.context.fetch=(path,options)=>down?(h.requests.push({path}),Promise.reject(new Error('TEST connection down'))):scripted(path,options);
+  h.context.fakeProvider.request=async req=>{h.wallet.push(req);return{success:true,data:{records:[]}};};
+  if(broker){h.context.fakeBroker={authenticate:DOWN,approveOne:DOWN};vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);}
+  const all=()=>h.document.getElementById('flow').querySelectorAll('button');
+  const onlyRecheck=async label=>{
+    assert.equal(h.clock.timers.size,0,label);
+    assert.equal(buttons(h).filter(id=>id==='dacs-recheck').length,1,`${label}: ${JSON.stringify(buttons(h))}`);
+    assert.notEqual(button(h,'dacs-recheck').disabled,true,`${label}: Re-check is usable`);
+    const before=h.requests.length,wallet=h.wallet.length;
+    for(const b of all())if(b.attributes.id!=='dacs-recheck'){assert.equal(b.disabled,true,`${label}: ${b.text} is locked`);await b.fire('click');await flush();}
+    assert.deepEqual(routes(h,before),[],label);assert.equal(h.wallet.length,wallet,label);
+  };
+  try{
+    await h.start();await flush();
+    const drawn=buttons(h);
+    // The dropped request is the first read, an automatic check or the click on the view's own button.
+    down=true;
+    if(!unanswered){if(h.clock.timers.size)await nextCheck(h);else await all()[0].fire('click');await flush();}
+    assert.equal(h.clock.timers.size,1,'the page checks again by itself');
+    const checking=h.requests.length,shown=h.wallet.length;
+    for(const b of all()){await b.fire('click');await flush();}
+    assert.deepEqual(routes(h,checking),[],'every button waits for the next check');assert.equal(h.wallet.length,shown);
+    assert.deepEqual(buttons(h),drawn,'Re-check is added only when the automatic checks have ended');
+    down=false;await nextCheck(h);
+    assert.ok(h.document.getElementById('log').text.includes('TEST refused'));
+    await onlyRecheck('after the refusal');
+
+    down=true;await button(h,'dacs-recheck').fire('click');await flush();
+    await onlyRecheck('after a click whose reads are dropped');
+
+    down=false;answer=enrich=>({ok:true,data:enrich(view)});
+    const before=h.requests.length,wallet=h.wallet.length;
+    await button(h,'dacs-recheck').fire('click');await flush();
+    assert.deepEqual(routes(h,before),['auto/recheck']);assert.equal(h.wallet.length,wallet);
+    assert.deepEqual(buttons(h),unanswered?['Approve exact terms']:drawn,'the page shows the purchase it read');
+    for(const b of all())assert.notEqual(b.disabled,true,`${b.text} works on the purchase just read`);
+  }finally{h.destroy();}
+});
+
+for(const status of ['settled_verified','payment_failed','payment_mismatch','expired','terms_changed','cancelled','superseded','agreement_rejected'])test(`an ended purchase is not checked by itself and locks no button: ${status}`,async()=>{
+  const h=portalHarness({status},DOWN);
+  try{
+    await h.start();await flush();
+    assert.equal(h.clock.timers.size,0);
+    assert.equal(vm.runInContext("purchaseAuto.recover(Object.assign(new Error('TEST'),{indeterminate:true}))||purchaseAuto.recovering",h.context),false);
+    for(const b of h.document.getElementById('flow').querySelectorAll('button'))assert.notEqual(b.disabled,true,b.text);
   }finally{h.destroy();}
 });
 
