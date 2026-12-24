@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 
@@ -21,7 +22,7 @@ const { contentHash, fixedPriceAgreementLogicalAddress, sha256Hex } = await impo
 const { PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
 const { composeNodeWalletSession, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
-const { assertTp1Authority, DACS_SELLER_DISCOVERY_FORMAT, DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
+const { assertTp1Authority, DACS_SELLER_DISCOVERY_FORMAT, DACS_SELLER_HTTP_PATHS, sellerSessionDelegationSigningBytes, TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const { entropyToMnemonic } = await import('@scure/bip39');
 const { wordlist } = await import('@scure/bip39/wordlists/english.js');
 const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
@@ -30,6 +31,7 @@ const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
 const { createDisplayListingVerifier, createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
+const { consumeApprovedSelection } = await import('../../src/page.mjs');
 const { noteRefusal, toToolResult } = await import('../../src/seller-output.mjs');
 const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
@@ -169,6 +171,7 @@ async function createFactoryWorld(t, {
     broadcasts: 0,
     applied: [],
     proofs: [],
+    chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
   };
 
   const broadcastOf = data => data?.response?.data?.transaction ?? data;
@@ -213,11 +216,11 @@ async function createFactoryWorld(t, {
       if (n === 0) {
         return Object.keys(init?.headers ?? {})[0] === 'content-type'
           ? reply(url, { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false })
-          : reply(url, accepted({ number: 0, status: 'confirmed', hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity }));
+          : reply(url, accepted({ number: 0, status: 'confirmed', hash: node.chainIdentity }));
       }
-      if (n === '0') return reply(url, accepted({ number: 0, hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity }));
+      if (n === '0') return reply(url, accepted({ number: 0, hash: node.chainIdentity }));
       if (n === 1 || n === 2) {
-        const hashes = [TP1_APPROVED_IDENTITY_RECORD.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+        const hashes = [node.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
         return reply(url, accepted({
           id: n + 1, number: n, hash: hashes[n], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
           content: {
@@ -1376,5 +1379,93 @@ test('the signed seller session ends when the purchase approval ends', async t =
     assert.equal(message, sessionBegin.buyerProofMessage);
     assert.deepEqual(next.readers.operation(id).state.protocol.sessionBegin, sessionBegin, 'the saved request and its end are the same');
     assert.deepEqual([asked, w.seller.requests, w.sigs], [1, ['begin'], signed], 'the policy was not asked again, and nothing was signed or sent');
+  });
+});
+
+/**
+ * Wraps the guard of a factory. `seen(name)` runs before the guard checks a request ('expect') and before each of the two node checks that it
+ * makes right before a signature ('bind', 'beforeSignature'), and once both are answered ('answered'). `refused` gets the code of each refusal,
+ * `owners` who held the lock at Approval 1.
+ */
+const aroundGuard = ({ seen = () => {}, refused = [], owners = [] }) => ({ createApprovalGuard(make, given) {
+  const { bind, fences } = given.admission, before = (name, run) => async (...args) => { await seen(name); return run(...args); };
+  const beforeSignature = async saved => { const answer = await before('beforeSignature', fences.beforeSignature)(saved); await seen('answered'); return answer; };
+  const guard = make({ ...given, admission: { ...given.admission, bind: before('bind', bind), fences: { ...fences, beforeSignature } } });
+  const noted = run => async (...args) => { try { return await run(...args); } catch (error) { refused.push(error.code); throw error; } };
+  return { ...guard, expect: noted(before('expect', guard.expect)), approve: noted(guard.approve), recordApproval1(owner, approved) { owners.push(owner); return guard.recordApproval1(owner, approved); } };
+} });
+/** The saved purchase journal of a world, and how many uses of an approval it holds. */
+const journalOf = w => JSON.parse(readFileSync(w.keystorePath + '.purchases.json', 'utf8')), usesOf = w => Object.values(journalOf(w).useIntents ?? {}).flatMap(Object.keys).length;
+
+test('the composed guard uses the saved operation and page selection', async t => {
+  await t.test('what the factory gives the guard', async t => {
+    const w = await createFactoryWorld(t), { readers } = await w.factory.get(), [guard] = parts.made.createApprovalGuard.given, [transport] = parts.made.createSourceDemoSellerTransport.given;
+    assert.ok(guard.readOperation === readers.operation, 'the reader of the saved purchases');
+    assert.ok(guard.consumeApprovedSelection === consumeApprovedSelection, 'the function of the approval page');
+    assert.deepEqual([guard.admission.bind, guard.admission.fences?.beforeSignature].map(check => typeof check), ['function', 'function'], 'the node checks');
+    assert.ok(!('binding' in guard.admission) && guard.binding === transport.binding, 'and the binding on its own, which the client gets too');
+  });
+  await t.test('both node checks and one saved use before each signature', async t => {
+    const log = [], w = await createFactoryWorld(t, { around: aroundGuard({ seen: name => { if (['bind', 'beforeSignature'].includes(name)) log.push([name, usesOf(w)]); } }), onMessageSigned: () => { log.push(['signed', usesOf(w)]); } });
+    await buyOnce(w);
+    assert.deepEqual(log.slice(0, 12), [0, 1, 2, 3].flatMap(used => [['bind', used], ['beforeSignature', used], ['signed', used + 1]]));
+    assert.deepEqual([w.sigs.messages - w.sigs.logins, w.sigs.transactions], [4, 1]);
+  });
+  for (const [name, signed] of [['the first signature', 0], ['the third signature', 2]]) await t.test('another chain at the second check before ' + name, async t => {
+    const refused = [], w = await createFactoryWorld(t, { around: aroundGuard({ refused, seen: check => { if (check === 'beforeSignature' && w.sigs.messages === signed) w.node.chainIdentity = 'f'.repeat(64); } }) });
+    await settle((await w.factory.get()).adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([refused, usesOf(w)], [['identity_mismatch'], signed], 'the guard refused it and saved no use of the approval');
+    assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts], [{ messages: signed, logins: 0, transactions: 0 }, 0, 0], 'nothing more was signed or sent');
+  });
+  await t.test('a page selection is used once', async t => {
+    const owners = [];
+    let run = null;
+    // The buyer is asked about the CREATE while the renewal is recorded, and declines it afterwards.
+    const w = await createFactoryWorld(t, { around: aroundGuard({ owners }), answer({ kind }) { if (kind === 'start') return 'approve'; run = settle(renew()); return run.then(() => 'deny'); } });
+    async function renew() {
+      const { value: guard } = parts.made.createApprovalGuard, [{ page, readers }] = parts.made.createBuyerAdapter.given, id = savedRows(t, w).lastId(), { binding, owner } = await w.port.ready();
+      const payload = { ...readers.operation(id).state.protocol.sessionDelegation.payload, sessionPublicKey: 'a'.repeat(64) };
+      const renewal = { purchaseId: id, operationId: id, payload, message: (await sellerSessionDelegationSigningBytes(payload, binding, owner.currentLocal())).toString('utf8'), expiresAt: w.clock.now() + 60_000 };
+      const link = await page.prepareReapproval({ ...renewal, stopped: () => false });
+      link.activate();
+      await nativeFetch(link.url + '/approve', { method: 'POST', headers: { origin: new URL(link.url).origin } });
+      assert.equal(await link.decision, 'approved');
+      const approvedSelection = link.takeSelection(), record = async selection => (await settle(guard.recordReapproval(owners.at(-1), { ...renewal, approvedSelection: selection }))).code, state = () => [journalOf(w), { ...w.sigs }, [...w.seller.requests]];
+      const before = state(), forged = await record(Object.freeze({})), afterForged = state(), first = await record(approvedSelection), after = state();
+      return { id, before, forged, afterForged, first, after, second: await record(approvedSelection), afterSecond: state() };
+    }
+    await settle((await w.factory.get()).adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    const { error, value } = await run;
+    assert.ifError(error);
+    assert.deepEqual([value.forged, value.first, value.second], ['approval_selection_invalid', null, 'approval_selection_invalid'], 'one that no page gave, the one of the page, and the same again');
+    assert.deepEqual([value.afterForged, value.afterSecond], [value.before, value.after], 'a refused selection saves, signs and sends nothing');
+    const [[before, ...effects], [after, ...effectsAfter]] = [value.before, value.after];
+    assert.deepEqual([after.revision, after.approvals[value.id].R.round, effectsAfter], [before.revision + 1, 1, effects], 'the selection of the page saves one revision');
+    assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [0, 0]);
+  });
+});
+
+test("a signature inside the step's deadline goes through and one after it refuses unavailable", async t => {
+  await t.test('a node that answers slowly', async t => {
+    const w = await createFactoryWorld(t, { around: aroundGuard({ seen: () => delay(100) }) });
+    assert.ok(Math.abs(w.clock.now() - performance.now()) > 1e12, 'the two clocks of the guard are far apart');
+    await buyOnce(w);
+    assert.equal(w.sigs.messages - w.sigs.logins, 4);
+  });
+  // The step ends thirty minutes after the purchase was prepared.
+  for (const [name, { ms, at, signed }] of Object.entries({
+    'the calendar passes the deadline between two signatures': { ms: 31 * 60_000, at: 'expect', signed: 1 },
+    'the calendar passes the deadline while the node answers': { ms: 31 * 60_000, at: 'answered', signed: 1 },
+    'the calendar goes back between two signatures': { ms: -10_000, at: 'expect', signed: 1 },
+  })) await t.test(name, async t => {
+    const refused = [];
+    let isMoved = false;
+    const w = await createFactoryWorld(t, { around: aroundGuard({ refused, seen(check) { if (check === at && w.sigs.messages === signed && !isMoved) { isMoved = true; w.later(ms); } } }) });
+    await settle((await w.factory.get()).adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([isMoved, refused], [true, ['unavailable']]);
+    assert.deepEqual([w.sigs, usesOf(w), w.node.confirms, w.node.broadcasts], [{ messages: signed, logins: 0, transactions: 0 }, signed, 0, 0], 'the key was not used again');
   });
 });
