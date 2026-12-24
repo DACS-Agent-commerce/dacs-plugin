@@ -375,7 +375,7 @@ test('openSavedPurchases refuses a store identity table with no row or two rows'
   assert.equal((await status(id)).purchaseId, id);
 });
 
-test('a saved not_found event stays resumable before the handoff limit and becomes readback-only after it', async t => {
+test('a saved not_found event stays unknown before the handoff limit and becomes readback-only after it', async t => {
   const w = await savedWorld(t), before = (await prepare(w, 'before')).id, after = (await prepare(w, 'after')).id;
   for (const id of [before, after]) w.ops().record(id, 'protocol_seller_refused', {code: 'not_found'});
   const now = Date.now(), setCreatedAt = (id, ms) => w.store.db.prepare('UPDATE operations SET created_at = ? WHERE id = ?').run(new Date(ms).toISOString(), id);
