@@ -27,7 +27,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
   approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
-  approval_expired: `You did not answer in time. That is not an approval. ${NOTHING}`,
+  approval_expired: `The time to answer ran out. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,
   approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
   approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
@@ -139,9 +139,11 @@ function projectView(toolName, value, ownTexts) {
   const allowedKeys = toolName === 'dacs_purchase_status' ? STATUS_ROOT : BUY_KEYS, purchaseId = isPid(value.purchaseId) ? value.purchaseId : null;
   const rawOut = isPlain(value.outcome) ? value.outcome : null, outCode = rawOut && (hasOutward(rawOut.code) || OUTCOME_CODES.has(rawOut.code)) ? rawOut.code : null;
   const outCause = rawOut && OUTCOME_CAUSES.has(rawOut.cause) ? rawOut.cause : null, stage = STAGES.has(value.stage) ? value.stage : null;
+  const outClass = rawOut && OUTCOME_CLASSES.has(rawOut.class) ? rawOut.class : null, outRetry = rawOut && RETRIES.has(rawOut.retry) ? rawOut.retry : null;
+  const status = STATUS_KEYS.has(value.status) ? value.status : null;
   const blockingPurchaseId = outCode === 'purchase_wallet_blocked' && isPid(value.blockingPurchaseId) ? value.blockingPurchaseId : null;
   const ending = ENDINGS.has(outCode) ? outCode : null, isPostCreate = POST_CREATE_STAGES.has(stage) || ending === 'order_recorded_never_paid' || ending === 'ended_record_unknown';
-  const own = typeof ownTexts === 'function' ? ownTexts({ code: outCode, purchaseId, blockingPurchaseId, view: { cause: outCause, ending, stage, isPostCreate } }) : [];
+  const own = typeof ownTexts === 'function' ? ownTexts({ code: outCode, purchaseId, blockingPurchaseId, view: { cause: outCause, ending, stage, isPostCreate, status, outcomeClass: outClass, retry: outRetry }, source: value }) : [];
   const out = {};
   for (const k of Object.keys(value)) {
     if (!allowedKeys.has(k) || value[k] === undefined) continue;
@@ -238,6 +240,7 @@ function viewDisallowsWholeCall(value) {
  * Seller answers and post-Approval-1 / post-Start views can never be marked. Returns `value`.
  */
 export function markRefusalProof(value, proof) {
+  // Second guard: fixedRefusalText re-checks viewDisallowsWholeCall when reading.
   if (value !== null && typeof value === 'object' && PROOF_LEVELS.has(proof) && !isSellerAnswer(value) && !viewDisallowsWholeCall(value)) {
     PROOFS.set(value, proof);
   }
@@ -262,6 +265,7 @@ export function fixedRefusalText(code, provenance) {
   const text = OUTWARD_REFUSALS[code];
   if (text === null || isSellerAnswer(provenance)) return null;
   if (STEP_SAFE.has(code)) return text;
+  // Second guard: markRefusalProof also checks viewDisallowsWholeCall before storing a proof.
   if (provenance === null || typeof provenance !== 'object' || viewDisallowsWholeCall(provenance)) return null;
   const proof = PROOFS.get(provenance);
   if (BEFORE_APPROVAL.has(code)) return proof === 'before-approval' ? text : null;

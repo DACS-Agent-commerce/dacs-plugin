@@ -252,7 +252,7 @@ test('each plain refusal has its text and no raw error', () => {
   const nothing = 'Nothing was signed or paid.', texts = {
     approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
     purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${nothing}`,
-    approval_expired: `You did not answer in time. That is not an approval. ${nothing}`,
+    approval_expired: `The time to answer ran out. That is not an approval. ${nothing}`,
     approval_declined: `You declined. ${nothing}`,
     approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
     purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${nothing}`,

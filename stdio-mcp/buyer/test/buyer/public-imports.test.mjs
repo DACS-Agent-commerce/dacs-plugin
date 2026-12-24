@@ -43,7 +43,7 @@ test('public wallet and engine load without the excluded protocol module', async
   for (const refuse of [wallet.requireFundedPurchase, seam.requireFundedPurchase, seam.requireFundedPurchaseGate])
     assert.throws(refuse, {code: wallet.FUNDED_HOLD, message: 'funded_purchase_unavailable'});
   assert.deepEqual(Object.keys(wallet), ['FUNDED_HOLD', 'captureIntent', 'createKeystoreWalletActions', 'requireFundedPurchase', 'requirePurchaseRuntime', 'transportFor']);
-  assert.deepEqual(Object.keys(adapter), ['createAnchorPermitPort', 'createBuyerAdapter', 'createPurchaseTools', 'createPurchaseViewMapper', 'createStepFrame', 'showDecisionPage', 'unboundPurchasePorts']);
+  assert.deepEqual(Object.keys(adapter), ['createAnchorPermitPort', 'createBuyerAdapter', 'createPurchaseTools', 'createPurchaseViewMapper', 'createStepFrame', 'showDecisionPage', 'startOwnTexts', 'unboundPurchasePorts']);
   const {buyer} = heldBuyer();
   assert.deepEqual(Object.keys(buyer).sort(), ['buy', 'diagnostics', 'resume', 'status']);
   for (const fn of [...Object.values(buyer), ...Object.values(adapter), wallet.captureIntent, wallet.transportFor]) assert.equal(typeof fn, 'function');

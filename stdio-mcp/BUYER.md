@@ -181,7 +181,8 @@ purpose). It is built around two separate local approvals, **Start** and **Pay**
   `purchaseId` or by its Listing, answers the saved view of that purchase, as
   `dacs_purchase_status` does. A Listing finds only the purchase that was started
   without `new_purchase`; any other one needs its `purchaseId`. If the saved records
-  cannot be read, the answer is the code of the limit.
+  cannot be read, the answer is the code of the limit. If this wallet has no
+  purchase with that `purchaseId`, it is that code alone.
 
 When the wallet does not open after the first approval, for example because the
 password is wrong, nothing is signed or sent. The purchase ends and the amounts it
@@ -324,7 +325,7 @@ In this version only `dacs_purchase_status` opens the purchase store, read-only.
 
 ## Seller text in tool results
 
-Every buyer tool projects its answer once into matching `content` text and `structuredContent`. Only reviewed local codes, identifiers and status booleans stay raw; every seller-controlled field and any unknown subtree is wrapped as `{ label, text, truncated }`, with escaped JSON between `<DACS_SELLER_DATA_JSON>` and `</DACS_SELLER_DATA_JSON>` and a 4,096-code-point bound per field. A long Listing description is cut in chat output at that bound, while the local approval page shows it whole.
+Every buyer tool projects its answer once into matching `content` text and `structuredContent`. Only reviewed local codes, identifiers and status booleans stay raw; every seller-controlled field is wrapped as `{ label, text, truncated }`, with escaped JSON between `<DACS_SELLER_DATA_JSON>` and `</DACS_SELLER_DATA_JSON>` and a 4,096-code-point bound per field. Unknown members of search and Listing results (and of nested objects in purchase views) are wrapped under `extra`, while unknown top-level members of `dacs_buy` and `dacs_purchase_status` views are dropped. A long Listing description is already cut to 2,000 characters in `dacs_search` and `dacs_get_listing` before wrapping (so the envelope's `truncated` flag does not report that cut), while the local approval page shows it whole.
 
 If a tool answer cannot be projected safely within the whole-result bound, the tool returns only `{ code: "seller_output_refused" }` with `isError: true`. Stored purchase records are unchanged, and `dacs_purchase_status` can read them again. Internal or unlisted errors return `{ code: "buyer_operation_refused" }` and write one short line with the tool name and code to stderr.
 

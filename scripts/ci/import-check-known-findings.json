@@ -1396,7 +1396,7 @@
       "file": "buyer/src/buyer-adapter.mjs",
       "kind": "computed-member-read",
       "detail": "UNSENT_TEXTS[code]",
-      "count": 1,
+      "count": 2,
       "reason": "text or value taken from the fixed table UNSENT_TEXTS, after a check that it has the code"
     },
     {
