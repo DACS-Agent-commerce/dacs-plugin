@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1167 (verbatim 366, edited 242, changed here 127, added 432).
+Files: 1169 (verbatim 366, edited 242, changed here 127, added 434).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -1191,6 +1191,8 @@ Files: 1167 (verbatim 366, edited 242, changed here 127, added 432).
 | `stdio-mcp/test/unit/buyer-docs.test.ts` | `0115a319d26671be33f98da1cd23784511f56179` | added: checks the links, commands and tool table of the buyer guide; then changed here: check all heading levels and `docs/thin-plugin.md` links, and check guide SDK and wallet library versions against `package.json` |
 | `stdio-mcp/test/unit/http-transport-failure.test.ts` | `e2c95172274cddbdb4f4cdc612dde0eda5143f08` | added: constructor failures return and end the 500 reply; cleanup covers partial construction, connect/request failures and success |
 | `stdio-mcp/tsconfig.json` | `3cf94395ce469d74d6c8ba7abcb763df04e51863` | verbatim |
+| `test/ci/buyer-delivered-bytes.mjs` | `455ce2fcdcd81bfda0541ceea8cdae7055f1041a` | added: runs the buyer archive check on a folder with an approval record and its delivered archives; not part of `npm test` |
+| `test/ci/buyer-delivered-bytes.test.mjs` | `7add69c65467089984abf38539f1bf78c2a2abab` | added: tests which folders the run on delivered archives refuses |
 | `test/ci/carry-state.test.mjs` | `c485c97276f95617ca9aed75ff3bcd58696f1f43` | added: tests of the public-content gate and of the carried-file inventory; then changed here: SDK startup with purchases off |
 | `test/ci/claude-install.test.mjs` | `beae889edc2a3426d946f7929442f24bd25e7b3a` | added: tests of the root marketplace, the plugin manifest and the `/demos-find` command |
 | `test/ci/import-check-capability.test.mjs` | `ee4b6037237c3ee1b50ecdf374893d3c69e8e396` | added: tests of the import checker probe |
