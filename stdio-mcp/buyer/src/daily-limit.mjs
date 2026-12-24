@@ -3,6 +3,7 @@
 import {realpathSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {SpendLedger} from '../dist/spend.js';
+import {limitRefusal} from './outcomes.mjs';
 import {markRefusalProof} from './seller-output.mjs';
 
 const refusal = (code, cause) => markRefusalProof(Object.assign(new Error(code, cause && {cause}), {code}), 'before-approval');
@@ -10,8 +11,9 @@ const refusal = (code, cause) => markRefusalProof(Object.assign(new Error(code, 
 /**
  * Throws `purchase_limit_invalid` unless `dailyCapOs` is a non-negative bigint, `stateDir` is an absolute path, and every counted
  * spend ledger is readable and well formed; `keystore_path_required` without a keystore path; `keystore_address_unavailable` (with the
- * system error as `cause`) when `keystorePath` cannot be resolved; `purchase_budget_cap_exceeded` when the onboarding limit is missing,
- * malformed, exceeded or effectively zero. Preserves other typed ledger holds. Takes no lock and creates no file or folder.
+ * system error as `cause`) when `keystorePath` cannot be resolved; `purchase_limit_missing` without an onboarding limit file and
+ * `purchase_limit_damaged` for one that cannot be read or used; `purchase_budget_cap_exceeded` when the limit is exceeded or effectively
+ * zero. Preserves other typed ledger holds. Takes no lock and creates no file or folder.
  */
 export function assertDailyLimit({stateDir, keystorePath, dailyCapOs} = {}, now = () => new Date()) {
   if (typeof dailyCapOs !== 'bigint' || dailyCapOs < 0n) throw refusal('purchase_limit_invalid');
@@ -30,7 +32,7 @@ export function assertDailyLimit({stateDir, keystorePath, dailyCapOs} = {}, now 
     if (error?.code === 'purchase_budget_reconciliation_required' && error?.step === 'spend-ledger') {
       throw refusal('purchase_limit_invalid', error);
     }
-    if (typeof error?.code === 'string' && error.code) throw refusal(error.code, error);
+    if (typeof error?.code === 'string' && error.code) throw refusal(limitRefusal(error), error);
     throw error;
   }
   if (new SpendLedger(stateDir, dailyCapOs, now).capOs === 0n) throw refusal('purchase_budget_cap_exceeded');

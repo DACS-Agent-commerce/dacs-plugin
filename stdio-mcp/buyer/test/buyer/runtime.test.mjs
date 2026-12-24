@@ -1498,9 +1498,10 @@ test('a missing, unreadable, malformed, zero or relative daily limit refuses eve
   {
     const stateDir = freshDir('daily-limits-'), keystorePath = join(stateDir, 'buyer.keystore');
     writeFileSync(keystorePath, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
-    // Missing limits.json.
+    // Missing limits.json, and a state folder that is not there.
+    assert.throws(() => assertDailyLimit({ stateDir: join(stateDir, 'none'), keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_missing', message: 'purchase_limit_missing' });
     assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
-      assert.equal(error.code, 'purchase_budget_cap_exceeded');
+      assert.equal(error.code, 'purchase_limit_missing');
       assertNoPathLeak(error, [stateDir]);
       return true;
     });
@@ -1509,7 +1510,7 @@ test('a missing, unreadable, malformed, zero or relative daily limit refuses eve
       limitJson(10n ** 9n, { dailyPurchases: -1 }), limitJson(10n ** 9n, { dailyPurchases: '0' })]) {
       writeFileSync(join(stateDir, 'limits.json'), content);
       assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
-        assert.equal(error.code, 'purchase_budget_cap_exceeded');
+        assert.equal(error.code, 'purchase_limit_damaged');
         assertNoPathLeak(error, [stateDir]);
         return true;
       });
@@ -1526,12 +1527,21 @@ test('a missing, unreadable, malformed, zero or relative daily limit refuses eve
       chmodSync(limitsPath, 0o000);
       t.after(() => { try { chmodSync(limitsPath, 0o600); } catch {} });
       assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
-        assert.equal(error.code, 'purchase_budget_cap_exceeded');
+        assert.equal(error.code, 'purchase_limit_damaged');
         assertNoPathLeak(error, [stateDir]);
         return true;
       });
       chmodSync(limitsPath, 0o600);
     }
+  }
+
+  // The factory gives the same three codes, before any node request.
+  for (const [code, change] of [['purchase_limit_missing', file => rmSync(file)], ['purchase_limit_damaged', file => writeFileSync(file, '{broken')], ['purchase_budget_cap_exceeded', file => writeFileSync(file, limitJson(0n))]]) {
+    const h = setup(t), factory = createPurchaseFactory(await h.factoryConfig(), h.factorySeams());
+    change(join(h.dir, 'limits.json'));
+    const before = snapshotTree(h.dir);
+    await assert.rejects(factory.get(), { code, message: code });
+    assert.deepEqual([snapshotTree(h.dir), h.requests, factory.built()], [before, [], false], code);
   }
 
   // Corrupt, unknown-version, unreadable and broken-symlink spend ledgers (legacy, buyer and registered peer) refuse purchase_limit_invalid.
@@ -1692,9 +1702,12 @@ test('through the real server a purchase without a usable daily limit gives its 
       damage(file);
     } });
   }
-  add('no limits file', 'purchase_budget_cap_exceeded', { change: h => rmSync(join(h.dir, 'limits.json')) });
-  add('a malformed limits file', 'purchase_budget_cap_exceeded', limits('{broken'));
-  add('a limits file with a malformed count', 'purchase_budget_cap_exceeded', limit({ dailyPurchases: '0' }));
+  add('no limits file', 'purchase_limit_missing', { change: h => rmSync(join(h.dir, 'limits.json')) });
+  add('no state folder', 'purchase_limit_missing', { change: h => ({ DEMOS_STATE_DIR: join(h.dir, 'none') }) });
+  add('a malformed limits file', 'purchase_limit_damaged', limits('{broken'));
+  add('an empty limits file', 'purchase_limit_damaged', limits(''));
+  add('a limits file that is a link to nothing', 'purchase_limit_damaged', { change: h => { rmSync(join(h.dir, 'limits.json')); symlinkSync(join(h.dir, 'gone'), join(h.dir, 'limits.json')); } });
+  add('a limits file with a malformed count', 'purchase_limit_damaged', limit({ dailyPurchases: '0' }));
   add('a saved limit of zero', 'purchase_budget_cap_exceeded', limit({ dailyCapOs: '0' }));
   add('a limit setting of zero', 'purchase_budget_cap_exceeded', { settings: { DEMOS_DAILY_CAP_DEM: '0' } });
   add('a damaged list of spend files', 'purchase_budget_reconciliation_required', { change: h => writeFileSync(join(h.dir, 'purchase-budgets.json'), '{broken') });
