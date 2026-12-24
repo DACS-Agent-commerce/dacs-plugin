@@ -6,6 +6,8 @@ const PARTS = {'./approval-guard.mjs': 'createApprovalGuard', './buyer-adapter.m
   './purchase-store.mjs': 'buildPurchaseService', './step-wallet.mjs': 'createStepSessionOpener', './wallet-for.mjs': 'createWalletFor',
   './wallet-journal.mjs': 'createRecoveryReaders', './wallet-seam.mjs': 'createKeystoreWalletActions'};
 
+const runtime = new URL('../../src/runtime.mjs', import.meta.url).href;
+
 /** `calls` holds the arguments and the result of every call by name. `change[name](real, ...args)` may answer in place of the real part. */
 export const observed = {calls: {}, change: {}};
 
@@ -22,7 +24,7 @@ export function run(name, real, args) {
 registerHooks({
   resolve(specifier, context, next) {
     const resolved = next(specifier, context);
-    if (!context.parentURL?.endsWith('/buyer/src/runtime.mjs') || !Object.hasOwn(PARTS, specifier)) return resolved;
+    if (context.parentURL !== runtime || !Object.hasOwn(PARTS, specifier)) return resolved;
     return {...resolved, url: `${resolved.url}?part=${PARTS[specifier]}`};
   },
   load(url, context, next) {

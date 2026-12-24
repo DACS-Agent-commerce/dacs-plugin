@@ -101,8 +101,8 @@ const allowed = {
     names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', './hook.mjs', './network.mjs']},
   // It wraps one export of eight modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
   'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of eight modules of the purchase factory',
-    names: ['*?part=*', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
-      './wallet-journal.mjs', './wallet-seam.mjs', '/buyer/src/runtime.mjs', '?part=', 'buildPurchaseService', 'createApprovalGuard', 'createBuyerAdapter',
+    names: ['*?part=*', '../../src/runtime.mjs', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
+      './wallet-journal.mjs', './wallet-seam.mjs', '?part=', 'buildPurchaseService', 'createApprovalGuard', 'createBuyerAdapter',
       'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
   // Only a child of the network record's test loads it.
   'test/helpers/pin-record-hook.mjs': {replaces: "the client's approved network record, for the buyer's two readers of it",
