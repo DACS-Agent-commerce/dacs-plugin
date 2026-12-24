@@ -23,7 +23,7 @@ All live in `public/portal/embedded-wallet/`. The current
 | `ui.mjs` | `mountEmbeddedWallet(root, options)`; re-exports the two stores |
 | `vault.mjs` | Password-encrypted vault record and backup format (Web Crypto) |
 | `stores.mjs` | `createMemoryVaultStore()`, optional `createIndexedDbVaultStore()` |
-| `approval.mjs` | Explicit approval dialog (`createApprovalController`, `describeRequest`) |
+| `approval.mjs` | Explicit approval and information-only dialog (`createApprovalController`, `describeRequest`) |
 | `dom.mjs` | `el`/`uniqueId` helpers (text nodes only, no inline styles) |
 | `main.mjs` | Standalone bootstrap used by `index.html` |
 | `index.html`, `embedded-wallet.css` | Standalone page; uses `../portal.css` as its base |
@@ -80,11 +80,14 @@ is not the current unlocked one, or a scripted `click()` (`isTrusted === false`)
 The UI accepts these request shapes:
 
 - a bare message string, treated as `sign`;
-- `{ method, params, purpose?, message?, content? }`.
+- `{ method, params, address?, purpose?, message?, content?, informationOnly? }`.
 
-The dialog shows the purpose and the method, followed by the exact content. For
-`sign` that content is `message` or `params[0]`. For anything else it is
-`content` or `params`, pretty-printed as JSON. **Seam assumption:** the SDK
+Approval dialogs show the purpose and the method, followed by the exact content.
+With `informationOnly: true`, the dialog shows the title "Information", the
+purpose, the message and one Close button, with no method and no exact content;
+Close, Escape and the timeout resolve `false`. For `sign` that content is
+`message` or `params[0]`. For anything else it is `content` or `params`,
+pretty-printed as JSON. **Seam assumption:** the SDK
 agent's actual `approve` argument shape is not visible in this checkout. The
 integrator must confirm it matches one of these shapes.
 

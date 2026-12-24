@@ -33,7 +33,9 @@ import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, rpcAuthRefusal, tra
 import { isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
 import { allowlistedCause } from '../util/allowlisted-cause.mjs';
+import { AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES } from '../../public/portal/agreement-create-limits.mjs';
 import { ALREADY_FORWARDED, RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
+import { sameWallet } from '../wallet/signed-relay-request.mjs';
 import { purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { tp1ProfileAnswer } from './tp1-authority.mjs';
 
@@ -170,6 +172,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   if (profile) router.post(PROFILE_PATH, (_req, res) => res.json(profile));
   // Signed admission hashes the exact bytes the parser read.
   const json = express.json({ limit: '64kb', verify: (req, _res, bytes) => { req.rawBody = bytes; } });
+  const createJson = express.json({ limit: AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES, verify: (req, _res, bytes) => { req.rawBody = bytes; } });
   const sameOrigin = originGuard(config);
   const presented = (req) => req.get(RELAY_ACCESS_HEADER);
   // Checked before the body is parsed, so a caller without a capability never gets a body read.
@@ -298,8 +301,23 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       return relayFailure(res, error, (cause) => ({ error: cause.code ?? 'network_binding_unavailable', message: 'native transport binding/readback is held; nothing is retried' }));
     }
   });
+  // Passive pre-parse check for DEVNET_NATIVE_RPC_PATH: larger limit applies only to a live Agreement CREATE grant
+  // owned by this request's account and wallet. Uses up, admits and saves nothing; full checks run after parsing.
+  async function allowsLargeCreateRpc(req, res) {
+    if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function'
+      || purchasePathHeld() || req.get('origin') !== config.publicOrigin) return false;
+    const identity = req.get('identity');
+    if (typeof identity !== 'string' || !/^ed25519:/i.test(identity)) return false;
+    try {
+      const access = relayAccess.admit({ presented: presented(req), wallet: null, phase: 'rpc' });
+      if (!access.live || !sameWallet(identity.slice('ed25519:'.length), access.wallet)) return false;
+      ownedBy(await provenAccount(req, res), access);
+      return signedAdmission.hasLiveCreateGrant(access);
+    } catch { return false; }
+  }
+  const rpcJson = async (req, res, next) => ((await allowsLargeCreateRpc(req, res)) ? createJson : json)(req, res, next);
   const executeUnknown = () => ({ result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null });
-  router.post(DEVNET_NATIVE_RPC_PATH, sameOrigin, capabilityShape, json, async (req, res) => {
+  router.post(DEVNET_NATIVE_RPC_PATH, sameOrigin, capabilityShape, rpcJson, async (req, res) => {
     const method = relayedCall(req.body);
     if (signedAdmission && method?.startsWith('execute:')) {
       try {

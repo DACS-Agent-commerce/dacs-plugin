@@ -1,10 +1,13 @@
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
-import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES } from '../../public/portal/agreement-create-limits.mjs';
+import * as createLimits from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
 } from './signed-relay-request.mjs';
+
+const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES } = createLimits;
+const CREATE_RPC_MAX_BYTES = createLimits.AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES ?? 204800;
 
 const SIGNED_RELAY_MAX_MS = 600000;
 const AUTH_RETENTION_MS = SIGNED_RELAY_MAX_MS + 120000;
@@ -270,11 +273,26 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     for (const hash of released.keys()) if (!authRow.get(hash)) released.delete(hash);
   }
 
+  // Passive read-only lookup for body-limit selection before parsing: uses up, admits and saves nothing.
+  function hasLiveCreateGrant(access) {
+    try {
+      if (!validAccess(access) || access.recheck() !== true) return false;
+      const grant = grantByHash.get(access.capabilityHash), at = now();
+      if (grant?.kind !== 'create' || grant.operation_id !== access.operationId || !(grant.expires_at > at)) return false;
+      const winner = holder(db, grant.operation_id, 'create');
+      if (winner ? winner.capability_hash !== grant.capability_hash : grant.lane_stage !== 'unsigned') return false;
+      const retained = authority(grant.operation_id, 'create', at);
+      return retained.accountId === grant.account_id && sameWallet(retained.wallet, grant.wallet)
+        && retained.hash === grant.approved_hash;
+    } catch { return false; }
+  }
+
   function admit({ access, rawBody, body, headers }, execute) {
-    checked(checkSizes({ rawBody }));
+    const initial = grantByHash.get(access.capabilityHash);
+    const rawBodyLimit = execute && initial?.kind === 'create' ? CREATE_RPC_MAX_BYTES : undefined;
+    checked(checkSizes({ rawBody, rawBodyLimit }));
     requireRelay(rawBody != null, 'signed_relay_body_invalid');
     const read = checked(execute ? readSignedTransaction({ body }) : readBindingBody({ body }));
-    const initial = grantByHash.get(access.capabilityHash);
     requireRelay(initial?.operation_id === access.operationId && access.recheck() === true);
     if (!execute) checkBinding(read, initial);
     const { grant, row } = live(access);
@@ -321,12 +339,12 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     });
   }
 
-  return {
+  return Object.defineProperty({
     grantPayment: guarded(({ operationId, relay }) => grant(operationId, relay, 'pay', 'handoff')),
     grantCreate: guarded(({ operationId, relay, issuer }) => grant(operationId, relay, 'create', issuer)),
     admitBinding: guarded(input => admit(input, false)),
     admitExecute: guarded(input => admit(input, true)),
     recordLease: guarded(recordLease),
     currentAuthorization,
-  };
+  }, 'hasLiveCreateGrant', { value: hasLiveCreateGrant });
 }
