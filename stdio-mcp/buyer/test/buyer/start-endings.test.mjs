@@ -97,6 +97,40 @@ test('a step that fails while it closes says that the amount is kept, and only w
   });
 });
 
+test('the answer of an ended Start names a kept amount by what the ledger still has reserved', async t => {
+  const LOST = 'journal_io_error', loseLastSave = world => world.on('lane.releaseUnsentStart', async run => { await run(); throw coded(LOST); });
+  const cancelEarly = world => { let asks = 0; world.on('anchorPermit.obtainPaidWritePermit', async run => { if (++asks === 1) await world.service.cancel({ accountId: world.accountId, operationId: world.newest().id }); return run(); }); };
+  await each(t, {
+    async 'a declined page: both stages are free and the last save of the release is lost'(t) {
+      const run = await runStart(t, { onAnchor: () => 'deny', before: loseLastSave });
+      assert.deepEqual([run.view.outcome.code, run.view.diagnostics.reservation, run.saved.held], ['approval_declined', LOST, []]);
+      assert.doesNotMatch(run.view.message, /still counts/);
+    },
+    async 'a purchase that another caller cancelled: both stages are free and the last save of the release is lost'(t) {
+      const run = await runStart(t, { before(world) { cancelEarly(world); loseLastSave(world); } });
+      assert.deepEqual([run.operation.status, run.view.diagnostics.reservation, run.saved.held], ['cancelled', LOST, []]);
+      assert.doesNotMatch(run.view.message ?? '', /still counts/);
+    },
+    async 'a declined page: only the first stage is free'(t) {
+      const run = await runStart(t, { onAnchor: () => 'deny', before({ ledger }) {
+        const { settle } = ledger;
+        let settles = 0;
+        ledger.settle = (...given) => { if (++settles === 2) throw coded(LOST); return settle.apply(ledger, given); };
+      } });
+      assert.deepEqual([run.view.outcome.code, run.saved.held], ['approval_declined', ['payment']]);
+      assertSaysKept(run.view);
+    },
+    async 'a declined page: the ledger cannot be read after the release'(t) {
+      let world = null;
+      const ports = ({ ledger }) => ({ ledger: { checkPurchase: (...given) => ledger.checkPurchase(...given), keyedAll() { if (world?.count('lane.releaseUnsentStart')) throw coded('ledger_unreadable'); return ledger.keyedAll(); } } });
+      const run = await runStart(t, { ports, onAnchor: () => 'deny', before(given) { world = given; } });
+      assert.deepEqual([run.view.outcome.code, run.view.diagnostics.reservation, run.saved.held], ['approval_declined', 'released', []]);
+      assertSaysKept(run.view);
+      assert.doesNotMatch(JSON.stringify(run.view), /ledger_unreadable/);
+    },
+  });
+});
+
 test('an order record that may be out names the kept amount, also when the spending ledger cannot be read afterwards', async t => {
   const hidden = { program: { success: false }, getTransactionStatus: { state: 'unknown' }, searchStoragePrograms: [], getTxByHash: null };
   for (const isReadable of [true, false]) {
