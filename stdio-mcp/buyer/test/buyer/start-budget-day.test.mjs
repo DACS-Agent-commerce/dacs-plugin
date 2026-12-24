@@ -93,7 +93,7 @@ test('a declined or expired order-record answer tells the buyer in plain words t
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
 const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
 const DECLINED = 'You declined the order record. It was not sent to the network. Nothing was paid.';
-const EXPIRED = 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.';
+const EXPIRED = 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.';
 const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** The registered tools of a server over `buyer`. */
 const registerBuyer = async (sub, buyer) => connectTools(sub, createBuyerServer({

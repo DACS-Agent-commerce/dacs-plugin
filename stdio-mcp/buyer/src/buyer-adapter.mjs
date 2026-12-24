@@ -334,7 +334,7 @@ const KEPT = 'The reserved amount still counts toward the daily limit of the day
 /** The view of an ending that keeps the reserved amount, which its message says last. The fixed text of a held purchase says it itself. */
 const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : view.message === plainRefusal('purchase_held_unmatched') ? view.message : `${view.message} ${KEPT}` });
 const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
-  approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
+  approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.' });
 const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 const LOCAL_START_REFUSALS = new WeakSet();
 const unsentText = (code, ending, isLocal) => {
