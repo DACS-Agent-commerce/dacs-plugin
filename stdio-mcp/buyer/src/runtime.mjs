@@ -9,6 +9,7 @@ import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from '
 import { createDirectoryClient, exactListingPin, parseDirectoryOrigin } from './directory.mjs';
 import { PAYEE } from './payee.mjs';
 import { requirePurchaseRuntime } from './runtime-floor.mjs';
+import { markRefusalProof } from './seller-output.mjs';
 
 const FIXED_TEXT_SERVICE = Object.freeze({ kind: 'fixed-text' }), TRANSPORT_AUTHORITY = 'dacs-stdio-buyer';
 const AUTHORITY_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/, OWNER_FEE_LIMIT_OS = 18n * OS_PER_DEM, DAILY_CAP_CEILING_OS = 4_000n * OS_PER_DEM;
@@ -53,7 +54,7 @@ function observeCalls(observe) {
 
 const findFn = (v, k = '') => isFn(v) ? k || 'config' : !isObject(v) ? null
   : (Array.isArray(v) ? v.map((x, i) => findFn(x, k || String(i))) : Reflect.ownKeys(v).map(p => findFn(v[p], k || String(p)))).find(Boolean) ?? null;
-const requireFactoryRuntime = v => { try { requirePurchaseRuntime(v); } catch (cause) { throw Object.assign(Error(cause.message, { cause }), { code: 'runtime_unsupported' }); } };
+const requireFactoryRuntime = v => { try { requirePurchaseRuntime(v); } catch (cause) { throw markRefusalProof(Object.assign(Error(cause.message, { cause }), { code: 'runtime_unsupported' }), 'before-approval'); } };
 const isOriginUrl = (v, allowHttp = false) => isText(v) && URL.canParse(v) && (u => (u.protocol === 'https:' || (allowHttp && u.protocol === 'http:')) && u.origin === v && !u.username && !u.password && !u.search && !u.hash)(new URL(v));
 /** Builds the synchronous payee allowlist check over a frozen copy of normalized addresses, or a no-op when `list` is null. */
 export function createPayeeAllowlist(list) {

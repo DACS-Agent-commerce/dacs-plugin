@@ -5,6 +5,7 @@ import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
 import { PURCHASE_JOURNAL_MAX_BYTES } from './journal.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
+import { markRefusalProof } from './seller-output.mjs';
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
 
@@ -109,14 +110,14 @@ export function createPurchaseGates({ service, journal, assertPayeeAllowed } = {
   if (![service?.prepare, journal?.withLock, journal?.read, assertPayeeAllowed].every(member => typeof member === 'function')) refuse('buyer_operation_refused');
   /** Throws agreement_mode_required unless the saved purchase has the Agreement mode. */
   function agreement(operation) {
-    if (isOfflineWalletAgreement(operation) !== true) refuse('agreement_mode_required');
+    if (isOfflineWalletAgreement(operation) !== true) throw markRefusalProof(new OperationError('agreement_mode_required', 'agreement_mode_required'), 'before-signing');
   }
   return Object.freeze({
     /** Before a new purchase: the wallet has no unsettled paid write and the journal has room. Takes the wallet lock for one read. */
     beforeNew: () => journal.withLock(async () => {
       const snapshot = await journal.read();
       requireFreeWallet(snapshot, false);
-      if (!approvalRecordHasRoom(snapshot)) refuse('approval_record_full');
+      if (!approvalRecordHasRoom(snapshot)) throw markRefusalProof(new OperationError('approval_record_full', 'approval_record_full'), 'before-approval');
     }),
     /** The same wallet check in a step of `purchaseId`, which alone is left out. The caller holds the lock. `paying` picks the text. */
     async freeFor(purchaseId, { paying } = {}) { requireFreeWallet(await journal.read(), paying === true, purchaseId); },

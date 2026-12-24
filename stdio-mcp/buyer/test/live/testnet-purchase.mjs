@@ -14,7 +14,7 @@ import {isAbsolute, join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
-import {SELLER_DATA_BEGIN, SELLER_DATA_END} from '../../src/seller-data.mjs';
+import {SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL} from '../../src/seller-data.mjs';
 import {archiveProblems, lockedArchives} from './scripted-node-purchase.mjs';
 
 const REPO = fileURLToPath(new URL('../../../..', import.meta.url)), STDIO = join(REPO, 'stdio-mcp');
@@ -85,10 +85,12 @@ export function childRefusals({activation, info, identity}, settings) {
   return refusals;
 }
 
-/** Returns the value inside one seller-data block of an answer. A value without its block, and one that was cut, is undefined. */
+/** Returns the value inside one seller-data block of an answer. A value without its block, with the wrong label, cut, or invalid JSON is undefined. */
 function opened(block) {
-  const [begin, line, end, ...more] = typeof block?.text === 'string' ? block.text.split('\n') : [];
-  return block?.truncated === false && begin === SELLER_DATA_BEGIN && end === SELLER_DATA_END && more.length === 0 ? JSON.parse(line) : undefined;
+  if (block?.label !== SELLER_DATA_LABEL || block?.truncated !== false || typeof block?.text !== 'string') return undefined;
+  const [begin, line, end, ...more] = block.text.split('\n');
+  if (begin !== SELLER_DATA_BEGIN || end !== SELLER_DATA_END || more.length !== 0) return undefined;
+  try { return JSON.parse(line); } catch { return undefined; }
 }
 
 /** Lists why the Listing in this answer of the plugin may not be bought. */

@@ -8,6 +8,7 @@ import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { createBuyerAdapter, createPurchaseTools, createStepFrame, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
+import { markRefusalProof } from '../../src/seller-output.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
 import { MANY, settle } from '../helpers/buyer-world.mjs';
 import { createScenarioFixture, resultOf } from '../helpers/scenario-fixture.mjs';
@@ -483,8 +484,9 @@ test('the two tool calls pass the agreed arguments and return only a view or a c
   for (const [thrown, result] of [
     [new OperationError('listing_mismatch', 'a private message'), { code: 'listing_mismatch' }], ...PASSED.map(code => [coded(code), { code }]), [coded('ENOENT'), { code: HELD }], [coded('seller_said_no'), { code: HELD }],
     [Error('approval_expired'), { code: HELD }], ['approval_expired', { code: HELD }], [null, { code: HELD }], [new OperationError('approval_expired', 'a private message'), { code: 'approval_expired' }],
-    [new OperationError('approval_expired', 'a private message', { beforeSigning: true }), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
-    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
+    [markRefusalProof(new OperationError('approval_expired', 'a private message'), 'before-signing'), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
+    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full' }],
+    [markRefusalProof(new OperationError('approval_record_full', 'a private message'), 'before-approval'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
   ]) {
     answer = async () => { throw thrown; };
     for (const call of [tools.buy({ ...LISTING }), tools.status({ purchaseId: id })]) assert.deepEqual(await call, { result, isError: true });

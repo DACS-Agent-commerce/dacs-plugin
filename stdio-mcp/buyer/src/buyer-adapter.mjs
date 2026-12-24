@@ -11,6 +11,7 @@ import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLi
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
+import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
 const demand = (condition, code) => { if (!condition) refuse(code); };
@@ -151,14 +152,17 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const outcome = ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
-    return Object.freeze({
+    const approval1Approved = Boolean(protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned);
+    const canCarry = outcome.class === 'refused' && isUntouched && !approval1Approved && outcome.transportInvoked === false;
+    const view = Object.freeze({
       purchaseId, outcome, status: isUnpaidOrder ? ending.code : status, stage: protocol.stage ?? null,
-      approvals: Object.freeze({ 1: protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned ? 'approved' : isAgreeing ? 'open' : 'none',
+      approvals: Object.freeze({ 1: approval1Approved ? 'approved' : isAgreeing ? 'open' : 'none',
         2: protocol.nativePaymentLaneIssued === true ? 'approved' : status === 'awaiting_approval' ? 'open' : 'none' }),
       labels: isUnpaidOrder ? Object.freeze({ ...labels, status: ending.text }) : labels,
       next: outcome.retry !== 'resume' ? 'none' : reapprovalClosed && outcome.class !== 'suspended' ? 're-approve' : 'resume',
-      message: typeof given === 'string' ? given : ending?.text ?? (outcome.class === 'refused' && isUntouched ? toolRefusal(clientResult).message : null) ?? null,
+      message: typeof given === 'string' ? given : ending?.text ?? (canCarry ? toolRefusal(clientResult).message : null) ?? null,
     });
+    return canCarry && !ending && typeof given !== 'string' ? carryRefusalProof(view, clientResult) : view;
   };
 }
 
@@ -506,9 +510,12 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
   };
 }
 
-/** A refusal made before anything was signed, marked so that its fixed text may be shown. */
-const beforeSigning = error => error instanceof OperationError && plainRefusal(error.code) !== null
-  ? new OperationError(error.code, plainRefusal(error.code), Object.freeze({ ...error.details, beforeSigning: true })) : error;
+/** Mark a local refusal raised before the first approval page, never a seller answer. */
+const markLocal = (error, proof) => !isSellerAnswer(error) && error instanceof OperationError && plainRefusal(error.code) !== null
+  ? markRefusalProof(Object.assign(new OperationError(error.code, plainRefusal(error.code), error.details), error.step !== undefined ? { step: error.step } : {}), proof) : error;
+const beforeApproval = error => markLocal(error, 'before-approval');
+/** Mark a local refusal raised before any signature or send, never a seller answer. */
+const beforeSigning = error => markLocal(error, 'before-signing');
 
 /**
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
@@ -536,7 +543,12 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
 
   /** Throw unless today's limit leaves room for `needOs`. With 0n that is a limit that is there and readable. A later reservation compares again and decides. */
   function requireLimit(needOs) {
-    try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) { const code = limitRefusal(error); throw Object.assign(beforeSigning(new OperationError(code, code)), { step: error?.step }); }
+    try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) {
+      if (isSellerAnswer(error)) throw error;
+      const code = limitRefusal(error), text = plainRefusal(code);
+      const err = Object.assign(new OperationError(code, text ?? code), { step: error?.step });
+      throw ['purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded'].includes(code) ? markRefusalProof(err, 'before-approval') : err;
+    }
   }
 
   /** Show the first approval and resolve its answer. The person sees the whole text that the wallet signs first. */
@@ -546,15 +558,22 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
     const expiresAt = decisionDeadlineMs(approvalDeadlineMs(operation), clock);
     requireLimit(BigInt(price.amountOs) + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
     const { message } = await service.agreementBeginRequest({ operationId, token: readers.token(operationId), address: buyer.wallet });
-    const prompt = wholeTextRows('Text your wallet will sign', message);
-    const facts = [['Approval', 'Start'], ['Seller', seller.claim], ['Listing', `${listingId} v${version}`], ['Price', `${price.amount} DEM`], ['Payee', seller.payee],
-      ['Network', purchaseLabels(operation).network], ['Answer before', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
-    const card = {
-      headline: `START the purchase of ${listingId}`, rows: [...facts.flatMap(([label, value]) => wholeTextRows(label, value).slice(0, -1)), ...prompt], digest: prompt.at(-1)[1],
-      untrusted: [['Title', offering.title], ['Description', offering.description], ['Seller name', shown.displayName]].flatMap(([label, text]) => text ? untrustedRows(label, text) : []),
-    };
-    const answer = await pages.showDecisionPage({ card, expiresAt });
-    if (answer === 'approved') assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage);
+    let card;
+    try {
+      const prompt = wholeTextRows('Text your wallet will sign', message);
+      const facts = [['Approval', 'Start'], ['Seller', seller.claim], ['Listing', `${listingId} v${version}`], ['Price', `${price.amount} DEM`], ['Payee', seller.payee],
+        ['Network', purchaseLabels(operation).network], ['Answer before', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
+      card = {
+        headline: `START the purchase of ${listingId}`, rows: [...facts.flatMap(([label, value]) => wholeTextRows(label, value).slice(0, -1)), ...prompt], digest: prompt.at(-1)[1],
+        untrusted: [['Title', offering.title], ['Description', offering.description], ['Seller name', shown.displayName]].flatMap(([label, text]) => text ? untrustedRows(label, text) : []),
+      };
+    } catch (error) { throw beforeApproval(error); }
+    let answer;
+    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw beforeSigning(error); }
+    if (answer === 'approved') {
+      try { assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage); }
+      catch (error) { throw beforeSigning(error); }
+    }
     return answer;
   }
 
@@ -562,7 +581,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
   function unansweredView(operation, code, retry) {
     const history = historyOf(readers, operation.id)?.filter(({ type }) => !['cancelled', 'expired'].includes(type)), kept = operation.state.protocol;
     if (earlierAttemptsOf(history).possibleDispatch || kept.sessionBegin?.body || kept.sessionDelegation || kept.planned || kept.walletAnchor) return null;
-    return Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) });
+    return markRefusalProof(Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) }), 'before-signing');
   }
   /** Cancel a purchase that got no yes. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
   async function endPurchase(operationId, code) {
@@ -585,7 +604,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
         await gates.beforeNew();
         requireLimit(0n);
         await requirePurchasable(request);
-        await gates.cost().catch(error => { throw beforeSigning(error); });
+        await gates.cost().catch(error => { throw beforeApproval(error); });
       }
       // The key was free a moment ago, so a conflict now is another process with the same request: read what it saved, once.
       const { operation: { id }, created } = await prepare().catch(error => { if (isKnown || error?.code !== 'idempotency_conflict') throw error; return prepare(); });
@@ -598,15 +617,21 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
       let answer;
       try {
         answer = await askFirst(operation, request);
-        if (answer === 'approved') return await start(readers.operation(id));
       } catch (error) {
         const ended = error instanceof DeadlineRefused ? await endPurchase(id, error.code) : null;
         if (ended && error.code === 'approval_expired') return ended;
         // Once something may have left, the answer is a view and never a refusal.
         if (earlierAttemptsOf(historyOf(readers, id)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return mapPurchaseView(readers.operation(id), { clientResult: error });
-        throw beforeSigning(error);
+        throw error;
       }
-      return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
+      if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
+      // Approval 1 was given: nothing after this point may get a before-approval or before-signing mark.
+      try {
+        return await start(readers.operation(id));
+      } catch (error) {
+        if (earlierAttemptsOf(historyOf(readers, id)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return mapPurchaseView(readers.operation(id), { clientResult: error });
+        throw error;
+      }
     },
     async resume() { refuse('resume_unbuilt'); },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */

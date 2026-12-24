@@ -227,5 +227,5 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   const { spent, enough } = await runRole(t, 'limits');
   const spentCode = 'purchase_budget_cap_exceeded', usedUp = refusal(spentCode, { message: plainRefusal(spentCode) });
   const line = code => [`dacs-buyer dacs_buy: ${code} at call\n`];
-  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0, log: line(spentCode) }, { answer: SEAM, cards: 1, terminals: 1, effects: 0, log: line('start_stage_unbuilt') }]);
+  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0, log: line(spentCode) }, { answer: SEAM, cards: 1, terminals: 1, effects: 0, log: line('start_reached') }]);
 });

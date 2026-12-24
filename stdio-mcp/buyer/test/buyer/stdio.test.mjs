@@ -16,7 +16,7 @@ import { contentHash } from '@kynesyslabs/dacs/canonical';
 import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
 import { projectBuyerListing } from '../../src/listing.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
-import { OUTWARD_REFUSALS, sellerData } from '../../src/seller-output.mjs';
+import { markRefusalProof, OUTWARD_REFUSALS, sellerData } from '../../src/seller-output.mjs';
 import { createPageDouble } from '../helpers/page-double.mjs';
 import { record, row, signedListing } from './fixtures/listing.mjs';
 
@@ -685,12 +685,16 @@ test('dacs_buy gives every listed reason exactly and no other code of this serve
   const codes = new Set(sources.flatMap(url => [...readFileSync(url, 'utf8').matchAll(/['"`]([a-z]+(?:_[a-z0-9]+)+)['"`]/g)].map(match => match[1])));
   for (const code of ['purchase_in_progress', 'purchase_journal_conflict', 'purchase_budget_reconciliation_required',
     'listing_mismatch', 'listing_revoked', 'payee_mismatch', ...shown]) assert.ok(codes.has(code), code);
+  const stepSafe = new Set(['purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
   for (const code of codes) {
-    const listed = Object.hasOwn(OUTWARD_REFUSALS, code);
-    const expected = listed ? { code, ...(OUTWARD_REFUSALS[code] !== null && { message: OUTWARD_REFUSALS[code] }) } : closed;
+    const listed = Object.hasOwn(OUTWARD_REFUSALS, code) && code !== 'purchase_ledger_outdated';
+    const expected = listed ? { code, ...(OUTWARD_REFUSALS[code] !== null && stepSafe.has(code) && { message: OUTWARD_REFUSALS[code] }) } : closed;
     await refuse(Error(code), closed);
     await refuse(Object.assign(Error('private ' + link), { code, path: link, details: { amount: '9' } }), expected);
     await refuse(new OperationError(code, 'private ' + link, { path: link, amount: '9' }), expected);
+    if (listed && OUTWARD_REFUSALS[code] !== null && !stepSafe.has(code)) {
+      await refuse(markRefusalProof(new OperationError(code, 'private ' + link), 'before-approval'), { code, message: OUTWARD_REFUSALS[code] });
+    }
   }
   assert.equal(log.mock.callCount(), 0);
   stderr.mock.restore();

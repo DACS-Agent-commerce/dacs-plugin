@@ -5,10 +5,11 @@ import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { OperationError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
-import { plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
+import { limitRefusal, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
 import { PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
-import { noteRefusal, OUTWARD_REFUSALS, toToolError, toToolResult } from '../../src/seller-output.mjs';
+import * as sellerOutput from '../../src/seller-output.mjs';
+const { noteRefusal, OUTWARD_REFUSALS, toToolError, toToolResult } = sellerOutput;
 import { createBuyerServer } from '../../src/server.mjs';
 import { connectTools, expectResult } from '../helpers/tool-client.mjs';
 
@@ -347,8 +348,8 @@ test('each error that a purchase tool meets leaves one line on stderr with its c
     [new SellerRefusedError('approval_declined', LINK, 409), null],
     [new SellerUnavailableError(LINK, 'status-5xx', { answerClass: 'held', code: 'pay_me_at_once' }), null],
     [new OperationError('pay_me_at_once', LINK, { status: 409 }), null],
-    // What is no short word is not printed: a key, an address, a path, two lines, no text at all.
-    ...[KEY, `k_${KEY.slice(2)}`, `key_${'0a'.repeat(16)}`, SELLER, 'stor-' + 'a'.repeat(40), PATH, 'one_code\ntwo_code', 'ENOENT', 7, undefined].map(code => [made(code), null]),
+    // What is no short word is not printed: a key, an address, a path, two lines, over 64 chars, no text at all.
+    ...[KEY, `k_${KEY.slice(2)}`, `key_${'0a'.repeat(16)}`, SELLER, 'stor-' + 'a'.repeat(40), PATH, 'one_code\ntwo_code', 'word_'.repeat(15) + 'end', 'ENOENT', 7, undefined].map(code => [made(code), null]),
     [{ get code() { throw Error(PATH); } }, null], [null, null], [KEY, null],
   ];
   t.mock.method(process.stderr, 'write', text => lines.push(String(text)) > 0);
@@ -362,6 +363,9 @@ test('each error that a purchase tool meets leaves one line on stderr with its c
   lines.length = 0;
   expectResult(await broken('dacs_buy', COORDS), { code: 'buyer_operation_refused' }, true);
   assert.deepEqual(lines.splice(0), ['dacs-buyer dacs_buy: buyer_operation_refused at load\n']);
+  // An outward code thrown at load is still noted on stderr with step 'load'.
+  toToolError('dacs_buy', Object.assign(Error('x'), { code: 'runtime_unsupported' }), 'load');
+  assert.deepEqual(lines.splice(0), ['dacs-buyer dacs_buy: runtime_unsupported at load\n']);
   assert.equal((await working('dacs_buy', COORDS)).isError, false);
   assert.deepEqual([lines, out], [[], []]);
   // Every internal code that is written as words is printed as it is.
@@ -389,10 +393,15 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   });
   const call = await connectTools(t, server);
 
-  // Every entry of OUTWARD_REFUSALS through registered dacs_buy and dacs_purchase_status,
-  // once as OperationError and once as plain Error with .code, with hostile message/cause/text/detail.
+  // Every entry of OUTWARD_REFUSALS through registered dacs_buy and dacs_purchase_status:
+  // without the explicit local proof mark, only STEP_SAFE codes carry their fixed sentence;
+  // whole-call sentences leave ONLY when our own code explicitly marks the error.
+  // Raw purchase_ledger_outdated is rejected unless raised as purchase_budget_reconciliation_required + step: 'older-ledger'.
+  const STEP_SAFE_CODES = new Set(['purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
   for (const [code, text] of Object.entries(OUTWARD_REFUSALS)) {
-    const expected = text !== null ? { code, message: text } : { code };
+    const isRawOutdated = code === 'purchase_ledger_outdated';
+    const expectedUnmarked = isRawOutdated ? { code: 'buyer_operation_refused' }
+      : text !== null && STEP_SAFE_CODES.has(code) ? { code, message: text } : { code };
     for (const err of [
       Object.assign(new OperationError(code, 'hostile ' + LINK, { detail: LINK, approvalUrl: LINK }), { text: LINK, cause: Error(LINK) }),
       Object.assign(Error('hostile ' + LINK, { cause: Error(LINK) }), { code, text: LINK, detail: LINK, approvalUrl: LINK }),
@@ -400,16 +409,34 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
       thrown = err;
       for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
         const res = await call(tool, args);
-        expectResult(res, expected, true);
+        expectResult(res, expectedUnmarked, true);
         assert.ok(!res.content[0].text.includes(LINK), `${tool} ${code} leaked hostile text`);
         assert.equal('text' in res.structuredContent, false);
+        if (!STEP_SAFE_CODES.has(code)) {
+          assert.doesNotMatch(res.content[0].text, /Nothing was signed|You were not asked/);
+        }
+      }
+    }
+    // Control: with explicit local proof, each fixed whole-call sentence still leaves through the real tools.
+    if (text !== null && !STEP_SAFE_CODES.has(code)) {
+      assert.equal(typeof sellerOutput.markRefusalProof, 'function');
+      for (const err of [
+        sellerOutput.markRefusalProof(new OperationError(code, 'hostile ' + LINK), 'before-approval'),
+        sellerOutput.markRefusalProof(Object.assign(Error('hostile ' + LINK), { code }), 'before-approval'),
+      ]) {
+        thrown = err;
+        for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
+          expectResult(await call(tool, args), { code, message: text }, true);
+        }
       }
     }
   }
 
-  // Dedicated checks through registered tools for the five buyer-actionable refusals.
+  // Dedicated checks through registered tools for the buyer-actionable refusals: unmarked leaves without whole-call sentence, marked control carries it.
   for (const code of ['runtime_unsupported', 'rpc_endpoint_mismatch', 'purchase_https_required', 'purchase_limit_invalid', 'purchase_budget_cap_exceeded']) {
     thrown = Object.assign(Error('private ' + LINK), { code });
+    expectResult(await call('dacs_buy', COORDS), { code }, true);
+    thrown = sellerOutput.markRefusalProof(Object.assign(Error('private ' + LINK), { code }), 'before-approval');
     const res = await call('dacs_buy', COORDS);
     expectResult(res, { code, message: OUTWARD_REFUSALS[code] }, true);
     if (code === 'runtime_unsupported') assert.ok(res.structuredContent.message.includes(process.version));
@@ -472,7 +499,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   assert.deepEqual(toToolResult('dacs_buy', { code: 'purchase_charge_cap', message: PAYMENT_FEES_ROSE_TEXT }, { isError: true, ownTexts: ownCap }).structuredContent,
     { code: 'purchase_charge_cap', message: PAYMENT_FEES_ROSE_TEXT });
   assert.deepEqual(toToolResult('dacs_buy', { code: 'purchase_charge_cap', message: PAYMENT_FEES_ROSE_TEXT + '!' }, { isError: true, ownTexts: ownCap }).structuredContent,
-    { code: 'purchase_charge_cap', message: OUTWARD_REFUSALS.purchase_charge_cap });
+    { code: 'purchase_charge_cap' });
 
   // buy_input_invalid: valid fields pass, malformed fields drop fields.
   const validFields = [{ field: 'listingId', problem: 'missing' }, { field: 'version', problem: 'wrong' }, { field: 'seller', problem: 'wrong' }, { field: 'new_purchase', problem: 'wrong' }, { field: null, problem: 'extra' }];
@@ -570,4 +597,120 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   expectResult(res.buy, { code: 'wallet_mode_required' }, true);
   expectResult(res.status, { code: 'wallet_mode_required' }, true);
   expectResult(res.listing, { code: 'buyer_operation_refused' }, true);
+});
+
+test('whole-call sentences never leave after Start, after Approval 1, or on a seller 409, and controls with proof keep their sentence', async t => {
+  let behavior;
+  const run = async () => behavior();
+  const server = createBuyerServer({
+    buyer: { buy: run, status: run },
+    directoryClient: { search: run },
+    getListing: run,
+    projectListing: async r => r,
+  });
+  const call = await connectTools(t, server);
+  const NO_WHOLE_CALL = /Nothing was signed|You were not asked/;
+
+  // P1-1 & P1-3: Later step of a started purchase (post-Start: order fee spent) throwing or returning a view
+  // with purchase_budget_cap_exceeded, purchase_charge_cap, approval_expired, or declined Approval 2.
+  const laterCodes = ['purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_expired', 'approval_declined'];
+  for (const code of laterCodes) {
+    // Thrown from a later step (unmarked OperationError -> createPurchaseTools -> toolRefusal -> projectRefusal).
+    behavior = () => { throw new OperationError(code, 'later step ' + LINK); };
+    for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
+      const res = await call(tool, args);
+      expectResult(res, { code }, true);
+      assert.doesNotMatch(res.content[0].text, NO_WHOLE_CALL, `post-Start thrown ${tool} ${code}`);
+    }
+    // Returned as a post-Start view with transportInvoked: false (even carrying the fixed sentence string).
+    behavior = () => ({
+      purchaseId: PID,
+      outcome: { class: 'refused', code, retry: 'none', transportInvoked: false },
+      status: 'awaiting_approval',
+      stage: 'agreement-anchored',
+      approvals: { 1: 'approved', 2: 'open' },
+      labels: { network: 'genesis ' + 'c'.repeat(64), status: 'Open the approval link and approve the exact terms with your wallet. A purchase prepared without the Agreement mode is refused with agreement_required: cancel it and prepare a new one with that mode.' },
+      next: 'resume',
+      message: OUTWARD_REFUSALS[code],
+    });
+    for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
+      const res = await call(tool, args);
+      assert.equal(res.isError, false);
+      assert.equal(res.structuredContent.outcome.code, code);
+      assert.equal(res.structuredContent.message, null, `post-Start view ${tool} ${code} must suppress whole-call text`);
+      assert.doesNotMatch(res.content[0].text, NO_WHOLE_CALL, `post-Start view ${tool} ${code}`);
+    }
+  }
+
+  // P1-1 & P1-3: After Approval 1 and before Start (approvals[1] === 'approved', stage: 'identity', transportInvoked: false).
+  for (const code of laterCodes) {
+    behavior = () => ({
+      purchaseId: PID,
+      outcome: { class: 'refused', code, retry: 'none', transportInvoked: false },
+      status: 'agreement_pending',
+      stage: 'identity',
+      approvals: { 1: 'approved', 2: 'none' },
+      labels: { network: 'genesis ' + 'c'.repeat(64), status: "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment." },
+      next: 'none',
+      message: OUTWARD_REFUSALS[code],
+    });
+    for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
+      const res = await call(tool, args);
+      assert.equal(res.isError, false);
+      assert.equal(res.structuredContent.outcome.code, code);
+      assert.equal(res.structuredContent.message, null, `post-Approval-1 view ${tool} ${code} must suppress whole-call text`);
+      assert.doesNotMatch(res.content[0].text, NO_WHOLE_CALL, `post-Approval-1 view ${tool} ${code}`);
+    }
+  }
+
+  // P1-2 & P2-1: A seller's 409 with approval_declined, approval_record_full, and purchase_ledger_outdated
+  // (plus purchase_budget_reconciliation_required + step: 'older-ledger') as each error class it can arrive in.
+  const sellerCodes = ['approval_declined', 'approval_record_full', 'purchase_ledger_outdated'];
+  const sellerForms = code => [
+    ['SellerRefusedError', new SellerRefusedError(code, 'seller ' + LINK, 409)],
+    ['SellerUnavailableError', Object.assign(new SellerUnavailableError('seller ' + LINK, 'status-4xx', { answerClass: 'definite' }), { code })],
+    ['OperationError(status:409)', new OperationError(code, 'seller ' + LINK, { status: 409 })],
+  ];
+  for (const code of sellerCodes) {
+    for (const [label, err] of sellerForms(code)) {
+      behavior = () => { throw err; };
+      for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }], ['dacs_search', {}]]) {
+        const res = await call(tool, args);
+        expectResult(res, { code: 'buyer_operation_refused' }, true);
+        assert.doesNotMatch(res.content[0].text, NO_WHOLE_CALL, `seller ${label} ${code} via ${tool}`);
+        assert.doesNotMatch(res.content[0].text, /put the current ledger file back|approval record on this computer is full/, `seller ${label} ${code} via ${tool}`);
+      }
+      assert.deepEqual(toolRefusal(err), { code: 'buyer_operation_refused' }, `toolRefusal ${label} ${code}`);
+      assert.deepEqual(toToolError('dacs_buy', err).structuredContent, { code: 'buyer_operation_refused' }, `toToolError ${label} ${code}`);
+    }
+  }
+  // Seller returning purchase_budget_reconciliation_required with step: 'older-ledger' also never becomes purchase_ledger_outdated.
+  for (const err of [
+    Object.assign(new SellerRefusedError('purchase_budget_reconciliation_required', 'seller', 409), { step: 'older-ledger' }),
+    Object.assign(new SellerUnavailableError('seller', 'status-4xx', { answerClass: 'definite' }), { code: 'purchase_budget_reconciliation_required', step: 'older-ledger' }),
+    Object.assign(new OperationError('purchase_budget_reconciliation_required', 'seller', { status: 409 }), { step: 'older-ledger' }),
+  ]) {
+    behavior = () => { throw err; };
+    expectResult(await call('dacs_buy', COORDS), { code: 'buyer_operation_refused' }, true);
+    assert.deepEqual(toolRefusal(err), { code: 'buyer_operation_refused' });
+    assert.deepEqual(toToolError('dacs_buy', err).structuredContent, { code: 'buyer_operation_refused' });
+    assert.equal(outcomeOf(err, {}).code, 'purchase_budget_reconciliation_required');
+  }
+
+  // P2-1: Raw purchase_ledger_outdated (without purchase_budget_reconciliation_required + step: 'older-ledger') is rejected everywhere.
+  for (const raw of [
+    new OperationError('purchase_ledger_outdated', 'x'),
+    Object.assign(Error('x'), { code: 'purchase_ledger_outdated' }),
+    Object.assign(new OperationError('purchase_ledger_outdated', 'x'), { step: 'older-ledger' }),
+  ]) {
+    assert.deepEqual(toolRefusal(raw), { code: 'buyer_operation_refused' });
+    assert.equal(limitRefusal(raw), 'buyer_operation_refused');
+    assert.equal(outcomeOf(raw, {}).code, 'buyer_operation_refused');
+    assert.deepEqual(toToolError('dacs_buy', raw).structuredContent, { code: 'buyer_operation_refused' });
+  }
+  // Control for purchase_ledger_outdated: local purchase_budget_reconciliation_required + step: 'older-ledger' still carries code and text.
+  const localOutdated = Object.assign(new OperationError('purchase_budget_reconciliation_required', 'local'), { step: 'older-ledger' });
+  behavior = () => { throw localOutdated; };
+  expectResult(await call('dacs_buy', COORDS), { code: 'purchase_ledger_outdated', message: OUTWARD_REFUSALS.purchase_ledger_outdated }, true);
+  assert.deepEqual(toToolError('dacs_buy', localOutdated).structuredContent, { code: 'purchase_ledger_outdated', message: OUTWARD_REFUSALS.purchase_ledger_outdated });
 });

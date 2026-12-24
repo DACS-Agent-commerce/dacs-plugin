@@ -21,7 +21,6 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
   purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
-  purchase_allowlist_invalid: 'DEMOS_RECIPIENT_ALLOWLIST is set but cannot be read, so no purchase can start. This call sent nothing.',
   agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',
   purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
   approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
@@ -33,11 +32,14 @@ export const OUTWARD_REFUSALS = Object.freeze({
   approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
   purchase_ledger_outdated: 'The spend ledger of this wallet is missing or older than its purchase journal, so nothing new can be reserved. Keep every file and put the current ledger file back. The buyer guide says how, under "Limits and cost".',
   purchase_held_unmatched: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.',
-  ...nulled('buy_input_invalid purchase_id_invalid listing_mismatch listing_not_transactable profile_not_admitted terms_changed self_purchase idempotency_conflict funded_purchase_unavailable testnet_admission_refused writes_stopped directory_origin_required keystore_address_unavailable purchase_in_progress purchase_reconciliation_incomplete purchase_budget_reconciliation_required purchase_wallet_locked_reconcile_before_retry purchase_budget_clock_behind_retry_later seller_agent_unavailable seller_not_ready approval_terminal_unavailable approval_expiry_invalid approval_deadline_passed approval_binding_invalid approval_material_invalid purchase_not_found purchase_store_unavailable purchase_store_missing_reconciliation_required purchase_journal_missing_reconciliation_required purchase_journal_unreadable purchase_reservation_invalid seller_delegation_expiring seller_delegation_invalid'),
+  ...nulled('buy_input_invalid purchase_id_invalid listing_mismatch listing_not_transactable profile_not_admitted terms_changed self_purchase idempotency_conflict funded_purchase_unavailable testnet_admission_refused writes_stopped directory_origin_required keystore_address_unavailable purchase_allowlist_invalid purchase_in_progress purchase_reconciliation_incomplete purchase_budget_reconciliation_required purchase_wallet_locked_reconcile_before_retry purchase_budget_clock_behind_retry_later seller_agent_unavailable seller_not_ready approval_terminal_unavailable approval_expiry_invalid approval_deadline_passed approval_binding_invalid approval_material_invalid purchase_not_found purchase_store_unavailable purchase_store_missing_reconciliation_required purchase_journal_missing_reconciliation_required purchase_journal_unreadable purchase_reservation_invalid seller_delegation_expiring seller_delegation_invalid'),
 });
 
-// The texts that claim nothing about the whole call. Every other text needs a view that proves it.
+// The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
 const STEP_SAFE = words('purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_wallet_blocked');
+// The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
+const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid');
+const PROOFS = new WeakMap(), PROOF_LEVELS = new Set(['before-approval', 'before-signing']);
 const DIR_CODES = words('directory_unavailable directory_response_invalid directory_response_too_large directory_not_found directory_origin_refused directory_listing_ambiguous directory_origin_required directory_list_oversize');
 const DIR_CAUSES = words('directory_origin_required directory_origin_invalid directory_origin_mismatch directory_timeout directory_network_failed directory_http_status directory_redirect_refused directory_content_type_invalid directory_encoding_invalid directory_json_invalid directory_response_too_large directory_list_oversize directory_listing_not_found directory_listing_ambiguous directory_response_invalid');
 const ORIGIN_PAIRS = new Set(['directory_origin_required directory_origin_required', 'directory_origin_refused directory_origin_invalid', 'directory_origin_refused directory_origin_mismatch']);
@@ -154,8 +156,9 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? keep(lv, x => STATUS_HELP.has(x) || own.includes(x)) : keep(lv, x => VER_LABELS.has(x)));
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;
+      const allowedFixed = outCode === 'purchase_wallet_blocked' && blockingPurchaseId ? null : fixedRefusalText(outCode, value);
       out.message = v === null ? null : typeof v === 'string' && listText !== null && v === listText
-        ? ((outCode === 'purchase_wallet_blocked' ? !blockingPurchaseId : outCode === 'purchase_charge_cap' ? !isPostCreate && transport === false : STEP_SAFE.has(outCode) || transport === false) ? v : null)
+        ? (allowedFixed !== null ? v : null)
         : typeof v === 'string' && own.includes(v) ? v : sellerData(v);
     }
   }
@@ -182,18 +185,19 @@ export function noteRefusal(toolName, error, step) {
   try {
     const given = Object(error), own = given.step;
     if (STEPS.has(own)) at = own;
-    if (given.answerClass === undefined && typeof given.details?.status !== 'number') word = given.code;
+    if (!isSellerAnswer(error)) word = given.code;
   } catch { word = undefined; }
   try { process.stderr.write(`dacs-buyer ${toolName}: ${typeof word === 'string' && CODE_WORDS.test(word) ? word : 'unrecognized'}${at ? ` at ${at}` : ''}\n`); } catch { /* the answer stays the same */ }
 }
 function projectRefusal(value, ownTexts) {
+  if (isSellerAnswer(value)) return { code: REFUSED };
   const rawCode = isPlain(value) && Object.hasOwn(value, 'code') ? value.code : undefined;
   if (!hasOutward(rawCode)) return { code: REFUSED };
-  const listText = OUTWARD_REFUSALS[rawCode], msg = Object.hasOwn(value, 'message') ? value.message : undefined;
+  const allowedFixed = fixedRefusalText(rawCode, value), msg = Object.hasOwn(value, 'message') ? value.message : undefined;
   if (rawCode === 'purchase_wallet_blocked') {
     const id = Object.hasOwn(value, 'blockingPurchaseId') && isPid(value.blockingPurchaseId) ? value.blockingPurchaseId : null;
     const own = id && typeof ownTexts === 'function' ? ownTexts({ code: rawCode, blockingPurchaseId: id }) : [];
-    return id && typeof msg === 'string' && own.includes(msg) ? { code: rawCode, message: msg, blockingPurchaseId: id } : { code: rawCode, message: listText };
+    return id && typeof msg === 'string' && own.includes(msg) ? { code: rawCode, message: msg, blockingPurchaseId: id } : { code: rawCode, message: allowedFixed };
   }
   if (rawCode === 'buy_input_invalid') {
     const fields = Object.hasOwn(value, 'fields') ? validFields(value.fields) : null;
@@ -201,11 +205,83 @@ function projectRefusal(value, ownTexts) {
     const own = typeof ownTexts === 'function' ? ownTexts({ code: rawCode, fields }) : [];
     return { code: rawCode, ...(typeof msg === 'string' && own.includes(msg) && { message: msg }), fields };
   }
-  const own = typeof ownTexts === 'function' ? ownTexts({ code: rawCode }) : [], chosen = typeof msg === 'string' && (msg === listText || own.includes(msg)) ? msg : listText;
+  const own = typeof ownTexts === 'function' ? ownTexts({ code: rawCode }) : [];
+  const chosen = typeof msg === 'string' && own.includes(msg) ? msg : allowedFixed !== null && (msg === undefined || msg === allowedFixed) ? allowedFixed : null;
   return chosen !== null ? { code: rawCode, message: chosen } : { code: rawCode };
 }
 const exceedsCap = text => { if (text.length <= MAX_TOOL_RESULT_CODE_POINTS) return false; for (let i = 0, c = 0; i < text.length; i++) { if (++c > MAX_TOOL_RESULT_CODE_POINTS) return true; if (text.codePointAt(i) > 0xffff) i++; } return false; };
 const mcpResult = (structuredContent, isError) => { const text = JSON.stringify(structuredContent); return text === undefined || exceedsCap(text) ? refusedOutput() : { content: [{ type: 'text', text }], structuredContent, isError }; };
+/** True when `value` carries a client answer class or a numeric HTTP status (a seller answer, never a local refusal). */
+export function isSellerAnswer(value) {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return value.answerClass !== undefined || typeof value.status === 'number' || typeof value.details?.status === 'number';
+  } catch { return true; }
+}
+
+function viewDisallowsWholeCall(value) {
+  if (!isPlain(value)) return false;
+  if (!Object.hasOwn(value, 'outcome') && !Object.hasOwn(value, 'stage') && !Object.hasOwn(value, 'approvals')) return false;
+  const rawOut = isPlain(value.outcome) ? value.outcome : null;
+  const outCode = rawOut && typeof rawOut.code === 'string' ? rawOut.code : null;
+  const isPostCreate = POST_CREATE_STAGES.has(value.stage) || outCode === 'order_recorded_never_paid' || outCode === 'ended_record_unknown';
+  if (isPostCreate) return true;
+  if (rawOut && rawOut.transportInvoked !== false) return true;
+  if (isPlain(value.approvals) && value.approvals[1] === 'approved') return true;
+  return false;
+}
+
+/**
+ * Mark a local error, refusal object or purchase view with the explicit whole-call proof established where the refusal was raised:
+ * `'before-approval'` (before the first approval page and before any signing) or `'before-signing'` (before any signature or send).
+ * Seller answers and post-Approval-1 / post-Start views can never be marked. Returns `value`.
+ */
+export function markRefusalProof(value, proof) {
+  if (value !== null && typeof value === 'object' && PROOF_LEVELS.has(proof) && !isSellerAnswer(value) && !viewDisallowsWholeCall(value)) {
+    PROOFS.set(value, proof);
+  }
+  return value;
+}
+
+/** Copy an existing local proof mark from `source` onto `target`, never from a seller answer. Returns `target`. */
+export function carryRefusalProof(target, source) {
+  if (source !== null && typeof source === 'object' && !isSellerAnswer(source)) {
+    const proof = PROOFS.get(source);
+    if (proof) markRefusalProof(target, proof);
+  }
+  return target;
+}
+
+/**
+ * The single rule deciding whether `code`'s fixed outward sentence may leave for `provenance` (a thrown error, refusal object or view).
+ * Seller answers never get a fixed sentence; `STEP_SAFE` needs no whole-call proof; whole-call sentences require our explicit local mark.
+ */
+export function fixedRefusalText(code, provenance) {
+  if (!hasOutward(code)) return null;
+  const text = OUTWARD_REFUSALS[code];
+  if (text === null || isSellerAnswer(provenance)) return null;
+  if (STEP_SAFE.has(code)) return text;
+  if (provenance === null || typeof provenance !== 'object' || viewDisallowsWholeCall(provenance)) return null;
+  const proof = PROOFS.get(provenance);
+  if (BEFORE_APPROVAL.has(code)) return proof === 'before-approval' ? text : null;
+  return proof === 'before-approval' || proof === 'before-signing' ? text : null;
+}
+
+/** Closed outward error code for a thrown error, enforcing that `purchase_ledger_outdated` requires our own `older-ledger` step. */
+function errorOutwardCode(error) {
+  if (isSellerAnswer(error)) return undefined;
+  let code, step;
+  try {
+    if (error !== null && typeof error === 'object') {
+      if (Object.hasOwn(error, 'code')) code = error.code;
+      if (Object.hasOwn(error, 'step')) step = error.step;
+    }
+  } catch { return undefined; }
+  if (code === 'purchase_ledger_outdated') return undefined;
+  if (code === 'purchase_budget_reconciliation_required' && step === 'older-ledger') return 'purchase_ledger_outdated';
+  return code;
+}
+
 /** Project one tool value according to its closed field rules. Throws on getter/toJSON faults. */
 export const projectSellerOutput = (toolName, value, options = {}) => toolName === 'dacs_search' ? projectSearch(value) : toolName === 'dacs_get_listing' ? projectListingResult(value) : toolName === 'dacs_buy' || toolName === 'dacs_purchase_status' ? projectView(toolName, value, options.ownTexts) : sellerData(value);
 /** Project one tool result once into matching MCP text and structuredContent, enforcing the whole-result cap. */
@@ -217,9 +293,15 @@ export function toToolResult(toolName, value, { isError = false, ownTexts } = {}
 }
 /** Turn a thrown error into a closed MCP refusal. Reads only own `code`; never emits message, cause or detail. A hidden code, and any with a `step`, is noted. */
 export function toToolError(toolName, error, step) {
-  let code;
-  try { code = error !== null && typeof error === 'object' && Object.hasOwn(error, 'code') ? error.code : undefined; } catch { code = undefined; }
+  if (isSellerAnswer(error)) {
+    noteRefusal(toolName, error, step);
+    return mcpResult({ code: REFUSED }, true);
+  }
+  const code = errorOutwardCode(error);
   if (step || !hasOutward(code)) noteRefusal(toolName, error, step);
-  if (hasOutward(code)) return mcpResult(OUTWARD_REFUSALS[code] !== null ? { code, message: OUTWARD_REFUSALS[code] } : { code }, true);
+  if (hasOutward(code)) {
+    const message = fixedRefusalText(code, error);
+    return mcpResult(message !== null ? { code, message } : { code }, true);
+  }
   return mcpResult({ code: REFUSED }, true);
 }

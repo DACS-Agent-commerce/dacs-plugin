@@ -20,6 +20,9 @@ const {
   SELLER_DATA_LABEL,
   SELLER_DATA_MAX,
   SELLER_OUTPUT_REFUSED,
+  fixedRefusalText,
+  isSellerAnswer,
+  markRefusalProof,
   projectSellerOutput,
   sellerData,
   toToolError,
@@ -186,28 +189,58 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal('verified' in buyWithVerified, false);
   assert.equal('approvalUrl' in buyWithVerified, false);
 
-  // No unproven claim (F20): all 20 fixed texts x 4 transportInvoked values = 80 cases on pure projector.
+  // No unproven claim (F20): all 19 fixed texts (purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
+  assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
+  assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 20);
+  assert.equal(fixedEntries.length, 19);
   const stepSafe = new Set(['purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  const beforeApprovalCodes = new Set(['approval_record_full', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
     for (const transport of transports) {
       const outcome = { class: 'refused', code, retry: 'none', ...(transport !== undefined && { transportInvoked: transport }) };
-      const view = baseView({ outcome, stage: 'identity', message: text });
-      const res = toToolResult('dacs_buy', view);
-      const expected = stepSafe.has(code) || transport === false ? text : null;
-      assert.equal(res.structuredContent.message, expected, `${code} transport=${String(transport)}`);
-      assert.equal(JSON.parse(res.content[0].text).message, expected);
+      // Unmarked view: only STEP_SAFE keeps its fixed sentence; whole-call sentences are always suppressed without explicit local proof.
+      const unmarked = baseView({ outcome, stage: 'identity', message: text });
+      const resUnmarked = toToolResult('dacs_buy', unmarked);
+      const expectedUnmarked = stepSafe.has(code) ? text : null;
+      assert.equal(resUnmarked.structuredContent.message, expectedUnmarked, `unmarked ${code} transport=${String(transport)}`);
+      assert.equal(JSON.parse(resUnmarked.content[0].text).message, expectedUnmarked);
+
+      // Marked with before-approval: keeps fixed text only when STEP_SAFE or transport === false (pre-CREATE, pre-Approval-1).
+      const marked = markRefusalProof(baseView({ outcome, stage: 'identity', message: text }), 'before-approval');
+      const resMarked = toToolResult('dacs_buy', marked);
+      const expectedMarked = stepSafe.has(code) || transport === false ? text : null;
+      assert.equal(resMarked.structuredContent.message, expectedMarked, `marked ${code} transport=${String(transport)}`);
+      assert.equal(JSON.parse(resMarked.content[0].text).message, expectedMarked);
+    }
+    // Marked only with before-signing: BEFORE_APPROVAL codes ("You were not asked...") are still suppressed.
+    if (!stepSafe.has(code)) {
+      const signingOnly = markRefusalProof(baseView({ outcome: { class: 'refused', code, retry: 'none', transportInvoked: false }, stage: 'identity', message: text }), 'before-signing');
+      assert.equal(toToolResult('dacs_buy', signingOnly).structuredContent.message, beforeApprovalCodes.has(code) ? null : text, `before-signing ${code}`);
     }
   }
-  // Post-CREATE view with purchase_charge_cap and transportInvoked: false must still suppress the early cap list text.
-  const postCreateCap = toToolResult('dacs_buy', baseView({
-    outcome: { class: 'refused', code: 'purchase_charge_cap', retry: 'none', transportInvoked: false },
-    stage: 'agreement-anchored',
-    message: OUTWARD_REFUSALS.purchase_charge_cap,
-  }));
-  assert.equal(postCreateCap.structuredContent.message, null);
+  // Post-CREATE and post-Approval-1 views reject even attempted proof marks for every non-STEP_SAFE fixed text.
+  for (const code of ['purchase_charge_cap', 'purchase_budget_cap_exceeded', 'approval_expired', 'approval_declined']) {
+    const postCreate = markRefusalProof(baseView({
+      outcome: { class: 'refused', code, retry: 'none', transportInvoked: false },
+      stage: 'agreement-anchored',
+      approvals: { 1: 'approved', 2: 'open' },
+      message: OUTWARD_REFUSALS[code],
+    }), 'before-approval');
+    assert.equal(toToolResult('dacs_buy', postCreate).structuredContent.message, null, `post-CREATE ${code}`);
+    const postAppr1 = markRefusalProof(baseView({
+      outcome: { class: 'refused', code, retry: 'none', transportInvoked: false },
+      stage: 'identity',
+      approvals: { 1: 'approved', 2: 'none' },
+      message: OUTWARD_REFUSALS[code],
+    }), 'before-approval');
+    assert.equal(toToolResult('dacs_buy', postAppr1).structuredContent.message, null, `post-Approval-1 ${code}`);
+  }
+  // Seller answers can never be marked and never get a fixed sentence.
+  const sellerObj = markRefusalProof({ code: 'approval_declined', status: 409 }, 'before-approval');
+  assert.equal(isSellerAnswer(sellerObj), true);
+  assert.equal(fixedRefusalText('approval_declined', sellerObj), null);
 
   // Post-CREATE purchase_charge_cap admits PAYMENT_FEES_ROSE_TEXT via ownTexts (as code or cause), rejects 1-char edit or pre-CREATE.
   const ownTexts = ({ code, blockingPurchaseId, view }) => {

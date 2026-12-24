@@ -85,12 +85,13 @@ test('the live purchase script refuses a changed checkout, other archives, an ac
   const answer = shown => JSON.parse(toToolResult('dacs_get_listing', shown).content[0].text);
   assert.deepEqual(listingRefusals(answer(listing), settings), []);
   const price = 'the price is not a DEM price of at most 1 DEM', whole = answer(listing);
-  // A value that the plugin did not put into a block, and one that it cut, does not count.
+  // A value that the plugin did not put into a block, one with the wrong label, one that it cut, or invalid JSON inside delimiters, is refused.
   const everything = ['the Listing is not verified', price, 'the payee is not the one in the settings'];
   assert.deepEqual(listingRefusals(listing, settings), everything);
   assert.deepEqual(listingRefusals({...whole, verified: {...whole.verified, truncated: true}}, settings), everything.slice(0, 1));
+  assert.deepEqual(listingRefusals({...whole, verified: {...whole.verified, label: 'other'}}, settings), everything.slice(0, 1));
   const block = whole.payee.text;
-  for (const text of [`${block}\n`, block.replace('<DACS_', '<OTHER_'), block.replace('</DACS_', '</OTHER_')]) {
+  for (const text of [`${block}\n`, block.replace('<DACS_', '<OTHER_'), block.replace('</DACS_', '</OTHER_'), block.replace(/\{.*\}/, 'not-json')]) {
     assert.deepEqual(listingRefusals({...whole, payee: {...whole.payee, text}}, settings), everything.slice(2));
   }
   for (const [change, refusal] of [[{verified: false}, 'the Listing is not verified'], [{price: undefined}, price],

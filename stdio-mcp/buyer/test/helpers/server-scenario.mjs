@@ -255,6 +255,15 @@ const roles = {
     await Promise.all(s.b.visits);
     return { shown, refused, bought, reads: h.reads.length - before, noId: await s.asked('dacs_purchase_status', {}), saved: s.b.operations() ? newest(world).status : null, operations: s.b.operations(), cards: s.b.cards.length, pages, effects: s.b.effects() };
   },
+  /** Refusal thrown inside start(), right after Approval 1 was approved and before Start sends anything. */
+  async afterApproval1(world) {
+    const out = {};
+    for (const code of world.job.codes) {
+      const s = await openServer(world, { ports: { reconciliation: { requireReconciled() { throw new OperationError(code, 'after approval 1'); } } } });
+      out[code] = await buyLogged(s);
+    }
+    return out;
+  },
   /** Compare stored journal, operation row, signed Listing bytes, eligibility and outcome.class before and after hostile projection. */
   async projectionBytes(world) {
     const { id } = newest(world), { fixture: { journal, clock, options: { verifier } }, readers } = world;

@@ -2,7 +2,7 @@
 // of an error or a seller are passed on.
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { gateRefusalText } from './purchase-gates.mjs';
-import { OUTWARD_REFUSALS } from './seller-output.mjs';
+import { carryRefusalProof, fixedRefusalText, isSellerAnswer, OUTWARD_REFUSALS } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
 export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
@@ -24,7 +24,8 @@ const isCode = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.te
 /** The closed code of an error. Every fault of a ledger has one code; only a missing or older ledger file, that code and its step together, has its own. */
 function codeOf(error) {
   const { code, step } = Object(error);
-  return !isCode(code) ? REFUSED : code === 'purchase_budget_reconciliation_required' && step === 'older-ledger' ? 'purchase_ledger_outdated' : code;
+  if (!isCode(code) || code === 'purchase_ledger_outdated') return REFUSED;
+  return code === 'purchase_budget_reconciliation_required' && step === 'older-ledger' && !isSellerAnswer(error) ? 'purchase_ledger_outdated' : code;
 }
 
 // Saved before the first byte can leave. Every other entry of a purchase's history, an unknown one too, may stand for a request that left.
@@ -101,6 +102,7 @@ export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(OU
  * Only the end of its own words tells them apart, and what it cannot tell apart counts as used up. Those words name files and go no further.
  */
 export function limitRefusal(error) {
+  if (isSellerAnswer(error)) return REFUSED;
   const code = codeOf(error), words = String(error?.message);
   if (code !== 'purchase_budget_cap_exceeded' || !words.endsWith('; purchases are blocked')) return code;
   return words.endsWith(' does not exist; purchases are blocked') ? 'purchase_limit_missing' : 'purchase_limit_damaged';
@@ -108,15 +110,17 @@ export function limitRefusal(error) {
 
 const isOutward = code => Object.hasOwn(OUTWARD_REFUSALS, code);
 /**
- * The closed answer `{code, message?, blockingPurchaseId?, fields?}` of a tool for anything thrown. Later pages and steps refuse with the
- * same codes as the first approval, so except for a full record a fixed text needs `details.beforeSigning`, which only `buy` sets.
+ * The closed answer `{code, message?, blockingPurchaseId?, fields?}` of a tool for anything thrown. Seller answers always leave as
+ * `buyer_operation_refused`. Whole-call fixed sentences leave only through the shared proof rule in `fixedRefusalText`.
  */
 export function toolRefusal(error) {
   try {
+    if (isSellerAnswer(error)) return { code: REFUSED };
     const { details } = error, code = codeOf(error);
     if (!(error instanceof OperationError || isOutward(code))) return { code: REFUSED };
-    const gateText = gateRefusalText(error), message = gateText ?? (code === 'approval_record_full' || details?.beforeSigning === true ? plainRefusal(code) : null);
-    return { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
+    const gateText = gateRefusalText(error), fixed = gateText ? null : fixedRefusalText(code, error), message = gateText ?? fixed;
+    const out = { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
       ...(gateText && code === 'buy_input_invalid' && { fields: details.fields }) };
+    return fixed ? carryRefusalProof(out, error) : out;
   } catch { return { code: REFUSED }; }
 }

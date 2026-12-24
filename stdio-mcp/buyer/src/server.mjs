@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
-import { noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { isSellerAnswer, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
@@ -36,6 +36,7 @@ const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.m
   }));
 
 async function blockedCatchResult(name, error) {
+  if (isSellerAnswer(error)) return null;
   let code;
   try { code = ownData(error, 'code'); } catch { return null; }
   if (code !== 'purchase_wallet_blocked') return null;
@@ -52,7 +53,9 @@ async function blockedCatchResult(name, error) {
 /** The handler `name` of the buyer's purchase tools. They load with the first call, so a start without a wallet mode never loads them.
  * Each error that a call meets leaves one line on stderr. Only loading can throw here; register notes that. */
 const purchaseTool = (buyer, name, tool) => async args => {
-  const [{ createPurchaseTools }] = await Promise.all([import('./buyer-adapter.mjs'), loadOwnTexts()]);
+  const texts = loadOwnTexts();
+  const { createPurchaseTools } = await import('./buyer-adapter.mjs');
+  await texts;
   return createPurchaseTools(buyer, error => noteRefusal(tool, error, 'call'))[name](args);
 };
 
