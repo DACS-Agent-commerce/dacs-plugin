@@ -40,6 +40,16 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   const deliveries = [];
   let source = null;
 
+  // Forgets a refused opening so the next purchase opens again.
+  function getSource() {
+    if (!source) {
+      const opening = Promise.resolve().then(openSource);
+      source = opening;
+      opening.catch(() => { if (source === opening) source = null; });
+    }
+    return source;
+  }
+
   // One answer for each read, so the saved decision rests on the very answers the copy was decided with.
   function readerOf(signal) {
     const answers = new Map();
@@ -48,12 +58,16 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       if (!answers.has(key)) answers.set(key, read(...args));
       return answers.get(key);
     };
-    const transfer = once('transfer', async (hash) => {
-      source ??= openSource();
-      return (await source).chainReader().observePassiveTransfer(hash, { signal, allowUnretained: false });
+    const transfer = once('transfer', async (hash) => (await getSource()).chainReader().observePassiveTransfer(hash, { signal, allowUnretained: false }));
+    const tx = once('transaction', async (hash) => {
+      const opened = await getSource();
+      if (typeof opened.readRpc !== 'function') return chain.getTransaction(hash, { signal });
+      const answer = await opened.readRpc('/', { method: 'nodeCall', params: [{ message: 'getTxByHash', data: { hash } }] }, { signal });
+      if (answer?.result !== 200 || !Object.hasOwn(answer, 'response')) throw new Error('getTxByHash returned a non-200 result');
+      return answer.response;
     });
-    return { ...chain, networkIdentity: once('identity', () => chain.networkIdentity({ signal })), getTransaction: once('transaction', (hash) => chain.getTransaction(hash, { signal })),
-      observeTransfer: transfer, observePurchaseTransfer: transfer };
+    return { ...chain, get evidenceMode() { return chain.evidenceMode; }, networkIdentity: once('identity', () => chain.networkIdentity({ signal })),
+      getTransaction: tx, observeTransfer: transfer, observePurchaseTransfer: transfer };
   }
 
   // Ends this hold. True for the one start, of all servers on this database, that is to start the delivery.
@@ -90,7 +104,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     return 'verified';
   }
   return { check, due: () => paymentOut.all(...PAYMENT_OUT).filter(({ operationId }) => held.get(operationId) === 'recovery_readback_only'),
-    close: async () => { await (await source)?.close(); }, drain: () => Promise.race([Promise.allSettled(deliveries), sleep(DRAIN_MS, undefined, { ref: false })]) };
+    close: async () => { const current = source; source = null; await (await current?.catch(() => null))?.close(); },
+    drain: () => Promise.race([Promise.allSettled(deliveries), sleep(DRAIN_MS, undefined, { ref: false })]) };
 }
 
 /** Runs `check` over `due()` within `bounds`, in the background. Returns `stop()`, which ends it and resolves once it has ended. */
@@ -108,6 +123,9 @@ export function startRestartReadback({ due, check, close, drain, logger, now, bo
     }
     if (list.length > read) logger.warn('purchase_restart_readback_left', { left: list.length - read });
   }
-  const running = run().then(close).catch((error) => logger.warn('purchase_restart_readback_failed', { cause: error?.code ?? 'unknown' }));
+  const running = run()
+    .catch((error) => logger.warn('purchase_restart_readback_failed', { cause: error?.code ?? 'unknown' }))
+    .then(close)
+    .catch((error) => logger.warn('purchase_restart_readback_close_failed', { cause: error?.code ?? 'unknown' }));
   return () => { control.abort(); return running.then(drain); };
 }

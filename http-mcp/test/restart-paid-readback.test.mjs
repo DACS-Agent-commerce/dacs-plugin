@@ -13,7 +13,7 @@ const { openDatabase } = await import('../src/store/database.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
-const { includedAnswers, paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
+const { includedAnswers, paidPurchase, paymentNode, until } = await import('./helpers/paid-readback-world.mjs');
 const { outsideRecovery, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 
 const OTHER = createEphemeralWallet().address, HELD = 'recovery_readback_only';
@@ -269,4 +269,56 @@ test('one start reads at most 20 purchases, one at a time and a second apart, an
   const slow = await bounded(10, 18_000);
   assert.deepEqual([slow.read.map(([, at]) => at), slow.left], [[1_000, 20_000, 39_000, 58_000], [6]]);
   assert.deepEqual((await bounded(0, 1)).pauses, []);
+});
+
+test('a loopback node that marks only the payment reads simulated is saved as simulated after a restart, while a remote node stays public-chain-read', async (t) => {
+  const LOOPBACK = 'https://127.0.0.1:9';
+  for (const [label, rpcUrl, expected] of [['loopback', LOOPBACK, 'simulated-fixture'], ['remote', undefined, 'public-chain-read']]) {
+    await t.test(label, async (t) => {
+      const node = paymentNode();
+      const local = rpcUrl && { settings: { chain: { rpcUrl, network: 'demos-testnet', timeoutMs: 10_000 } },
+        fetchImpl: (input, init) => (new URL(input).origin === rpcUrl ? node.fetch(input, init) : fetch(input, init)) };
+      const p = await paidPurchase(t, { node, ...local });
+      node.headers = { 'x-dacs-simulation': 'fixture' };
+      assert.equal(await p.restart(), 'verified');
+      assert.equal((await p.state()).chainMode, expected);
+    });
+  }
+});
+
+test('a refused opening of the readback source is forgotten and the next purchase opens it again', async (t) => {
+  const p = await paidPurchase(t), { db, services } = p.w.h.app, holds = new Map([[p.operationId, HELD]]);
+  const { restartParts } = services.switchOn;
+  let opens = 0, closed = 0;
+  const openSource = async () => {
+    opens += 1;
+    if (opens === 1) throw Object.assign(new Error('TEST open failed'), { code: 'open_failed' });
+    const opened = await restartParts.openSource();
+    return { chainReader: () => opened.chainReader(), readRpc: (...args) => opened.readRpc(...args), async close() { closed += 1; await opened.close(); } };
+  };
+  const { check, due, close } = createRestartCheck({ parts: { ...restartParts, openSource }, db, ops: services.ops, coordinates: services.coordinates,
+    journal: services.clientJournal, held: holds, deliver: async () => {}, now: Date.now });
+  const [purchase] = due();
+  assert.equal(await check(purchase, new AbortController().signal), 'chain_unavailable');
+  assert.equal(await check(purchase, new AbortController().signal), 'verified');
+  await close();
+  assert.deepEqual([opens, closed], [2, 1]);
+});
+
+test('the readback closes its source when a run ends with an error, and logs a close error too', async () => {
+  for (const [label, dueFails, closeFails] of [['run error', true, false], ['run and close error', true, true], ['close error', false, true]]) {
+    const logs = [];
+    let closed = 0;
+    const note = (event, fields) => logs.push([event, fields.cause]);
+    const stop = startRestartReadback({
+      due() { if (dueFails) throw Object.assign(new Error('TEST due failed'), { code: 'due_failed' }); return []; },
+      check: async () => 'pending',
+      async close() { closed += 1; if (closeFails) throw Object.assign(new Error('TEST close failed'), { code: 'close_failed' }); },
+      drain: async () => {}, logger: { info: note, warn: note }, now: () => 0, pause: async () => {},
+    });
+    await stop();
+    assert.equal(closed, 1, label);
+    assert.deepEqual(logs, [...(dueFails ? [['purchase_restart_readback_failed', 'due_failed']] : []),
+      ...(closeFails ? [['purchase_restart_readback_close_failed', 'close_failed']] : [])], label);
+  }
 });
