@@ -140,6 +140,17 @@ after a restart of the server a purchase whose first step is saved gets no new
 Start here. All six need the parts of a server with SDK purchases on and stop at
 the purchase hold before the purchase is read.
 
+A purchase that met the stop file stays paused after the file is removed. Only
+the buyer's click on Start lifts the pause, once that Start is accepted. A Start
+that the page sends by itself and the five later routes answer
+`writes_suspended`, also with a fresh signature; the saved steps stay, and the
+clicked Start goes on from them. A replaced or late request that meets the stop
+file is refused with `writes_stopped` and saves the pause too. While the purchase
+client holds a suspension of its own, a Start answers `seller_suspended`: the
+buyer loads the page again, uses “Re-check DACS steps” and then starts again.
+A Start that only reads back a CREATE the wallet already fetched is not held to
+that suspension.
+
 The original `/agreement/*` routes retain their original admission checks. Server
 Start generations are allocated before awaits, and linkage is rechecked before
 issuance. Planned nonces still use the configured chain reader; a difference
