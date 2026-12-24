@@ -418,11 +418,15 @@ test('malformed hand-off envelopes, bad stage5 arguments, forward refusal, and a
   const badHttpStage = createStage5({ boundedJson: null, now: () => BASE_NOW });
   await assert.rejects(badHttpStage({ ...baseArgs, recovery: true }), { name: 'TypeError', message: /boundedJson/ });
 
-  // Temporary forward refusal (without recovery: true) throws plain Error with exact message, zero dialogs.
+  // Temporary forward refusal (without recovery: true) throws plain Error with exact message, zero requests and zero dialogs.
+  let requests = 0;
+  const counted = () => { requests += 1; };
+  const forwardStage = createStage5({ descriptors: {}, makeJournal: counted, boundedJson: counted, session: {}, now: () => BASE_NOW });
   await assert.rejects(
-    stage5({ ...baseArgs }),
+    forwardStage({ ...baseArgs, api: counted }),
     (err) => err.constructor === Error && err.message === 'The Agreement creation stage is not available; nothing was requested.',
   );
+  assert.equal(requests, 0);
   assert.equal(dom.dialogs().length, 0);
 
   // Malformed openReadbackOnly envelopes throw exact TypeError.
