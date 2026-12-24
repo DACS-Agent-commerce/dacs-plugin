@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
+Files: 1146 (verbatim 366, edited 242, changed here 127, added 411).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -439,6 +439,7 @@ Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
 | `http-mcp/src/wallet/demos-transaction-signature.mjs` | `864fcf8266d32bad8b99be94ed733a42f3ef17ac` | added: verifies a transaction signature in the form the node's network answer selects; used by ops health |
 | `http-mcp/src/wallet/write-batch.mjs` | `e810076db644040fda924b3e140506891b5e5bd6` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/README.md` | `1c563f44954939b8052877aad255ebfcbd9e00f9` | verbatim |
+| `http-mcp/test/admitted-create-replay.test.mjs` | `bc16caded308ca3091fd80f6d535e260bf5825f1` | added: test of the enabled app's mounted Agreement CREATE journal with the largest wallet record |
 | `http-mcp/test/agreement-context-durable-vet.test.mjs` | `41b048e43808782c712a751f02e5fc664bf209f2` | edited: comments and test names: internal review and process references removed; no behaviour change; a commit id in a comment replaced by neutral wording |
 | `http-mcp/test/agreement-context-integration.browser.test.mjs` | `3a468ace3618a1ca43a51b04250d8bd1fa8cc366` | changed here after a verbatim import: a wallet link opens with its separate code |
 | `http-mcp/test/agreement-context-integration.test.mjs` | `be14cacf3f77d24f755197b936c407653444b1d4` | verbatim |
@@ -643,7 +644,7 @@ Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
 | `http-mcp/test/github-signals-showcase-combined.test.mjs` | `8b7eda2ef8536f47deda837be913385538c9924e` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: explicit Agreement mode when starting a purchase |
 | `http-mcp/test/github-signals.test.mjs` | `04e036d8de34318cbe86cbb65efe1c1362f11477` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added that a small-order seller key gets no binding |
 | `http-mcp/test/harness-lifecycle.test.mjs` | `8575c2781259b0f9a677f5ea653f17a3127d4db3` | verbatim |
-| `http-mcp/test/helpers/admitted-session.mjs` | `cf0f87f944f5bd405cb530eed0e6d5cf4ef22e68` | added: exercise buyer sessions with local fixtures; then changed here: a Listing verifier for the fixture seller; then changed here: its CREATEs carry a fee limit; then changed here: the session prepares a purchase, and its native inputs are recorded; then changed here: accept a signed fixture offer in openSession, expose signBuyerMessage on linkBuyer and accept (accountId, wallet) in sessionService; then changed here: a seeded purchase gets its recovery row from the function prepare uses |
+| `http-mcp/test/helpers/admitted-session.mjs` | `342957d407a687813459b728e34f2604ae736411` | added: exercise buyer sessions with local fixtures; then changed here: a Listing verifier for the fixture seller; then changed here: its CREATEs carry a fee limit; then changed here: the session prepares a purchase, and its native inputs are recorded; then changed here: accept a signed fixture offer in openSession, expose signBuyerMessage on linkBuyer and accept (accountId, wallet) in sessionService; then changed here: a seeded purchase gets its recovery row from the function prepare uses; then changed here: post a browser stage of a claimed delivery and measure the CREATE records |
 | `http-mcp/test/helpers/agreement-context-integration.mjs` | `7d735e1afa8412981619011f1caf9c0b5d146ef1` | edited: default seller reference path replaced by a neutral absolute path |
 | `http-mcp/test/helpers/agreement-context-interactions.mjs` | `394daf0a79c06daca32a652af4518a580b3eead1` | verbatim |
 | `http-mcp/test/helpers/answer-writer-worker.mjs` | `0dfaa97df64033fb3e15553fae6649b3c626a90d` | verbatim |
