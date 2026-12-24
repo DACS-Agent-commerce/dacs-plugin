@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1031 (verbatim 387, edited 242, changed here 106, added 296).
+Files: 1033 (verbatim 387, edited 242, changed here 106, added 298).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -1087,3 +1087,5 @@ Files: 1031 (verbatim 387, edited 242, changed here 106, added 296).
 | `test/public-gate/redact.test.mjs` | `d0af295774172d4d6db0c62f3997ff5e2600b090` | added: tests of the public-content gate and of the carried-file inventory; then changed here: private match handling on refusal |
 | `test/public-gate/report.test.mjs` | `57c62e4cf100d60a399dcb6b66e6fe97fc35948a` | added: tests of the public-content gate and of the carried-file inventory; then changed here: combined report entry limit |
 | `test/public-gate/text.test.mjs` | `7049135add5ac247b1fe06c463f48d8ff1433aa6` | added: tests of the public-content gate and of the carried-file inventory; then changed here: the stdio lockfile disposition rows follow its new blob and lines; then changed here: the lockfile dispositions follow the new lockfiles; then changed here: the lockfile dispositions follow the http-mcp lockfile with TypeScript; then changed here: the lockfile dispositions follow the locks of the new SDK pin; then changed here: the lockfile dispositions follow the SDK archives; then changed here: the lockfile dispositions follow the locks of SDK 0.1.0-alpha.2; then changed here: the lockfile dispositions follow the stdio and buyer lockfiles with axios 1.21.1; then changed here: the lockfile dispositions follow the buyer lockfile's new Node range |
+| `http-mcp/test/fixtures/restart-delivery-worker.mjs` | `102cd11f6502ecbefc702e150e84eb3ee20b5f5a` | added: child-process worker for the killed mid-delivery restart test |
+| `http-mcp/test/restart-killed-delivery.test.mjs` | `0c8b2ba485384b70c097280dcc07109696abbceb` | added: test a process killed after restart_delivery_started and before the seller answers |
