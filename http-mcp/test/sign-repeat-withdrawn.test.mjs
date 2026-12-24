@@ -66,10 +66,24 @@ test('the stop file and a saved pause leave a withdrawn purchase as it is, and a
   assert.deepEqual([w.ended, await w.planStage()], [['withdrawn'], 'denied-unsigned']);
 });
 
+test('a clicked Start itself ends a withdrawn purchase that no wallet fetched, and opens no new Start', async t => {
+  const w = await installedStart(t);
+  await w.clickStart();
+  await withdraw(w);
+  const { id } = w.record(), calls = asked(w), answer = await w.post('intent/start', { address: w.buyer.address, buyerClick: true });
+  assert.deepEqual([answer.http, answer.error, answer.message], [409, ...OVER]);
+  assert.deepEqual([w.purchase.status(), await w.planStage(), w.record().id, asked(w)], ['cancelled', 'denied-unsigned', id, calls]);
+});
+
+/** Deliveries over the purchase's own store with every gate open except `gates`, and `asks`, what they asked to end. */
+function endings(w) {
+  const asks = [];
+  return { asks, delivery: (gates = {}) => createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now,
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false, endPurchase: async args => { asks.push(args); return { ended: { state: 'ended' }, walletRelease: null }; }, ...gates } }) };
+}
+
 test('only a withdrawn, open and readable purchase that no wallet fetched is ended, and only while every gate is open', async t => {
-  const w = await installedStart(t), { id } = w.purchase, asks = [];
-  const delivery = (gates = {}) => createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now,
-    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false, endPurchase: async args => { asks.push(args); return { ended: { state: 'ended' }, walletRelease: null }; }, ...gates } });
+  const w = await installedStart(t), { id } = w.purchase, { asks, delivery } = endings(w);
   await w.clickStart();
   assert.equal(await delivery().endWithdrawn(id), false, 'not withdrawn');
   await withdraw(w);
@@ -122,5 +136,8 @@ test('a withdrawn purchase whose request a wallet fetched, or whose record canno
     await withdraw(w);
     for (const ask of [WAYS['clicked re-check'], WAYS['step-by-step sign'], WAYS['clicked Start']]) await ask(w);
     assert.deepEqual([w.purchase.status(), w.ended, await w.planStage(), await nextPurchase(w)], ['agreement_pending', [], 'handoff-issued', 'create']);
+    if (name !== 'fetched') return;
+    const { asks, delivery } = endings(w);
+    assert.deepEqual([await delivery().endWithdrawn(w.purchase.id), asks], [false, []], 'the end of a fetched purchase is not even asked for');
   });
 });

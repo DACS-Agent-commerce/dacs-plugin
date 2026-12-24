@@ -83,7 +83,10 @@ test('calls for one purchase reach the purchase client one after the other, also
   const running = [0, 1, 2].map(index => ask(index));
   await turn();
   assert.deepEqual(order, [0]);
-  assert.equal(await ask('other', w.second.id), 'asked', 'a call for another purchase does not wait');
+  const other = ask('other', w.second.id);
+  await turn();
+  assert.deepEqual(order, [0, 'other'], 'a call for another purchase does not wait');
+  assert.equal(await other, 'asked');
   calls[0].reject(new Error('TEST the first failed'));
   await assert.rejects(running[0], { message: 'TEST the first failed' });
   await turn();
