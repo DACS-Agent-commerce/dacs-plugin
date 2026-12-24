@@ -25,6 +25,7 @@ import { createLogger } from '../src/util/log.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
 import { BINDING_PATH, BUYER, HOUR, PUBLIC_ORIGIN, RPC_PATH, leasedRelease, nodeRead, openHeldTransport, readback, seedPurchase, testClock } from './helpers/relay-world.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -38,7 +39,7 @@ const GUARDED_ORDINARY_ROUTES = [
   'completion/request', 'completion/countersign', 'protocol/recheck',
 ];
 const PASSIVE_ROUTES = ['view', 'native-payment/readback', 'withdraw-approval'];
-const SPECIAL_ROUTES = ['report', 'auto/recheck', 'intent/start', 'intent/plan', 'intent/sign'];
+const SPECIAL_ROUTES = ['report', 'auto/recheck', ...START_ROUTES];
 
 function listenApp(app) {
   const server = http.createServer(app);
@@ -75,7 +76,7 @@ function collectPurchaseRoutes(router) {
   return found;
 }
 
-function makeMountedPortal(t, { portalAutoAdvance = 'off', purchasesOverride = {}, withRecorder = true, stopCallback, endPurchase = null } = {}) {
+function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off', purchasesOverride = {}, withRecorder = true, stopCallback, endPurchase = null } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-portal-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const db = openDatabase(join(dataDir, 'state.db'));
@@ -141,7 +142,7 @@ function makeMountedPortal(t, { portalAutoAdvance = 'off', purchasesOverride = {
   };
   const purchaseReportRecorder = withRecorder ? createPurchaseReportRecorder({ db, ops, now }) : null;
   const config = {
-    publicOrigin: PUBLIC_ORIGIN, dataDir, portalAutoAdvance, intentApproval: 'off',
+    publicOrigin: PUBLIC_ORIGIN, dataDir, portalAutoAdvance, intentApproval,
     showcaseWalkthrough: 'off', showcaseReportView: false, showcaseLedger: false, sellerIdentities: 'off',
     embeddedWallet: { writes: 'off' }, identityWrites: 'held',
   };
@@ -168,6 +169,10 @@ test('every guarded ordinary portal route refuses writes_stopped before body par
   for (const route of routes) {
     assert.ok(known.has(route), `unclassified purchase route: ${route}`);
   }
+  const intentWorld = makeMountedPortal(t, { intentApproval: 'on' });
+  const intentRoutes = collectPurchaseRoutes(intentWorld.router);
+  for (const route of START_ROUTES) assert.ok(intentRoutes.has(route), `mounted Start route: ${route}`);
+  for (const route of intentRoutes) assert.ok(known.has(route), `unclassified intent-mode purchase route: ${route}`);
   const server = await listenApp(world.app);
   t.after(() => server.close());
 
@@ -687,4 +692,23 @@ test('a stop met after the door ends no purchase by decline, and a view under a 
   assert.deepEqual([(await view()).status, ended], [200, []]);
   stops = [];
   assert.deepEqual([(await view()).status, (await decline()).status, ended], [200, 200, ['expired', 'start']]);
+});
+
+test('every Start route refuses writes_stopped while KILL is present before running its handler and records one suspension', async (t) => {
+  const world = makeMountedPortal(t, { intentApproval: 'on' });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  const purchase = world.seed('stopped-start-routes', { status: 'agreement_pending' });
+  writeFileSync(join(world.dataDir, 'KILL'), '');
+
+  for (const route of START_ROUTES) {
+    await t.test(route, async () => {
+      const res = await postRaw(server.origin, `/portal/api/purchase/${purchase.id}/${route}`, startBody(route, { token: purchase.token, address: purchase.wallet, intent: 'intent-id' }), { origin: PUBLIC_ORIGIN });
+      assert.equal(res.status, 409, `${route} status`);
+      assert.equal(res.body.error, 'writes_stopped', `${route} code`);
+    });
+  }
+  assert.deepEqual(world.calls, [], 'zero purchase service calls while stopped');
+  const rows = world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(purchase.id);
+  assert.equal(rows.length, 1, 'exactly one durable suspension row for the purchase');
 });
