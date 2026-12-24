@@ -345,7 +345,8 @@ const unsentText = (code, ending, isLocal) => {
 export function startOwnTexts({ code, view, source } = {}) {
   if (!view) return [];
   const out = [];
-  if (view.isPostCreate && !view.ending && view.outcomeClass === 'progress' && view.status === 'awaiting_approval') {
+  // Until the seller's commitment is read back, a recorded order is still saved as agreement_pending.
+  if (view.isPostCreate && !view.ending && ['progress', 'suspended'].includes(view.outcomeClass) && ['agreement_pending', 'awaiting_approval'].includes(view.status)) {
     out.push(ORDER_RECORDED);
   }
   if (!view.isPostCreate && !view.ending && code === 'buyer_operation_refused' && view.status === 'agreement_pending' && view.outcomeClass === 'unknown') {

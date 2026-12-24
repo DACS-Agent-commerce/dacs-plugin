@@ -87,29 +87,43 @@ test('a declined or expired order-record answer tells the buyer in plain words t
   });
 });
 
+const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
+/** The registered tools of a server over `buyer`. */
+const registerBuyer = async (sub, buyer) => connectTools(sub, createBuyerServer({
+  buyer,
+  directoryClient: { search: async () => ({ listings: [] }) },
+  getListing: async () => ({}),
+  projectListing: async r => r,
+}));
+/** What the registered `dacs_buy` answers for one purchase in a new world. */
+async function buyRegistered(sub, { onAnchor = () => 'approve', before = () => {} } = {}) {
+  const world = await createStartWorld(sub, { answer: (page, given) => page.kind === 'start' ? 'approve' : onAnchor(given, page) });
+  await before(world);
+  const call = await registerBuyer(sub, world.buyer);
+  const res = await call('dacs_buy', { ...world.requestOf(), new_purchase: false });
+  assert.equal(res.isError, false);
+  assert.deepEqual(res.content, [{ type: 'text', text: JSON.stringify(res.structuredContent) }]);
+  return res.structuredContent;
+}
+
+test('registered buy leaves the recorded-order sentence unwrapped while the commitment of the seller is not read back or the purchase is suspended', async t => {
+  const COMMIT = '/dacs/v1/commitments', stopDuring = world => world.seller.before(COMMIT, () => world.stop('kill'));
+  for (const [name, before, state, message] of [
+    ['the seller did not commit yet', world => { world.seller.refuse(COMMIT, REFUSAL); }, ['agreement_pending', 'agreement-anchored', 'progress', 'agreement_pending'], ORDER_RECORDED],
+    ['the writes are stopped before the seller commits', world => { world.seller.refuse(COMMIT, REFUSAL); stopDuring(world); }, ['agreement_pending', 'agreement-anchored', 'suspended', 'writes_stopped'], `${ORDER_RECORDED} ${KEPT}`],
+    ['the writes are stopped while the seller commits', stopDuring, ['awaiting_approval', 'seller-committed', 'suspended', 'writes_stopped'], `${ORDER_RECORDED} ${KEPT}`],
+  ]) await t.test(name, async sub => {
+    const view = await buyRegistered(sub, { before });
+    assert.deepEqual([view.status, view.stage, view.outcome.class, view.outcome.code, view.next], [...state, 'none']);
+    assert.equal(view.message, message);
+  });
+});
+
 test('registered buy leaves Start step fixed sentences unwrapped for their view states and keeps a seller copy of approval_declined wrapped', async t => {
-  const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
   const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
   const DECLINED = 'You declined the order record. It was not sent to the network. Nothing was paid.';
   const EXPIRED = 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.';
   const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
-
-  const registerBuyer = async (sub, buyer) => connectTools(sub, createBuyerServer({
-    buyer,
-    directoryClient: { search: async () => ({ listings: [] }) },
-    getListing: async () => ({}),
-    projectListing: async r => r,
-  }));
-
-  const buyRegistered = async (sub, { onAnchor = () => 'approve', before = () => {} } = {}) => {
-    const world = await createStartWorld(sub, { answer: (page, given) => page.kind === 'start' ? 'approve' : onAnchor(given, page) });
-    await before(world);
-    const call = await registerBuyer(sub, world.buyer);
-    const res = await call('dacs_buy', { ...world.requestOf(), new_purchase: false });
-    assert.equal(res.isError, false);
-    assert.deepEqual(res.content, [{ type: 'text', text: JSON.stringify(res.structuredContent) }]);
-    return res.structuredContent;
-  };
 
   await t.test('recorded order', async sub => {
     const view = await buyRegistered(sub, { onAnchor: () => 'approve' });
