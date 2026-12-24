@@ -66,7 +66,10 @@ wallet journal and decides on a copy of the purchase first.
   kept beside the first, never in place of it. Only the readback moves the purchase.
 - The purchase page's recheck runs the same read-only check for a held purchase whose payment may
   be out, with a per-purchase limit and a growing pause (`RECHECK_BOUNDS`). It never signs, sends,
-  frees the wallet or ends the purchase. Two concurrent clicks share one check.
+  frees the wallet or ends the purchase. Two concurrent clicks share one check. For a claimed
+  Agreement CREATE that may be out, the same bounded page recheck reads the CREATE back on an
+  in-memory copy first and finishes the wallet journal record once verified; a CREATE that is not
+  found leaves the journal unchanged and stays held.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
   constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no

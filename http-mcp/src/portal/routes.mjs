@@ -581,7 +581,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     } else if (givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId requires resume: true');
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
     const check = async () => {
-      const held = restartCheck ? await restartCheck.recheck(operation) : null;
+      const held = restartCheck ? await restartCheck.recheck(operation, { resume: isResume }) : null;
       if (held) return { operation: purchases.portalOperation(operation.id, token(req)), verification: { outcome: held.outcome } };
       if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
       return purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) });
