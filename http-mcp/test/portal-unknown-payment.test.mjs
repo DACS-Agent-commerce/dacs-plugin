@@ -730,6 +730,17 @@ for (const auto of [false, true]) {
         assert.ok(!ranOut.text().includes(PROTOCOL_NEXT), ranOut.text());
       }
 
+      // A report that is answered with an unknown outcome never proves that nothing was paid, whatever the wallet's own record says.
+      for (const status of ['payment_handoff', 'payment_uncertain']) {
+        const unsure = open({ auto, shared: tabStorage(), evidence: NATIVE_NEXT, wallet: walletWithHistory(refusal('user_rejected')),
+          report: reportView(status, { evidence: { evidence: { ...NATIVE_NEXT.evidence, outcomeUnknown: true, next: RAN_OUT } } }) });
+        await unsure.start();
+        await unsure.click('Send payment from wallet');
+        assert.ok(unsure.text().includes(RAN_OUT), unsure.text());
+        assert.ok(unsure.log().includes(STOPPED_UNCLEAR), unsure.log());
+        assert.doesNotMatch(unsure.text() + unsure.log(), /Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/, status);
+      }
+
       // Moving from payment_handoff to cancelled keeps the proof and shows the cancelled text.
       const cancelled = open({ auto, shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
         recheck: autoView('cancelled', null) });

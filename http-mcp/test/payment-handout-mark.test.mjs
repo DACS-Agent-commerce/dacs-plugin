@@ -135,6 +135,21 @@ test('a server without a signed admission saves nothing about a payment without 
   assert.deepEqual([(await portal.post('handoff')).status, typesOf(w, order), laneOf(w, order)], [200, ['payment_handoff'], 'unknown']);
 });
 
+test('with SDK purchases on, a server without a signed admission gives no payment out and saves nothing', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await approved(w, 'no-admission'), asked = [];
+  assert.equal(w.h.config.sdkPurchases, 'on');
+  const portal = await ownPortal(t, w, order, { signedAdmission: null, signedTransport: null, purchasesOn: true, asked: () => { asked.push('handoff'); } });
+  for (const action of ['handoff', 'approve']) {
+    const { status, body } = await portal.post(action);
+    assert.deepEqual([status, body.error, body.payload, body.relayAccess, asked, typesOf(w, order), relayRows(w, order), w.status(order), laneOf(w, order)],
+      [503, 'not_configured', undefined, undefined, [], [], NONE, 'approved', 'unsigned'], action);
+  }
+  assert.equal((await portal.post('handoff', { token: 'another-purchase-token' })).body.error, 'not_found', 'only the link of the purchase learns this');
+  // The same setting with a signed admission still gives this payment out.
+  const own = await ownPortal(t, w, order, { purchasesOn: true });
+  assert.deepEqual([(await own.post('handoff')).status, relayRows(w, order)], [200, ONE]);
+});
+
 test('the reader takes only one handout after a mark, with its saved payment, for an unsigned one', async (t) => {
   const w = await declinedPaymentWorld(t), { db, services: { ops } } = w.h.app, marks = createHandoutMarks({ db, now: Date.now });
   const order = await handOutWithoutGrant(w, 'reader'), lane = () => laneOf(w, order), handed = ops.history(order.id).find(({ type }) => type === 'payment_handoff');

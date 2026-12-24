@@ -11,11 +11,11 @@ import { PUBLIC_ORIGIN, recordingLogger } from './relay-world.mjs';
 
 /**
  * Serves the portal routes of `order` (`id`, `token`, `payload`, `nonceFence`, `expectedNonce`) over `db` with the given
- * `relayAccess` and `signedAdmission` (null: the portal gives payments out without a grant). `asked` runs when the client is
- * asked, `handedOut` once its transaction is saved, and `answering` when the whole answer is ready and none of it is sent.
+ * `relayAccess` and `signedAdmission` (null: the portal gives payments out without a grant, or refuses them with
+ * `purchasesOn`, the setting of a server with SDK purchases on). `asked` runs when the client is asked, `handedOut` once its transaction is saved, and `answering` when the whole answer is ready and none of it is sent.
  * Returns `post(action, body)`, which resolves `{ status, body }`, and `close()`.
  */
-export async function handoffPortal({ db, ops, accounts, order, now, relayAccess, signedAdmission, signedTransport, asked, handedOut, answering }) {
+export async function handoffPortal({ db, ops, accounts, order, now, relayAccess, signedAdmission, signedTransport, purchasesOn = false, asked, handedOut, answering }) {
   const coordinates = client.createCoordinateStore({ db, now });
   const read = () => ops.get(db.prepare('SELECT account_id FROM operations WHERE id=?').get(order.id).account_id, order.id);
   const purchases = {
@@ -44,7 +44,7 @@ export async function handoffPortal({ db, ops, accounts, order, now, relayAccess
     res.json = (body) => { answering?.(body); return send(body); };
     next();
   });
-  app.use(createPortalRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, db, purchases, logger: recordingLogger(), relayAccess, requestAccount: async () => null, operations: ops, accounts,
+  app.use(createPortalRouter({ config: { publicOrigin: PUBLIC_ORIGIN, sdkPurchases: purchasesOn ? 'on' : 'off' }, db, purchases, logger: recordingLogger(), relayAccess, requestAccount: async () => null, operations: ops, accounts,
     timeline: { record() {} }, nativeTransportFor: async () => { throw new Error('unused'); }, nativeProfile: {}, signedAdmission, signedTransport, now }));
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

@@ -514,9 +514,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const handoutMarks = createHandoutMarks({ db, now });
   // Before calling the client, ask signed admission for an in-process single-use proof that this purchase has no handoff
   // without a grant. It saves the mark that its grant names later; a signed or unknown lane refuses here before the client
-  // runs. Without signed admission there is no proof and nothing to save yet.
+  // runs. Without signed admission a server with SDK purchases on gives no payment out; any other one has nothing to save yet.
   const paymentProof = (req, name) => {
-    if (!signedAdmission) return null;
+    if (!signedAdmission) {
+      if (config.sdkPurchases === 'on') throw new OperationError('not_configured', 'this server cannot give payment access to a wallet, so it gives no payment out', { part: 'signedAdmission' });
+      return null;
+    }
     const operation = actionPurchase(req);
     if (endPurchase) assertAgreementMode(name, { operation });
     assertPurchasePathOpen();
