@@ -66,6 +66,7 @@
     "src/seller-data.mjs",
     "src/server.mjs",
     "src/step-wallet.mjs",
+    "src/start-resume.mjs",
     "src/tools-discovery.mjs",
     "src/wallet-for.mjs",
     "src/wallet-journal.mjs",
