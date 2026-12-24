@@ -928,6 +928,18 @@ test('malformed and mismatched resolution requests refuse with zero writes, and 
   }
 });
 
+test('an owner that has ended cannot repeat a finished resolution while a later owner is live', async t => {
+  const w = await world(t);
+  await cutReservationBeforeDebit(w);
+  const [{stage, intentId}] = w.saved().reservations, request = {purchaseId: PURCHASE, kind: 'abandoned-no-write', proof: abandonProof(PURCHASE, stage, intentId)};
+  let ended;
+  await run(w, owner => { ended = owner; return w.lane.resolveMismatch(owner, request); });
+  const before = w.bytes();
+  await assert.rejects(run(w, () => w.lane.resolveMismatch(ended, request)), ownerRequired);
+  assert.deepEqual(await run(w, owner => w.lane.resolveMismatch(owner, request)), []);
+  assert.deepEqual(w.bytes(), before);
+});
+
 test('a replay audit row for another purchase cannot take the room kept for an issued payment', async t => {
   const w = await world(t), filler = purchase('fill');
   await reserve(w, PURCHASE);
