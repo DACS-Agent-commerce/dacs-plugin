@@ -238,6 +238,26 @@ test('a wallet that does not open keeps both reserved stages when the Start may 
   });
 });
 
+test('a Start that fails after its reservation and before its wallet opens names the kept amount, now and when it is asked for again', async t => {
+  const reserved = then => world => world.on('lane.bindReservedWrite', async run => { await run(); then(world); }), fails = name => world => world.on(name, () => { throw coded('step_failed'); });
+  await each(t, Object.fromEntries([
+    ['a stop', reserved(world => world.stop('kill')), 'writes_stopped'],
+    ['an approval that ran out', reserved(world => world.advance(Date.parse(world.newest().expiresAt) - world.clock.now() + 1)), 'approval_expired'],
+    ['a coverage check that fails', fails('lane.coverage'), 'step_failed'],
+    ['a registration that fails', fails('lane.registerStep'), 'step_failed'],
+    ['a guard that does not begin the step', fails('guard.beginStep'), 'step_failed'],
+  ].map(([name, before, code]) => [name, async t => {
+    const run = await runStart(t, { before });
+    assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message, run.saved.held], [null, code, 'none', 'none', KEPT, BOTH], run.answer.message);
+    assertOnlyApproved(run);
+    assert.deepEqual(['adapter.walletFor', 'service.cancel', 'lane.releaseUnsentStart'].map(run.world.count), [0, 0, 0]);
+    if (code === 'writes_stopped') return;
+    const again = await run.world.buy();
+    assert.deepEqual([again.value?.purchaseId, again.value?.next], [run.id, 'none'], again.message);
+    assertSaysKept(again.value);
+  }])));
+});
+
 test('the fixed texts of a Start and the wallet codes reach the client as our own, and the same words of a seller do not', async t => {
   let answer = null;
   const fail = async () => { throw new Error('not used'); };
