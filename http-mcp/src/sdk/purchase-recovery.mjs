@@ -14,6 +14,8 @@ export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered
 const ID_BYTES = 16, HISTORY_READ_LIMIT = 256, STAGE_LIMIT = 64, MAX_OPERATION_ID = 128;
 const GATED_EFFECTS = [...PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare'), ...SESSION_BEGIN_ACTIONS];
 const CLOSED_BUT_ACTIONABLE = ['settled_verified', 'cancelled'];
+// A payment was handed to the wallet and nothing has settled it. The client alone decides whether a cancel may end it.
+const HANDED_OUT = ['payment_handoff', 'payment_uncertain'];
 const finalStatuses = [...CLOSED_PURCHASE_STATUSES].filter(status => !CLOSED_BUT_ACTIONABLE.includes(status));
 const fail = (code, cause) => { throw new OperationError(code, code, cause ? { cause } : undefined); };
 const newId = () => randomBytes(ID_BYTES).toString('base64url');
@@ -54,13 +56,15 @@ const releases = (effect, operationId, provenUnfetched) => {
  * Returns transactional reservation and revision methods. Conflicts throw OperationError and database errors propagate. `create`
  * writes the one row of a purchase that `prepare` saves, in the caller's transaction; `reserve` reads it and never writes one. With
  * `provenUnfetched(operationId)` true, `reserve` lets `retireUnsentAgreementPlan` pass on a row that is not active, and past a
- * changed wallet link while no payment was handed out. It reads that row and does not write it.
+ * changed wallet link while no payment was handed out. It reads that row and does not write it. `mayCancelHandedOut` says whether
+ * the buyer's `cancel` of a purchase held after a restart may reach the client: its payment was handed out, and its row is as the
+ * restart left it, with an unchanged account, wallet, link and startup binding. It writes nothing, and any doubt answers false.
  */
 export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const iso = () => new Date(now()).toISOString();
   const byId = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
   const get = id => byId.get(id);
-  const purchase = db.prepare("SELECT account_id, terms FROM operations WHERE id = ? AND kind = 'purchase'");
+  const purchase = db.prepare("SELECT account_id, status, terms FROM operations WHERE id = ? AND kind = 'purchase'");
   const payment = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ?');
   const insert = db.prepare(`INSERT INTO purchase_session_recovery
     (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
@@ -103,8 +107,16 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
       return { startId: row.start_id, deliveryId: row.delivery_id };
     });
   }
+  function mayCancelHandedOut({ operationId, accountId, wallet, accounts, currentBindingDigest }) {
+    try {
+      const row = get(operationId);
+      if (row?.state !== 'recovered' || !HANDED_OUT.includes(purchase.get(operationId)?.status)) return false;
+      assertSameContext(row, { accountId, wallet, walletOwner: accounts.walletOwner(wallet), linkGeneration: linkOf({ operationId, accountId, wallet, accounts }), bindingDigest: currentBindingDigest() });
+      return true;
+    } catch { return false; }
+  }
   return {
-    get, create, reserve,
+    get, create, reserve, mayCancelHandedOut,
     advance(id, state, revision) {
       transaction(db, () => {
         if (!update.run(state, iso(), id, revision).changes) fail('recovery_conflict');
@@ -126,12 +138,14 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
 
 /**
  * Returns an admission callback that refuses startup holds and otherwise reads both reserved ids. A held purchase with a
- * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true.
+ * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true, and a `cancel` of its handed-out
+ * payment passes while the descriptor's `mayCancelHeld(args)` is true. The gate writes nothing for that cancel, and the hold stays.
  */
 export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
   return args => {
     const cause = held.get(args?.operationId);
     if (cause === 'recovery_row_missing') throw rowMissing();
+    if (cause && args.effect === 'cancel' && descriptor.mayCancelHeld?.(args) === true) return undefined;
     if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) throw new OperationError('recovery_held', RESTART_HELD_TEXT, { cause });
     return descriptor.reserveEffectIds(args);
   };

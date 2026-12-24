@@ -34,11 +34,12 @@ function signedContent(content) {
 /**
  * Starts the app over a node double that counts the buyer's transactions, and links one buyer. `counts` holds the payment
  * dialogs and transaction signatures of the wallet double, and `relayed` its relay requests for payments with their answers.
- * `beside`, a world this function made, links another buyer to that world's app and node instead of starting its own.
+ * `beside`, a world this function made, links another buyer to that world's app and node instead of starting its own. `settings`
+ * are further configuration keys of the app, and `link(world)` resolves the linked buyer in place of `world.linkBuyer()`.
  */
-export async function declinedPaymentWorld(t, { beside = null } = {}) {
+export async function declinedPaymentWorld(t, { beside = null, settings, link = (world) => world.linkBuyer() } = {}) {
   const node = beside?.node ?? Object.assign(signedNode(), { reads: [] }), scripted = node.fetch;
-  const world = beside ? { ...beside } : await admittedSessionWorld(t, { node }), { h } = world;
+  const world = beside ? { ...beside } : await admittedSessionWorld(t, { node, settings }), { h } = world;
   // admittedSessionWorld answers every nonce read with 0; this node answers its own count, and the reads it has no script for.
   if (!beside) node.fetch = async (input, init) => {
     const { message, data } = (init?.body && JSON.parse(init.body).params?.[0]) || {};
@@ -46,7 +47,7 @@ export async function declinedPaymentWorld(t, { beside = null } = {}) {
     if (message === 'getAddressNonce') { node.calls.push(message); return answered(nonceOf(node, data.address)); }
     return scripted(input, init);
   };
-  const buyer = await world.linkBuyer(), { accountId, user: { wallet } } = buyer, { address } = wallet;
+  const buyer = await link(world), { accountId, user: { wallet } } = buyer, { address } = wallet;
   const services = () => h.app.services, sdk = () => services().switchOn, portal = () => sdk().routeInputs.portal;
   const unsigned = buyerRequests({ wallet: () => wallet, clock: { now: () => Date.now() }, origin: () => h.origin, publicOrigin: h.config.publicOrigin });
   // Each relay request carries the buyer's own sign-in, as from the buyer's page.
@@ -107,9 +108,9 @@ export async function declinedPaymentWorld(t, { beside = null } = {}) {
   async function handedOut(key) {
     const { operation: { id }, approvalUrl } = await prepare(key);
     await sendCreate({ id });
-    const { payload: { content }, relay } = handOut({ id });
+    const { payload, relay } = handOut({ id }), { content } = payload;
     const transfer = { nonce: content.nonce, to: content.to, amountOs: content.amount, payloadDigest: await nativePayloadDigest(content) };
-    return { id, token: tokenFrom(approvalUrl), content, transfer, relay, steps: lane({ post, wallet }, relay) };
+    return { id, token: tokenFrom(approvalUrl), payload, content, transfer, relay, steps: lane({ post, wallet }, relay) };
   }
 
   const prepare = (key) => services().purchases.prepare(world.prepareArgs(buyer, key));

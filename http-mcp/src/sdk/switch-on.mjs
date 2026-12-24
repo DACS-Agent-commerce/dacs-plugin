@@ -1022,6 +1022,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return digest;
   }
   const reserveEffectIds = args => rows.reserve({ ...args, accounts, currentBindingDigest });
+  // Whether the buyer's cancel of a purchase held after a restart may reach the client, which alone decides whether it ends.
+  const mayCancelHeld = args => held.get(args.operationId) === 'recovery_readback_only' && rows.mayCancelHandedOut({ ...args, accounts, currentBindingDigest });
   let beforeAdmittedEffect;
   function installRecoveryGate(gate) {
     if (beforeAdmittedEffect) throw new TypeError('recovery_gate_already_installed');
@@ -1113,7 +1115,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       throw new OperationError('recovery_held', 'the saved purchase state is unreadable, so this purchase was not cancelled',
         { cause: held.get(args.operationId), reason: 'state_unreadable' });
     }
-    return cancelHeld({ ...buyer, operationId: args.operationId });
+    return mayCancelHeld({ ...buyer, operationId: args.operationId }) ? actAndRelease(name, args) : cancelHeld({ ...buyer, operationId: args.operationId });
   }
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
@@ -1319,7 +1321,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const portsWith = (journal, recorder) => Object.freeze({ delivery, starts, purchases, chain, journal,
     readPurchase, recorder });
   return Object.freeze({
-    reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
+    reserveEffectIds, mayCancelHeld, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess,
     // What the check after a restart reads and saves with, or null without a startup binding. No protocol: no step can follow.
     restartParts: atStartup && Object.freeze({

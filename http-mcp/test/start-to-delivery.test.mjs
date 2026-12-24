@@ -1,0 +1,242 @@
+// One purchase from its handed-out payment to the settled or cancelled purchase, over the enabled app: the shipped wallet session
+// signs and sends through the mounted relay, and the page's routes and both status tools read what is known. The node is a
+// double, and the steps before the payment are those of the world's helpers.
+import './helpers/lift-purchase-hold.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
+const { pageWallet } = await import('./helpers/page-wallet.mjs');
+
+const UNKNOWN = /Payment status: unknown\. Do not pay again\./;
+// What no text may say about a payment that nobody has read back yet.
+const DECIDED = /\bpaid\b|payment (?:was |is )?(?:refused|rejected|failed)|nothing was paid|settled/i;
+const NOTHING_SENT = { dialogs: 0, signatures: 0, bindings: [], nodeCalls: { confirmTx: 0, broadcastTx: 0 }, ledger: [] };
+const HELD = { cancelled: false, status: 'payment_uncertain' };
+const unresolved = ({ id }) => (error) => error.code === 'unresolved_payment' && error.details.operationId === id;
+
+// What this payment left outside the server. The Agreement CREATE of the purchase went to the node before the page's wallet opened,
+// and the wallet's closing `release` signs and sends nothing.
+const left = (w, p) => ({ dialogs: p.dialogs(), signatures: p.signatures(), bindings: p.bindings().filter(({ phase }) => phase !== 'release').map(({ phase, status }) => [phase, status]), nodeCalls: p.nodeCalls(), ledger: w.ledger().map(({ hash }) => hash) });
+const sentOnce = (hash) => ({ dialogs: 1, signatures: 1, bindings: [['bind', 200], ['signature', 200], ['broadcast', 200]], nodeCalls: { confirmTx: 1, broadcastTx: 1 }, ledger: hash ? [hash] : [] });
+
+async function world(t) {
+  const w = await startToDeliveryWorld(t), order = await w.handedOut('first'), p = await pageWallet(w);
+  return { w, p, order };
+}
+
+// After a restart the purchase stays on hold: no payment is handed out and no lane is read for one.
+async function assertHeldActions(w, order) {
+  for (const action of ['handoff', 'native-payment/lane']) {
+    const { status, body } = await w.route(order, action);
+    assert.deepEqual([status, body.error, body.payload ?? null], [409, 'recovery_held', null], action);
+  }
+}
+
+// Both status tools name `status` and an open outcome, and claim nothing about the payment.
+async function assertShownUnknown(w, order, status) {
+  const read = await w.statusTools(order);
+  assert.deepEqual(Object.values(read).map((answer) => answer.status), [status, status]);
+  for (const [name, { text }] of Object.entries(read)) assert.doesNotMatch(text, DECIDED, name);
+  assert.match(read.verify_deal.text, UNKNOWN);
+}
+
+test('a payment whose answer is lost is shown as unknown, is never sent again and settles from its readback', async (t) => {
+  const { w, p, order } = await world(t), saved = () => w.purchase(order);
+  w.node.mode = 'drop-broadcast';
+  const answer = await p.pay(order, { async approve() {
+    const before = saved();
+    for (const _ of [1, 2]) assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'payment_handoff');
+    assert.deepEqual(saved(), before, 'a recheck while the wallet asks its user changes nothing');
+    return true;
+  } });
+  w.node.mode = 'accept';
+  const { hash } = answer.data;
+  assert.deepEqual([answer.success, answer.error.code, answer.data.state], [false, 'outcome_unknown', 'unknown']);
+  // The node took the payment and does not show it yet.
+  const payment = w.node.applied.get(hash);
+  w.node.applied.delete(hash);
+  const sent = left(w, p);
+  assert.deepEqual(sent, sentOnce());
+  await assertShownUnknown(w, order, 'payment_handoff');
+  for (const round of ['first', 'second']) {
+    const reported = await p.report(order, answer);
+    assert.deepEqual([reported.status, reported.payload ?? null], ['broadcast_reported', null], round);
+    assert.match(reported.paymentStatus, UNKNOWN);
+    for (const action of ['handoff', 'native-payment/lane', 'protocol/recheck', 'view']) {
+      const { body } = await w.route(order, action);
+      assert.equal(body.payload ?? null, null, `${round} ${action}`);
+      assert.doesNotMatch(String(body.paymentStatus ?? ''), DECIDED, `${round} ${action}`);
+      assert.equal(w.status(order), 'broadcast_reported', `${round} ${action}`);
+    }
+    await assertShownUnknown(w, order, 'broadcast_reported');
+  }
+  assert.deepEqual(left(w, p), sent, 'nothing was asked, signed or sent again');
+  assert.equal(w.coordinates(order).verifiedAt, null);
+  w.node.applied.set(hash, payment);
+  assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'settled_verified');
+  const settled = w.purchase(order);
+  assert.deepEqual([settled.coordinates.reportedTxHash, settled.coordinates.observation.observation.txHash], [hash, hash]);
+  await w.route(order, 'protocol/recheck');
+  await p.report(order, { success: true, data: { hash } }).catch(() => {});
+  assert.equal(w.history(order).filter((type) => type === 'settled_verified').length, 1, 'the purchase settles once');
+  for (const { status, text } of Object.values(await w.statusTools(order))) {
+    assert.equal(status, 'settled_verified');
+    assert.match(text, /Paid: one node shows your payment on the chain\./);
+  }
+  assert.deepEqual(left(w, p), sentOnce(hash));
+});
+
+test('a restart after the payment left the wallet keeps one transfer and settles only after readback', async (t) => {
+  await t.test('a restart before the wallet signs', async (t) => {
+    const { w, p, order } = await world(t), { payload } = w.coordinates(order);
+    await w.restartApp();
+    assert.deepEqual(w.coordinates(order).payload, payload, 'the saved payment is unchanged');
+    const { status, body } = await w.route(order, 'handoff');
+    assert.deepEqual([status, body.error, body.payload], [409, 'recovery_held', undefined]);
+    // The page still has the payment from before the restart. The relay answers its wallet no more, also not a signed step.
+    await p.reload();
+    const answer = await p.pay(order), bound = await order.steps.bind();
+    assert.deepEqual([answer.success, answer.data.state, bound.status, bound.body.error], [false, 'held', 403, 'relay_access_denied']);
+    assert.deepEqual(left(w, p), NOTHING_SENT);
+    await assertShownUnknown(w, order, 'payment_handoff');
+  });
+  await t.test('a restart after the node took the payment and before the report', async (t) => {
+    const { w, p, order } = await world(t), answer = await p.pay(order), { hash } = answer.data;
+    assert.equal(answer.success, true);
+    const payment = w.node.applied.get(hash);
+    w.node.applied.delete(hash);
+    await w.restartApp();
+    assert.equal(w.status(order), 'payment_handoff', 'nothing has read the payment back yet');
+    const { status, body } = await w.route(order, 'handoff');
+    assert.deepEqual([status, body.error, body.payload], [409, 'recovery_held', undefined]);
+    const before = await w.saved();
+    await assertShownUnknown(w, order, 'payment_handoff');
+    assert.deepEqual(await w.saved(), before, 'reading the status writes nothing');
+    w.node.applied.set(hash, payment);
+    const reported = await p.report(order, answer);
+    assert.notEqual(reported.status, 'settled_verified', 'the report alone settles nothing');
+    assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'settled_verified');
+    assert.equal(w.coordinates(order).reportedTxHash, hash);
+    assert.deepEqual(left(w, p), sentOnce(hash));
+  });
+});
+
+// Restarts the app and asks for the buyer's cancel of `order`. `change` runs before the restart and `after` behind it. Resolves the
+// cancel's answer and what it did beside it: buyer sessions opened, seller requests, and the saved state on both sides.
+async function cancelAfterRestart(t, { stop, change, after } = {}) {
+  const { w, p, order } = await world(t), answer = await p.pay(order, stop ?? { approve: () => false });
+  await change?.({ w, p, order, answer });
+  await w.restartApp();
+  await after?.({ w, p, order, answer });
+  const before = { row: w.recovery(order), coordinates: w.coordinates(order), left: left(w, p), requests: p.requests().length, sellers: w.counters.sellerRequests, sessions: w.captured.protocols.length, saved: await w.saved() };
+  const cancel = await w.cancelTool(order);
+  assert.deepEqual([left(w, p), p.requests().length, w.counters.sellerRequests], [before.left, before.requests, before.sellers], 'the cancel asks no wallet and no seller, and signs and sends nothing');
+  assert.deepEqual(w.recovery(order), before.row, 'the recovery row stays as it is');
+  return { w, p, order, answer, before, cancel, sessions: w.captured.protocols.length - before.sessions };
+}
+const challenges = (w) => w.h.app.db.prepare('SELECT count(*) AS n FROM challenges').get().n;
+
+test('after a restart a cancel ends a handed-out payment only when nothing was signed or sent, and every other action stays refused', async (t) => {
+  await t.test('nothing was signed', async (t) => {
+    const { w, order, cancel, sessions } = await cancelAfterRestart(t, { async after({ w, order }) {
+      const opened = w.captured.protocols.length, coordinates = w.coordinates(order), { wallet } = w.buyer;
+      await assertHeldActions(w, order);
+      for (const [action, body] of [['challenge', { address: wallet }], ['approve', { challengeId: 'chl_unknown', signature: '00'.repeat(64) }]]) {
+        const { status, body: { error } } = await w.route(order, action, body);
+        assert.deepEqual([status, error], [409, 'recovery_held'], action);
+      }
+      // With a live Start, no new challenge is made for the CREATE that the wallet fetched before the restart.
+      const start = w.h.app.services.switchOn.starts.issue(w.purchase(order).operation, wallet);
+      const made = challenges(w), refused = await w.route(order, 'agreement-create/challenge', { start: start.id });
+      assert.deepEqual([refused.status, refused.body], [409, { error: 'recovery_held', message: 'recovery_held' }]);
+      assert.equal(challenges(w), made, 'no challenge is saved');
+      assert.equal(w.captured.protocols.length, opened, 'no refused action opens a buyer session');
+      assert.deepEqual(w.coordinates(order), coordinates);
+    } });
+    assert.deepEqual([cancel.cancelled, cancel.status, sessions], [true, 'cancelled', 1]);
+    await assertHeldActions(w, order);
+  });
+  const signed = { ...HELD, sent: true }, cases = {
+    'the wallet signed and the answer was lost': { stop: {}, change({ w, answer }) { w.node.applied.delete(answer.data.hash); }, ...signed },
+    'a hash was reported': { change({ w, order }) { w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run('e'.repeat(64), order.id); }, ...HELD },
+    'the relay\'s records cannot be read': { after({ w }) { w.h.app.db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants'); }, ...HELD },
+  };
+  for (const [name, { cancelled, status, sent = false, ...steps }] of Object.entries(cases)) await t.test(name, async (t) => {
+    const { w, p, order, before, cancel } = await cancelAfterRestart(t, steps);
+    assert.deepEqual([cancel.cancelled, cancel.status, w.status(order)], [cancelled, status, status], JSON.stringify(cancel));
+    assert.deepEqual(w.coordinates(order), before.coordinates, 'the saved payment stays');
+    assert.deepEqual(left(w, p).signatures, sent ? 1 : 0);
+    await assertHeldActions(w, order);
+    await assert.rejects(w.prepare('next'), unresolved(order));
+  });
+  const linkAgain = ({ w, order }) => {
+    const { accountId, wallet: address } = w.buyer, { accounts } = w.h.app.services;
+    w.h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(address);
+    assert.equal(accounts.linkWallet({ accountId, address, challengeId: 'chl_linked_again' }).alreadyLinked, false);
+    assert.notEqual(accounts.walletLinkGeneration(address), w.recovery(order).binding_generation);
+  };
+  const unproven = {
+    'without a recovery row': { change: ({ w, order }) => { w.h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(order.id); } },
+    'with the wallet linked again before the restart': { change: linkAgain },
+    'with the wallet linked again after the restart': { after: linkAgain },
+  };
+  for (const [name, steps] of Object.entries(unproven)) await t.test(name, async (t) => {
+    const { w, order, before, cancel, sessions } = await cancelAfterRestart(t, steps);
+    assert.deepEqual([cancel, sessions, w.status(order)], [{ error: 'recovery_held' }, 0, 'payment_handoff']);
+    assert.deepEqual(await w.saved(), before.saved, 'the refused cancel writes nothing');
+  });
+  await t.test('a payment the node shows is found, not cancelled', async (t) => {
+    let payment;
+    const { w, p, order, answer, cancel } = await cancelAfterRestart(t, { stop: {}, change({ w, order, answer: { data: { hash } } }) {
+      payment = w.node.applied.get(hash);
+      w.node.applied.delete(hash);
+      w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run(hash, order.id);
+    }, async after({ w, order }) {
+      assert.equal((await w.cancelTool(order)).status, 'payment_uncertain');
+      w.node.applied.set(payment.hash, payment);
+    } });
+    assert.deepEqual([cancel.cancelled, cancel.status], [false, 'settled_verified']);
+    assert.deepEqual([w.coordinates(order).observation.observation.txHash, left(w, p)], [answer.data.hash, sentOnce(answer.data.hash)]);
+    // The page's recheck then takes the paid purchase off hold.
+    const onHold = () => w.h.app.services.purchases.status(w.buyer.accountId, order.id).recoveryHeld;
+    assert.equal(onHold(), true);
+    assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'settled_verified');
+    assert.equal(onHold(), false);
+    assert.deepEqual(left(w, p), sentOnce(answer.data.hash));
+  });
+});
+
+test('a declined payment or a wallet locked during the approval leaves the purchase open and uses nothing up', async (t) => {
+  const stops = { user_rejected: () => false, locked: (_request, session) => { session.lock(); return true; } };
+  for (const [code, approve] of Object.entries(stops)) for (const restarted of [false, true]) {
+    await t.test(`${code}${restarted ? ' and a restart' : ''}`, async (t) => {
+      const { w, p, order } = await world(t), nonce = w.nonce();
+      const answer = await p.pay(order, { approve });
+      assert.deepEqual([answer.success, answer.error.code, answer.data.hash], [false, code, undefined]);
+      const untouched = () => {
+        assert.deepEqual(left(w, p), { ...NOTHING_SENT, dialogs: 1 });
+        assert.deepEqual([w.nonce(), p.records(order), w.laneOf(order)], [nonce, [], 'unsigned']);
+      };
+      untouched();
+      await assertShownUnknown(w, order, 'payment_handoff');
+      assert.equal((await p.report(order, answer)).status, 'payment_handoff');
+      await assertShownUnknown(w, order, 'payment_handoff');
+      assert.equal((await w.route(order, 'handoff')).body.payload ?? null, null, 'the payment is handed out once');
+      if (restarted) {
+        await w.restartApp();
+        await assertShownUnknown(w, order, 'payment_handoff');
+        await assertHeldActions(w, order);
+        assert.equal((await p.report(order, answer)).status, 'payment_handoff');
+        assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'payment_handoff');
+      }
+      await assert.rejects(w.prepare('next'), unresolved(order), 'the wallet stays held until the buyer cancels');
+      const row = w.recovery(order), { cancelled, status, error } = await w.cancelTool(order);
+      assert.deepEqual({ cancelled, status, error }, { cancelled: true, status: 'cancelled', error: undefined });
+      for (const { status: shown } of Object.values(await w.statusTools(order))) assert.equal(shown, 'cancelled');
+      untouched();
+      assert.deepEqual([w.recovery(order), row.state], [row, restarted ? 'recovered' : 'active'], 'the cancel leaves the recovery row as it is');
+      if (restarted) await assertHeldActions(w, order);
+    });
+  }
+});

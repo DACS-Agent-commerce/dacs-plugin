@@ -59,7 +59,15 @@ A journal failure gives `recovery_readback_failed`. A stale revision gives
 
 ## Cancel after a restart
 
-The cancel reads the saved state in the transaction that cancels. It passes only when
+For a purchase whose payment was handed to the wallet (`payment_handoff` or `payment_uncertain`) the buyer's
+cancel goes to the purchase client, as without a restart. It does so only when the hold cause is
+`recovery_readback_only` and the recovery row is there, `recovered`, with the same account, wallet, wallet
+link and startup binding. The client ends the purchase only on the relay's answer that nothing was signed
+for this payment, and otherwise saves `payment_uncertain`. The hold and the recovery row stay as they are,
+and every other action on the purchase still refuses with `recovery_held`.
+
+For any other purchase the server itself cancels, and reads the saved state in the transaction that cancels.
+This cancel passes only when
 
 - the hold cause is `recovery_readback_only`, and the recovery row is there, `recovered`, with the
   same account, wallet, wallet link and startup binding;
