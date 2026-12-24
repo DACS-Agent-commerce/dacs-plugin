@@ -257,8 +257,10 @@ test("rejecting the start dialog and the Agreement page's No call the decline ro
     endedView = ended;
     // Runs a staged Start over the wallet's own approval dialog and lets `act` answer it.
     async function dialog(act, { timeoutMs, decline = () => ended } = {}) {
-      const host = new Node('section'), controller = createApprovalController(host, { timeoutMs });
-      const gate = createIntentGate({ approve: controller.approve, checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => fx.input.now });
+      const host = new Node('section'), controller = createApprovalController(host, { timeoutMs }), opened = Promise.withResolvers();
+      // The dialog itself says that it is open, however long the checks before it take and however soon it expires.
+      const approve = (request) => { const answer = controller.approve(request); opened.resolve(); return answer; };
+      const gate = createIntentGate({ approve, checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => fx.input.now });
       const declines = [], lines = [];
       gate.attach({
         isLocked: () => false,
@@ -278,18 +280,13 @@ test("rejecting the start dialog and the Agreement page's No call the decline ro
         declines.push([path, body]);
         return decline();
       };
-      let settled = null;
       const run = runStart({
         id: view.id, token: 'TEST-token', address: wallet, gate, api, origin: h.origin, sdk: true,
         boundedJson: (url, options) => boundedJson(url, { ...options, fetchImpl }), sellerTextLine,
         now: () => fx.input.now, log: line => lines.push(line),
-      }).then(next => (settled = { next }), error => (settled = { error }));
-      const deadline = Date.now() + 5_000;
-      for (let i = 0; !controller.pending; i += 1) {
-        if (settled) assert.fail(`${resumeKind}: Start ended before opening a dialog: ${settled.error?.message ?? JSON.stringify(settled.next)}`);
-        assert.ok(i < 500 && Date.now() < deadline, `${resumeKind}: timed out waiting for the Start approval dialog`);
-        await flush();
-      }
+      }).then(next => ({ next }), error => ({ error }));
+      // A Start that ends without a dialog fails here at once, with its reason.
+      await Promise.race([opened.promise, run.then(({ next, error }) => assert.fail(`${resumeKind}: Start ended before opening a dialog: ${error?.message ?? JSON.stringify(next)}`))]);
       await act({ gate, controller, reject: event => host.querySelector('button[data-approval=reject]').fire('click', event), escape: () => host.querySelector('dialog').fire('cancel') });
       return { ...await run, declines, lines };
     }
