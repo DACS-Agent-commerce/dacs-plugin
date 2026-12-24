@@ -6,9 +6,68 @@ import { createCleanupStack, freshPassword, launchTestChrome, openRecordedPage, 
 import { tabStorage } from './portal-auto-harness.mjs';
 
 const { network, chainIdentity, pinVersion } = TP1_IDENTITY_RECORD;
-const PRICED = { rail: 'demos-native:DEM', seller: { payee: '0x' + '71'.repeat(32) }, price: { amount: '2.5', amountOs: '2500000000' } };
+const RAIL = 'demos-native:DEM';
+const PRICED = { rail: RAIL, seller: { claim: 'did:demos:agent:' + '71'.repeat(32), payee: '0x' + '71'.repeat(32) }, price: { amount: '2.5', amountOs: '2500000000' } };
 const pageOrigin = 'http://127.0.0.1:8080';
 const assets = new URL('../../public/portal/', import.meta.url);
+
+/** Full purchase terms matching the fields the server stores and repeats in `/view`. */
+export function seededPurchaseTerms(h, { seller, listingId = 'fixture-report', version = 1, price = '3', amountOs = '3000000000', at = Date.now() } = {}) {
+  const { network: chainNetwork, pinnedIdentity } = h.app.services.chain;
+  return {
+    profile: 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1',
+    operation: 'purchase',
+    network: chainNetwork,
+    rail: RAIL,
+    domain: { network: chainNetwork, rail: RAIL, mode: 'public-chain-read', chainIdentity: pinnedIdentity },
+    seller: { claim: seller.claim, payee: seller.address },
+    listing: { listingId, version, contentHash: 'a'.repeat(64), anchor: null },
+    price: { amount: price, amountOs },
+    preparedAt: new Date(at).toISOString(),
+    approvalExpiresAt: new Date(at + 3_600_000).toISOString(),
+  };
+}
+
+/** Scripted `POST /portal/api/purchase/:id/view` answer carrying the exact fields of the server's `purchaseView`. */
+export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approval', termsHash = 'terms', terms = {}, evidence = {},
+  expiresAt = '2026-01-01T01:00:00.000Z', linkExpiresAt = '2026-01-01T01:00:00.000Z', delivery = null, sellerSuspension = null, writesSuspended = false } = {}) {
+  const net = terms.network ?? network;
+  const rail = terms.rail ?? RAIL;
+  const baseDomain = { network: net, rail, mode: 'public-chain-read', chainIdentity };
+  const builtTerms = {
+    profile: terms.profile ?? 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1',
+    operation: terms.operation ?? 'purchase',
+    network: net,
+    rail,
+    domain: { ...baseDomain, ...terms.domain },
+    buyer: { accountId: 'acc_example', wallet: '', ...terms.buyer },
+    seller: { ...PRICED.seller, ...terms.seller },
+    listing: { listingId: 'example', version: 1, contentHash: 'a'.repeat(64), anchor: null, ...terms.listing },
+    price: { ...PRICED.price, ...terms.price },
+    preparedAt: terms.preparedAt ?? '2026-01-01T00:00:00.000Z',
+    approvalExpiresAt: terms.approvalExpiresAt ?? expiresAt,
+    ...(terms.protocol ? { protocol: terms.protocol } : {}),
+  };
+  const builtEvidence = {
+    listingMode: 'public-chain-read',
+    directoryMode: 'public-chain-read',
+    paymentMode: null,
+    simulated: false,
+    reportedTxHash: null,
+    networkIdentity: `genesis ${builtTerms.domain.chainIdentity}`,
+    commitment: null,
+    receipt: null,
+    next: null,
+    actionable: status === 'awaiting_approval' || status === 'approved',
+    ...evidence,
+  };
+  return { id, status, terms: builtTerms, termsHash, delivery, expiresAt, linkExpiresAt, sellerSuspension, writesSuspended, evidence: builtEvidence };
+}
+
+/** Scripted `POST /portal/api/purchase/:id/challenge` answer carrying the exact fields of `challenges.issue`. */
+export function scriptedPurchaseChallenge({ challengeId = 'example', message, address, expiresAt = new Date(8640000000000000).toISOString() }) {
+  return { challengeId, message, address, expiresAt };
+}
 
 /** Returns the seven wallet transport fields for a page origin. */
 export function transport(origin = pageOrigin) {
@@ -82,17 +141,47 @@ function recordWalletModule(source) {
  * answered.
  */
 export async function openPortal(t, browser, { bin, flow = 'purchase', status = 'approved', profile, domain, source, answer, removeCall,
-  approval = status === 'approved', respond = (_step, value) => value, changeOnAnswer, token = 'example' } = {}) {
+  approval = status === 'approved', respond = (_step, value) => value, changeOnAnswer, token = 'example', extension, terms: termsOverrides, evidence: evidenceOverrides } = {}) {
   const cleanups = createCleanupStack();
   t.after(() => cleanups.run());
   const { page, requests, consoleErrors } = await openRecordedPage(browser, cleanups);
   page.setDefaultTimeout(5000);
   const origin = bin ?? pageOrigin;
-  const approvedDomain = { mode: 'public-chain-read', network, chainIdentity };
-  const terms = { network, listing: {}, buyer: {}, ...PRICED, protocol: { transportBinding: { source } }, domain: { ...approvedDomain, ...domain } };
-  const view = { id: 'example', termsHash: 'terms', terms, status, scopes: [], evidence: {} };
+  const approvedDomain = { mode: 'public-chain-read', network, rail: RAIL, chainIdentity };
+  const view = flow === 'purchase'
+    ? scriptedPurchaseView({
+        id: 'example',
+        status,
+        termsHash: 'terms',
+        terms: {
+          ...termsOverrides,
+          ...(source !== undefined ? { protocol: { transportBinding: { source } } } : {}),
+          domain: { ...approvedDomain, ...termsOverrides?.domain, ...domain },
+          ...(extension ? { buyer: { accountId: 'acc_example', wallet: extension.address } } : {}),
+        },
+        evidence: evidenceOverrides,
+      })
+    : flow === 'authorize'
+      ? { prompt: 'login', clientName: 'example', redirectOrigin: origin, resource: origin + '/mcp', scopes: [], resourceScopes: [] }
+      : { id: 'example', status, terms: { action: 'add', kind: 'github', wallet: '', network }, evidenceMode: 'public-chain-read', username: null, statusHelp: '' };
+  const terms = view.terms;
   const headers = [];
-  let address;
+  const extCalls = [];
+  let address = extension?.address;
+  if (extension) {
+    await page.exposeFunction('__simExtension', async (method, params) => {
+      extCalls.push(method);
+      if (method === 'connect') return { success: true, data: { address: extension.address } };
+      if (method === 'sign' && typeof params?.[0] === 'string' && extension.signHex) {
+        return { success: true, data: { signature: extension.signHex(params[0]) } };
+      }
+      return { success: false, error: { message: 'unsupported' } };
+    });
+    await page.addInitScript(() => {
+      const provider = { request: ({ method, params }) => window.__simExtension(method, params ?? []) };
+      window.addEventListener('demosRequestProvider', () => window.dispatchEvent(new CustomEvent('demosAnnounceProvider', { detail: { provider } })));
+    });
+  }
   await page.addInitScript(() => {
     window.primitives = 0;
     window.events = [];
@@ -146,9 +235,14 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     if (name.endsWith('/tp1/authority')) return answer === 'abort' ? route.abort() : json(authority(answer));
     if (name.endsWith('/stop-state')) return json({ stopped: false });
     if (name.endsWith('/view')) return purchase(view);
-    if (name.endsWith('/challenge')) return purchase({ message: flow === 'authorize'
-      ? url.host + ' requests a DACS wallet signature\n\nLogin\n\norigin: ' + origin + '\npurpose: account-login\naddress: ' + address
-      : approvalMessage({ id: 'example', terms, termsHash: view.termsHash, address }), challengeId: 'example', expiresAt: new Date(8640000000000000).toISOString() });
+    if (name.endsWith('/challenge')) return purchase(scriptedPurchaseChallenge({
+      challengeId: 'example',
+      address,
+      expiresAt: new Date(8640000000000000).toISOString(),
+      message: flow === 'authorize'
+        ? url.host + ' requests a DACS wallet signature\n\nLogin\n\norigin: ' + origin + '\npurpose: account-login\naddress: ' + address
+        : approvalMessage({ id: 'example', terms, termsHash: view.termsHash, address }),
+    }));
     if (name.endsWith('/complete')) return json({ redirectTo: '#done' });
     if (name.endsWith('/approve') || name.endsWith('/handoff')) {
       return purchase({ ...view, payload: payment(address), relayAccess: { capability: name.endsWith('/approve') ? 'approved' : 'handed' } });
@@ -163,30 +257,33 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     return route.abort();
   });
   await page.goto(origin + path + '#t=' + token);
-  await page.locator('#use-embedded').click();
-  const scope = page.locator('#embedded-wallet');
-  const password = freshPassword();
-  try {
-    address = await uiCreate(scope, password);
-    await page.locator('#connect').click();
-    await page.waitForFunction(() => window.calls.includes('connect'));
-  } catch (error) {
-    throw new Error(consoleErrors.join('\n') || 'wallet connection failed', { cause: error });
-  }
-  if (flow === 'purchase' && !bin) {
-    await page.waitForFunction(() => typeof window.walletSign === 'function');
-    // The page was drawn before the wallet existed: draw it again with the buyer's address, and with the approval saved.
-    terms.buyer.wallet = address;
-    if (approval) {
-      const storage = tabStorage();
-      saveApproval({ storage, id: view.id, terms: { ...terms, domain: approvedDomain }, termsHash: view.termsHash, address });
-      for (const key of storage.keys()) await page.evaluate(([name, value]) => localStorage.setItem(name, value), [key, storage.getItem(key)]);
+  let scope = null, password = null;
+  if (!extension) {
+    await page.locator('#use-embedded').click();
+    scope = page.locator('#embedded-wallet');
+    password = freshPassword();
+    try {
+      address = await uiCreate(scope, password);
+      await page.locator('#connect').click();
+      await page.waitForFunction(() => window.calls.includes('connect'));
+    } catch (error) {
+      throw new Error(consoleErrors.join('\n') || 'wallet connection failed', { cause: error });
     }
-    await page.evaluate(() => window.purchaseFlow('example'));
+    if (flow === 'purchase' && !bin) {
+      await page.waitForFunction(() => typeof window.walletSign === 'function');
+      // The page was drawn before the wallet existed: draw it again with the buyer's address, and with the approval saved.
+      terms.buyer.wallet = address;
+      if (approval) {
+        const storage = tabStorage();
+        saveApproval({ storage, id: view.id, terms: { ...terms, domain: approvedDomain }, termsHash: view.termsHash, address });
+        for (const key of storage.keys()) await page.evaluate(([name, value]) => localStorage.setItem(name, value), [key, storage.getItem(key)]);
+      }
+      await page.evaluate(() => window.purchaseFlow('example'));
+    }
   }
   await page.evaluate(() => { window.calls.length = window.results.length = 0; });
   assert.equal(requests.some(({ url }) => url.includes('offline-agreement-broker')), false);
-  return { page, scope, password, headers, requests,
+  return { page, scope, password, headers, requests, consoleErrors, extCalls,
     /**
      * Waits until `count` payments have ended. The relay here refuses every call but the connection probe, so a payment that matches ends at the wallet's first node read.
      * Each relay call carried exactly `access`. The page made `signatures` signatures, none of them for a payment, and asked for no binding,

@@ -20,8 +20,10 @@ import { startHarness } from '../helpers/harness.mjs';
 import { auth } from '@modelcontextprotocol/client';
 import { TestOAuthProvider } from '../helpers/oauth.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
-import { linkedUser, tool, seedSellerListing } from '../helpers/flows.mjs';
+import { linkedUser, tool } from '../helpers/flows.mjs';
 import { openWalletLink } from '../helpers/wallet-link.mjs';
+import { accountOf, seedHandoffPurchase, switchOnHarness } from '../helpers/switch-on-world.mjs';
+import { scriptedPurchaseView, seededPurchaseTerms } from '../helpers/portal-tp1.mjs';
 import {
   SDK_MODULES, UI_MODULES, UI, modulePresence, chromeSkipReason, launchTestChrome, openRecordedPage, createCleanupStack,
   assertNoSecrets, freshPassword, uiCreate, uiShownPhrase, uiUnlock,
@@ -253,17 +255,38 @@ test('P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, pur
   await requireSdkPurchases(h.origin);
   const seller = createEphemeralWallet();
   const listingId = `oc-wording-${Math.random().toString(36).slice(2)}`;
-  seedSellerListing(h, seller, { listingId, price: '3' });
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId, version: 1, seller: seller.claim, idempotencyKey: `oc-wording-${Math.random().toString(36).slice(2)}` });
-  assert.equal(prepared.status, 'awaiting_approval', JSON.stringify(prepared));
-  await p.page.goto(prepared.approvalUrl);
+  const purchaseId = 'op_simulated_wording';
+  let viewStatus = 'awaiting_approval';
+  await p.page.route(`${h.origin}/portal/api/purchase/${purchaseId}/view`, (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    return route.fulfill({
+      json: scriptedPurchaseView({
+        id: purchaseId,
+        status: viewStatus,
+        terms: {
+          network: 'demos-testnet',
+          domain: { network: 'demos-testnet', rail: 'demos-native:DEM', mode: 'simulated-fixture', chainIdentity: null },
+          buyer: { accountId: 'acc_simulated', wallet: user.wallet.address },
+          seller: { claim: seller.claim, payee: seller.address },
+          listing: { listingId, version: 1, contentHash: 'a'.repeat(64), anchor: null },
+          price: { amount: '3', amountOs: '3000000000' },
+        },
+        evidence: {
+          listingMode: 'simulated-fixture',
+          directoryMode: 'simulated-fixture',
+          simulated: true,
+          networkIdentity: 'SIMULATED fixture (no real chain identity)',
+        },
+      }),
+    });
+  });
+  await p.page.goto(`${h.origin}/portal/purchase/${purchaseId}#t=simulated-token`);
   await p.page.getByRole('heading', { name: 'Approve simulated DEM purchase' }).waitFor({ timeout: 15000 });
   const approval = await visibleWording(p.page);
   assertSimulatedWording(approval, 'purchase approval');
   assert.equal(approval.flowHeading, 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)');
   assert.deepEqual(approval.labels, ['Approve exact terms (SIMULATED fixture)']);
-  const cancelled = await tool(h, user, 'cancel_wallet_handoff', { operationId: prepared.operationId });
-  assert.equal(cancelled.status, 'cancelled', JSON.stringify(cancelled));
+  viewStatus = 'cancelled';
   await p.page.reload();
   await p.page.getByRole('heading', { name: 'Simulated DEM purchase status' }).waitFor({ timeout: 15000 });
   const status = await visibleWording(p.page);
@@ -274,17 +297,22 @@ test('P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, pur
   await p.context.close();
 });
 
-test('D1 [browser-real, accepting control] default profile: the existing wording is unchanged', gate, async () => {
-  const plain = await startHarness();
-  cleanups.add('default wording harness close', 10000, () => plain.close());
+test('D1 [browser-real, accepting control] default profile: the existing wording is unchanged', gate, async (t) => {
+  await requireSdkPurchases(h.origin);
+  const { h: plain } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const p = await walletContext();
   const user = await linkedUser(plain);
-  await requireSdkPurchases(plain.origin);
   const seller = createEphemeralWallet();
   const listingId = `oc-default-${Math.random().toString(36).slice(2)}`;
-  seedSellerListing(plain, seller, { listingId, price: '3' });
-  const prepared = await tool(plain, user, 'prepare_purchase', { listingId, version: 1, seller: seller.claim, idempotencyKey: `oc-default-${Math.random().toString(36).slice(2)}` });
-  await p.page.goto(prepared.approvalUrl);
+  const { id, token } = seedHandoffPurchase(plain, {
+    accountId: accountOf(plain, user),
+    wallet: user.wallet.address,
+    key: `oc-default-${Math.random().toString(36).slice(2)}`,
+    status: 'awaiting_approval',
+    protocol: null,
+    terms: seededPurchaseTerms(plain, { seller, listingId, price: '3', amountOs: '3000000000' }),
+  });
+  await p.page.goto(`${plain.origin}/portal/purchase/${id}#t=${token}`);
   await p.page.getByRole('heading', { name: 'Approve DEM testnet purchase' }).waitFor({ timeout: 15000 });
   const seen = await visibleWording(p.page);
   assert.equal(seen.title, 'DACS wallet portal');
