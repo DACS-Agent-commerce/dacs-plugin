@@ -91,11 +91,13 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   }
   // Refuses while stopped and leaves the row. `taken()` removes it, unless a stop was seen since; `kept()` has it there again
   // after a refusal, a failure or a call that only read. Neither writes anything for a purchase that was not suspended.
+  // `still()`, for a click that waits, refuses once a pause of this purchase was saved since; an older one does not count.
   function beginResume({ operationId, route }) {
     afterAuthorization({ operationId, route });
-    const suspended = isSuspended(operationId), seen = stopsSeen, opSeen = observed.get(operationId) ?? 0;
+    const count = () => observed.get(operationId) ?? 0, suspended = isSuspended(operationId), seen = stopsSeen, opSeen = count();
     return Object.freeze({
-      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && (observed.get(operationId) ?? 0) === opSeen) deleteRow.run(operationId); },
+      still() { if (count() !== opSeen) throw new WritesStopped('writes_suspended', { operationId, route }); },
+      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && count() === opSeen) deleteRow.run(operationId); },
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });
   }
