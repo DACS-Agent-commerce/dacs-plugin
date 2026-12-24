@@ -44,7 +44,11 @@ const legacy = {
   // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
   // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
   // Before a payment or delayed purchase signature, the page compares the wallet object, address and payment network with the ones it checked, and keeps an unasked handed-over payment in memory so the buyer can continue with the right wallet.
-  'portal.js': '3480ee4ca27b4234ff7a0d5b4934e82a24de1d10f65851a0133aef8b517c5a5f',
+  // Fence-wait timeouts never prove nothing was sent, and an unknown-outcome view ends any unsent proof.
+  // A payment_recovery_uncertain refusal on Re-check ends any live unsent proof and redraws the last view.
+  // Shared endProof helper also covers /auto/recheck; pending wallet-error reports keep checking and stop refusals read /view once.
+  // Log unknown-outcome wallet error before follow-up, end unsent proof on refused /report, draw Re-check at deadline and after stop refusal, and keep non-DACS pending poll.
+  'portal.js': '3b3eb97e24edc98f34fa4ba1256c1d42303b43f90679452ccfbff99da29481af',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

@@ -76,7 +76,7 @@ export async function statusBuyer({wallet, store, keystorePath, now, unexpected}
     walletFor: unexpected('walletFor'),
     guard: port('guard', ['beginStep', 'reapproval']),
     lane: forbidCalls('lane', wallet.lane),
-    reconciliation: port('reconciliation', ['requireReconciled', 'run']),
+    reconciliation: Object.freeze({...port('reconciliation', ['requireReconciled', 'run']), heldStep: () => null}),
     journal: forbidCalls('journal', wallet.journal),
     page: port('page', ['prepare']),
     terminal: port('terminal', ['acquire']),

@@ -338,8 +338,8 @@ const UNKNOWN_OUTCOME = {
 
 // The pinned wallet answers these before it signs anything.
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
-// A wallet that was locked, signed something else or could not save never proves that nothing was sent.
-const NEVER_PROVES = /^(?:locked|payload_mismatch)$|^eb_/;
+// A wallet that was locked, signed something else, timed out waiting or could not save never proves that nothing was sent.
+const NEVER_PROVES = /^(?:locked|payload_mismatch|tp1_fence_timeout)$|^eb_/;
 const senderFor = (proof) => (tx, options) => walletSend(tx, { ...options, proof });
 async function emptyHistory(wallet, lane) {
   try {
@@ -810,6 +810,11 @@ async function purchaseFlow(id) {
   // Show each new pending view while the server is still checking; actions
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
+  const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
+  const refreshIfStopped = async (error) => {
+    if (!STOP_REFUSALS.has(error?.code)) return;
+    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the stop refusal. */ }
+  };
   let lastSuspensionId = null, explicitRecheck = false;
   async function recheckUntilSettled() {
     const resume = explicitRecheck;
@@ -827,7 +832,11 @@ async function purchaseFlow(id) {
   }
   const recheckAction = () => action('Re-check DACS steps', async () => {
     explicitRecheck = true;
-    try { render(await recheckUntilSettled()); } finally { explicitRecheck = false; }
+    try { render(await recheckUntilSettled()); } catch (error) {
+      endProof(error);
+      await refreshIfStopped(error);
+      throw error;
+    } finally { explicitRecheck = false; }
   }, { cls: 'secondary', id: 'dacs-recheck' });
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
@@ -863,6 +872,11 @@ async function purchaseFlow(id) {
     wallet?.setRelayAccess?.(kept.view.relayAccess?.capability);
     await pay(kept.view);
   };
+  const endProof = (error) => {
+    if (error?.code !== 'payment_recovery_uncertain' || typeof unsent !== 'object' || !unsent || unsent.ended || !lastView) return;
+    unsent = { ended: true };
+    render(lastView);
+  };
   const unsentText = (status) => {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
@@ -896,7 +910,7 @@ async function purchaseFlow(id) {
     if (typeof unsent === 'object') {
       lastView = view;
       const outcome = view.verification?.outcome;
-      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
+      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || ev.outcomeUnknown || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
       else if (unsent && !unsent.ended && view.status === 'cancelled') unsent.status = 'cancelled';
     }
     const t = view.terms;
@@ -937,7 +951,7 @@ async function purchaseFlow(id) {
         // A notSaved view is one check that lost to newer saved progress, and a
         // saved counter-signature is only read back: re-check, never sign again.
         ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned ? action(simLabel('Counter-sign completed bundle'), () => countersign(t), { id: 'dacs-countersign' }) : null,
-        ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage)) ? recheckAction() : null,
+        view.poll?.deadlineReached || (ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage))) ? recheckAction() : null,
       ));
       return;
     }
@@ -1043,6 +1057,7 @@ async function purchaseFlow(id) {
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(el('p', {}, 'Checking this payment was paused while writes were stopped. Use “Re-check DACS steps” to continue. No payment is sent again.'), recheckAction());
+    else if (view.poll?.deadlineReached && !nodes.some((n) => n?.matches?.('[id="dacs-recheck"]'))) nodes.push(recheckAction());
     const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
     for (const text of [view.ended?.text, proven ? null : statusText]) if (text) nodes.push(el('p', { role: 'status' }, text));
     flow(...compact(...nodes));
@@ -1053,19 +1068,30 @@ async function purchaseFlow(id) {
   async function reportWalletError(view, error) {
     if (error.notAsked) return view;
     const native = view.evidence?.protocol?.nativePayment;
-    let latest = view;
+    let latest = view, pending = null;
     const report = async (body) => {
       try {
         latest = await api(`/portal/api/purchase/${id}/report`, { token, ...body });
+        if (latest.poll?.pending) pending = latest.poll;
       } catch (failure) {
         if (!error.outcomeUnknown && !native) throw failure;
+        if (failure.code === 'payment_recovery_uncertain') error.unsure = true;
         const reason = native && Object.hasOwn(failure, 'code') && failure.message ? ` (${failure.message})` : '';
         log(`The wallet result could not be reported to the server.${reason}`, 'warn');
       }
     };
     if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
     await report({ walletError: error.message, ...(native && error.txHash ? { txHash: error.txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
-    return latest;
+    return pending && !latest.poll && !ENDED.has(latest.status) ? { ...latest, poll: pending } : latest;
+  }
+  async function followPendingReport(reported) {
+    if (!reported.poll?.pending) return;
+    try {
+      render(await recheckUntilSettled());
+    } catch (error) {
+      await refreshIfStopped(error);
+      throw error;
+    }
   }
   async function pay(view) {
     if (!view.payload) {
@@ -1105,7 +1131,7 @@ async function purchaseFlow(id) {
         const answered = reported !== view; // false after a lost report: only the wallet's own proof counts
         const handoff = answered && reported.status === 'payment_handoff';
         const server = handoff && reported.verification?.outcome === 'no_transaction_reported';
-        if (proof.empty && !reported.evidence?.reportedTxHash && ['payment_handoff', 'payment_uncertain', 'cancelled'].includes(reported.status)) {
+        if (proof.empty && !error.unsure && !reported.evidence?.reportedTxHash && ['payment_handoff', 'payment_uncertain', 'cancelled'].includes(reported.status)) {
           if (server && !proof.local && proof.pending?.()) paymentNotes.clear(id);
           if ((proof.local || server) && !paymentNotes.read(id))
             // A report kept while writes are stopped or paused has no verification either, and says nothing about the terms.
@@ -1116,14 +1142,16 @@ async function purchaseFlow(id) {
         throw new Error(`Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: ${id}.`);
       }
       render(reported);
-      throw error;
+      if (!reported.poll?.pending) throw error;
+      log(error.message, 'bad');
+      return followPendingReport(reported);
     }
     keptPayment = null;
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
     log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
     // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
-    if (reported.poll?.pending) render(await recheckUntilSettled());
+    await followPendingReport(reported);
   }
   window.addEventListener('storage', (event) => {
     if (((unsent && !unsent.ended) || keptPayment) && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);
