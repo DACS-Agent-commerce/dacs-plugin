@@ -1089,7 +1089,7 @@ Files: 1150 (verbatim 366, edited 242, changed here 127, added 415).
 | `stdio-mcp/buyer/test/fixtures/activation-testnet-tp1.mjs` | `af065269d28705c332fcc88fafdd0d1a07a3dfa5` | added: the testnet activation value for a test process |
 | `stdio-mcp/buyer/test/fixtures/client-hold-open.mjs` | `8864c0ef5ba78a1f4ba925503d7c4dec2ee249f9` | added: the client's testnet admission value for the isolated fee test |
 | `stdio-mcp/buyer/test/fixtures/fee-ceiling-client.mjs` | `25d0e3e482872fa6447b719e7514477afbad8217` | added: the fee ceiling value for the isolated fee test; then changed here: forward the other client exports |
-| `stdio-mcp/buyer/test/floor/runtime-floor.test.mjs` | `49f881ecf89252d9e76cad6fc2acadfbf95bb886` | added: check the runtime versions, the running Node 20.19 and the packed buyer's Node range |
+| `stdio-mcp/buyer/test/floor/runtime-floor.test.mjs` | `22a4642bdaaf6bd46a0aebaf50fef0b5ec562753` | added: check the runtime versions, the running Node 20.19 and the packed buyer's Node range; then changed here: the four tools and the start of the real entry on Node 20.19 |
 | `stdio-mcp/buyer/test/helpers/activation-hook.mjs` | `7ed315234535cdd13e44731595997efd3242ebd8` | added: selects an activation fixture in a test process only |
 | `stdio-mcp/buyer/test/helpers/admitted-child.mjs` | `506cbd77d0f8a8469b2e70ca56b480ecc8c7d4cd` | added: the child process of a purchase scenario |
 | `stdio-mcp/buyer/test/helpers/admitted-inputs.mjs` | `38310aae40f878e5b9051b22044ac55aaf545404` | added: every input of the client's purchase service without a network, a key or a seller, each effect counted |
