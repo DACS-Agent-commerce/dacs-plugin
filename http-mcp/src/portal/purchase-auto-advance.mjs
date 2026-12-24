@@ -52,7 +52,7 @@ export function signatureKind(view){
   return view.evidence?.protocol?.stage==='awaiting-countersignature'?'bundle':null;
 }
 
-export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},refusal=error=>notice(error.message,'bad'),setTimer=setTimeout,clearTimer=clearTimeout,storage=null,key='dacs:auto'}){
+export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},lock=()=>{},refusal=error=>notice(error.message,'bad'),setTimer=setTimeout,clearTimer=clearTimeout,storage=null,key='dacs:auto'}){
   let timer=null,inflight=null,paused=false,stopped=false,view=null,delay=500,recovering=false,txHash=null,disposed=false;
   // Tab-scoped journal (sessionStorage on the page): one entry per wallet
   // request kind, written before the wallet is asked and never cleared.
@@ -105,7 +105,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       conflict(error);
       if(disposed)return null;
       if(refused(error))refuse(error);
-      else if(!recoverable(error)){stopped=true;clear();end();notice(error.message,'bad');}
+      else if(!recoverable(error)){stopped=true;clear();end();lock(true);notice(error.message,'bad');}
       else{recovering||=!stopped;delay=Math.min(delay*2,8000);checking(error);}
       return null;
     }).finally(()=>{inflight=null;schedule();});
@@ -130,6 +130,8 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     get recovering(){return recovering;},
     // Buttons stay locked until a read succeeds. Once the automatic checks have ended, Re-check is the only way to such a read, so it alone works.
     blocks(button){return recovering&&!(stopped&&button.matches('[id="dacs-recheck"]'));},
+    // Drawing a saved view again is no read, so the lock stays.
+    redraw(draw){const locked=recovering;draw();if(locked){recovering=true;schedule();lock(stopped);}},
     markWrite(){return claim('payment');},
     claim,asked,signatureAsked,live,
     get disposed(){return disposed;},
