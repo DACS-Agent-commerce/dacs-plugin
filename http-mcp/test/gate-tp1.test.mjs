@@ -41,14 +41,14 @@ function walletGate({ claimSignature, dialog = () => true } = {}) {
 
 const okSubmit = async (sig) => sig;
 
-/** An approved testnet Start, brought up to `stage` (open, identity, agreement). */
-async function started(stage = 'open', { record, ...options } = {}) {
+/** An approved testnet Start, brought up to `stage` (open, identity, agreement). `ageMs` is how long ago the purchase's challenge was made. */
+async function started(stage = 'open', { record, ageMs = 0, ...options } = {}) {
   const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
   if (record) input.start.intent.id = record;
   const w = walletGate(options), intent = await portal.buildIntent(input);
   const bundle = structuredClone(c0.input.buyer.identityBundle);
   delete bundle.presentation;
-  const generatedAt = c0.input.generatedAt - 1, draft = deriveFixedPriceAgreement({ ...structuredClone(c0.input), generatedAt });
+  const generatedAt = c0.input.generatedAt - 1 - ageMs, draft = deriveFixedPriceAgreement({ ...structuredClone(c0.input), generatedAt });
   const idMessage = `dacs-bundle-presentation:v1:${identityBundleHash(c0.input.buyer.identityBundle)}`;
   const delMessage = portal.delegationMessage(intent, input.start.delegation.payload, { now, check: checkSellerSessionDelegation }).message;
   Object.assign(w, { intent, bundle, generatedAt, draft, plan: createFixedPriceAgreementSigningPlan(draft), challenge: { sessionNonce: bundle.sessionNonce, expiresAt: now + 60_000 },
@@ -216,6 +216,21 @@ test('after a pending, an accepted and a signed resume the Agreement draft is st
     // The checked Agreement is the one a claim binds, whichever way it was restored.
     await claim(w, served(w));
     assert.equal(w.signed.length, resume === 'signed' ? 1 : 2);
+  }
+});
+
+test('an Agreement is not signed once its delivery deadline is over, and one signed before is still read back', async () => {
+  for (const [late, step] of [[-1, 'sign'], [0, 'sign'], [1, 'sign'], [1, 'note']]) {
+    // The Agreement's hour runs from the challenge, so it ends 5 minutes from now, inside the Start's own 10 minutes.
+    const w = await started('open', { ageMs: 55 * 60_000 }), { gate, draft } = w;
+    await gate.noteIdentity(w.bundle, { challengeNonce: w.challenge.sessionNonce });
+    gate.noteChallengeGeneratedAt(w.generatedAt);
+    await gate.checkVetRefs(w.vetRefs, draft);
+    w.time = draft.terms.deadline + late;
+    if (step === 'note') await gate.noteAgreement(draft);
+    else if (late < 0) await gate.signAgreement(draft, { submit: okSubmit });
+    else await assert.rejects(gate.signAgreement(draft, { submit: okSubmit }), mismatch('expiry'));
+    assert.equal(w.signed.length, step === 'sign' && late < 0 ? 1 : 0, `${step} ${late}`);
   }
 });
 
