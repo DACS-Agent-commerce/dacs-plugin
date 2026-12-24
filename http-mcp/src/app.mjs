@@ -51,7 +51,7 @@ import { TP1_IDENTITY_RECORD_DIGEST } from '../public/portal/tp1-identity-record
 import { openDatabase } from './store/database.mjs';
 import { createAccountService } from './accounts.mjs';
 import { createChallengeService } from './wallet/challenges.mjs';
-import { createOperationStore } from './operations.mjs';
+import { OperationError, createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
@@ -257,6 +257,28 @@ async function assembleApp(options, cleanup) {
     bearer_methods_supported: ['header'],
     resource_name: 'DACS testnet commerce',
   };
+  const authenticateBearer = async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl });
+  // The existing account that the request's own proof names: a live built-in sign-in, a verified bearer, or both of one account.
+  // Null with neither. Rejects not_found for a bearer that fails or names no account, and for two accounts. Each call reads the
+  // stores again, keeps nothing and writes no row. The answer's cookies stay as they were: the session lookup may clear a stale one.
+  async function requestAccount(req, res) {
+    const cookies = res.getHeader('set-cookie'), named = new Set();
+    try {
+      if (req.headers.authorization !== undefined) {
+        const { extra } = await authenticateBearer(req.headers.authorization).catch(() => ({}));
+        named.add(accounts.existingFromToken(extra)?.id);
+      }
+      if (authServer) {
+        const session = await authServer.provider.Session.get(authServer.provider.createContext(req, res));
+        if (session.accountId) named.add(accounts.getAccount(session.accountId)?.id);
+      }
+    } finally {
+      if (cookies === undefined) res.removeHeader('set-cookie');
+      else res.setHeader('set-cookie', cookies);
+    }
+    if (named.has(undefined) || named.size > 1) throw new OperationError('not_found', 'account not found');
+    return [...named][0] ?? null;
+  }
 
   const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret, shownPurchase: sdk?.shownPurchase ?? null };
   const factory = createMcpServerFactory({ config, services, logger });
@@ -378,7 +400,7 @@ async function assembleApp(options, cleanup) {
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
         stopSync, stopGuard, purchaseReportRecorder,
-        authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
+        authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
       agreementCreate: createDelivery
@@ -414,7 +436,7 @@ async function assembleApp(options, cleanup) {
     const header = req.headers.authorization;
     if (!header) return next();
     try {
-      req.auth = await verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl });
+      req.auth = await authenticateBearer(header);
       return next();
     } catch (error) {
       logger.info('mcp_bearer_refused', { reason: String(error?.message ?? 'invalid').slice(0, 160) });
@@ -438,7 +460,7 @@ async function assembleApp(options, cleanup) {
     const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
       .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
     cleanup.stopRestartReadback = startRestartReadback({ ...createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-      paused: (id) => stopGuard.stoppedNow() || stopGuard.isSuspended(id) }), logger, now });
+      paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }) }), logger, now });
   }
 
   const close = () => closeApp(cleanup);

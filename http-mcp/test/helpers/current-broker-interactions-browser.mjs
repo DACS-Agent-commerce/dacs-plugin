@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { startProtocolHarness, addSeller } from '../dacs-loopback-fixture.test.mjs';
 import { startAgreementChain } from './offline-agreement-fixture.mjs';
 import { tool, linkedUser } from './flows.mjs';
+import { openWalletLink } from './wallet-link.mjs';
 import { launchTestChrome, openRecordedPage, createCleanupStack, freshPassword, uiCreate, uiUnlock, UI } from './embedded-wallet-fixtures.mjs';
 import { contentHash } from '@kynesyslabs/dacs';
 
@@ -31,7 +32,7 @@ export async function browserBrokerSetup(t, store) {
   });
   const user = await linkedUser(h);
   const link = await tool(h, user, 'start_wallet_link');
-  await page.goto(link.linkUrl);
+  await openWalletLink(page, link);
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   const password = freshPassword();
   const address = await uiCreate(page.locator('#embedded-wallet'), password);

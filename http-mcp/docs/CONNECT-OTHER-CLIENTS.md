@@ -113,7 +113,9 @@ depends on the requested OAuth scopes and configured services:
   `get_purchase_status`, `verify_deal`, `cancel_wallet_handoff`.
 
 Open any returned portal/approval URL in the browser to complete the user's
-wallet interaction, then use the status/readback tools. Client sign-in does
+wallet interaction, then use the status/readback tools. `start_wallet_link`
+also returns a `proofCode`: show it to the user, who types it into the opened
+page. Never put it in a URL. Client sign-in does
 not enable held wallet writes or change purchase admission. An unknown write
 outcome remains readback-only; do not retry a broadcast or request a second
 payment.
