@@ -43,7 +43,7 @@ const legacy = {
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
   // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
   // Approved testnet boot profile sets sdk: true via readTp1Transport, held testnet keeps sdk: null, and seller-derived text is sanitized via sellerTextLine.
-  'portal.js': 'undefined',
+  'portal.js': '46c19ecf1450dcff5764654df19a96e892a62da721039ed3ce9d5737cac83b4b',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
