@@ -278,9 +278,11 @@ for (const auto of [false, true]) {
       await refuseOnce(h, CHANGES.at(-1)[1], { ext });
       setWallet(h, { provider: right.provider });
       Object.assign(h.state, { status, evidence });
-      const views = () => h.requests.filter((r) => r.path.endsWith('/view')).length, before = views();
+      const views = () => h.requests.filter((r) => r.path.endsWith('/view')).length, before = views(), logged = h.log().length;
       await h.click(SEND_LABEL);
       assert.equal(views(), before + 1, status);
+      // The page shows the state it read; a refusal would send the buyer to look for a payment that nobody asked for.
+      assert.equal(h.log().slice(logged), '', status);
       assert.deepEqual([...right.calls, ...right.relayAccess, ...h.reports()], [], status);
       assert.ok(!h.buttons().includes(SEND_LABEL), `${status}: ${JSON.stringify(h.buttons())}`);
       assert.ok(!h.text().includes(CHANGED), `${status}: ${h.text()}`);
