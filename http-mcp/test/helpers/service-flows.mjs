@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
+import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createBridgeSelector } from '../../src/sdk/switch-on.mjs';
@@ -46,7 +47,8 @@ export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
   const w = deliveryWorld({ clock, network: held.transport.pins.network }), calls = recordWalletCalls(w.delivery), parts = serviceParts(w, held, endpoint);
   t.after(() => { w.close(); journal.close(); rmSync(dir, { recursive: true, force: true }); });
   const post = await serveDelivery(t, w);
-  const evidence = await mountEvidence(t, { ...w, journal, now: clock.now, readPurchase: (id, token) => ({ ...w.purchases.portalOperation(id, token), kind: 'purchase' }),
+  const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
+  const evidence = await mountEvidence(t, { ...w, journal, recorder, now: clock.now, readPurchase: (id, token) => ({ ...w.purchases.portalOperation(id, token), kind: 'purchase' }),
     readRetirementNonce: async () => ({ status: 'observed', nonce: 2 }) });
   async function purchase(jobId, wallet = w.wallet) {
     const seeded = await seedDelegatedPurchase(w, held, seller, { wallet, jobId, endpoint, ...parts }), { id, token } = seeded;

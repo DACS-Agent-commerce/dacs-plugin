@@ -90,7 +90,7 @@ const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt
 const optional = 'planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
-const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports'], 'protocol/recheck': ['paymentStatus', 'verification'] };
+const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll'], 'protocol/recheck': ['paymentStatus', 'verification'] };
 const release = 'walletRelease.state walletRelease.purchaseId';
 const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
@@ -142,7 +142,7 @@ const extras = {
   approve: 'payload payload.message paymentFeeCeilingOs relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
-  report: 'verification.outcome verification.chainMode paymentStatus walletReports',
+  report: 'verification.outcome verification.chainMode paymentStatus walletReports poll.pending poll.afterMs',
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
   'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus verification',
@@ -375,12 +375,13 @@ function scan(found) {
 }
 
 // Kept wallet reports, and the verification of a recheck that read a kept report, are answered only around a stop file, which these fixtures
-// do not have. The other key combinations are ones no request can get: a relay capability comes only with a payload and a refusal only without one,
+// do not have. A report's `poll` comes only while its payment read outlasts one poll, and these fixtures answer that read at once
+// (purchase-decline-release.test.mjs has one that waits). The other key combinations are ones no request can get: a relay capability comes only with a payload and a refusal only without one,
 // automatic advance is refused together with Start approval, and its recheck route is mounted only with it. A payment's fee limit comes only
 // with a payload too, and a purchase that can still be declined has no payment to tell about.
 const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
   || (keys.includes('canDecline') && keys.includes('paymentStatus'))
-  || (action === 'report' && keys.includes('walletReports'))
+  || (action === 'report' && (keys.includes('walletReports') || keys.includes('poll')))
   || (action === 'protocol/recheck' && keys.includes('verification'))
   || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
 /** The return shapes of a route in source order, and those of them that no request of these fixtures can get. */
@@ -398,7 +399,7 @@ function branches(path) {
   const some = sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
   for (const option of some) answers = combine(answers, [[], [option]]);
-  if (action === 'report') answers = answers.filter(keys => !(keys.includes('walletReports') && keys.includes('paymentStatus')));
+  if (action === 'report') answers = answers.filter(keys => !(keys.includes('walletReports') && (keys.includes('paymentStatus') || keys.includes('poll'))));
   const labels = answers.map(keys => branch(keys));
   return { branches: labels, unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
 }
