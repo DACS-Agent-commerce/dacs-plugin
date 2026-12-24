@@ -18,7 +18,7 @@ const { buyerRequests, lane } = await import('./helpers/signed-relay-world.mjs')
 const { recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { FREED, unresolved } = await import('./helpers/ungranted-handout.mjs');
 
-const child = (name) => fileURLToPath(new URL(`./helpers/${name}.mjs`, import.meta.url));
+const child = (file) => fileURLToPath(new URL(`./helpers/${file}`, import.meta.url));
 const HASH = 'e5'.repeat(32), LIMIT = { timeout: 180_000 };
 // The payment's grant, and whether its relay capability is still there.
 const grantOf = ({ h }, { id }) => ({ ...h.app.db.prepare(`SELECT lane_stage AS stage, expires_at AS expires, lease_hash AS lease,
@@ -38,7 +38,7 @@ function serverProcess(t, script, input) {
 // The wallet asks for its lease over that process, which ends itself at `stop`. Its clock runs a minute behind.
 async function signatureInChild(t, w, order, stop) {
   const { h, journalPath, buyer } = w, { wallet } = buyer.user, { publicOrigin } = h.config, behindMs = MINUTE;
-  const relay = serverProcess(t, child('relay-kill-child'), { path: h.app.db.location(), journalPath, accountId: buyer.accountId, publicOrigin, stop, behindMs });
+  const relay = serverProcess(t, child('relay-kill-child.mjs'), { path: h.app.db.location(), journalPath, accountId: buyer.accountId, publicOrigin, stop, behindMs });
   const origin = await relay.line();
   assert.match(origin ?? '', /^http:/, 'the other server serves the relay');
   const steps = lane({ wallet, ...buyerRequests({ wallet: () => wallet, clock: { now: () => Date.now() - behindMs }, origin: () => origin, publicOrigin }) }, order.relay);
@@ -106,7 +106,7 @@ test('a server process killed between the close of a payment and the free: the w
   assert.equal((await order.steps.bind()).status, 200);
   await w.restart();
   const { h, journalPath, buyer } = w, { accountId, user: { wallet } } = buyer;
-  const first = serverProcess(t, child('cancel-kill-child'), { path: h.app.db.location(), journalPath, accountId, operationId: order.id, wallet: wallet.address,
+  const first = serverProcess(t, child('cancel-kill-child.mjs'), { path: h.app.db.location(), journalPath, accountId, operationId: order.id, wallet: wallet.address,
     bindingDigest: h.app.services.switchOn.currentBindingDigest(), nonce: order.content.nonce - 1 });
   assert.deepEqual([await first.line(), await first.ended], ['closed', 'SIGKILL']);
 
