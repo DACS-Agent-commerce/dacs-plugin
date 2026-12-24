@@ -322,6 +322,7 @@ test('a Start that is dropped or runs out between two stage 3 requests sends no 
       const w = makeStagedWorld(fx, {
         onStage: async (asked) => {
           if (asked !== stage) return fx.answers[asked];
+          if (answered) throw new Error(`${name}: asked again`); // ends the Start, whose waits take no time here
           answered = true;
           return { status: 202, json: { error, message: 'still waiting' } };
         },

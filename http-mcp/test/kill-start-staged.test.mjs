@@ -566,29 +566,33 @@ test('C6: late KILL during held Start awaits stops next step and publication, co
   }
 });
 
-test('C6: a stop file that appears at any later check of a staged Start route and stays refuses the request, which asks nothing further and saves one pause', async (t) => {
-  // One request of `stage` with its stop checks counted. The stop file appears at check number `at`; 0 leaves it out.
-  const request = async (stage, at = 0) => {
+test('C6: a stop file that appears at any later check of a staged Start route and stays, or a pause another request saves while the route waits, refuses the request, which asks nothing further and leaves one pause', async (t) => {
+  // One request of `stage` with its stop checks counted. The stop file appears at check number `at`; 0 leaves it out. With `wait`,
+  // another request meets a stop that is gone again and saves the pause while this one waits at that point.
+  const request = async (stage, { at = 0, wait = null } = {}) => {
     let armed = false, checks = 0, atStop = null;
     const asked = () => [s.world.actions(), s.world.selected.length, s.world.nonces.length];
     const s = await stopStagedWorld(t, {
       stopWrap: (raw, dir) => () => { if (armed && (checks += 1) === at) { writeFileSync(join(dir, 'KILL'), ''); atStop = asked(); } return raw(); },
     });
     const record = stage === 'start' ? null : await s.world.openStage(stage);
+    if (wait) s.world.points[wait] = () => { s.guard().commitObservation({ operationId: s.world.id, route: 'intent/start' }); atStop = asked(); };
     armed = true;
     const answer = await (stage === 'start' ? s.world.start({ buyerClick: true }) : s.world.stage(stage, s.world.signed[stage]()));
     armed = false;
     return { world: s.world, suspendRow: s.suspendRow, answer, checks, atStop, asked: asked(), record };
   };
   for (const stage of ROUTES) {
-    const dry = await request(stage);
+    const dry = await request(stage), steps = dry.world.actions().map((action) => `${action}:end`);
     assert.equal(dry.answer.status, 200, `${stage}: ${dry.answer.text}`);
-    assert.ok(dry.checks >= 4, `${stage}: ${dry.checks} checks`);
-    for (let at = 2; at <= dry.checks; at += 1) {
-      const { world, suspendRow, answer, atStop, asked, record } = await request(stage, at), label = `${stage}, check ${at} of ${dry.checks}`;
-      assert.deepEqual(refused(answer), STOPPED, label);
-      assert.deepEqual(asked, atStop, `${label}: no client step, session or nonce read after the stop`);
-      assert.deepEqual(Object.keys(answer.body).filter((name) => !['error', 'message', 'details'].includes(name)), [], `${label}: nothing to sign is given out`);
+    assert.ok(dry.checks >= 4 && steps.length > 0, `${stage}: ${dry.checks} checks, waits for ${steps}`);
+    const cases = (stage === 'start' ? ['selector', ...steps, 'nonce'] : steps).map((wait) => [`pause during ${wait}`, { wait }, SUSPENDED]);
+    for (let at = 2; at <= dry.checks; at += 1) cases.push([`stop at check ${at} of ${dry.checks}`, { at }, STOPPED]);
+    for (const [name, change, refusal] of cases) {
+      const { world, suspendRow, answer, atStop, asked, record } = await request(stage, change), label = `${stage}, ${name}`;
+      assert.deepEqual(refused(answer), refusal, label);
+      assert.deepEqual(asked, atStop, `${label}: no client step, session or nonce read after it`);
+      assert.deepEqual(Object.keys(answer.body).filter((member) => !['error', 'message', 'details'].includes(member)), [], `${label}: nothing to sign is given out`);
       assert.deepEqual([suspendRow().length, world.record()], [1, record], `${label}: one pause, and no step opens`);
     }
   }

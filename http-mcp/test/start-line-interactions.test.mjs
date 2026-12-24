@@ -487,7 +487,7 @@ test('3d: a page loaded after a server restart shows a signed purchase whose req
   assert.deepEqual([status, view.status, view.delivery, view.expiresAt], [200, 'agreement_pending', { id: delivery.id, state: 'issued' }, row.expiresAt], 'the saved delivery and deadline');
   const b = attachBrowserToLiveWorld(w), h = mountOpenStartPage(w, b, view);
   let starts = 0;
-  b.run = async () => { starts += 1; };
+  b.run = async () => { starts += 1; return view; };
   await h.start();
   await flush();
   assert.ok(h.document.getElementById('flow').text.includes('agreement-signing'), 'the page shows the saved step');
