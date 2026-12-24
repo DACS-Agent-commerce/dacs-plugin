@@ -10,7 +10,8 @@
 // Requests become frozen intents before any adapter call. Raw store heads become empty, resumable or
 // closed once. Resumption requires identical identity/bytes and a nonempty prefix from the next stage.
 // Normal execution advances with the same transition rule. Started, unknown and final records close lanes.
-// records.head(lane) -> {revision, signed, last}, with raw signed/newest records (absent on empty lanes).
+// records.head(lane) -> {revision, signed, last, sends}, with raw signed/newest records (absent on empty lanes) and how often
+// the lane's message may have gone out.
 // records.append(lane, expectedRevision, record) -> {revision}; the record store owns persistence.
 // All authority/stop reads, including effect tails, share 10,000 ms. Sign, send and record waits have no
 // imposed deadline. The fence is held until every invoked inner signer and send settles; a hung inner call
@@ -28,6 +29,8 @@ const STAGES = [...new Set([...WORKFLOWS.values()].flat())];
 const KINDS = new Set(['signing-started', 'signed', 'signed-held', ...STAGES.flatMap((stage) => ['started', 'withheld', 'unknown', 'acknowledged'].map((suffix) => `${stage}-${suffix}`))]);
 // A message whose send has no saved answer. Only a request that says so (`retained.again`) continues from one.
 const SENT_BEFORE = new Set(['dispatch-started', 'dispatch-unknown']);
+// A message goes out at most this often. The pass reads the count under the wallet's lock, so it holds over all tabs.
+const MESSAGE_SENDS = 2;
 const nonemptyString = (value) => typeof value === 'string' && value !== '';
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, index) => byte === b[index]);
 
@@ -85,7 +88,7 @@ function nextStage(workflow, last) {
 
 // Parse once, before any further await. Missing/invalid signed values never reach the resume policy.
 function laneState(head, again) {
-  const { revision, signed, last } = head ?? {};
+  const { revision, signed, last, sends } = head ?? {};
   if (!Number.isSafeInteger(revision) || revision < 0) throw new TypeError('record store returned a malformed lane revision');
   if (revision === 0 && signed == null && last == null) return { state: 'empty', revision };
   const closed = { state: 'closed', revision };
@@ -95,7 +98,8 @@ function laneState(head, again) {
   const copied = Uint8Array.from(bytes);
   const identity = Object.fromEntries(IDENTITY_KEYS.map((key) => [key, signed[key]]));
   if (!Object.values(identity).every(nonemptyString)) return closed;
-  const next = nextStage(workflow, last) ?? (again && workflow === 'dispatch' && last?.stage === 'dispatch' && SENT_BEFORE.has(last.kind) ? 'dispatch' : undefined);
+  const next = nextStage(workflow, last) ?? (again && workflow === 'dispatch' && last?.stage === 'dispatch' && SENT_BEFORE.has(last.kind)
+    && Number.isSafeInteger(sends) && sends < MESSAGE_SENDS ? 'dispatch' : undefined);
   return next === undefined ? closed : { state: 'resumable', revision, workflow, bytes: copied, identity: Object.freeze(identity), next };
 }
 function mayResume(state, own) {

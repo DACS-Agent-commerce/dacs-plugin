@@ -292,6 +292,7 @@ test('one wallet consent stays valid through two refreshes and signer tail, perm
 });
 
 const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const SENT_TWICE = 'Your wallet already sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 
 function IntentMismatchErrorOrSuperseded(err) {
   return err && err.name === 'IntentMismatch';
@@ -965,11 +966,11 @@ test('a matching wallet record of the Agreement record claim, which is no step t
   assert.equal(w.signed.length, 0);
 });
 
-/** Every lane of the wallet holds a signature sent before without a saved answer, under the revision this Start approves. */
-const sentBefore = (input, revisionOf) => async (lane) => {
+/** Every lane of the wallet holds a signature sent before without a saved answer, or the records `kinds`, under the revision this Start approves. */
+const sentBefore = (input, revisionOf, kinds = ['signed', 'dispatch-started', 'dispatch-unknown']) => async (lane) => {
   const [, operationId, , hash] = JSON.parse(lane);
   return { success: true, data: { lane, identity: { operationId, pinVersion: 'pin-1', approvalRevision: await revisionOf(hash) }, hash,
-    records: ['signed', 'dispatch-started', 'dispatch-unknown'].map((kind, i) => ({ seq: i + 1, kind, passId: 'p1', ...(i ? { stage: 'dispatch' } : {}) })) } };
+    records: kinds.map((kind, i) => ({ seq: i + 1, kind, passId: 'p1', ...(i ? { stage: 'dispatch' } : {}) })) } };
 };
 
 test('one Start sends one kept signature, and the next Start may send the next one', async () => {
@@ -986,6 +987,24 @@ test('one Start sends one kept signature, and the next Start may send the next o
   await w.gate.open(intent, { start: w.gate.beginStart(w.wallet) });
   assert.equal((await delegation()).submitted, 'taken');
   assert.deepEqual([w.resumed.length, w.signed], [2, []]);
+});
+
+test('a kept signature that went out twice is not sent by any later Start, which says what the buyer can do; a send that was held back does not count', async () => {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) }), intent = await portal.buildIntent(input);
+  const started = 'dispatch-started', unknown = 'dispatch-unknown', held = [started, 'dispatch-withheld'];
+  for (const [kinds, allowed] of [[['signed', ...held, ...held, ...held], true], [['signed', started, unknown, ...held], true], [['signed', started, unknown, 'signed-held'], true],
+    [['signed', started, unknown, started, unknown], false], [['signed', started, unknown, started], false], [['signed', started, started, unknown], false],
+    [['signed', started, unknown, ...held, started, unknown], false], [['signed', started, unknown, started, 'dispatch-acknowledged'], false]]) {
+    const sent = [], w = await openTestnet({ onHistory: sentBefore(input, () => approvalRevision(intent), kinds) });
+    w.dialogs.length = 0;
+    const send = w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async (signature) => { sent.push(signature); return 'taken'; } });
+    if (allowed) assert.equal((await send).submitted, 'taken', kinds.join());
+    else {
+      const refusal = await send.then(() => null, (error) => error);
+      assert.deepEqual([refusal?.name, refusal?.field, refusal?.message, refusal?.signatureNotKept, refusal?.outcomeUnknown], ['IntentMismatch', 'step', SENT_TWICE, true, undefined], kinds.join());
+    }
+    assert.deepEqual([sent.length, w.claims.length, w.signed, w.dialogs], [Number(allowed), Number(allowed), [], []], kinds.join());
+  }
 });
 
 test('while a kept signature is armed, the wallet may neither sign its message nor send the signature of another one', async () => {

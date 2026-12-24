@@ -6,7 +6,8 @@
 // the kept signature of its begin, delegation, identity or Agreement message once
 // more, when the server still asks for exactly that message under the same
 // approval and the wallet has no answer saved for it (gate.mjs readLane); that send
-// needs a claim too. No other retained wallet message is ever sent again.
+// needs a claim too, and a message goes out at most twice in all. No other retained
+// wallet message is ever sent again.
 // IndexedDB transactions serialize competing claims on the same object store.
 // No secrets, signatures or recovery phrases are stored here.
 import { IntentMismatch } from './intent.mjs';

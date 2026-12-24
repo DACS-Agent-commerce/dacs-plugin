@@ -564,6 +564,7 @@ test('4: follow one Start from the first page through all six routes to the sign
 });
 
 const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const SENT_TWICE = 'Your wallet already sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const WAY_OUT = 'Your wallet already made a signature in this start, and it does not sign or send it again. Nothing was paid. End this purchase and prepare a new one.';
 const RETRY_OR_UNSIGNED = /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)/i;
 const ENDED = /This purchase has ended\./;
@@ -1019,18 +1020,63 @@ for (const at of KEPT_STEPS.filter(({ step }) => step !== 'identity')) {
   });
 }
 
-test('kept signature: each Start sends it once, and a Start the server refuses again leaves it for the next one', async (t) => {
-  const k = await keptWorld(t), at = KEPT_STEPS[1], page = await k.page();
+const SENT_TWICE_KINDS = [...FIRST_SEND, ...FIRST_SEND.slice(1)];
+
+for (const at of KEPT_STEPS) {
+  test(`kept ${at.step} signature: it goes out once more after a refusal, and then no Start sends it, also after a reload and in another tab`, async (t) => {
+    const k = await keptWorld(t), page = await k.page(), signatures = at.index + 1;
+    k.w.before[at.action] = () => { throw new OperationError('write-fee-cap', 'over the limit'); };
+    for (const end of [WAY_OUT, 'Your wallet sent the signature it already had, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.']) {
+      const refusal = await page.run().then(() => null, (error) => error);
+      assert.equal(refusal?.code, 'write-fee-cap');
+      assert.ok(refusal.message.endsWith(` ${end}`), refusal.message);
+    }
+    assert.deepEqual([page.sent(at).length, new Set(page.sent(at)).size, k.signed.length, k.kinds(at)], [2, 1, signatures, SENT_TWICE_KINDS]);
+    // The server would take it now, and no Start sends it.
+    delete k.w.before[at.action];
+    const other = await k.page();
+    for (const tab of [page, other, null]) {
+      if (!tab) k.restart();
+      const next = tab ?? await k.page(), sent = next.sent(at).length;
+      const refusal = await next.run().then(() => null, (error) => error);
+      assert.deepEqual([refusal?.message, refusal?.outcomeUnknown], [SENT_TWICE, undefined]);
+      assert.deepEqual([next.sent(at).length, k.signed.length, k.kinds(at), k.w.asked.includes(at.step)], [sent, signatures, SENT_TWICE_KINDS, false]);
+    }
+    // The wallet is free: it signs for another purchase at once, and it was handed nothing to pay or create.
+    const session = (await k.page()).session, effect = { purpose: at.purpose, operationId: 'other', approvalRevision: 'revision', approval: () => true, submit: async () => 'taken' };
+    assert.deepEqual([(await session.request({ method: 'sign', params: ['another purchase'], effect })).success, k.w.delivery ?? null], [true, null]);
+  });
+}
+
+test('kept signature: one that never left the wallet goes out and once more after a refusal, and then not again', async (t) => {
+  const k = await keptWorld(t), at = KEPT_STEPS[1], first = await k.page();
+  k.idb.cutAt(([record]) => record?.kind === 'signed' && k.signed.length === at.index + 1, 'after');
+  first.run().catch(() => {});
+  await until(() => k.idb.dead, 'signed');
+  k.restart();
+  const page = await k.page();
   k.w.before[at.action] = () => { throw new OperationError('write-fee-cap', 'over the limit'); };
-  for (let start = 1; start <= 3; start++) {
-    const refusal = await page.run().then(() => null, (error) => error);
-    assert.equal(refusal?.code, 'write-fee-cap');
-    assert.ok(refusal.message.endsWith(` ${start === 1 ? WAY_OUT : 'Your wallet sent the signature it already had, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.'}`), refusal.message);
-    assert.deepEqual([page.sent(at).length, new Set(page.sent(at)).size, k.signed.length], [start, 1, 2]);
-  }
+  for (let start = 1; start <= 2; start++) await assert.rejects(page.run(), { code: 'write-fee-cap' });
   delete k.w.before[at.action];
-  k.finished(await page.run());
-  assert.equal(page.sent(at).length, 4);
+  await assert.rejects(page.run(), { message: SENT_TWICE });
+  assert.deepEqual([first.sent(at), page.sent(at).length, k.signed.length, k.kinds(at)], [[], 2, 2, SENT_TWICE_KINDS]);
+});
+
+test('kept signature: of two tabs that both approved to send it once more, one sends it', async (t) => {
+  const k = await keptWorld(t), at = KEPT_STEPS[0], open = later(), lose = (path, go) => (path === at.route ? lost() : go()), page = await k.page({ net: lose });
+  await assert.rejects(page.run());
+  // Both read the wallet's records before either sends; the second one approves once the first request is on its way.
+  const approve = later(), second = await k.page({ net: lose, dialog: async () => { await approve.promise; return true; } });
+  const newer = second.run().then(() => null, (error) => error);
+  await until(() => second.dialogs.length === 1, 'the second tab\'s dialog');
+  const first = await k.page({ net: async (path, go) => { if (path !== at.route) return go(); approve.resolve(); await open.promise; return lost(); } }), older = assert.rejects(first.run(), { outcomeUnknown: true });
+  await until(() => first.sent(at).length === 1, 'the first tab\'s send');
+  for (let turn = 0; turn < 50; turn++) await flush();
+  open.resolve();
+  await older;
+  assert.equal((await newer)?.outcomeUnknown, true, 'this tab cannot tell what became of the other one\'s request');
+  assert.deepEqual([first.sent(at).length, second.sent(at), k.signed.length, k.kinds(at)], [1, [], 1, SENT_TWICE_KINDS]);
+  await assert.rejects((await k.page()).run(), { message: SENT_TWICE });
 });
 
 test('kept signature: it goes out while its lane has room for the send and its outcome, and not after', async (t) => {

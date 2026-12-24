@@ -102,7 +102,40 @@ test('a message sent without a saved answer goes out once more only when asked f
   }
 });
 
-test('another approval or purchase does not send a kept message, and no payment or Agreement CREATE lane is sent again', async (t) => {
+const TWICE = ['signed', 'dispatch-started', 'dispatch-unknown', 'dispatch-started', 'dispatch-unknown'];
+
+test('a message of a Start goes out at most twice, also after a reload, and the wallet then signs for another purchase', async (t) => {
+  for (const purpose of ['delegation', 'identity-presentation', 'agreement']) {
+    const w = await messages(t, purpose), given = [], submit = async (signature) => { given.push(signature); throw new Error('lost'); }, kinds = () => w.rows().map(({ kind }) => kind);
+    assert.equal((await w.sign({ submit })).error.code, 'outcome_unknown');
+    await w.reload();
+    assert.equal((await w.resume({ again: true, submit })).error.code, 'outcome_unknown');
+    assert.deepEqual([given.length, new Set(given).size, kinds()], [2, 1, TWICE], purpose);
+    for (const reload of [false, true]) {
+      if (reload) await w.reload();
+      assert.equal((await w.resume({ again: true, submit })).error.code, 'eb_resume_not_allowed', purpose);
+    }
+    assert.deepEqual([given.length, kinds(), w.signatures.length], [2, TWICE, 1], purpose);
+    assert.equal((await w.sign({ operationId: 'other' })).success, true, 'the wallet is free');
+    t.mock.restoreAll();
+  }
+});
+
+test('two tabs that both ask to send a kept message once more send it once between them', async (t) => {
+  const w = await messages(t, 'delegation'), open = Promise.withResolvers(), given = [];
+  await w.sign({ submit: async () => { throw new Error('lost'); } });
+  const first = w.session.request({ method: 'resumeEffect', params: [{ lane: w.lane }], effect: { ...w.effect, again: true, submit: async () => { given.push('first'); await open.promise; throw new Error('lost'); } } });
+  while (!given.length) await settle();
+  await w.open();
+  const second = w.resume({ again: true, submit: async () => { given.push('second'); return 'accepted'; } });
+  for (let turn = 0; turn < 20; turn++) await settle();
+  assert.deepEqual(given, ['first'], 'the second tab waits');
+  open.resolve();
+  assert.deepEqual([(await first).error.code, (await second).error?.code], ['outcome_unknown', 'eb_resume_not_allowed']);
+  assert.deepEqual([given, w.rows().map(({ kind }) => kind)], [['first'], TWICE]);
+});
+
+test('another approval or purchase does not send a kept message,and no payment or Agreement CREATE lane is sent again', async (t) => {
   const w = await messages(t, 'delegation');
   await w.sign({ submit: async () => { throw new Error('lost'); } });
   const rows = w.rows();

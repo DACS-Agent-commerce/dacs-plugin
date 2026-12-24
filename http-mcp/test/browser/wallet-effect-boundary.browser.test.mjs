@@ -929,9 +929,9 @@ const RESUME_ANSWERS = [
 ];
 const IDENTITY = { operationId: 'op-1', pinVersion: 'pin-1', approvalRevision: 'approval-1' };
 const storedSigned = (overrides) => ({ kind: 'signed', workflow: 'dispatch', bytes: new Uint8Array([7, 8, 9, 10]), ...IDENTITY, ...overrides });
-function craftedRecords(signed, last = signed, revision = 3) {
+function craftedRecords(signed, last = signed, revision = 3, sends = 1) {
   const appended = [];
-  return { appended, head: async () => ({ revision, signed, last }), append: async (lane, expected, record) => { appended.push(record.kind); return { revision: expected + 1 }; } };
+  return { appended, head: async () => ({ revision, signed, last, sends }), append: async (lane, expected, record) => { appended.push(record.kind); return { revision: expected + 1 }; } };
 }
 const resumeRequest = (w, names = ['dispatch']) => ({ sign: undefined, retained: { bytes: new Uint8Array(w.SIGNED_BYTES) }, stages: stagesOf(w, names) });
 function noResumeEffects(w) {
@@ -978,6 +978,24 @@ test('a request that continues a sent message adds exactly two states of the dis
     }
   }
   assert.deepEqual(added, [['dispatch', 'dispatch-started', 'dispatch', ['dispatch'], {}], ['dispatch', 'dispatch-unknown', 'dispatch', ['dispatch'], {}]]);
+});
+
+test('a sent message is continued after one send only, and a lane that does not say how often it was sent is closed', async () => {
+  for (const kind of ['dispatch-started', 'dispatch-unknown']) for (const [sends, code] of [[1, undefined], [2, 'eb_resume_not_allowed'], [3, 'eb_resume_not_allowed'], [null, 'eb_resume_not_allowed'], ['many', 'eb_resume_not_allowed']]) {
+    const w = createWorld({ records: craftedRecords(storedSigned(), { kind, stage: 'dispatch' }, 3, sends) }), request = resumeRequest(w);
+    const { error } = await w.settled(w.runPass({ ...request, retained: { ...request.retained, again: true } }));
+    assert.deepEqual([error?.code, w.counts.transport, w.records.appended], [code, code ? 0 : 1, code ? [] : ['dispatch-started', 'dispatch-acknowledged']], `${kind} ${sends}`);
+  }
+});
+
+test('the head of a stored lane counts the sends that may have gone out, not those that were held back', async () => {
+  const store = createDurableRecordStore({ indexedDB: createFakeIndexedDb(), locks: {} }), counts = [];
+  let revision = 0;
+  for (const [kind, passId] of [['signed', 'a'], ['signed-held', 'a'], ['dispatch-started', 'b'], ['dispatch-withheld', 'b'], ['dispatch-started', 'c'], ['dispatch-unknown', 'c'], ['dispatch-started', 'd']]) {
+    ({ revision } = await store.append('lane', revision, { ...(kind === 'signed' ? storedSigned() : { ...IDENTITY, kind, stage: 'dispatch' }), lane: 'lane', passId }));
+    counts.push((await store.head('lane')).sends);
+  }
+  assert.deepEqual(counts, [0, 0, 1, 0, 1, 1, 2]);
 });
 
 test('cold2 F1 request identities are primitive nonempty strings before every adapter in both modes', async (t) => {

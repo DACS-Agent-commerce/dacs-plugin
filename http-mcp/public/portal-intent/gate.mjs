@@ -19,7 +19,8 @@
 // a signature or an approved write still pending from an older Start can
 // neither revive its intent, nor sign under the newer one, nor be issued.
 // A step whose signature the wallet kept is not signed again: when the server
-// still asks for exactly that message, one Start sends the kept signature once.
+// still asks for exactly that message, one Start sends the kept signature once,
+// and it goes out at most twice in all.
 // The one exception to "derived and checked" is the operator RPC auth
 // signatures the SDK session makes inside the Agreement CREATE request
 // (intent.mjs OPERATOR_AUTH_SIGNATURES): the wallet builds those bytes itself
@@ -60,6 +61,9 @@ const START_STEPS = ['begin', 'delegation', 'identity', 'agreement'];
 // holds 64 records (MAX_LANE_RECORDS), and a send needs two of them.
 const SEND_AGAIN = ['signed', 'signed-held', 'dispatch-withheld', 'dispatch-started', 'dispatch-unknown'];
 const LANE_ROOM = 62;
+// A message goes out at most twice in all, counted in the wallet's own records. The wallet counts again under its lock.
+const MESSAGE_SENDS = 2;
+const SENT_TWICE = 'Your wallet already sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -185,8 +189,9 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     if (exactKeys(h, ['hash', 'identity', 'lane', 'records']) && h.lane === lane && h.identity === null && h.hash === null && Array.isArray(h.records) && h.records.length === 0) return false;
     if (h.lane === lane && h.identity?.operationId === operationId && h.identity?.approvalRevision === rev && h.hash === hash && Array.isArray(h.records) && h.records.length > 0) {
       if (START_STEPS.includes(step) && h.records.some((record) => record?.kind === 'signed')) {
-        if (holder && resentIn !== holder && SEND_AGAIN.includes(h.records.at(-1).kind) && h.records.length <= LANE_ROOM) return true;
-        throw Object.assign(new IntentMismatch('step', NOT_KEPT, { prefix: '' }), { signatureNotKept: true });
+        const count = (kind) => h.records.filter((record) => record?.kind === kind).length, sent = count('dispatch-started') - count('dispatch-withheld');
+        if (sent < MESSAGE_SENDS && holder && resentIn !== holder && SEND_AGAIN.includes(h.records.at(-1).kind) && h.records.length <= LANE_ROOM) return true;
+        throw Object.assign(new IntentMismatch('step', sent < MESSAGE_SENDS ? NOT_KEPT : SENT_TWICE, { prefix: '' }), { signatureNotKept: true });
       }
       throw unknownMismatch('step', operationId, 'this message already has a wallet record');
     }
