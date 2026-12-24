@@ -205,7 +205,7 @@ async function assembleApp(options, cleanup) {
   const held = new Map();
   const sdk = config.sdkPurchases === 'on'
     ? await composeSdkPurchasesOn({ held, config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
-      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: stopSync, preflight, purchaseClientNamespace })
+      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: stopSync, stoppedNow: stopGuard.stoppedNow, preflight, purchaseClientNamespace })
     : null;
   if (sdk) cleanup.closeSdk = () => sdk.close();
   let clientJournal = null, clientJournalOpens = 0;

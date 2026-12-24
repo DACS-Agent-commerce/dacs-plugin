@@ -861,7 +861,7 @@ export function clientLaneReader(signedLane) {
  * getTransactionFees. Never rejects for a failed binding; otherwise rejects
  * only with a database error.
  */
-export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
+export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, stoppedNow = null, preflight,
   held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, nodeWalletNamespace, receiptsNamespace, listingVerifierFactory = createListingVerifier }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
@@ -1059,6 +1059,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     }
     // Behind the hold, so a held server reserves nothing.
     if (name !== 'prepare') {
+      if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
       admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
     }
     return { accountId, wallet };
@@ -1070,7 +1071,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
@@ -1110,7 +1111,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     assertBeginAction(action);
     const buyer = admitBuyer(action, args);
     if (buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
-    if (stopped?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
+    if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
     admitEffect({ operationId: args.operationId, accountId, wallet, effect: action });
     return sellerGate.dispatchBuyerBegin({ accountId, wallet, action, args });
   }

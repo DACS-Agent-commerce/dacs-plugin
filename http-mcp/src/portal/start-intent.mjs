@@ -53,6 +53,11 @@ const UNFINISHED = { plan_in_progress: 'plan_in_progress', agreement_context_hel
 const refused = (reason) => new OperationError('intent_refused', `${reason}. Start again to go on from the saved steps.`);
 // A purchase past its time that nothing has ended yet: it may still have an unknown outcome, and no new Start goes on with it.
 const timeOver = () => new OperationError('intent_refused', 'The time to approve this purchase is over. Open the saved purchase to see where it stands.');
+// The client's own suspension is lifted by its own button only; until then it refuses every seller request of the purchase.
+const unsuspended = (operation) => {
+  if (saved(operation).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Load this page again, use “Re-check DACS steps” there, and then start again. This request signed and sent nothing.');
+  return operation;
+};
 const malformed = (field) => new OperationError('intent_refused', `malformed request: ${field}`);
 const notConfigured = (part, cause) => new OperationError('not_configured', `this server cannot run the purchase start: ${part} is unavailable`, undefined, { cause });
 const unfinished = (code, cause) => Object.assign(new OperationError(code, 'this step has not finished; ask again without a new signature', undefined, { cause }), { httpStatus: 202 });
@@ -125,9 +130,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     if (!operation || !(handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now()))) throw new OperationError('not_found', 'operation not found');
     return operation;
   }
-  /** The purchase and its Start record, once every binding of the record holds and, if given, `stage` is its open step. */
-  function recordChecks(operationId, token, recordId, stage) {
+  /** The purchase and its Start record, once every binding of the record holds and, if given, `stage` is its open step. `owned` runs once the token does. */
+  function recordChecks(operationId, token, recordId, stage, owned = () => {}) {
     const operation = authenticated(operationId, token);
+    owned();
     const record = typeof recordId === 'string' ? records.get(recordId) : undefined;
     // arrive() drops a purchase's previous record, so a replaced one is unknown.
     // A Start of another purchase or account answers as an unknown one.
@@ -172,6 +178,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
 
   // `answerView(operation, extra, sellerIdentity?)` is the purchase as a Start answers it. `ranOut(operation)` ends a purchase that ran out and frees its wallet.
   function mount(router, { api, json, answerView, address, ranOut = async () => {}, stopGuard = null }) {
+    // Of the six routes only a clicked `start` lifts a pause; the later ones refuse a paused purchase, also with a fresh signature.
+    // With `automatic` false only the stop is asked: before a replaced or late request is refused, so that it saves the pause too.
     const guard = (operationId, action, automatic = true) => { stopGuard?.afterAuthorization({ operationId, route: `intent/${action}`, automatic }); };
     const deliveryOf = (operation) => { const found = answerView(operation, {}, null).delivery; return found && { id: found.id, state: found.state }; };
     function planOf(operation) {
@@ -191,23 +199,23 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     const checks = (action) => ({ beforeRead(req) { req.startBody = readBody(action, req.body); if (readPurchase) assertPurchasePathOpen(); } });
 
     /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. */
-    async function prepareStart(first, token, operation) {
-      const fresh = () => stillOpen(recordChecks(first.operationId, token, first.id).operation);
+    async function prepareStart(first, token, operation, automatic) {
+      const fresh = () => unsuspended(stillOpen(recordChecks(first.operationId, token, first.id, undefined, () => guard(first.operationId, 'start', false)).operation));
       let binding = null, nonce = null;
       try { binding = await admittedBindingFor(operation); } catch { /* A failed selection admits nobody. */ }
       const checked = fresh();
-      guard(first.operationId, 'start', true);
+      guard(first.operationId, 'start', automatic);
       if (!binding) throw notConfigured('an admitted buyer session');
       if (!stepsSaved(saved(checked))) {
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet }))
-          .catch((error) => { fresh(); guard(first.operationId, 'start', true); throw error; });
+          .catch((error) => { fresh(); guard(first.operationId, 'start', automatic); throw error; });
         const afterBegin = fresh();
-        guard(first.operationId, 'start', true);
+        guard(first.operationId, 'start', automatic);
         if (result.message !== saved(afterBegin).sessionBegin?.buyerProofMessage) throw refused('the begin message is not the saved one');
       }
       try { nonce = await chain.getAddressNonce(first.wallet); } catch { /* Refused below. */ }
       const row = fresh();
-      guard(first.operationId, 'start', true);
+      guard(first.operationId, 'start', automatic);
       if (!Number.isSafeInteger(nonce) || nonce < 0 || !Number.isSafeInteger(nonce + 1)) throw notConfigured('the wallet nonce');
       return { row, plannedNonce: nonce + 1 };
     }
@@ -215,22 +223,23 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     /** Runs `work` as the one staged request of the purchase whose Start has `action` open, with the row read again after each client call. */
     async function staged(req, action, work) {
       const { token, intent } = req.startBody, id = req.params.id, field = SIGNATURE_FIELD[action], signature = req.startBody[field];
-      const { operation, record } = recordChecks(id, token, intent, action), running = flights.get(id);
+      const recordOf = (stage) => recordChecks(id, token, intent, stage, () => guard(id, action, false));
+      const { operation, record } = recordOf(action), running = flights.get(id);
       stillOpen(operation);
       if (running?.record === record && running.signature === signature && action === 'delegation') {
-        const answer = await running.done, landed = recordChecks(id, token, intent);
+        const answer = await running.done, landed = recordOf();
         if (landed.record !== running.landed) throw refused('this purchase start moved on');
         stillOpen(landed.operation);
-        guard(id, action, true);
+        guard(id, action);
         return answer;
       }
       if (running?.record === record && action === 'presentation' && signature === undefined) {
-        guard(id, action, true);
+        guard(id, action);
         throw unfinished('context_attempt_pending');
       }
       const flight = { record, signature, late: false };
       const current = () => {
-        const read = recordChecks(id, token, intent, action);
+        const read = recordOf(action);
         if (read.record !== record || flight.late) throw refused('this purchase start moved on');
         return read.operation;
       };
@@ -239,14 +248,14 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         try { return { row, p: saved(row), plan: planOf(row) }; } catch (error) { throw error.code === 'bootstrap_disposition_invalid' ? refused('the saved steps do not fit this one') : error; }
       };
       const step = { record, signature, read, given: signature === undefined ? {} : { [field]: signature },
-        guard: (automatic = true) => guard(id, action, automatic),
+        guard: () => guard(id, action),
         need(met) { if (!met) throw refused('the saved purchase does not fit this step'); },
         signs(needed) { if (needed !== (signature !== undefined)) throw refused(needed ? `a ${action} signature is required` : 'the purchase already holds this signature'); },
         async call(name, more = {}) {
           let result;
-          try { result = await clientStep(record, token, name, more); } catch (error) { current(); guard(id, action, true); throw UNFINISHED[error?.code] ? unfinished(UNFINISHED[error.code], error) : error; }
+          try { result = await clientStep(record, token, name, more); } catch (error) { current(); guard(id, action); throw UNFINISHED[error?.code] ? unfinished(UNFINISHED[error.code], error) : error; }
           const state = read();
-          guard(id, action, true);
+          guard(id, action);
           return { ...state, result };
         } };
       flight.done = alone(id, flight, async () => { const answer = await work(step); flight.landed = records.get(record.id); return answer; });
@@ -264,24 +273,29 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         return operation;
       }
       await ranOut(own());
-      const operation = own(), over = Boolean(saved(operation).bootstrapEnd) || deliveryOf(operation)?.state === 'claimed';
+      const operation = own();
+      guard(operation.id, 'start', false);
+      const over = Boolean(saved(operation).bootstrapEnd) || deliveryOf(operation)?.state === 'claimed';
       if (!over) stillOpen(operation);
       if (intentProfile(operation.terms, { sdk: true, sameWireProfile })?.kind !== 'tp1') throw new OperationError('intent_unsupported', 'this purchase keeps per-step wallet approvals');
       if (!over && operation.status !== 'agreement_pending') throw refused('the purchase ended or moved on');
       const missing = missingPart();
       if (missing) throw notConfigured(missing);
       if (!over && stepsSaved(saved(operation)) && !arrivals.has(id)) throw new OperationError('intent_refused', 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.');
-      guard(operation.id, 'start', buyerClick !== true);
+      const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
+      if (!over) unsuspended(operation);
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {
-        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation), plan = planOf(row), p = saved(row);
+        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true), plan = planOf(row), p = saved(row);
         const next = { stage: plan === null ? 'delegation' : plan.next ?? OPENS[plan.kind], resume: plan?.kind ?? null, ...(plan?.kind === 'create-recovery' ? { recovery: true } : {}) };
-        return advance(first, next, answerView(row, { start: {
+        const answer = advance(first, next, answerView(row, { start: {
           intent: { id: first.id, expiresAt: new Date(first.expiresAt).toISOString() },
           // The Listing saved with the purchase, unchanged: the wallet checks its hash against the terms.
           listing: p.listing, delegation: over ? null : draftOf(p), wallet: { plannedNonce }, resume: plan,
         }, paidWriteFeeCeilingOs }));
+        resume?.taken();
+        return answer;
       } catch (error) { dropIfCurrent(first); throw error; }
     }, checks('start')));
 
@@ -289,7 +303,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       let { p, plan } = step.read(), result;
       step.need(plan?.kind === 'begin');
       step.signs(Boolean(plan.needsProof));
-      step.guard(true);
+      step.guard();
       if (!p.sessionBegin.claim) {
         ({ p, plan, result } = await step.call('agreementBeginAccept', step.given));
         step.need(p.sessionBegin.claim && result.claim === p.sessionBegin.claim);
@@ -306,7 +320,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const { plan } = step.read();
       step.need(plan === null || plan.kind === 'reuse-delegation');
       step.signs(plan === null);
-      step.guard(plan !== null);
+      step.guard();
       const { p, plan: reached, result } = await step.call('agreementDelegation', step.given);
       step.need(reached?.kind === 'reuse-delegation' && p.identity && result.message === p.identity.message);
       const { challenge: { sessionNonce, expiresAt }, challengeScope: { generatedAt }, identity: { bundle, message } } = p;
@@ -318,11 +332,11 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       step.need(plan?.kind === 'pending' || (plan?.kind === 'reuse-delegation' && p.identity));
       // With no signature given or saved, the page reports that the challenge ran out. The client ends the purchase if it did.
       if (!p.buyerBundle && step.signature === undefined) {
-        step.guard(true);
+        step.guard();
         await step.call('agreementDelegation');
       }
       step.signs(!p.buyerBundle);
-      step.guard(Boolean(p.buyerBundle) || plan.next === 'context');
+      step.guard();
       if (plan.next !== 'context') ({ p, plan } = await step.call('agreementIdentityAccept', { presentationSignature: step.signature ?? keptPresentation(p) }));
       step.need(plan?.next === 'context');
       return advance(step.record, { stage: 'context' }, { next: 'context', challengeScope: { generatedAt: p.challengeScope.generatedAt } });
@@ -331,7 +345,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     router.post('/portal/api/purchase/:id/intent/context', json, api((req) => staged(req, 'context', async (step) => {
       let { p, plan } = step.read();
       step.need(plan?.next === 'context' || plan?.kind === 'accepted');
-      step.guard(true);
+      step.guard();
       if (plan.next && !p.contextAcceptance?.resolved && !contextUnknown(p)) ({ p, plan } = await step.call('agreementContextAccept'));
       if (plan?.next) {
         step.need(p.contextAcceptance?.resolved || contextUnknown(p));
@@ -345,7 +359,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const { plan } = step.read();
       step.need(['accepted', 'signed'].includes(plan?.kind));
       step.signs(plan.kind === 'accepted');
-      step.guard(plan.kind !== 'accepted');
+      step.guard();
       const { row, plan: reached } = await step.call('agreementSubmit', step.given);
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
