@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
+Files: 1146 (verbatim 366, edited 242, changed here 127, added 411).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -833,6 +833,7 @@ Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
 | `http-mcp/test/public-sr2-projection.browser.test.mjs` | `c19e1c86a6fa16635c87a6a99dcd96f37e1dc4e6` | changed here after a verbatim import: a wallet link opens with its separate code |
 | `http-mcp/test/public-sr2-projection.test.mjs` | `7a9d2bc74e19595d45f5ec8a9f108a8fdb7fbe8a` | verbatim |
 | `http-mcp/test/purchase-abuse-limits.test.mjs` | `f9d0b429fe4322b896a5641dcab066bcbaa32a7e` | verbatim |
+| `http-mcp/test/purchase-decline-rebuy.test.mjs` | `83388a5c430cb1fa48f96f7e9811be7706819d80` | added: check on the purchase page that a payment the wallet stopped is cancelled and the wallet buys again, and that a payment that may have been sent stays locked until it is read back |
 | `http-mcp/test/purchase-decline-release.test.mjs` | `8b13d11e428d216c9e3fc7842b385cd018f7dc31` | added: check that a payment the wallet stopped can be cancelled, and that a signed step, a failed read or a late request frees nothing |
 | `http-mcp/test/purchase-model-view.test.mjs` | `6d9e34f181d9fcf16bf22e4c9369c92431482411` | edited: comments and test names: internal review and process references removed; then changed here: the test that read `paymentEvidence` fields raw from the model copy now decodes the seller-data envelope and asserts the same values; then changed here: identification of seller data in purchase fields |
 | `http-mcp/test/purchase-plugin-stores.test.mjs` | `874309b63b91cd9f15a878e4b4ebfeec1da9f2ee` | added: check purchase replay, concurrent requests and approval binding |
