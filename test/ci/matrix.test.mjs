@@ -407,6 +407,70 @@ function changed(text, from, to) {
   return text.replace(from, () => to);
 }
 
+const ARCHIVE_SCRIPT = 'scripts/ci/sdk-archives.mjs';
+/** The jobs that pack the SDK archives from a commit, by workflow and job. No other job may. */
+const ARCHIVE_JOBS = ['http-mcp-tests.yml test', 'import-check.yml import-check', 'lint.yml eslint', 'stdio-buyer.yml sdk', 'stdio-mcp.yml test'];
+/** What names those archives: the script, the cache key, the shared folder and the npm cache that is filled from it. */
+const ARCHIVE_NAMES = ['sdk-archives.mjs', 'stdio-sdk-archives-', 'stdio-sdk-candidate', 'stdio-buyer-npm-cache'];
+const WORKFLOWS = '.github/workflows/';
+
+/** Every use of the packed SDK archives in `files` (path to text) outside ARCHIVE_JOBS and their workflows, every listed job that does not pack them, and every step or output there that hands them on. */
+function testArchiveProblems(files) {
+  const problems = [];
+  const packing = [];
+  for (const [file, text] of Object.entries(files)) {
+    const workflow = file.startsWith(WORKFLOWS) ? file.slice(WORKFLOWS.length) : null;
+    if (!ARCHIVE_JOBS.some((place) => place.split(' ')[0] === workflow)) {
+      if (file !== ARCHIVE_SCRIPT) problems.push(...ARCHIVE_NAMES.filter((name) => text.includes(name)).map((name) => `${file} names ${name}`));
+      continue;
+    }
+    if (/\bnpm publish\b|\bgh release\b/.test(text)) problems.push(`${file} publishes`);
+    for (const [id, job] of Object.entries(jobsOf(text))) {
+      if (job.replaceAll(/hashFiles\([^)]*\)/g, '').includes(ARCHIVE_NAMES[0])) packing.push(`${workflow} ${id}`);
+      const outputs = /^ {4}outputs:\n(?: {6}.+\n)+/m.exec(job)?.[0] ?? '';
+      const handsOn = [outputs, ...stepsOf(job).filter((step) => step.includes('actions/upload-artifact@'))];
+      if (handsOn.some((part) => /sdk-candidate|sdk-archives|\.tgz/.test(part))) problems.push(`${file}, job ${id}, hands the archives on`);
+    }
+  }
+  problems.push(...packing.filter((place) => !ARCHIVE_JOBS.includes(place)).map((place) => `another job packs the archives: ${place}`));
+  return [...problems, ...ARCHIVE_JOBS.filter((place) => !packing.includes(place)).map((place) => `this job does not pack the archives: ${place}`)];
+}
+
+test('only the listed jobs of the test workflows pack the SDK archives from a commit, and no job hands them on', async (t) => {
+  const paths = [WORKFLOWS, 'scripts/ci/'].flatMap((folder) => readdirSync(path.join(REPO_ROOT, folder)).map((name) => `${folder}${name}`));
+  const files = Object.fromEntries(paths.map((file) => [file, readFileSync(path.join(REPO_ROOT, file), 'utf8')]));
+  const found = testArchiveProblems(files);
+  const added = (changes) => testArchiveProblems({ ...files, ...changes }).filter((problem) => !found.includes(problem));
+
+  await t.test('the committed workflows and CI scripts use them in the listed jobs only', () => assert.deepEqual(found, []));
+
+  await t.test('a name of the archives in another workflow or script is found', () => {
+    for (const file of [`${WORKFLOWS}public-gate.yml`, `${WORKFLOWS}release.yml`, 'scripts/ci/test-all.mjs']) for (const name of ARCHIVE_NAMES) {
+      assert.deepEqual(added({ [file]: `${files[file] ?? 'jobs:\n'}# ${name}\n` }), [`${file} names ${name}`]);
+    }
+  });
+
+  await t.test('another job of a listed workflow that packs them, and a listed job that does not, are found', () => {
+    const file = `${WORKFLOWS}lint.yml`;
+    const step = `      - run: node ${ARCHIVE_SCRIPT} "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"\n`;
+    assert.ok(files[file].endsWith('\n'));
+    assert.deepEqual(added({ [file]: `${files[file]}\n  other:\n    steps:\n${step}` }), ['another job packs the archives: lint.yml other']);
+    assert.deepEqual(added({ [file]: changed(files[file], `      - run: node ${ARCHIVE_SCRIPT} `, '      - run: node other.mjs ') }), ['this job does not pack the archives: lint.yml eslint']);
+  });
+
+  await t.test('a listed workflow that publishes, uploads the archives or names them in a job output is found', () => {
+    for (const [workflow, id] of ARCHIVE_JOBS.map((place) => place.split(' '))) {
+      const file = `${WORKFLOWS}${workflow}`;
+      const [text, handsOn] = [files[file], `${file}, job ${id}, hands the archives on`];
+      const withStep = (step) => ({ [file]: text.replace(jobsOf(text)[id], (job) => job.replace(/^ {4}steps:\n/m, (line) => `${line}${step}`)) });
+      for (const command of ['npm publish', 'gh release create v1']) assert.deepEqual(added(withStep(`      - run: ${command}\n`)), [`${file} publishes`]);
+      assert.deepEqual(added(withStep('      - uses: actions/upload-artifact@0\n        with:\n          path: ${{ runner.temp }}/stdio-sdk-candidate\n')), [handsOn]);
+      const withOutput = text.replace(jobsOf(text)[id], (job) => job.replace(/^ {4}steps:\n/m, (line) => `    outputs:\n      folder: stdio-sdk-candidate\n${line}`));
+      assert.deepEqual(added({ [file]: withOutput }), [handsOn]);
+    }
+  });
+});
+
 test('delivered matrix rows match their jobs: the two import rows are pending together until a real run is recorded, and in a delivered copy every change to a row or to the shared job is found for both', async (t) => {
   const [committed, texts, roots] = [readme(), workflowTexts(), inventory()];
   const workflow = texts['import-check.yml'];
