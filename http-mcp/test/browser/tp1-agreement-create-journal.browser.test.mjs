@@ -1,4 +1,5 @@
-// Real-browser purchase journal adapter and Agreement CREATE tests.
+// Real-browser checks of the modules the page serves for the Agreement CREATE journal. The rules of signing, sending,
+// readback, record size and lock steps are tested in ../agreement-create-journal-node.test.mjs.
 // Lifts the purchase hold only through lift-purchase-hold.mjs; skips when DACS_TEST_CHROME is unset.
 import '../helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
@@ -41,7 +42,7 @@ async function openJournalBrowser(t) {
   return { h, proxy, clock, page, cleanups };
 }
 
-test('the real issued record round-trips through the adapter\'s canonical HTTP bodies with top-level and nested members reordered, the wallet\'s read-after-put check passes, and the retained signed bytes are sent once', { skip }, async (t) => {
+test('the page serves the journal adapter, the canonical value helper, the wallet session and the intent gate as modules', { skip }, async (t) => {
   const { proxy, page } = await openJournalBrowser(t);
   const loaded = await page.evaluate(async (origin) => {
     const [jMod, cMod, sMod, gMod] = await Promise.all([
@@ -60,7 +61,7 @@ test('the real issued record round-trips through the adapter\'s canonical HTTP b
   assert.deepEqual(loaded, { hasAdapter: true, hasUtf8: true, hasSession: true, hasGate: true });
 });
 
-test('a returned record with one changed signed byte, hash, nonce or approval field fails the read-after-put check with journal_error and nothing is sent', { skip }, async (t) => {
+test('the served canonical value helper writes the members of equal objects in one order', { skip }, async (t) => {
   const { proxy, page } = await openJournalBrowser(t);
   const ok = await page.evaluate(async (origin) => {
     const { canonicalValue } = await import(`${origin}/portal/assets/embedded-wallet/canonical-value.mjs`);
@@ -70,7 +71,7 @@ test('a returned record with one changed signed byte, hash, nonce or approval fi
   assert.equal(ok, true);
 });
 
-test('a CREATE whose candidate journal envelope plus receipt and observation headroom exceeds the journal limit is refused journal_envelope_too_large before the inner signer with zero signatures and zero confirmations, including when the issued envelope alone fits, and the largest supported record measured in its finished form with that headroom passes and completes the client receipt transition', { skip }, async (t) => {
+test('the served journal adapter refuses a put one byte over the journal limit without a request and sets the reply limit', { skip }, async (t) => {
   const { proxy, page } = await openJournalBrowser(t);
   const result = await page.evaluate(async ({ origin, limit, replyMax }) => {
     const { createAgreementCreateJournal } = await import(`${origin}/portal/assets/agreement-create-journal.mjs`);
@@ -129,7 +130,7 @@ test('create_journal_lane_from_wallet: the journal route receives the wallet\'s 
   });
 });
 
-test('create_journal_send_hop_handles: the issued put, the exact readback and the broadcast-accepted put each run under the live send handle and never reuse the sign handle', { skip }, async (t) => {
+test('the served intent gate passes the wallet step on to the purchase journal lock unchanged', { skip }, async (t) => {
   const { proxy, page } = await openJournalBrowser(t);
   const out = await page.evaluate(async (origin) => {
     const { createIntentGate } = await import(`${origin}/portal/assets/intent/gate.mjs`);
