@@ -63,8 +63,9 @@ test('once the relay took a signed step the wallet stays held', async (t) => {
     'after the confirmation': { last: 'confirmTx', relayed: 3, sent: [1, 0] },
     'after the broadcast': { last: 'broadcastTx', relayed: 5, sent: [1, 1] },
     'after a broadcast whose answer is lost': { last: 'broadcastTx', lost: true, relayed: 5, sent: [1, 1] },
+    'after a broadcast whose answer is lost and that the node does not know': { last: 'broadcastTx', lost: true, known: false, relayed: 5, sent: [1, 1] },
   };
-  for (const [name, { last, lost = false, relayed, sent: [confirms, broadcasts] }] of Object.entries(stops)) {
+  for (const [name, { last, lost = false, known = true, relayed, sent: [confirms, broadcasts] }] of Object.entries(stops)) {
     await t.test(name, async (t) => {
       t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
       const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
@@ -79,16 +80,47 @@ test('once the relay took a signed step the wallet stays held', async (t) => {
       assert.equal(w.laneOf(a), 'signed');
       assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
       if (!lost) return;
-      // The page's recheck finds the sent payment by the hash the relay itself kept. The app's public chain reader does not
-      // settle a native payment, so the purchase stays reported and the wallet held.
+      // The page's recheck asks the node for the payment by the hash the relay itself kept. Only the node's own row for that hash,
+      // equal to the saved signed copy, settles the purchase, and only then may the wallet have a next one.
       assert.equal(w.coordinates(a).reportedTxHash, null);
-      assert.equal((await w.recheck(a)).status, 'broadcast_reported');
-      const { reportedTxHash, observation } = w.coordinates(a);
-      assert.deepEqual([reportedTxHash, observation.observation.status], [hash, 'unavailable']);
-      await assert.rejects(w.prepare('next'), unresolved(a));
+      if (!known) w.node.applied.delete(hash);
+      assert.equal((await w.recheck(a)).status, known ? 'settled_verified' : 'broadcast_reported');
+      const { reportedTxHash, verifiedAt, observation: { observation } } = w.coordinates(a);
+      assert.deepEqual([reportedTxHash, verifiedAt !== null, observation.status], [hash, known, known ? 'included' : 'not-found']);
+      if (known) assert.equal(observation.txHash, hash);
+      assert.equal(w.laneOf(a), 'signed');
       assert.deepEqual(w.seen(), seen, 'the recheck sends nothing');
+      if (known) assert.equal((await w.prepare('next')).created, true); else await assert.rejects(w.prepare('next'), unresolved(a));
+      assert.deepEqual(w.seen(), seen);
     });
   }
+});
+
+test('one wallet\'s signature keeps no other buyer waiting for a cancel or a status, and a recheck of theirs works afterwards', async (t) => {
+  const w = await declinedPaymentWorld(t), signing = await w.handedOut('first');
+  const declined = await declinedPaymentWorld(t, { beside: w }), sent = await declinedPaymentWorld(t, { beside: w });
+  const [c, b] = [await declined.handedOut('first'), await sent.handedOut('first')];
+  await declined.pay(c, { fails: { step: 'dialog', code: 'user_rejected' } });
+  w.node.mode = 'drop-broadcast';
+  const { hash } = await sent.pay(b);
+  w.node.mode = 'accept';
+  const broadcasts = w.node.broadcasts.length, waited = {};
+  const timed = async (name, work) => { const from = performance.now(), answer = await work(); waited[name] = performance.now() - from; return answer; };
+  const { refused } = await w.pay(signing, { async whileSigned() {
+    assert.equal((await timed('report', () => declined.report(c, 'user_rejected'))).status, 'payment_handoff');
+    assert.deepEqual(await timed('cancel of a declined payment', () => declined.cancel(c)), FREED);
+    assert.deepEqual(await timed('cancel of a sent payment', () => sent.cancel(b)), HELD);
+    assert.equal(await timed('status', () => sent.readStatus(b)), 'payment_uncertain');
+    // This recheck needs the connection. It gives up after its own time limit, and proves and records nothing.
+    assert.equal((await sent.recheck(b)).status, 'broadcast_reported');
+    const { reportedTxHash, verifiedAt, observation } = sent.coordinates(b);
+    assert.deepEqual([reportedTxHash, verifiedAt, observation], [hash, null, null]);
+    await assert.rejects(sent.prepare('next'), unresolved(b));
+  } });
+  assert.equal(refused, null, 'the signing wallet pays as if it were alone');
+  for (const [name, ms] of Object.entries(waited)) assert.ok(ms < 5_000, `${name} took ${Math.round(ms)} ms`);
+  assert.equal((await sent.recheck(b)).status, 'settled_verified');
+  assert.equal(w.node.broadcasts.length, broadcasts + 1, 'only the signing wallet sent something');
 });
 
 test('a reader that fails keeps the wallet held until it answers again', async (t) => {

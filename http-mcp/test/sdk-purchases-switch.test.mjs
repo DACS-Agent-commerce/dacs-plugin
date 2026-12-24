@@ -312,7 +312,7 @@ test("the SDK purchases switch needs the intent approval switch and the refusal 
   }
 });
 
-test('the enabled app forwards its pinned public fee reader to both factories', async (t) => {
+test('the enabled app gives both factories one session reader with the pins of its public reader', async (t) => {
   const built = { service: [], protocol: [] };
   const spy = (name, list) => (options) => {
     list.push(options);
@@ -333,7 +333,9 @@ test('the enabled app forwards its pinned public fee reader to both factories', 
   const [[service], [protocol]] = [built.service, built.protocol];
   const chain = h.app.services.chain;
   for (const options of [service, protocol]) {
-    assert.equal(options.chain, chain, 'the app\'s one chain reader');
+    assert.equal(options.chain, service.chain, "the session's one chain reader");
+    assert.notEqual(options.chain, chain, "not the process's shared reader");
+    for (const name of ['network', 'rpcOrigin', 'pinnedIdentity']) assert.equal(options.chain[name], chain[name], name);
     assert.equal(options.stopped, service.stopped, 'one stop callback');
     assert.equal(options.feeCeilingOs, installedClient.PAID_WRITE_FEE_CEILING_OS);
   }
