@@ -261,6 +261,7 @@ test('each plain refusal has its text and no raw error', () => {
     approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${nothing}`,
     approval_prompt_mismatch: `The text to sign is not the text you were shown. ${nothing}`,
     keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
+    keystore_address_unavailable: 'Your keystore could not be found or read, or it shows no public address. Check the path in DEMOS_KEYSTORE, or make a wallet first if you have not set it, and restart the server. The refused step opened no wallet and sent nothing.',
   };
   // This text speaks only of the refused step, so it needs no mark.
   const always = ['keystore_passphrase_unavailable'];

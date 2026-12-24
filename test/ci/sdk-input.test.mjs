@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName, checkSdkInput, neededSdkArchiveRecords } from '../../scripts/ci/sdk-input.mjs';
@@ -619,4 +619,44 @@ test('the needed SDK archive records of each preparation are exactly the registr
     assert.equal((await checkSdkInput({ prepare, candidateDir: stage(), repo: dir })).exitCode, 0, prepare);
     for (const name of names) assert.equal((await checkSdkInput({ prepare, candidateDir: stage(name), repo: dir })).exitCode, 2, `${prepare} without ${name}`);
   }
+});
+
+test('an npm-shrinkwrap.json file, link or folder in an inventoried root is refused with its own cause before any npm call', async (t) => {
+  const kinds = [
+    ['file', (target) => writeFileSync(target, '{}')],
+    ['link', (target) => symlinkSync('package-lock.json', target)],
+    ['broken link', (target) => symlinkSync('absent.json', target)],
+    ['folder', (target) => mkdirSync(target)],
+  ];
+  const inventory = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'dependency-roots.json'), 'utf8')).roots.map((entry) => entry.path);
+  assert.deepEqual(inventory, [...ROOTS, 'tools/lint']);
+  for (const root of inventory) {
+    for (const [label, plant] of kinds) {
+      await t.test(`npm-shrinkwrap.json as a ${label} in ${root} is refused with npm-shrinkwrap`, () => {
+        const checkout = makeCheckout();
+        checkout.files['tools/lint'] = { 'package.json': readJson('tools/lint', 'package.json'), 'package-lock.json': readJson('tools/lint', 'package-lock.json') };
+        const dir = writeCheckout(checkout);
+        plant(path.join(dir, root, 'npm-shrinkwrap.json'));
+        const result = runSdkInput(['--prepare', 'buyer'], dir);
+        assert.equal(result.status, 1, result.stderr);
+        assert.deepEqual(stateOf(result, root), { root, state: 'refused', cause: 'npm-shrinkwrap' });
+        assert.equal(result.report.available, false);
+        assert.match(result.stderr, /^sdk-input-refused: /m);
+        assert.equal(result.npmCalls, '');
+      });
+    }
+  }
+});
+
+test('a lock record that says its package holds its own shrinkwrap file is refused with the same cause before any npm call', () => {
+  const locked = (flag) => {
+    const checkout = makeCheckout();
+    checkout.files['stdio-mcp']['package-lock.json'].packages['node_modules/helper'] = { version: '1.0.0', resolved: registryUrl('@example/helper', '1.0.0'), integrity: integrityOf('helper'), ...flag };
+    return runSdkInput(['--prepare', 'stdio'], writeCheckout(checkout));
+  };
+  for (const flag of [{ hasShrinkwrap: true }, { hasShrinkwrap: 'false' }, { hasShrinkwrap: 1 }, { _hasShrinkwrap: true }]) {
+    const result = locked(flag);
+    assert.deepEqual([result.status, stateOf(result, 'stdio-mcp'), result.npmCalls], [1, { root: 'stdio-mcp', state: 'refused', cause: 'npm-shrinkwrap' }, ''], JSON.stringify(flag));
+  }
+  assert.equal(locked({ hasShrinkwrap: false }).status, 0, 'a record without its own shrinkwrap file is accepted');
 });

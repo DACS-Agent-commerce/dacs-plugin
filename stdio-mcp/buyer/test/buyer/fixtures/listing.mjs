@@ -17,22 +17,22 @@ const LOCATOR = `stor-${'a'.repeat(40)}`, MARKER = `stor-${'b'.repeat(40)}`;
 const NOW = 1_800_000_000_000;
 const sign = (sep, hash, priv = PRIV) => Buffer.from(ed25519Sign(signedBytes(sep, hash), priv)).toString('base64url');
 
-function bundle(claim = CLAIM, priv = PRIV) {
-  const b = {bundleVersion: '1', presentedBy: claim, presentedAt: NOW - 60_000, sessionNonce: sha256Hex('fixture'), claims: [{ref: claim}]};
+function bundle(claim = CLAIM, priv = PRIV, now = NOW) {
+  const b = {bundleVersion: '1', presentedBy: claim, presentedAt: now - 60_000, sessionNonce: sha256Hex('fixture'), claims: [{ref: claim}]};
   b.presentation = {kind: 'per-claim', signatures: [{ref: claim, signature: sign('dacs-bundle-presentation:v1:', identityBundleHash(b), priv)}]};
   return b;
 }
-/** Signs a deterministic fixture with the supplied overrides for offline reads. */
-function signedListing(overrides = {}, {claim = CLAIM, priv = PRIV} = {}) {
+/** Signs a deterministic fixture with the supplied overrides for offline reads. Its times follow `now`. */
+function signedListing(overrides = {}, {claim = CLAIM, priv = PRIV, now = NOW} = {}) {
   const draft = {dacsVersion: '1', listingVersion: 1, listingId: 'fixture-report', requiredCapabilities: ['SR-1', 'SR-2'],
-    seller: {identity: bundle(claim, priv), displayName: 'Fixture seller', publicEndpoint: 'https://seller.invalid/'},
+    seller: {identity: bundle(claim, priv, now), displayName: 'Fixture seller', publicEndpoint: 'https://seller.invalid/'},
     offering: {title: 'Fixture report', description: 'Untrusted seller text', category: 'services.market-report', tags: ['report'],
       deliverable: {kind: 'storage-program', schemaUrl: 'urn:dacs-fixture:v0.1:delivery', accessModel: 'public'}},
     buyerRequirement: {requirementVersion: '1', required: [], preferredPresentation: 'any'},
     pipeline: [{kind: 'negotiate-fixed-price'}, {kind: 'commit-payee-bound-agreement'}, {kind: 'pay-dem', parameters: {rail: 'demos-native:DEM'}}, {kind: 'deliver-storage-program'}],
     pricing: {kind: 'fixed', price: {amount: '1.5', currency: 'DEM'}}, acceptedRails: [{railId: 'demos-native:DEM', railVersion: 1}],
     terms: {deadlineSecAfterCommit: 3600, cancellationPolicy: 'pre-commit', transcriptDisclosurePolicy: 'encrypted-anchored-recommended'},
-    validity: {notBefore: NOW - 60_000, notAfter: NOW + 86_400_000}, ...overrides};
+    validity: {notBefore: now - 60_000, notAfter: now + 86_400_000}, ...overrides};
   return {...draft, signature: {algorithm: 'ed25519', signer: claim, value: sign('dacs-listing:v1:', contentHash(draft), priv)}};
 }
 function row(listing, overrides = {}) {
@@ -86,9 +86,10 @@ function listingWithSecondarySigner({secondaryProof = true, publisherEndorsed = 
   ];
   return signedListing({seller:{identity,displayName:'Fixture publisher'}},{claim:OTHER_CLAIM,priv:OTHER_PRIV});
 }
-function revocationFixture() {
-  const listing=signedListing();
-  const marker={listingId:listing.listingId,listingVersion:listing.listingVersion,listingContentHash:contentHash(listing),revokedAt:NOW-1000,reason:'withdrawn'};
+/** Returns a signed Listing with the supplied overrides, its revocation marker and the binding for the Directory row. */
+function revocationFixture(overrides = {}, {now = NOW} = {}) {
+  const listing=signedListing(overrides, {now});
+  const marker={listingId:listing.listingId,listingVersion:listing.listingVersion,listingContentHash:contentHash(listing),revokedAt:now-1000,reason:'withdrawn'};
   marker.signature={algorithm:'ed25519',signer:CLAIM,value:sign('dacs-revocation:v1:',contentHash(marker))};
   const binding={sellerPrimaryClaim:CLAIM,listingId:listing.listingId,listingVersion:listing.listingVersion,listingContentHash:contentHash(listing),
     logicalAddress:`dacs1-revoked:${encodeAddressSegment(CLAIM)}:${listing.listingId}:v1`,

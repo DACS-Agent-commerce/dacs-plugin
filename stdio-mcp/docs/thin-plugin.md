@@ -8,14 +8,17 @@ text. It never imports or runs the modules it checks.
 
 The checker starts from five tools: `dacs_search`, `dacs_get_listing`,
 `dacs_buy_prepare`, `dacs_buy` and `dacs_purchase_status`. It reads the modules
-configured for each tool and follows their imports. `src/server.ts` has to
-register all five. The buyer's modules are read when they are present:
+configured for each tool and follows their imports:
 
 - `buyer/src/tools-discovery.mjs` has to register `dacs_search` and
   `dacs_get_listing`;
-- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`.
+- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`;
+- `dacs_buy_prepare` uses `sameAs` pointing to `dacs_buy`, because purchase
+  begins in `dacs_buy` rather than a separate tool.
 
-No buyer module registers `dacs_buy_prepare`. The checker reports:
+`src/server.ts` is listed under `scanOnlyRoots` so its full import graph is
+still scanned even though it does not register the purchase tools yet. The
+checker reports:
 
 - a module that does not register its tool, or does not reach the
   `@kynesyslabs/dacs-client` package (a type-only import does not count);
@@ -77,7 +80,13 @@ Without a build and an installed `buyer/`, the report has extra
 | `overall` | `violations`, `unverifiable`, `status`, `exitCode` | All findings together. |
 
 `rules` counts the findings of each rule. A finding has a `rule`, `file`, `line`
-and `detail`. At the end of a check, each finding also gets an `entry`, a `chain`
+and `detail`. Where the rule is about a place in the code, `detail` holds the
+imported or defined name, or the piece of code as it is written: without
+comments, and with one space where the source has a gap. Code over 160
+characters is cut and then ends with the SHA-256 of the whole. Two places on one
+line are two findings.
+
+At the end of a check, each finding also gets an `entry`, a `chain`
 and a `chainKind`, and `chainKind` decides the family:
 
 - `import`: a `graph` finding. `chain` is the shortest import path from a tool's
@@ -203,23 +212,33 @@ this boundary: they still open a wallet, sign and broadcast themselves.
 
 The `stdio-mcp` workflow runs the checker's own tests with
 `npm run test:thin-plugin`. One of those tests expects the checker to exit `1`
-and to name five missing tool registrations, so it has to change once the tools
-are registered. A green step means the checker works as tested, not that this
-package passes it. CI does not run `npm run check:thin-plugin`.
+because of local copies in `src/dacs/` with no missing tool registrations. A
+green step means the checker works as tested, not that this package passes it.
+CI does not run `npm run check:thin-plugin`.
+
+The `import-check.yml` workflow runs on every pull request and push. Its one job
+prepares `http-mcp/` and `stdio-mcp/` from the commit, runs
+`npm run test:thin-plugin` in the prepared `stdio-mcp/`, and checks with a small
+probe that the checker tells a forbidden import from an allowed one. Then it
+runs the checker over both plugins and compares the findings with the list in
+`scripts/ci/import-check-known-findings.json`. It exits `0` when every finding is
+in that list, `1` for a new finding or a higher count, and `2` when a step did
+not finish. On `main`, and in a pull request to it, a listed finding that is gone
+or has a lower count also gives `1`. A green job means no finding outside the
+list, not that this package passes the checker.
 
 The command matrix in the root `README.md` has a `Checker regression suite` row
-for a separate job in `import-check.yml`. That row is pending and the job does
-not exist yet. `thin-plugin-workflow.yml` is an
-example of its steps. It is not installed and checks nothing. That job would not
-make the checker pass either.
+for the tests in that job. The row is still marked pending.
+`thin-plugin-workflow.yml` is an example of its steps. It is not installed and
+checks nothing.
 
 ## Current result
 
 Over this package the checker exits `1` (`violation`). Run it for the full list.
-A pass needs at least these two to be resolved:
+A pass needs at least these to be resolved:
 
-- `missing-handler-registration`: `src/server.ts`, the plugin's entry, registers
-  none of the five tools.
+- `local-dacs-module` and `local-protocol-primitive`: local copies remain under
+  `src/dacs/`.
 - `entry-does-not-reach-client`: every module of a tool must reach
   `@kynesyslabs/dacs-client` through imports that run. The core,
   `@kynesyslabs/dacs`, is a different package and does not count. If something
