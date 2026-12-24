@@ -965,3 +965,38 @@ test('a replay audit row for another purchase cannot take the room kept for an i
   e => e.code === 'purchase_history_full' && e.purchaseId === OTHER && e.payment === 'unknown');
   assert.deepEqual([w.bytes(), w.settles], [before, settlesBefore]);
 });
+
+test('giving up an order record beside an open payment row allows other purchases, while a missing or older ledger still refuses', async t => {
+  const w = await world(t, {cap: 200n}), second = purchase('b'), third = purchase('c'), fourth = purchase('d');
+  await cutReservationBeforeDebit(w, PURCHASE, false);
+  const anchorIntent = w.saved().reservations.find(r => r.purchaseId === PURCHASE && r.stage === 'anchor').intentId;
+  const paymentIntent = w.saved().reservations.find(r => r.purchaseId === PURCHASE && r.stage === 'payment').intentId;
+
+  // Before the first repair, another purchase of the same wallet reserves normally.
+  assert.deepEqual(Object.keys(await run(w, owner => w.lane.reserveForPurchase(owner, order(second)))), STAGES);
+  const olderLedger = w.bytes()[0];
+
+  // After the first of two repairs (anchor abandoned, payment still open), another purchase is still possible.
+  assert.deepEqual(await resolve(w, {purchaseId: PURCHASE, kind: 'abandoned-no-write', proof: abandonProof(PURCHASE, 'anchor', anchorIntent)}), []);
+  assert.deepEqual(Object.keys(await run(w, owner => w.lane.reserveForPurchase(owner, order(third)))), STAGES);
+
+  // After the second repair, another purchase is also possible.
+  assert.deepEqual(await resolve(w, {purchaseId: PURCHASE, kind: 'abandoned-no-write', proof: abandonProof(PURCHASE, 'payment', paymentIntent)}), []);
+  assert.deepEqual(Object.keys(await run(w, owner => w.lane.reserveForPurchase(owner, order(fourth)))), STAGES);
+
+  // A ledger that is really older still refuses with purchase_budget_reconciliation_required (step older-ledger).
+  writeFileSync(w.dir + '/spend-ledger.json', olderLedger);
+  w.reopen();
+  await assert.rejects(run(w, owner => w.lane.reserveForPurchase(owner, order(purchase('e')))),
+    err => err.code === 'purchase_budget_reconciliation_required' && err.step === 'older-ledger');
+
+  // An open anchor row beside an abandoned payment row still requires its anchor debit in a missing ledger.
+  const wAnchor = await world(t);
+  await cutReservationBeforeDebit(wAnchor, PURCHASE, true);
+  const payIntent = wAnchor.saved().reservations.find(r => r.purchaseId === PURCHASE && r.stage === 'payment').intentId;
+  await resolve(wAnchor, {purchaseId: PURCHASE, kind: 'abandoned-no-write', proof: abandonProof(PURCHASE, 'payment', payIntent)});
+  rmSync(wAnchor.dir + '/spend-ledger.json', {force: true});
+  wAnchor.reopen();
+  await assert.rejects(run(wAnchor, owner => wAnchor.lane.reserveForPurchase(owner, order(purchase('f')))),
+    err => err.code === 'purchase_budget_reconciliation_required' && err.step === 'older-ledger');
+});

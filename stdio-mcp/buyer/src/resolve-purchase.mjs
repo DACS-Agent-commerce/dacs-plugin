@@ -18,7 +18,7 @@ import {paymentIssued} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
 import {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} from './runtime.mjs';
 
-const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation';
+const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const LINE_BYTES = 256, LINE_END = 10, NAME_LENGTH = 128, CONTROLS = /[\x00-\x1f\x7f-\x9f]/;
 /** The parts of a purchase in the order in which they are looked at. */
 const PARTS = {anchor: 'Order record', payment: 'Payment to the seller'};
@@ -37,17 +37,17 @@ const TEXT = {
   heldElsewhere: 'This purchase is held for another reason, which this command cannot end.',
   moved: 'The saved purchase changed while its records were opened. Start the command again.',
   unclear: 'The records give no clear answer. I cannot offer a repair.',
-  cannot: 'This command cannot repair these records. Resume this purchase in the app to check again.',
+  cannot: 'This command cannot repair these records. Keep all files and ask for help.',
   askName: 'Type your name for the record. Press Enter to stop.',
   noName: 'No name was given. This command made no repair.',
   askId: 'To confirm exactly this, type the purchase ID. Press Enter to stop.',
   noId: 'The purchase ID was not typed. This command made no repair.',
-  changed: 'Something changed since you read this. I did not apply this repair. Start the command again.',
+  changed: 'Something changed or could not be read again. I did not apply this repair. Start the command again.',
   unconfirmed: 'I cannot confirm the result. Check the records again before another attempt.',
 };
 const SAYS = {
-  [REPLAY]: 'A settlement was started for this part, but the spending file never took it.',
-  [ABANDON]: "A reservation was started for this part, but no amount was reserved. The wallet's own record shows that nothing was sent for this purchase.",
+  [REPLAY]: 'A settlement was started for this part, but the spending file does not show it.',
+  [ABANDON]: "A reservation was started for this part, but the spending file shows no amount for it. The wallet's own record shows that nothing was sent for this purchase.",
   [LINK]: 'An amount is reserved in the spending file, but the purchase file has no entry for it.',
 };
 
@@ -254,7 +254,7 @@ function requestOf({purchaseId, kind, stage, key, row, record, settlement, retai
  * The questions are asked with no lock held. What the person read is read again under a new lock, and only the same facts are repaired.
  */
 export async function resolvePurchase({args, terminal, clock, loadSettings, createColdStatus, openPorts}) {
-  let lease, ports, answer, hasCalled = false;
+  let lease, ports, answer, hasCalled = false, interrupted = false;
   try { lease = terminal.acquire(); } catch { console.error(`${UNAVAILABLE}: ${TEXT.noTerminal}`); return 'stopped'; }
   const say = text => lease.write(text + '\n'), ask = async question => {
     try { await terminal.discardTerminalInput(); } catch (cause) {
@@ -263,13 +263,22 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     say(question);
     return terminal.readTerminalLine();
   };
+  async function deferSignals(work) {
+    const onSignal = () => { interrupted = true; };
+    for (const signal of SIGNALS) process.on(signal, onSignal);
+    try { return await work(); } finally {
+      for (const signal of SIGNALS) process.off(signal, onSignal);
+    }
+  }
 
   async function steps() {
     if (args?.length !== 1 || !isPurchaseId(args[0])) throw new Ending(`purchase_id_invalid: ${TEXT.argument}`);
     const [purchaseId] = args, config = await orEnd(loadSettings, TEXT.settings), cold = await orEnd(() => createColdStatus(config, () => null)(purchaseId), TEXT.status);
     say(TEXT.notice);
-    ports = await orEnd(() => openPorts(config), TEXT.opening, 'check-again');
-    const shown = await orEnd(() => ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, reading => reading)), TEXT.unclear), {saved, audit} = shown;
+    ports = await orEnd(() => deferSignals(() => openPorts(config)), TEXT.opening, 'check-again');
+    if (interrupted) return 'stopped';
+    const shown = await orEnd(() => deferSignals(() => ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, reading => reading))), TEXT.unclear), {saved, audit} = shown;
+    if (interrupted) return 'stopped';
     if (cold?.purchaseId !== purchaseId || cold.status !== saved.status || cold.stage !== saved.stage || (saved.ending && cold.outcome?.code !== saved.ending)) throw new Ending(TEXT.moved);
 
     say(screenOf(shown));
@@ -278,12 +287,17 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     if (await ask(TEXT.askId) !== purchaseId) throw new Ending(TEXT.noId);
     const assertion = {operatorId: name, assertedAt: audit ? audit.assertedAt : new Date(clock.now()).toISOString()};
     try {
-      await ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, async (reading, outcome) => {
+      await deferSignals(() => ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, async (reading, outcome) => {
+        if (interrupted) return;
         if (!isDeepStrictEqual(reading, shown)) throw new Ending(TEXT.changed);
         hasCalled = true;
         await ports.lane.resolveMismatch(owner, requestOf(reading, assertion, outcome));
-      }));
-    } catch (error) { throw hasCalled ? new Ending(withCode(TEXT.unconfirmed, error), 'check-again') : new Ending(TEXT.changed); }
+      })));
+    } catch (error) {
+      if (interrupted) return hasCalled ? 'check-again' : 'stopped';
+      throw hasCalled ? new Ending(withCode(TEXT.unconfirmed, error), 'check-again') : new Ending(withCode(TEXT.changed, error));
+    }
+    if (interrupted) return hasCalled ? 'check-again' : 'stopped';
     say(`Repaired ${PARTS[shown.stage]} for ${purchaseId}. Restart the app to check the whole purchase and any remaining hold.`);
     return 'resolved';
   }
@@ -294,7 +308,7 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     try { answer = await steps(); } catch (error) {
       if (!(error instanceof Ending)) throw error;
       ({answer} = error);
-      say(error.message);
+      if (!interrupted) say(error.message);
     }
   });
   const untold = failures.length;

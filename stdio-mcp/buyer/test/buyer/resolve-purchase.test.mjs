@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
 
-const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run', 'pty-prompt', 'terminal-live'].includes(process.argv[2]);
+const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run', 'pty-prompt', 'terminal-live', 'signal-run', 'pty-signal'].includes(process.argv[2]);
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
 const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
@@ -29,8 +29,8 @@ const NAME = 'Ann Example', AT = '2026-12-24T09:00:00.000Z', LATER = '2026-12-24
 const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', ANCHOR_OPEN = 'anchor-readback-unavailable';
 const NOTICE = 'Opening runs the same checks as starting the app. It can finish work already proved for any purchase, including recording a payment or freeing a reserved amount. '
   + 'Stopping does not undo that work. Your confirmation covers only the part shown below.';
-const UNCLEAR = 'The records give no clear answer. I cannot offer a repair.', CANNOT = 'This command cannot repair these records. Resume this purchase in the app to check again.';
-const CHANGED = 'Something changed since you read this. I did not apply this repair. Start the command again.';
+const UNCLEAR = 'The records give no clear answer. I cannot offer a repair.', CANNOT = 'This command cannot repair these records. Keep all files and ask for help.';
+const CHANGED = 'Something changed or could not be read again. I did not apply this repair. Start the command again.';
 const UNCONFIRMED = 'I cannot confirm the result. Check the records again before another attempt.';
 const QUESTION = 'To confirm exactly this, type the purchase ID. Press Enter to stop.', ASKS_NAME = 'Type your name for the record. Press Enter to stop.';
 const repaired = (part, id) => `Repaired ${part} for ${id}. Restart the app to check the whole purchase and any remaining hold.`;
@@ -236,11 +236,114 @@ async function runPtyPrompt(spec) {
   return JSON.parse(stdout);
 }
 
+/** Child runner for real-signal tests over the real journal, wallet lock, ledger and reservation lane. */
+async function signalRun({dir, keystorePath, id, moment, at, lines = [], useTty = false}) {
+  const {SpendLedger} = await import('../../../dist/spend.js');
+  const {createPurchaseJournal} = await import('../../src/journal.mjs');
+  const {createReservationLane} = await import('../../src/reservation-lane.mjs');
+  const demOs = 1_000_000_000n, feeOs = 18n * demOs;
+  const clock = {now: () => Date.parse(at)}, dateClock = () => new Date(clock.now());
+  const ledger = new SpendLedger(dir, 100n * demOs, dateClock);
+  const journal = createPurchaseJournal({keystorePath});
+  const opId = id, reservedWriteId = `dem-transfer:${'0x' + 'b'.repeat(64)}:1`;
+  const expectedBinding = {purchaseId: id, operationId: opId, stage: 'payment', reservedWriteId};
+  const verifiedOutcome = Object.freeze({kind: 'executed', feeOs});
+  const lane = createReservationLane({
+    ledger, journal, clock: dateClock, currentHistorySeq: () => 5,
+    isVerifiedEvidence: (outcome, bound) => outcome === verifiedOutcome && bound?.purchaseId === expectedBinding.purchaseId
+      && bound?.operationId === expectedBinding.operationId && bound?.stage === expectedBinding.stage && bound?.reservedWriteId === expectedBinding.reservedWriteId,
+  });
+  const operation = {id, status: 'payment_uncertain', state: {protocol: {stage: 'payment-handoff'}}};
+  const pauseForSignal = async () => {
+    process.stdout.write('READY\n');
+    await once(process.stdin, 'data');
+  };
+  let historyCalls = 0, updateCalls = 0;
+  const wrappedJournal = {...journal, async updateUnderOwner(owner, mutator) {
+    const res = await journal.updateUnderOwner(owner, mutator);
+    updateCalls++;
+    if (moment === 'second-lock-repair' && updateCalls === 1) await pauseForSignal();
+    return res;
+  }};
+  const laneWithHook = createReservationLane({
+    ledger, journal: wrappedJournal, clock: dateClock, currentHistorySeq: () => 5,
+    isVerifiedEvidence: (outcome, bound) => outcome === verifiedOutcome && bound?.purchaseId === expectedBinding.purchaseId
+      && bound?.operationId === expectedBinding.operationId && bound?.stage === expectedBinding.stage && bound?.reservedWriteId === expectedBinding.reservedWriteId,
+  });
+  const waiting = [...lines], shown = [];
+  const terminal = useTty
+    ? {...createApprovalTerminal(), discardTerminalInput, readTerminalLine}
+    : {acquire: () => ({write: s => shown.push(s), close() {}}), discardTerminalInput() {}, readTerminalLine: () => waiting.shift() ?? null};
+  const answer = await resolvePurchase({
+    args: [id], clock, terminal,
+    loadSettings: async () => CONFIG,
+    createColdStatus: () => async () => ({purchaseId: id, status: operation.status, stage: operation.state.protocol.stage}),
+    async openPorts() {
+      await journal.open();
+      if (moment === 'open') await journal.withLock(pauseForSignal);
+      return {
+        heldStep: () => UNMATCHED,
+        journal,
+        ledger,
+        lane: moment === 'second-lock-repair' ? laneWithHook : lane,
+        readers: {
+          operation: () => operation,
+          history: () => [],
+          passiveVerification: async () => ({status: 'verified', stage: 'payment', operationId: opId, evidence: {feeOs}}),
+        },
+        settlementEvidence: {
+          acceptPassiveResult: () => verifiedOutcome,
+          isVerifiedEvidence: outcome => outcome === verifiedOutcome,
+        },
+        withSettlementHistory: async (owner, purchaseId, stage, work) => {
+          historyCalls++;
+          if ((moment === 'first-lock' && historyCalls === 1) || (moment === 'second-lock-reread' && historyCalls === 2)) await pauseForSignal();
+          return work({records: [], laneOwner: owner, readChecked: async () => []});
+        },
+        async close() {},
+      };
+    },
+  });
+  process.stdout.write('RESULT:' + JSON.stringify({answer, shown: shown.join('')}) + '\n');
+  process.exitCode = answer === 'resolved' ? 0 : 1;
+}
+
+/** PTY controller that sends a real signal to `signal-run` while blocked at the first prompt. */
+async function ptySignal({dir, keystorePath, id, at, sig = 'SIGINT'}) {
+  const {ReadStream} = await import('node:tty');
+  const master = Number(process.env.DEMO_MASTER), lockPath = `${keystorePath}.purchase-lock`;
+  const masterStream = new ReadStream(master);
+  let shown = '', stdout = '', stderr = '', sent = false, lockedAtQuestion = null;
+  const childProc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', self, 'signal-run', JSON.stringify({dir, keystorePath, id, moment: 'at-question', at, useTty: true})], {
+    env: {PATH: process.env.PATH}, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let killTimer;
+  masterStream.on('data', chunk => {
+    shown += chunk.toString('utf8');
+    if (!sent && shown.includes(ASKS_NAME)) {
+      sent = true;
+      lockedAtQuestion = existsSync(lockPath);
+      childProc.kill(sig);
+      killTimer = setTimeout(() => { if (childProc.exitCode === null && childProc.signalCode === null) childProc.kill('SIGKILL'); }, 3000);
+    }
+  });
+  masterStream.on('error', () => {});
+  childProc.stdout.on('data', chunk => { stdout += chunk; });
+  childProc.stderr.on('data', chunk => { stderr += chunk; });
+  childProc.stdin.end();
+  const [code, signal] = await once(childProc, 'close');
+  clearTimeout(killTimer);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  process.stdout.write(JSON.stringify({code, signal, stdout, stderr, shown, lockedAtQuestion, lockedAfter: existsSync(lockPath)}) + '\n', () => process.exit(0));
+}
+
 if (process.argv[2] === 'terminal') await atTerminal(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'pty-exec') await ptyExec(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'kill-run') await killRun(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'pty-prompt') await ptyPrompt(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'terminal-live') await terminalLive(JSON.parse(process.argv[3]));
+if (process.argv[2] === 'signal-run') await signalRun(JSON.parse(process.argv[3]));
+if (process.argv[2] === 'pty-signal') await ptySignal(JSON.parse(process.argv[3]));
 
 const parts = (priceOs, networkFeeOs, storageFeeOs) => ({priceOs, networkFeeOs, storageFeeOs});
 const text = amounts => Object.fromEntries(Object.entries(amounts).map(([name, amount]) => [name, String(amount)]));
@@ -254,7 +357,7 @@ function savedView(w, id) {
  * Runs the command for `id` over the wallet files of `w`, which are opened again as a new process does, with the ordinary reconciliation.
  * `lines` are the typed answers, or functions that do something first and then answer. `ports` may change what the command is given.
  */
-async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: change = given => given, open = async () => {}, write = () => {}, terminal = {}} = {}) {
+async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: change = given => given, open = async () => {}, write = () => {}, terminal = {}, cold = asked => savedView(w, asked)} = {}) {
   const run = {events: [], shown: '', calls: [], accepted: [], errors: [], atPrompt: []}, waiting = [...lines], {error} = console, lock = `${w.keystoreRealPath}.purchase-lock`;
   const lease = {write(shown) { run.events.push('write'); write(shown, run); run.shown += shown; }, close() { run.events.push('release'); }};
   console.error = (...words) => run.errors.push(words.join(' '));
@@ -267,7 +370,7 @@ async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: 
         return typeof line === 'function' ? line() : line ?? null;
       }, ...terminal},
       loadSettings: async () => { run.events.push('settings'); return CONFIG; },
-      createColdStatus(config, heldStep) { assert.equal(config, CONFIG); assert.equal(heldStep(id), null); return async asked => { run.events.push('status'); return savedView(w, asked); }; },
+      createColdStatus(config, heldStep) { assert.equal(config, CONFIG); assert.equal(heldStep(id), null); return async asked => { run.events.push('status'); return cold(asked); }; },
       async openPorts(config) {
         assert.equal(config, CONFIG);
         run.events.push('open');
@@ -346,7 +449,7 @@ test('a person sees a settlement that never reached the ledger, confirms it, and
   assert.equal(run.shownAtOpen, NOTICE + '\n');
   // The whole screen is there before the first question.
   for (const fact of [`Purchase: ${id}`, `Saved status: ${w.readers.operation(id).status}`, 'Part: Payment to the seller', `Reserved for this part: price 1.5 DEM, network fee ${ceiling / dem} DEM, storage 0 DEM. It counts on ${day}.`,
-    'A settlement was started for this part, but the spending file never took it.', 'The chain shows that this payment was made.', `${ceiling / dem + 1n}.5 DEM stays counted on ${day}, and 0 DEM is freed.`,
+    'A settlement was started for this part, but the spending file does not show it.', 'The chain shows that this payment was made.', `${ceiling / dem + 1n}.5 DEM stays counted on ${day}, and 0 DEM is freed.`,
     'This command signs nothing and sends nothing.']) assert.ok(run.atPrompt[0].shown.split('\n').includes(fact), `${fact}\n${run.atPrompt[0].shown}`);
   assert.ok(run.atPrompt[0].shown.endsWith(ASKS_NAME + '\n') && run.atPrompt[1].shown.endsWith(QUESTION + '\n'));
   assert.ok(!run.shown.includes(w.readers.operation(id).terms.seller.payee));
@@ -416,7 +519,7 @@ test('a started reservation and a missing entry are resolved one part at a time'
   const one = await command(w, id);
   assert.equal(one.answer, 'resolved', one.shown);
   for (const fact of ['Part: Order record', `Planned for this part, charged on no day: price 0 DEM, network fee ${ceiling / dem} DEM, storage ${STORAGE / dem} DEM.`, 'The started reservation is marked as given up. No amount changes.',
-    "A reservation was started for this part, but no amount was reserved. The wallet's own record shows that nothing was sent for this purchase."]) assert.ok(one.atPrompt[0].shown.split('\n').includes(fact), one.shown);
+    "A reservation was started for this part, but the spending file shows no amount for it. The wallet's own record shows that nothing was sent for this purchase."]) assert.ok(one.atPrompt[0].shown.split('\n').includes(fact), one.shown);
   assert.deepEqual(one.calls, [{purchaseId: id, kind: 'abandoned-no-write', proof: {operatorId: NAME, assertedAt: AT, intentId: first.intentId, key: first.key, stage: 'anchor', noDispatch: true}}]);
   assert.deepEqual([rows(), w.ledger.keyedAll(), one.shown.trimEnd().split('\n').at(-1)], [[['anchor', 'abandoned-no-write'], ['payment', 'open']], [], repaired('Order record', id)]);
   const two = await command(w, id);
@@ -439,9 +542,14 @@ test('an amount that only the ledger knows gets its missing entry, and stays res
 });
 
 test('a started reservation is not given up while anything says that a write may have left', async t => {
-  const {w, id} = await lostDebits(t), {operation, withEffectHistory} = w.ports, history = rows => async (asked, stage, work) => work({records: rows, laneOwner: {}, readChecked: async () => rows});
+  const {w, id} = await lostDebits(t), {operation, history: savedHistory, withEffectHistory} = w.ports, history = rows => async (asked, stage, work) => work({records: rows, laneOwner: {}, readChecked: async () => rows});
   const row = (state, more) => ({artifactHash: 'a'.repeat(64), passId: 'p1', state, kind: 'create', ...more});
   const entry = change => given => ({...given, journal: {...given.journal, liveView: () => { const shown = structuredClone(given.journal.liveView()); Object.assign(shown.entries[id], change); return shown; }}});
+  const slot = (slotName, writeState) => given => ({...given, journal: {...given.journal, approvalView: owner => {
+    const shown = structuredClone(given.journal.approvalView(owner));
+    (shown.useIntents[id] ??= {})[slotName] = {writeState};
+    return shown;
+  }}});
   const cases = {
     'an unanswered dispatch': {effects: history([row('signed'), row('dispatch-started', {passId: 'p2'})])},
     'an unanswered dispatch of the other part': {effects: history([row('signed', {kind: 'native'}), row('dispatch-started', {passId: 'p2', kind: 'native'})])},
@@ -449,16 +557,23 @@ test('a started reservation is not given up while anything says that a write may
     'an unreadable history': {effects: async () => stopped()}, 'a second read that fails': {effects: async (asked, stage, work) => work({records: [], laneOwner: {}, readChecked: stopped})},
     'an answer that is no history': {effects: history(undefined)},
     'a claimed order record of the client': {operation: asked => { const saved = operation(asked); return {...saved, state: {...saved.state, protocol: {...saved.state.protocol, walletAnchorClaimed: true}}}; }},
+    'a payment that only the client calls issued': {
+      cold: asked => ({...savedView(w, asked), status: 'payment_uncertain'}),
+      operation: asked => ({...operation(asked), status: 'payment_uncertain'}),
+      clientHistory: asked => [...savedHistory(asked), {type: 'payment_handoff'}],
+    },
     'an order record that the journal calls done': {ports: entry({agreementAnchor: 'done'})}, 'an order record that the journal calls issued': {ports: entry({agreementAnchor: 'issued'})},
     'a payment that the journal calls issued': {ports: entry({payment: 'issued'})},
+    'a claimed payment slot of the journal': {ports: slot('2:payment', 'issued')},
     // Last, because it stays.
     'a claimed order record of the journal': {before: () => w.keepSlot(id, 'issued')},
   };
-  for (const [name, {effects = null, operation: other = operation, before, ports}] of Object.entries(cases)) {
+  for (const [name, {effects = null, operation: other = operation, clientHistory = savedHistory, cold, before, ports}] of Object.entries(cases)) {
     await before?.();
-    noCall(await command(w, id, {ports, open: async () => { w.effects = effects; w.ports.operation = other; }}), name, {says: UNCLEAR});
+    noCall(await command(w, id, {ports, ...(cold && {cold}), open: async () => { w.effects = effects; w.ports.operation = other; w.ports.history = clientHistory; }}), name, {says: UNCLEAR});
     w.effects = null;
     w.ports.operation = operation;
+    w.ports.history = savedHistory;
   }
   noCall(await command(w, id, {ports: given => ({...given, journal: {...given.journal, liveView: () => { const shown = structuredClone(given.journal.liveView()); for (const row of shown.reservations) row.binding = {operationId: id, reservedWriteId: 'x'}; return shown; }}})}), 'a bound write', {says: CANNOT});
   assert.equal(w.ports.withEffectHistory, withEffectHistory);
@@ -483,7 +598,8 @@ test('an unclear answer from the chain resolves nothing', async t => {
     // The same answer after a clear one, once the person has confirmed.
     w.answer = reads(good);
     const later = await command(w, id, {lines: [NAME, () => { w.answer = reads(answer); return id; }]});
-    noCall(later, `${name}, after the confirmation`, {asked: 2, says: CHANGED});
+    noCall(later, `${name}, after the confirmation`, {asked: 2, says: name === 'a refusal' ? `${CHANGED} (rpc_unavailable)` : CHANGED});
+    assert.ok(!later.shown.includes('a text of the node'), name);
     assert.deepEqual([passes(), later.accepted.length], [2, isJudged ? 2 : 1], name);
   }
   assert.deepEqual([w.bytes(), w.entry(id).payment, w.charged(id, 'payment'), w.reconciliation.heldStep(id)], [before, 'issued', PRICE + ceiling, UNMATCHED]);
@@ -547,7 +663,16 @@ test('a change between the screen and the answer stops the command', async t => 
 
 test('a saved purchase that changed while its records were opened is not shown', async t => {
   const {w, id} = await lostRelease(t, 'payment'), {operation} = w.ports;
-  noCall(await command(w, id, {ports: given => ({...given, readers: {...given.readers, operation: asked => ({...operation(asked), status: 'awaiting_approval'})}})}), 'another status', {says: 'The saved purchase changed while its records were opened. Start the command again.'});
+  const MOVED = 'The saved purchase changed while its records were opened. Start the command again.';
+  noCall(await command(w, id, {ports: given => ({...given, readers: {...given.readers, operation: asked => ({...operation(asked), status: 'awaiting_approval'})}})}), 'another status', {says: MOVED});
+  noCall(await command(w, id, {ports: given => ({...given, readers: {...given.readers, operation: asked => { const op = operation(asked); return {...op, state: {...op.state, protocol: {...op.state?.protocol, stage: 'other-stage'}}}; }}})}), 'another stage', {says: MOVED});
+  noCall(await command(w, id, {
+    cold: asked => ({...savedView(w, asked), status: 'cancelled', outcome: {class: 'ended', code: 'cancelled_unpaid', retry: 'none'}}),
+    ports: given => ({...given, readers: {...given.readers, operation: asked => {
+      const op = operation(asked), stage = op.state?.protocol?.stage ?? null;
+      return {...op, state: {...op.state, protocol: {stage, planned: true}}};
+    }}}),
+  }), 'another ending', {says: MOVED});
   noCall(await command(w, id, {ports: given => ({...given, readers: {...given.readers, operation: asked => ({...operation(asked), id: purchaseId('else')})}})}), 'another purchase', {says: UNCLEAR});
   // Cancelled and expired are shown under one name here. A change from one to the other still stops the repair.
   let isLate = false;
@@ -862,7 +987,9 @@ test('a purchase that is unknown, not held or held for another reason gets no op
   noCall(locked, 'a wallet that is in use', {says: `${UNCLEAR} (journal_locked)`});
   assert.ok(existsSync(`${w.keystoreRealPath}.purchase-lock`));
   await release();
-  noCall(await command(w, id, {lines: [NAME, async () => { await taken(); return id; }]}), 'a wallet that is taken at the question', {asked: 2, says: CHANGED});
+  const takenAtQuestion = await command(w, id, {lines: [NAME, async () => { await taken(); return id; }]});
+  noCall(takenAtQuestion, 'a wallet that is taken at the question', {asked: 2, says: `${CHANGED} (journal_locked)`});
+  assert.equal(takenAtQuestion.shown.trimEnd().split('\n').at(-1), `${CHANGED} (journal_locked)`);
   await release();
   assert.equal((await command(w, id)).answer, 'resolved');
 });
@@ -1042,4 +1169,103 @@ test('only what is typed after each question counts on a real terminal, and the 
     noCall(missingClear, 'missing clear', {asked: 0});
     assert.ok(missingClear.errors[0].startsWith(`${UNAVAILABLE}: `) && !missingClear.shown.includes(ASKS_NAME), missingClear.shown);
   });
+});
+
+test('real signals are caught while opening and during locked passes, leave no lock and no partial repair, and are not caught at the questions', async t => {
+  const {SpendLedger} = await import('../../../dist/spend.js');
+  const {createPurchaseJournal} = await import('../../src/journal.mjs');
+  const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
+  const id = purchaseId('sig'), address = '0x' + 'b'.repeat(64);
+  const key = keyOf(id, 'payment'), settlementId = `${id}:payment:2:executed`, payParts = parts(PRICE, ceiling, 0n);
+
+  async function seedWallet(label) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), `resolve-sig-${label}-`)));
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const keystorePath = join(dir, 'wallet.keystore');
+    writeFileSync(keystorePath, JSON.stringify({version: 1, address}), {mode: 0o600});
+    const ledger = new SpendLedger(dir, 100n * dem, () => new Date(Date.parse(AT)));
+    const rec = ledger.reserveKeyed(key, payParts, 'purchase');
+    const journal = createPurchaseJournal({keystorePath});
+    await journal.open();
+    await journal.withLock(owner => journal.updateUnderOwner(owner, doc => {
+      doc.entries[id] = {agreementAnchor: 'done', payment: 'issued'};
+      doc.active = id;
+      (doc.reservations ??= []).push({intentId: 'res-pay-1', key, purchaseId: id, stage: 'payment', state: 'linked', parts: text(payParts), ledgerRevision: rec.revision,
+        binding: {operationId: id, reservedWriteId: `dem-transfer:${address}:1`}});
+      (doc.settlementIntents ??= []).push({intentId: 'settle-pay-1', settlementId, key, purchaseId: id, stage: 'payment', release: true, retained: text(payParts), historySeq: 2, expectedRevision: 1, state: 'open'});
+    }));
+    const journalPath = `${keystorePath}.purchases.json`, lockPath = `${keystorePath}.purchase-lock`, ledgerPath = join(dir, 'spend-ledger.json');
+    return {dir, keystorePath, journalPath, lockPath, ledgerPath, beforeJournal: readFileSync(journalPath, 'utf8'), beforeLedger: readFileSync(ledgerPath, 'utf8')};
+  }
+
+  async function runSignalChild(fix, {moment, sig, lines = [NAME, id]}) {
+    const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', self, 'signal-run', JSON.stringify({dir: fix.dir, keystorePath: fix.keystorePath, id, moment, at: AT, lines})], {
+      env: {PATH: process.env.PATH}, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    t.after(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); });
+    let stdout = '', stderr = '';
+    proc.stderr.on('data', chunk => { stderr += chunk; });
+    proc.stdin.on('error', () => {});
+    const closed = once(proc, 'close');
+    await Promise.race([
+      new Promise(resolve => {
+        const onData = chunk => { stdout += chunk; if (stdout.includes('READY\n')) { proc.stdout.off('data', onData); resolve(); } };
+        proc.stdout.on('data', onData);
+      }),
+      closed.then(([code, signal]) => assert.fail(`child ended before READY (${code}/${signal}): ${stderr}`)),
+    ]);
+    proc.stdout.on('data', chunk => { stdout += chunk; });
+    const lockedWhenSent = existsSync(fix.lockPath);
+    proc.kill(sig);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    if (proc.exitCode === null && proc.signalCode === null) proc.stdin.end('go\n');
+    const [code, signal] = await closed;
+    const match = /RESULT:(\{.*\})\n/.exec(stdout);
+    return {code, signal, stderr, lockedWhenSent, lockedAfter: existsSync(fix.lockPath), result: match ? JSON.parse(match[1]) : null};
+  }
+
+  // 1. Signals during opening, first locked pass, and second locked pass before resolveMismatch: no lock stays, nothing more written, journal unchanged, exit != 0.
+  for (const [moment, sig] of [['open', 'SIGINT'], ['first-lock', 'SIGHUP'], ['second-lock-reread', 'SIGTERM']]) {
+    const fix = await seedWallet(moment);
+    const res = await runSignalChild(fix, {moment, sig});
+    assert.deepEqual([res.lockedWhenSent, res.lockedAfter, res.signal], [true, false, null], `${moment} (${sig}): ${res.stderr}`);
+    assert.notEqual(res.code, 0, `${moment} (${sig}) must exit non-zero`);
+    assert.equal(readFileSync(fix.journalPath, 'utf8'), fix.beforeJournal, `${moment}: journal unchanged`);
+    assert.equal(readFileSync(fix.ledgerPath, 'utf8'), fix.beforeLedger, `${moment}: ledger unchanged`);
+    assert.ok(!res.result?.shown.includes('Repaired'), `${moment}: must not report repaired`);
+    if (moment !== 'second-lock-reread') assert.ok(!res.result?.shown.includes(ASKS_NAME), `${moment}: must not prompt after signal`);
+    // A subsequent open + lock succeeds without journal_locked.
+    const next = createPurchaseJournal({keystorePath: fix.keystorePath});
+    await next.open();
+    await next.withLock(() => {});
+  }
+
+  // 2. Signal during the second locked pass after resolveMismatch started: lock is released, journal finishes the whole repair (never left pending), nothing more written, exit != 0.
+  {
+    const fix = await seedWallet('second-lock-repair');
+    const res = await runSignalChild(fix, {moment: 'second-lock-repair', sig: 'SIGINT'});
+    assert.deepEqual([res.lockedWhenSent, res.lockedAfter, res.signal], [true, false, null], res.stderr);
+    assert.notEqual(res.code, 0, 'interrupted repair must exit non-zero');
+    assert.ok(!res.result?.shown.includes('Repaired'), 'interrupted repair must write nothing more');
+    const afterJournal = JSON.parse(readFileSync(fix.journalPath, 'utf8'));
+    const afterLedger = JSON.parse(readFileSync(fix.ledgerPath, 'utf8'));
+    assert.deepEqual(afterJournal.resolutionAudit.map(a => a.state), ['done'], 'journal reads as after one whole repair, never pending');
+    assert.deepEqual(afterJournal.settlementIntents.map(s => s.state), ['done']);
+    assert.equal(afterLedger.keyedReservations[0].settlements.length, 1);
+    const next = createPurchaseJournal({keystorePath: fix.keystorePath});
+    await next.open();
+    await next.withLock(() => {});
+  }
+
+  // 3. Signal at the questions on a real terminal: nothing is caught, process stops immediately by the signal, no lock file exists.
+  {
+    const fix = await seedWallet('at-question');
+    const {stdout} = await promisify(execFile)('python3', [launcher, process.execPath, '--disable-warning=ExperimentalWarning', self, 'pty-signal', JSON.stringify({
+      dir: fix.dir, keystorePath: fix.keystorePath, id, at: AT, sig: 'SIGINT',
+    })], {env: {PATH: process.env.PATH}, timeout: 60_000});
+    const res = JSON.parse(stdout);
+    assert.deepEqual([res.lockedAtQuestion, res.lockedAfter, res.code, res.signal], [false, false, null, 'SIGINT'], JSON.stringify(res));
+    assert.equal(readFileSync(fix.journalPath, 'utf8'), fix.beforeJournal);
+    assert.equal(readFileSync(fix.ledgerPath, 'utf8'), fix.beforeLedger);
+  }
 });

@@ -335,7 +335,8 @@ export function createReservationLane(options) {
     const records = ledger.keyedAll(), {reservations, moves} = journal.liveView(), own = STAGES.map(stage => stageKey(purchaseId, stage));
     const lacks = (key, moveId) => !records.some(r => r.key === key && (!moveId || moved(r, moveId)));
     const loneOpen = row => row.state === 'open' &&
-      !reservations.some(other => other.purchaseId === row.purchaseId && other.stage !== row.stage && active(other));
+      !reservations.some(other => other.purchaseId === row.purchaseId && other.stage !== row.stage &&
+        (active(other) || (row.stage === 'payment' && other.state === 'abandoned-no-write')));
     if (reservations.some(row => active(row) && (row.state === 'linked' || row.binding || loneOpen(row)) && lacks(row.key)) ||
         moves.some(m => m.state === 'done' && !own.includes(m.key) && lacks(m.key, m.moveId))) {
       throw Object.assign(new Error('the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; ' +
