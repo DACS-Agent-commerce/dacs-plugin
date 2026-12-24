@@ -4,6 +4,7 @@ import * as createLimits from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
+import { createHandoutMarks, handoutMarked, paymentHandedOut } from './payment-handout-mark.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
@@ -57,21 +58,15 @@ function payGrant(db, operationId) {
   return db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND lane_stage='unsigned'").get(operationId);
 }
 
-function paymentHandedOut(db, operationId) {
-  return Boolean(
-    db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id=?').get(operationId)
-    || db.prepare("SELECT 1 FROM operation_events WHERE operation_id=? AND type='payment_handoff'").get(operationId)
-    || db.prepare(`SELECT 1 FROM operations WHERE id=? AND kind='purchase'
-      AND status NOT IN ('agreement_pending','awaiting_approval','approved','agreement_rejected','terms_changed','superseded','expired','cancelled')`).get(operationId),
-  );
-}
-
-/** Returns the durable signed state reader. Invalid lane arguments and database errors throw. */
+/**
+ * Returns the durable signed state reader. A payment handed out without a grant is 'unsigned' when its saved history shows
+ * that no page got it (payment-handout-mark.mjs), else 'unknown'. Invalid lane arguments and database errors throw.
+ */
 export function createSignedLaneReader({ db }) {
   return ({ operationId, kind }) => {
     if (typeof operationId !== 'string' || !['pay', 'create'].includes(kind)) throw new TypeError('signed_relay_input_invalid');
     if (holder(db, operationId, kind)) return 'signed';
-    if (kind === 'pay' && !payGrant(db, operationId) && paymentHandedOut(db, operationId)) return 'unknown';
+    if (kind === 'pay' && !payGrant(db, operationId) && paymentHandedOut(db, operationId) && !handoutMarked(db, operationId)) return 'unknown';
     return 'unsigned';
   };
 }
@@ -262,8 +257,9 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   // Per confirmation whose final check this process made, by authentication: whether that check ever let it go to the node.
   // The registered transport asks the node only after its check answered true. No entry means that nothing is known.
   const released = new Map();
-  // Single-use in-process proofs created before a payment handoff; nothing is stored and nothing outside this admission is accepted.
-  const paymentProofs = new WeakMap();
+  // Single-use in-process proofs created before a payment handoff, each with the id of the mark it saved; nothing outside this
+  // admission is accepted.
+  const paymentProofs = new WeakMap(), marks = createHandoutMarks({ db, now });
   let nextSweep = 0;
 
   // One confirmation and one broadcast for each grant. Only a confirmation that this process knows was never let go may be
@@ -309,8 +305,11 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   function preparePaymentGrant({ operationId }) {
     requireRelay(typeof operationId === 'string' && operationId.length > 0);
     requireRelay(signedLane({ operationId, kind: 'pay' }) === 'unsigned', 'signed_relay_recovery_unavailable');
+    const markId = marks.mark(operationId);
+    // A payment that has its grant gets no mark: the client then gives nothing out again, and this proof can never grant.
+    requireRelay(markId !== null || payGrant(db, operationId), 'signed_relay_recovery_unavailable');
     const proof = Object.freeze(Object.create(null));
-    paymentProofs.set(proof, { operationId, used: false });
+    paymentProofs.set(proof, { operationId, markId, used: false });
     return proof;
   }
 
@@ -321,7 +320,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     if (kind === 'pay') {
       record = object(proof) ? paymentProofs.get(proof) : null;
       requireRelay(record && record.operationId === operationId && record.used === false);
-      requireRelay(lane === 'unknown' || lane === 'unsigned', 'signed_relay_recovery_unavailable');
+      // Only for a payment that is handed out and has no grant, after this proof's own open mark.
+      requireRelay(marks.grantable(operationId, record.markId), 'signed_relay_recovery_unavailable');
     } else {
       requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     }

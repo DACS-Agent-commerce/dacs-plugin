@@ -295,7 +295,8 @@ test('W7 already signed stays held', async t => {
 
 const event = (type, data, at = 'end') => ({ run, one }) => {
   const last = one('SELECT max(seq) AS seq FROM operation_events').seq;
-  if (at === 'start') run('UPDATE operation_events SET seq=seq+1');
+  // Two steps, because each place in the history is taken by one event only.
+  if (at === 'start') for (const place of ['-seq', '1-seq']) run('UPDATE operation_events SET seq=' + place);
   run('INSERT INTO operation_events VALUES (?,?,?,?,?)', 'purchase', at === 'start' ? 1 : last + 1, 'now', type, typeof data === 'string' ? data : JSON.stringify(data));
 };
 const changedPayload = change => ({ run, one }) => {

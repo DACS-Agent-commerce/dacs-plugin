@@ -197,7 +197,7 @@ test('native payment and CREATE authenticate their one confirmed-hash claim', li
   assert.deepEqual([p.s.node.confirms.length, p.s.node.broadcasts.length, refusals(p.s)], [2, 2, []]);
 });
 
-test('a fee or nonce change during approval reaches no signed relay phase, leaves the lane unsigned, and a new handoff works once', limited, async (t) => {
+test('a fee or nonce change during approval reaches no signed relay phase, leaves the lane unsigned, and the next try works once', limited, async (t) => {
   for (const kind of ['create', 'pay']) for (const [name, code, change, restore] of [
     ['fee', 'payload_mismatch', (p) => { p.fee = { networkFee: 2, rpcFee: 0, additionalFee: 0 }; }, (p) => { p.fee = null; }],
     ['nonce', 'stale_plan', (p) => { p.s.node.nonce += 1; }, (p) => { p.s.node.nonce -= 1; }],
@@ -214,7 +214,9 @@ test('a fee or nonce change during approval reaches no signed relay phase, leave
     assert.deepEqual([p.names(), p.grant().lane_stage, p.rows(kind), p.effects()], [[], 'unsigned', [], before], `${kind} ${name}`);
     p.onApprove = null;
     restore(p);
-    p.handoff(kind);
+    // A payment is granted once, so its page goes on with the relay access it has. A CREATE gets a new one.
+    if (kind === 'pay') assert.throws(() => p.handoff(kind), { causeCode: 'signed_relay_recovery_unavailable' }, `${kind} ${name}`);
+    else p.handoff(kind);
     const sent = await p.again();
     assert.equal(sent.success, true, `${kind} ${name}: ${JSON.stringify(sent)}`);
     assert.deepEqual([p.names(), p.grant().lane_stage], [PHASES, 'signed'], `${kind} ${name}`);

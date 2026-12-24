@@ -13,7 +13,7 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 const { createOperationStore } = await import('../src/operations.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { SIGNED_HASH, signedClaim, signedHistory } = await import('./helpers/create-delivery-world.mjs');
-const { signedWorld, approvePayment, issue, lane, sendCreate, payable, finish, sendPayment, routes } = await import('./helpers/signed-relay-world.mjs');
+const { signedWorld, approvePayment, issue, lane, sendCreate, payable, finish, sendPayment, routes, secondGrant } = await import('./helpers/signed-relay-world.mjs');
 const { appWorld } = await import('./helpers/signed-app-world.mjs');
 const { openHeldTransport } = await import('./helpers/relay-world.mjs');
 
@@ -37,9 +37,10 @@ async function claimed(t, admission) {
   return { s, post, answer: await post('claim', await signedClaim(post, s.w)) };
 }
 
-// A world ready to hand out a payment: prepareHandoff commits the handoff (Transaction 1) when called, as the client does.
+// A world ready to hand out an approved payment: prepareHandoff commits the handoff (Transaction 1) when called, as the client does.
 const paying = async t => {
   const s = await signedWorld(t);
+  s.w.db.exec("UPDATE operations SET status='approved' WHERE id='purchase'");
   return Object.assign(s, {
     async handoff(options) {
       const post = await routes(t, s, options);
@@ -96,7 +97,7 @@ test('a second approve of the same payment mints nothing and a signed lane answe
   s.w.purchases.prepareHandoff = args => service.prepareHandoff(args);
   const second = await post('handoff', { token });
   assert.deepEqual([second.status, second.body.payload, second.body.relayAccess, count(s, 'relay_capabilities'), count(s, 'signed_relay_grants')], [200, null, undefined, 1, 1]);
-  assert.deepEqual(ops.history('purchase').map(entry => entry.type), ['handoff_readback_only']);
+  assert.deepEqual(ops.history('purchase').map(entry => entry.type), ['payment_handout_marked', 'payment_handoff', 'handoff_readback_only']);
   s.w.db.exec("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind', signed_at=1");
   s.w.purchases.prepareHandoff = async () => ({ operation: s.w.load(), payload: { transaction: 'payment' } });
   const conflict = await post('handoff', { token: 'purchase' });
@@ -167,7 +168,7 @@ test('a crash after the signature answer and before the lease is recorded leaves
 });
 
 test('two capabilities for one payment lane let only the first signed phase win', async t => {
-  const s = await paying(t), answer = await (await s.handoff())('handoff', { token: 'purchase' }), second = issue(s.w, 'pay');
+  const s = await paying(t), answer = await (await s.handoff())('handoff', { token: 'purchase' }), second = secondGrant(s.w);
   const binds = await Promise.all([lane(s, answer.body.relayAccess).bind(), lane(s, second).bind()]);
   assert.deepEqual([binds[0].status, binds[1], transport.calls], [200, denied, ['bind']]);
   assert.equal(count(s, 'signed_relay_grants', "lane_stage='signed'"), 1);

@@ -64,6 +64,7 @@ import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createPaymentClose, createSignedLaneReader, createSignedRelayAdmission } from '../wallet/signed-relay-admission.mjs';
+import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
@@ -1085,9 +1086,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
   const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
+  // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
+  // When this cannot be saved the client still decides, and the store ends no payment without a grant whose mark is open.
+  function closeHandout(operationId) {
+    try { handoutMarks.close(operationId); }
+    catch (error) { logger.warn('payment_handout_close_failed', { operationId, cause: error?.code ?? 'unknown' }); }
+  }
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
+    if (name === 'cancel') closeHandout(args.operationId);
     return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
   }
   /**
@@ -1156,7 +1164,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
-  const signedLane = createSignedLaneReader({ db });
+  const signedLane = createSignedLaneReader({ db }), handoutMarks = createHandoutMarks({ db, now });
   // Each session's client gets this one action. Without it every purchase action is refused (admitBuyer).
   let closePayment = null;
   try {

@@ -31,8 +31,9 @@ async function handedOutPurchase(world, { user, accountId, wallet }) {
   Object.assign(terms.protocol, NATIVE_PAYMENT);
   const termsHash = sha256Hex(canonicalize(terms));
   db.prepare("UPDATE operations SET status = 'payment_handoff', terms = ?, terms_hash = ? WHERE id = ?").run(canonicalize(terms), termsHash, operationId);
-  coordinates.save({ operationId, kind: 'dem-transfer', network: terms.network, from: wallet, nonceFence: 0, expectedNonce: 1,
+  const { payloadHash } = coordinates.save({ operationId, kind: 'dem-transfer', network: terms.network, from: wallet, nonceFence: 0, expectedNonce: 1,
     target: SELLER.address, amountOs: '1', payload: { amount: '1' } });
+  ops.record(operationId, 'payment_handoff', { nonceFence: 0, expectedNonce: 1, payloadHash });
   const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: wallet, accountId, binding: { operation: operationId } });
   db.prepare('INSERT INTO approvals (id, operation_id, challenge_id, signer_address, terms_hash, signature, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(`approval-${operationId}`, operationId, challengeId, wallet, termsHash, user.wallet.signHex(message), new Date().toISOString());

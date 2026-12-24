@@ -118,6 +118,7 @@ export async function otherBuyer({ db, id = OTHER_ID, accountId = OTHER_ACCOUNT,
   run("UPDATE operations SET status='payment_handoff' WHERE id=?", id);
   run(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
     VALUES (?,'dem-transfer',?,?,0,1,?,?,?,?,?)`, id, network, wallet.address, payee, amountOs, payload, sha256Hex(canonicalize(JSON.parse(payload))), at);
+  createOperationStore({ db, handoffSecret: 'TEST-only-delivery'.repeat(2), now }).record(id, 'payment_handoff', { nonceFence: 0, expectedNonce: 1, payloadHash: sha256Hex(canonicalize(JSON.parse(payload))) });
   const transfer = { nonce: 1, to: payee, amountOs, payloadDigest: await nativePayloadDigest(content) };
   return { id, accountId, wallet, transfer, proof };
 }
@@ -164,16 +165,15 @@ export async function stoppedPayment(t) {
 
 /**
  * A payment behind the mounted signed relay after a real Agreement CREATE. The relay's fixture purchase gets the parts a native
- * purchase has: its domain and profile, the terms' own hash, the handoff event and its recovery row.
+ * purchase has: its domain and profile, the terms' own hash and its recovery row.
  */
 export async function relayPayment(t) {
-  const s = await signedWorld(t), create = await sendCreate(s), p = await payable(s, create), { db, ops } = s.w, id = 'purchase';
-  const { terms: text } = db.prepare('SELECT terms FROM operations WHERE id=?').get(id), row = db.prepare('SELECT * FROM write_coordinates WHERE operation_id=?').get(id);
+  const s = await signedWorld(t), create = await sendCreate(s), p = await payable(s, create), { db } = s.w, id = 'purchase';
+  const { terms: text } = db.prepare('SELECT terms FROM operations WHERE id=?').get(id);
   const terms = JSON.parse(text), full = { ...terms, domain: { network: terms.network, mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity },
     protocol: { ...terms.protocol, profile: AGREEMENT_PROFILE } };
   for (const [table, key] of [['operations', 'id'], ['approvals', 'operation_id']]) db.prepare(`UPDATE ${table} SET terms_hash=? WHERE ${key}=?`).run(contentHash(full), id);
   db.prepare('UPDATE operations SET terms=? WHERE id=?').run(JSON.stringify(full), id);
-  ops.record(id, 'payment_handoff', { nonceFence: row.nonce_fence, expectedNonce: row.expected_nonce, payloadHash: row.payload_hash });
   const state = { binding: BINDING_DIGEST }, parts = () => closeParts(s.w.db, { now: s.clock.now, state }), { accounts, rows } = parts();
   rows.create({ operationId: id, accountId: 'acct-relay', wallet: s.wallet.address, accounts, currentBindingDigest: () => state.binding });
   return { s, p, id, parts, input: () => closeInput(s.w.db, id) };

@@ -4,34 +4,21 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import express from 'express';
 import http from 'node:http';
 
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const client = await import('@kynesyslabs/dacs-client');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
-const { transaction } = await import('../src/store/database.mjs');
-const { PURPOSES } = await import('../src/wallet/challenges.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { createSignedLaneReader, createSignedRelayAdmission } = await import('../src/wallet/signed-relay-admission.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { deliveryWorld } = await import('./helpers/create-delivery-world.mjs');
-const { tokenFrom, toolRaw } = await import('./helpers/flows.mjs');
-const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
+const { toolRaw } = await import('./helpers/flows.mjs');
 const { PUBLIC_ORIGIN, recordingLogger, seedPurchase } = await import('./helpers/relay-world.mjs');
 const { approvePayment, routes, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
-
-const clientFile = (path) => import(new URL(path, import.meta.resolve('@kynesyslabs/dacs-client')));
-const { buildNativeTransferPayload } = await clientFile('./dacs/wallet-transactions.mjs');
-const KILL_CHILD = fileURLToPath(new URL('./helpers/handoff-kill-child.mjs', import.meta.url));
-const HELD = { cancelled: false, status: 'payment_uncertain' };
-const FREED = { cancelled: true, status: 'cancelled' };
-const unresolved = ({ id }) => (error) => error.code === 'unresolved_payment' && error.details.operationId === id;
-const UNKNOWN_TEXT = (id, place = 'This page') =>
-  `It is not known whether your wallet signed or sent this payment. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+const { FREED, HELD, assertPageHeldUnknown, handOutWithoutGrant, handoffInChild, readPage, unresolved } = await import('./helpers/ungranted-handout.mjs');
 
 function denies(work, reason = 'refused') {
   assert.throws(work, (error) => {
@@ -39,64 +26,6 @@ function denies(work, reason = 'refused') {
     assert.equal(error.causeCode, `signed_relay_${reason}`);
     return true;
   });
-}
-
-// Hands out a purchase's payment without inserting a payment grant in signed_relay_grants.
-async function handOutWithoutGrant(w, key, { status = 'payment_handoff' } = {}) {
-  const { operation: { id }, approvalUrl } = await w.prepare(key);
-  const { ops, coordinates, challenges } = w.h.app.services, { db } = w.h.app;
-  const { accountId, user: { wallet } } = w.buyer, { address } = wallet;
-  const { terms, termsHash } = ops.get(accountId, id);
-  const nonceFence = 0, expectedNonce = 1;
-  const payload = buildNativeTransferPayload({
-    from: address, to: terms.seller.payee, amountOs: terms.price.amountOs,
-    nonce: expectedNonce, timestamp: Date.now(), encoding: w.h.config.demAmountEncoding,
-  });
-  const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address, accountId, binding: { operation: id } });
-  const signature = wallet.signHex(message);
-  transaction(db, () => {
-    challenges.verifyAndConsume({ challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { operation: id }, signature, consumedBy: id });
-    db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, address, termsHash, signature, new Date().toISOString());
-    if (status === 'payment_handoff') {
-      const { payloadHash } = coordinates.save({
-        operationId: id, kind: 'dem-transfer', network: terms.network, from: address,
-        nonceFence, expectedNonce, target: terms.seller.payee, amountOs: terms.price.amountOs, payload,
-      });
-      ops.transition(id, 'agreement_pending', 'payment_handoff', { data: { nonceFence, expectedNonce, payloadHash } });
-    } else {
-      ops.transition(id, 'agreement_pending', status, { data: {} });
-    }
-  });
-  return { id, token: tokenFrom(approvalUrl), payload, nonceFence, expectedNonce };
-}
-
-async function readPage(w, order) {
-  const view = await postJson(w.h, `/portal/api/purchase/${order.id}/view`, { token: order.token });
-  assert.equal(view.status, 200, JSON.stringify(view.body));
-  const page = portalHarness(null, null, { auto: false, token: order.token, transport: (path, options) => fetch(w.h.origin + path, options) });
-  await page.start(order.id);
-  const flow = page.document.getElementById('flow');
-  const chat = await toolRaw(w.h, w.buyer.user, 'get_purchase_status', { operationId: order.id });
-  assert.ok(!chat.isError, JSON.stringify(chat.content));
-  return {
-    view: view.body,
-    text: flow.text,
-    buttons: flow.querySelectorAll('button').map((b) => b.text),
-    chat: { ...chat.structuredContent, text: chat.content.map((p) => p.text).join('\n') },
-  };
-}
-
-function assertPageHeldUnknown(read, id, expectedStatus) {
-  assert.equal(read.view.status, expectedStatus);
-  assert.equal(read.view.evidence.outcomeUnknown, true);
-  assert.equal(read.view.evidence.next, UNKNOWN_TEXT(id, 'This page'));
-  assert.equal(read.view.canDecline, undefined);
-  assert.ok(read.text.includes(UNKNOWN_TEXT(id, 'This page')), read.text);
-  assert.deepEqual(read.buttons, ['Re-check DACS steps'], 'page offers no payment, approval or decline action');
-  assert.doesNotMatch(read.text, /nothing was paid|nothing was sent|did not make this payment|send payment|approve exact terms/i);
-  assert.equal(read.chat.status, expectedStatus);
-  assert.ok(read.chat.next.includes(UNKNOWN_TEXT(id, 'The purchase page')), read.chat.next);
-  assert.doesNotMatch(read.chat.text, /nothing was paid|nothing was sent|did not make this payment/i);
 }
 
 test('handed out with a grant, declined in the wallet: the wallet is free as today', async (t) => {
@@ -164,28 +93,13 @@ test('a handed-out purchase without a grant stays held through cancel, report, p
   await assert.rejects(w.prepare('after-restart'), unresolved(order));
 });
 
-test('a real process killed between the handoff transaction and the grant transaction leaves the purchase held as unknown', async (t) => {
+test('a real process killed after a handoff that gets no grant leaves the purchase held as unknown', async (t) => {
   const w = await declinedPaymentWorld(t);
   const order = await handOutWithoutGrant(w, 'killed-between-tx', { status: 'approved' });
-  const dbPath = w.h.app.db.location();
   assert.equal(w.laneOf(order), 'unsigned', 'before the handoff transaction the lane is unsigned');
 
-  // Spawn a real child process that runs the route, commits Transaction 1, and kills itself with SIGKILL before Transaction 2.
-  const child = spawn(process.execPath, [
-    KILL_CHILD, dbPath, order.id, order.token, JSON.stringify(order.payload),
-    String(order.nonceFence), String(order.expectedNonce), String(Date.now()),
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
-
-  let stdout = '', stderr = '';
-  child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  const exited = await new Promise((resolve, reject) => {
-    child.on('error', reject);
-    child.on('exit', (code, signal) => resolve({ code, signal }));
-  });
-  assert.equal(exited.signal, 'SIGKILL', `expected SIGKILL, got ${JSON.stringify(exited)} stdout=${stdout} stderr=${stderr}`);
-  assert.ok(stdout.includes('committed-tx1'), `expected committed-tx1 marker, got ${stdout}`);
+  // A real server process without a signed admission commits the handoff and ends itself with SIGKILL.
+  await handoffInChild(t, w, order, { stop: 'handed-out', granted: false });
 
   // Immediately after the child's SIGKILL (before recovery hold): signedLane is 'unknown', holding page, handoff, report and cancel.
   assert.equal(w.h.app.db.prepare("SELECT count(*) AS n FROM signed_relay_grants WHERE operation_id=? AND kind='pay'").get(order.id).n, 0);
@@ -211,6 +125,7 @@ test('a real process killed between the handoff transaction and the grant transa
 test('two parallel /handoff requests before the first handoff both get proofs and are answered as today', async (t) => {
   const s = await signedWorld(t);
   const w = s.w;
+  w.db.exec("UPDATE operations SET status='approved' WHERE id='purchase'");
   const post = await routes(t, s);
   let entered = 0, releaseFirst, firstDone = false;
   const bothEntered = new Promise((resolve) => { releaseFirst = resolve; });
@@ -269,7 +184,7 @@ test('grantPayment rejects missing proof, foreign proof, proof of another purcha
 
   // Commit Transaction 1 (handoff without grant).
   approvePayment(w);
-  assert.equal(signedLane({ operationId: 'purchase', kind: 'pay' }), 'unknown');
+  assert.equal(signedLane({ operationId: 'purchase', kind: 'pay' }), 'unsigned', 'the proofs marked this handout');
   denies(() => api.preparePaymentGrant({ operationId: 'purchase' }), 'recovery_unavailable');
 
   const relay = relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES });
@@ -279,7 +194,7 @@ test('grantPayment rejects missing proof, foreign proof, proof of another purcha
   }
   assert.equal(db.prepare("SELECT count(*) AS n FROM signed_relay_grants WHERE kind='pay'").get().n, 0);
 
-  // Valid proof succeeds once, even while signedLane is 'unknown'.
+  // The proof whose mark came before the handout succeeds once.
   api.grantPayment({ operationId: 'purchase', relay, proof: ownProof });
   assert.equal(db.prepare("SELECT count(*) AS n FROM signed_relay_grants WHERE kind='pay'").get().n, 1);
   assert.equal(signedLane({ operationId: 'purchase', kind: 'pay' }), 'unsigned');

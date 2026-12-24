@@ -3,7 +3,7 @@
 import http from 'node:http';
 import express from 'express';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
-import { BUYER, PUBLIC_ORIGIN, recordingLogger } from './relay-world.mjs';
+import { BUYER, PUBLIC_ORIGIN, recordingLogger, seedPurchase } from './relay-world.mjs';
 
 /** The client's passive readers; every other method of its purchase service returns a Promise. */
 export const PASSIVE_READERS = Object.freeze(['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning']);
@@ -37,8 +37,9 @@ export function purchaseService({ operation = purchaseOperation(), answers = {} 
   return { service, calls };
 }
 
-/** Mounts the portal router. `post(path, body)` posts to `/portal/api/purchase/<id>/<path>`. */
+/** Mounts the portal router, over a store that holds the purchase `id`. `post(path, body)` posts to `/portal/api/purchase/<id>/<path>`. */
 export async function startPortal({ db, purchases, relayAccess = null, logger = recordingLogger(), config = {}, id = 'op-relay' }) {
+  if (!db.prepare('SELECT 1 FROM operations WHERE id = ?').get(id)) seedPurchase(db, { operationId: id });
   const app = express();
   const router = createPortalRouter({ config: { publicOrigin: PUBLIC_ORIGIN, ...config }, db, purchases, logger, relayAccess, timeline: { record() {} } });
   app.use(router);

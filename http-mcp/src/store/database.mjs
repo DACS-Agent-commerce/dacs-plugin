@@ -27,7 +27,7 @@ export const { isUniqueViolation } = purchaseStore;
  * The app database's schema version, stored as its decimal text in meta.schema_version.
  * v3: the purchase tables are the client's schema (operations gains handoff_expires_at and job_id).
  * v4: also a fee limit with each CREATE delivery, the recovery table, the signed relay confirmation hash, the withdrawal and
- * delivery triggers, and those that keep a signed payment's grant and prove a native cancellation.
+ * delivery triggers, and those that keep a signed payment's grant, refuse one for a closed handout and prove a native cancellation.
  * Pre-release: older files are refused rather than migrated.
  */
 export const SCHEMA_VERSION = 4;
@@ -46,21 +46,34 @@ const differs = (columns) => columns.map((column) => `NEW.${column} IS NOT OLD.$
 const latestEventIs = (type) => `(SELECT type FROM operation_events WHERE operation_id = OLD.id ORDER BY seq DESC LIMIT 1) = '${type}'`;
 const NEVER_LEASED = ['lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'].map((column) => `g.${column} IS NULL`).join(' AND ');
 
-// What a native purchase needs before it may end as cancelled after its payment was handed over: the saved payment and its own
-// pay grant, and one of three proofs. Either no wallet request signed, or the signed grant is closed and its close was checked
-// in this same transaction, or the reported payment failed and that failure was checked in this same transaction.
-const CANCEL_PROVEN = `EXISTS (SELECT 1 FROM write_coordinates c JOIN signed_relay_grants g ON g.operation_id = c.operation_id
-       WHERE c.operation_id = OLD.id AND c.kind = 'dem-transfer' AND g.kind = 'pay' AND g.account_id = OLD.account_id
-         AND g.approved_hash = c.payload_hash AND lower(g.wallet) = lower(c.from_address)
+// How a payment was handed out, by the first and last place of each event (wallet/payment-handout-mark.mjs). 0: there is none.
+const eventSeq = (pick, type, id) => `COALESCE((SELECT ${pick}(seq) FROM operation_events WHERE operation_id = ${id} AND type = '${type}'), 0)`;
+const MARK_CLOSED = (id) => `${eventSeq('MAX', 'payment_handout_closed', id)} > ${eventSeq('MAX', 'payment_handout_marked', id)}`;
+// The one handout came after a mark, nothing asked for one without a grant, there is no grant, and its marks are closed for good.
+const NEVER_GRANTED = `NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE operation_id = OLD.id AND kind = 'pay')
+         AND ${eventSeq('MIN', 'payment_handout_marked', 'OLD.id')} BETWEEN 1 AND ${eventSeq('MIN', 'payment_handoff', 'OLD.id')}
+         AND ${eventSeq('MIN', 'payment_handoff', 'OLD.id')} = ${eventSeq('MAX', 'payment_handoff', 'OLD.id')}
+         AND ${eventSeq('MAX', 'payment_handout_ungranted', 'OLD.id')} = 0 AND ${MARK_CLOSED('OLD.id')}`;
+const UNREPORTED = 'c.reported_tx_hash IS NULL AND c.observation IS NULL AND c.verified_at IS NULL';
+
+// What a native purchase needs before it may end as cancelled after its payment was handed over: the saved payment, and either
+// the proof that it never got a grant, or its own pay grant and one of three proofs. Either no wallet request signed, or the
+// signed grant is closed and its close was checked in this same transaction, or the reported payment failed and that failure
+// was checked in this same transaction.
+const SAVED_PAYMENT = `c.operation_id = OLD.id AND c.kind = 'dem-transfer'
          AND lower(c.from_address) = lower(json_extract(OLD.terms, '$.buyer.wallet'))
          AND lower(c.target) = lower(json_extract(OLD.terms, '$.seller.payee'))
-         AND c.amount_os = json_extract(OLD.terms, '$.price.amountOs')
-         AND ((c.reported_tx_hash IS NULL AND c.observation IS NULL AND c.verified_at IS NULL AND ${NEVER_LEASED}
+         AND c.amount_os = json_extract(OLD.terms, '$.price.amountOs')`;
+const CANCEL_PROVEN = `(EXISTS (SELECT 1 FROM write_coordinates c WHERE ${SAVED_PAYMENT} AND ${UNREPORTED} AND ${NEVER_GRANTED})
+       OR EXISTS (SELECT 1 FROM write_coordinates c JOIN signed_relay_grants g ON g.operation_id = c.operation_id
+       WHERE ${SAVED_PAYMENT} AND g.kind = 'pay' AND g.account_id = OLD.account_id
+         AND g.approved_hash = c.payload_hash AND lower(g.wallet) = lower(c.from_address)
+         AND ((${UNREPORTED} AND ${NEVER_LEASED}
              AND (NOT EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id)
                OR (g.lane_stage = 'signed' AND g.expires_at = 0 AND ${latestEventIs('payment_close_checked')}
                  AND NOT EXISTS (SELECT 1 FROM relay_capabilities WHERE capability_hash = g.capability_hash))))
            OR (json_extract(c.observation, '$.txHash') = c.reported_tx_hash AND json_extract(c.observation, '$.txStatus') = 'failed'
-             AND c.verified_at IS NULL AND ${latestEventIs('payment_failure_checked')})))`;
+             AND c.verified_at IS NULL AND ${latestEventIs('payment_failure_checked')}))))`;
 
 // The plugin's own tables, and its triggers on the client's; the purchase tables come from PURCHASE_STATE_SCHEMA.
 const PLUGIN_SCHEMA = [
@@ -218,6 +231,10 @@ const PLUGIN_SCHEMA = [
   `CREATE TRIGGER IF NOT EXISTS closed_payment_grant BEFORE INSERT ON signed_relay_grants
      WHEN EXISTS (${CLOSED_PAYMENT} AND operation_id = NEW.operation_id) OR (NEW.kind = 'pay' AND NEW.expires_at = 0)
      BEGIN SELECT RAISE(ABORT, 'signed_payment_closed'); END`,
+  // A cancel closed every mark of this payment's handout, so a grant that was still on its way comes too late.
+  `CREATE TRIGGER IF NOT EXISTS closed_handout_grant BEFORE INSERT ON signed_relay_grants
+     WHEN NEW.kind = 'pay' AND ${MARK_CLOSED('NEW.operation_id')}
+     BEGIN SELECT RAISE(ABORT, 'payment_handout_closed'); END`,
   // The unique indexes refuse a second holder too, but a REPLACE would first remove the one that is there. A row that breaks a
   // CHECK of its table is left to that CHECK.
   ...[['INSERT', ''], ['UPDATE', 'capability_hash IS NOT OLD.capability_hash AND ']].map(([event, other]) => `CREATE TRIGGER IF NOT EXISTS signed_payment_one_holder_${event.toLowerCase()} BEFORE ${event} ON signed_relay_grants

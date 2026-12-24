@@ -83,7 +83,8 @@ a payment handoff (`withdrawn_before_handoff`), a delivery insert (`withdrawn_be
 a delivery claim (`withdrawn_before_claim`), one that forbids deleting a delivery row
 (`agreement_create_deliveries_no_delete`), one that keeps the owner, wallet, binding and
 delivery of a recovery row fixed (`purchase_session_recovery_fixed`), and the triggers
-that keep a signed payment's grant and prove a native cancellation. There is no migration.
+that keep a signed payment's grant, refuse a grant for a closed handout and prove a native
+cancellation. There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check

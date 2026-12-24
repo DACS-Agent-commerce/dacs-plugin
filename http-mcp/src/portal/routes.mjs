@@ -31,6 +31,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
+import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
@@ -510,12 +511,20 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     });
     return { withdrawn: true, ...(note ? { note } : {}) };
   }));
+  const handoutMarks = createHandoutMarks({ db, now });
   // Before calling the client, ask signed admission for an in-process single-use proof that this purchase has no handoff
-  // without a grant; a signed or unknown lane refuses here before the client runs.
+  // without a grant. It saves the mark that its grant names later; a signed or unknown lane refuses here before the client
+  // runs. Without signed admission, save first that no mark speaks for this payment any more.
   const paymentProof = (req, name) => {
-    if (!signedAdmission) return null;
-    if (endPurchase) assertAgreementMode(name, { operation: actionPurchase(req) });
+    const operation = actionPurchase(req);
+    if (!signedAdmission) {
+      if (operation) handoutMarks.ungranted(operation.id);
+      return null;
+    }
+    if (endPurchase) assertAgreementMode(name, { operation });
     assertPurchasePathOpen();
+    // The client hands nothing out before the approval step, so a purchase that is only prepared keeps its history.
+    if (operation?.status === 'agreement_pending') return null;
     try {
       return signedAdmission.preparePaymentGrant({ operationId: req.params.id });
     } catch (error) { throw signedGrantRefusal(error); }
@@ -537,7 +546,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const handoffAnswer = (req, result, proof) => ({
     payload: result.payload,
     ...(result.payload && result.paymentFeeCeilingOs !== undefined ? { paymentFeeCeilingOs: result.paymentFeeCeilingOs } : {}),
-    ...(result.payload && relayAccess ? { relayAccess: paymentRelay(req.params.id, proof) } : {}),
+    ...(result.payload && (relayAccess || signedAdmission) ? { relayAccess: paymentRelay(req.params.id, proof) } : {}),
     ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
   });
   // The client refuses a handoff in its answer too, without a throw: nothing was offered then, and the pause stays.

@@ -23,6 +23,7 @@ import { startHarness } from './helpers/harness.mjs';
 import { installLoopbackOnlyGuard } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, digest } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { OTHER_WALLET, TX_HASH, START, seedPurchase } from './helpers/relay-world.mjs';
+import { secondGrant } from './helpers/signed-relay-world.mjs';
 
 installLoopbackOnlyGuard();
 globalThis.window ??= globalThis;
@@ -105,7 +106,9 @@ function approve(w) {
   w.run("INSERT INTO approvals VALUES ('approval','purchase','challenge',?,'terms','fixture',?)", address, iso(START));
   w.run(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
     VALUES ('purchase','dem-transfer','testnet',?,2,3,?,?,?,?,?)`, address, payee, amountOs, payload, digest(canonicalize(JSON.parse(payload))), iso(START));
+  w.ops.record('purchase', 'payment_handoff', { nonceFence: 2, expectedNonce: 3, payloadHash: digest(canonicalize(JSON.parse(payload))) });
 }
+
 function issue(w, kind = 'pay', expiresAt, proof) {
   return transaction(w.db, () => {
     const relay = w.mint(expiresAt);
@@ -196,7 +199,7 @@ async function purchase(t, fixture, options = {}) {
   if (!options.empty) c.append();
   const proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const relay = issue(w, 'pay', undefined, proof), other = options.second && issue(w);
+  const relay = issue(w, 'pay', undefined, proof), other = options.second && secondGrant(w);
   const queued = other && lane(w, options.secondFirst ? relay : other);
   const p = lane(w, options.secondFirst ? other : relay);
   p.ready();
@@ -351,7 +354,7 @@ test('the first signed admission burns the replay key and bars recovery in one t
 test('the auth sweep keeps replay protection and every signed grant proof', t => {
   const w = setup(t), proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const p = lane(w, issue(w, 'pay', undefined, proof)), idle = issue(w), header = w.header();
+  const p = lane(w, issue(w, 'pay', undefined, proof)), idle = secondGrant(w), header = w.header();
   p.send(p.bind, header);
   const grants = () => w.db.prepare('SELECT * FROM signed_relay_grants').all(), before = grants();
   const insert = w.db.prepare("INSERT INTO signed_relay_auth VALUES (?,?, 'old','bind',?)");
