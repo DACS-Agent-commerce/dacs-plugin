@@ -28,17 +28,19 @@ async function countSignatures(t) {
 }
 
 /**
- * Create the world. `inputs` replaces inputs of the opener.
+ * Create the world. `inputs` replaces inputs of the opener, and `saved` has the options of the saved purchases (`priceOs`, `savedAs`).
  * - open(owner, step) is the opener itself and walletFor(owner, step) the function a step frame calls. `trace` has each check of a pass as
  *   `guard:phase` or `reservation:phase`. While `lane.unbound` is true, walletFor's lane alone says that a stage is not bound.
  * - openStep(owner, more) registers a step under Approval 1 and opens its wallet, and register(owner, options) only registers one. `step(more)` are
  *   the step's own fields.
  * - payStep(owner, options) opens a payment step up to its permit. `claim()`, `check()` and `request()` are what a caller does inside its pass,
- *   and `send()` does them in one pass. `limitOs` is the fee limit of the approval and the preview, `stepLimitOs` the one of the step.
+ *   and `send()` does them in one pass. `limitOs` is the fee limit of the approval and the preview, `stepLimitOs` the one of the step. `amountOs` and
+ *   `to` are what the payment itself names, beside an approval that stays. With `last: 'open'` nothing is prepared: a caller does that with `names`,
+ *   `material` and `originalRequest`.
  * - pay(owner) sends one payment. `counts()` are the openings, signatures, confirms and broadcasts so far, and `slot(owner)` how the write is saved.
  */
-export async function createProductionOpenerWorld(t, { inputs = {} } = {}) {
-  const world = await createWalletForWorld(t), { opening: { node, ...opening } } = await world.rig.prepare(), signatures = await countSignatures(t);
+export async function createProductionOpenerWorld(t, { inputs = {}, saved } = {}) {
+  const world = await createWalletForWorld(t, saved), { opening: { node, ...opening } } = await world.rig.prepare(), signatures = await countSignatures(t);
   Object.assign(entry, { calls: [], compositions: [], passes: [], closed: [], opened: null, closing: null, asking: null, wallet: null });
   const LIMIT = paymentFeeCeilingOs(world.readOperation(PURCHASE), PAID_WRITE_FEE_CEILING_OS), fees = { calls: [], limitOs: LIMIT }, reads = [], trace = [], lane = { unbound: false };
   const given = { ...opening, stopped: () => world.guards.effectsStopped(), clock: world.clock, closer: createCloser({ exit: () => assert.fail('unexpected exit') }), router: stepWallet.createStepBoundaryRouter(),
@@ -68,9 +70,8 @@ export async function createProductionOpenerWorld(t, { inputs = {} } = {}) {
     const { payee, agreement: { priceOs } } = world.readOperation(PURCHASE);
     document.entries[PURCHASE] = { payment: 'approved', agreementAnchor: 'done', termsHash: 'a'.repeat(64), state: 'started', reservation: PURCHASE, payee, amountOs: priceOs, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS };
   });
-  function paymentRequest() {
-    const { payee, agreement: { priceOs } } = world.readOperation(PURCHASE);
-    return { method: 'sendTransaction', params: [{ content: { type: 'native', from: world.address, to: payee, amount: priceOs, data: ['native', { nativeOperation: 'send', args: [payee, priceOs] }],
+  function paymentRequest(to, amountOs) {
+    return { method: 'sendTransaction', params: [{ content: { type: 'native', from: world.address, to, amount: amountOs, data: ['native', { nativeOperation: 'send', args: [to, amountOs] }],
       nonce: node.nonce + 1, timestamp: world.clock.now(), transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } }, signature: null, hash: '', status: '', blockNumber: null }] };
   }
   /** What the buyer signs to approve the payment. The saved purchase of this world has no terms hash, so its challenge names none. */
@@ -78,7 +79,7 @@ export async function createProductionOpenerWorld(t, { inputs = {} } = {}) {
     const { seller, listingPin: { listingId, version, contentHash }, challenge: saved, payee, terms: { price } } = world.readOperation(PURCHASE);
     return { ...saved, purpose: 'approve-purchase', address: world.address, binding: { operation: PURCHASE, seller, payee, amount: `${price.amount} DEM`, 'amount-os': price.amountOs, listing: `${listingId}@v${version}`, 'listing-hash': contentHash } };
   }
-  async function payStep(owner, { limitOs = LIMIT, stepLimitOs = limitOs, bind = true, last = 'permit' } = {}) {
+  async function payStep(owner, { limitOs = LIMIT, stepLimitOs = limitOs, bind = true, last = 'permit', to = world.readOperation(PURCHASE).payee, amountOs = String(world.priceOs) } = {}) {
     fees.limitOs = stepLimitOs;
     await world.openApproval2(owner, { ...world.binding2(PURCHASE, limitOs), challenge: challenge() });
     assert.equal(JSON.parse(world.journal.approvalView(owner).approvals[PURCHASE][2].binding).feeCeilingOs, limitOs, 'the approval holds the limit of this step');
@@ -87,9 +88,9 @@ export async function createProductionOpenerWorld(t, { inputs = {} } = {}) {
     await writeEntry(owner);
     const deadlineAt = world.clock.now() + STEP_MS, guarded = world.guard.beginStep(owner, { purchaseId: PURCHASE, operationId: PURCHASE, deadlineAt, approval: 2, stillCovers });
     const wallet = await walletFor(owner, { ...step({ stages: ['payment'], approval: 2, deadlineAt }), stillCovers });
-    const originalRequest = paymentRequest(), { payee, agreement: { priceOs } } = world.readOperation(PURCHASE);
-    const material = { feeCeilingOs: limitOs, transactionSummary: { from: world.address, to: payee, amountOs: priceOs, network, networkBinding: { network, chainIdentity, pinVersion, ...world.currentLocal() } } };
-    const paid = { wallet, guarded, stillCovers, originalRequest, permit: undefined,
+    const originalRequest = paymentRequest(to, amountOs);
+    const material = { feeCeilingOs: limitOs, transactionSummary: { from: world.address, to, amountOs, network, networkBinding: { network, chainIdentity, pinVersion, ...world.currentLocal() } } };
+    const paid = { wallet, guarded, stillCovers, names, material, originalRequest, permit: undefined,
       async record() {
         const { content, prepared } = await wallet.preparePaidWrite(originalRequest, { feeCeilingOs: limitOs });
         await world.guard.recordPreparedWrite(owner, { ...names, content, material, originalRequest });

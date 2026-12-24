@@ -33,7 +33,7 @@ const deepFreeze = value => {
 };
 
 /**
- * Create the world. `priceOs` is the price of both purchases.
+ * Create the world. `priceOs` is the price of both purchases, and `savedAs(operation)` answers what is saved for each of them.
  * - readOperation(id) is the saved purchase, with the fields that the approvals are made from beside it. An unknown ID throws.
  * - binding1(id), binding2(id, feeCeilingOs) and renewal(id, change) build what a caller hands to the three `open…` functions below. The fee limit
  *   of the second approval is the caller's, and the world never fills it in.
@@ -43,7 +43,7 @@ const deepFreeze = value => {
  * - advance(ms, {counter}) moves the calendar and, unless `counter` is false, the process's own counter. `tick(ms)` moves only the counter.
  * - `stop(true)` stops the writes. `effects()` is what a refusal must leave alone: the journal, the ledger and the wallet counts.
  */
-export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {}) {
+export async function createWalletForWorld(t, { priceOs = 1_000_000_000n, savedAs = operation => operation } = {}) {
   assert.ok(typeof priceOs === 'bigint' && priceOs > 0n, 'the price is a positive bigint');
   let now = START, elapsed = 0, isStopped = false;
   const clock = { now: () => now }, day = () => new Date(now);
@@ -55,13 +55,13 @@ export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {})
   const listingPin = { listingId: 'fixture-listing', version: 1, contentHash: 'a'.repeat(64) }, notBefore = START, expiresAt = START + 120_000;
   const firstKey = '4'.repeat(64);
   const payloadWith = sessionPublicKey => ({ version: '1', kind: 'seller-session-delegation', buyer, sessionPublicKey, seller, listingPin, jobId, notBefore, expiresAt, profile });
-  const records = new Map([PURCHASE, OTHER_PURCHASE].map(id => [id, deepFreeze({
+  const records = new Map([PURCHASE, OTHER_PURCHASE].map(id => [id, savedAs(deepFreeze({
     id, kind: 'purchase', purchaseId: id, operationId: id,
     terms: { ...purchase.terms, seller: { claim: seller, payee }, listing: listingPin, price: { amount: demText(priceOs), currency: 'DEM', amountOs: String(priceOs) }, rail: RAIL },
     state: { protocol: { ...purchase.state.protocol, sessionDelegation: { payload: payloadWith(firstKey) }, agreement: signedCreate(address, CREATE_COST_OS) } },
     jobId, address, buyer, seller, listingPin, challenge: purchase.state.protocol.challenge, payee, profile, notBefore, expiresAt,
     agreement: { priceOs: String(priceOs), payee, rail: RAIL, deadlineAt: expiresAt, parties: [{ role: 'buyer', primaryClaim: buyer }, { role: 'seller', primaryClaim: seller }] },
-  })]));
+  }))]));
   const readOperation = id => { if (!records.has(id)) throw refusal('purchase_not_found'); return records.get(id); };
 
   const journal = createPurchaseJournal({ keystorePath });
