@@ -12,7 +12,8 @@ import {sha256Hex} from '@kynesyslabs/dacs';
 import {
   addBinding, addIntent, closeSlots, keptRequest, markIssued, MAX_APPROVAL_SECTION_BYTES, movedApprovals, operationIsOver, replaceReapprovalRound,
 } from '../../src/approval-records.mjs';
-import {approvalsOf, completed, DAY, filesOf, fillTo, finish, idOf, openWorld, paidRequest, START, useUp} from './approval-archive-child.mjs';
+import {archivableStages} from '../../src/journal.mjs';
+import {approvalsOf, completed, DAY, filesOf, fillTo, finish, idOf, leaveRoom, openWorld, paidRequest, START, useUp} from './approval-archive-child.mjs';
 
 const childFile = fileURLToPath(new URL('./approval-archive-child.mjs', import.meta.url));
 const TRIGGER = 524_288;
@@ -447,4 +448,17 @@ test('a journal without a seal opens and stays as it is', async t => {
   assert.equal(fs.statSync(moved.archive).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(base).filter(name => name.startsWith('wallet.')).sort(),
     [moved.archive, moved.journal, moved.keystore + '.purchase-initialized'].map(file => basename(file)).sort());
+});
+
+test('the purchase room is made for never counts as movable', async t => {
+  const dir = copyOfBase(t), w = await openWorld(dir), target = FINISHED[0], others = FINISHED.slice(1);
+  await locked(w, owner => leaveRoom(w.journal, owner, target, {bound: 'file', short: 1}));
+  const [beforeDoc] = parsed(dir);
+  assert.equal(archivableStages(beforeDoc, target, target), null);
+  assert.deepEqual(archivableStages(beforeDoc, target, NEW), ['anchor', 'payment']);
+  assert.equal(await locked(w, owner => w.journal.archiveApprovals(owner, () => true, target)), others.length);
+  const [afterDoc, {moved}] = parsed(dir);
+  assert.ok(target in afterDoc.approvals);
+  assert.deepEqual(Object.keys(moved).sort(), [MOVED, ...others].sort());
+  await locked(w, owner => assert.equal(w.journal.archivedApproval(owner, target), null));
 });

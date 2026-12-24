@@ -176,6 +176,22 @@ export function checkPurchaseRecord(record) {
 }
 const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry[key]));
 const holderOf = document => Object.keys(document.entries).filter(id => holds(document.entries[id]));
+/** Whether the journal itself shows an unfinished reservation, day move or settlement for purchase `id`. */
+function hasOpenAmount({reservations = [], moves = [], settlementIntents = []}, id) {
+  const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
+  const released = stage => settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true);
+  return reservations.some(row => row.purchaseId === id && (row.state === 'open' || (row.state === 'linked' && !released(row.stage))))
+    || moves.some(row => row.state === 'open' && keys.includes(row.key))
+    || settlementIntents.some(row => row.purchaseId === id && row.state === 'open');
+}
+/**
+ * The closed paid stages of purchase `id` that the journal itself allows to move to the archive, or null.
+ * Keeps `except`, the active purchase, any entry holding an issued write, and any open or unreleased reservation, day move or settlement.
+ */
+export function archivableStages(document, id, except) {
+  if (id === except || document.active === id || holds(document.entries?.[id] ?? {}) || hasOpenAmount(document, id)) return null;
+  return closedStages(document, id);
+}
 /** Checks that `active` names an entry, and that it names the one entry holding an outcome if there is one. */
 function checkActive(document) {
   if (document.active !== null && !Object.hasOwn(document.entries, document.active)) throw journalError(INVALID);
@@ -697,7 +713,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
         if (purchaseId === undefined ? jsonBytes(document) <= ARCHIVE_ABOVE_BYTES : hasRoom(document, purchaseId)) throw unchanged;
         const archive = openArchive(paths, document);
         const ids = Object.keys(document.approvals ?? {}).filter(id => {
-          const stages = id === purchaseId || document.active === id || holds(document.entries[id] ?? {}) ? null : closedStages(document, id);
+          const stages = archivableStages(document, id, purchaseId);
           return stages && isOver(id, stages) === true;
         });
         if (!ids.length) throw unchanged;

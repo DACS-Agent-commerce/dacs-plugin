@@ -352,8 +352,8 @@ const UNKNOWN_OUTCOME = {
 
 // The pinned wallet answers these before it signs anything.
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
-// A wallet that was locked, signed something else or could not save never proves that nothing was sent.
-const NEVER_PROVES = /^(?:locked|payload_mismatch)$|^eb_/;
+// A wallet that was locked, signed something else, timed out waiting or could not save never proves that nothing was sent.
+const NEVER_PROVES = /^(?:locked|payload_mismatch|tp1_fence_timeout)$|^eb_/;
 const senderFor = (proof) => (tx, options) => walletSend(tx, { ...options, proof });
 async function emptyHistory(wallet, lane) {
   try {
@@ -877,7 +877,7 @@ async function purchaseFlow(id) {
     if (typeof unsent === 'object') {
       lastView = view;
       const outcome = view.verification?.outcome;
-      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
+      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || ev.outcomeUnknown || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
       else if (unsent && !unsent.ended && view.status === 'cancelled') unsent.status = 'cancelled';
     }
     const t = view.terms;

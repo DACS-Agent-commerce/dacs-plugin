@@ -115,10 +115,12 @@ const REAPPROVE = 'session_gone_reapprove';
  * `{code, message}`, the view says what it means. `historyMark` is the history length right before that request. Without it the view says only
  * what the saved purchase proves, and never that something was refused. A `message` is the caller's own fixed text, never an error's.
  */
-export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf }) {
+export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf, heldStep }) {
+  needFunctions(heldStep);
   return function mapPurchaseView(operation, { historyMark, clientResult } = {}) {
     const { id: purchaseId, status, createdAt } = operation, protocol = operation.state?.protocol ?? {}, history = historyOf(readers, purchaseId);
     const whole = earlierAttemptsOf(history), isUntouched = !whole.possibleDispatch, isAgreeing = status === 'agreement_pending';
+    const isHeld = !clientResult && heldStep(purchaseId) === 'unmatched-reservation';
     // Whatever is not one of the client's own answers, also a plain error of the approval guard, does not prove that nothing left when
     // the history shows more, also after the mark.
     const isLocal = clientResult !== undefined && !isClientAnswer(clientResult);
@@ -131,7 +133,8 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     };
     const reapprovalRequired = retained === REAPPROVE, reapprovalClosed = clientResult?.code === REAPPROVE || (reapprovalRequired && !isRenewed());
     const handoffEnd = Date.parse(createdAt) + handoffTtlMs;
-    const answered = outcomeOf(clientResult ?? { code: reapprovalRequired && !reapprovalClosed ? undefined : retained }, {
+    const answered = outcomeOf(isHeld ? { code: 'purchase_reconciliation_incomplete', step: 'unmatched-reservation' }
+      : clientResult ?? { code: reapprovalRequired && !reapprovalClosed ? undefined : retained }, {
       earlierAttempts: isLocal && !isUntouched ? whole : earlierAttemptsOf(history, historyMark),
       context: { knownPurchase: true, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension,
         reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason() },
@@ -144,7 +147,8 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
       return kept(isAgreeing && isUntouched && approvalDeadlineMs(operation) > clock.now() ? 'progress' : 'unknown', isAgreeing ? 'purchase_in_progress' : status, 'resume');
     };
     const ending = clientResult && answered.code === 'writes_stopped' ? null : endingOf(operation, history);
-    const outcome = ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
+    const heldAnswer = isHeld || (answered.class === 'held' && answered.code === 'purchase_held_unmatched' && answered.transportInvoked === null);
+    const outcome = heldAnswer ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
     return Object.freeze({
@@ -152,8 +156,9 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
       approvals: Object.freeze({ 1: protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned ? 'approved' : isAgreeing ? 'open' : 'none',
         2: protocol.nativePaymentLaneIssued === true ? 'approved' : status === 'awaiting_approval' ? 'open' : 'none' }),
       labels: isUnpaidOrder ? Object.freeze({ ...labels, status: ending.text }) : labels,
-      next: outcome.retry !== 'resume' ? 'none' : reapprovalClosed && outcome.class !== 'suspended' ? 're-approve' : 'resume',
-      message: typeof given === 'string' ? given : ending?.text ?? (outcome.class === 'refused' && isUntouched ? toolRefusal(clientResult).message : null) ?? null,
+      next: outcome.retry !== 'resume' ? 'none' : reapprovalClosed && !heldAnswer && outcome.class !== 'suspended' ? 're-approve' : 'resume',
+      message: typeof given === 'string' ? given : heldAnswer ? plainRefusal('purchase_held_unmatched')
+        : ending?.text ?? (outcome.class === 'refused' && isUntouched ? toolRefusal(clientResult).message : null) ?? null,
     });
   };
 }
@@ -166,10 +171,10 @@ const beforeSigning = error => error instanceof OperationError && plainRefusal(e
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
  * only read. `buy` ends after the first approval with start_stage_unbuilt: this file reserves nothing and opens no wallet.
  */
-export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger }) {
-  needFunctions(getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase);
+export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger }) {
+  needFunctions(getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase);
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed });
-  const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf });
+  const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation.heldStep(id) });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
 
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. */
@@ -209,7 +214,9 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
   function unansweredView(operation, code, retry) {
     const history = historyOf(readers, operation.id)?.filter(({ type }) => !['cancelled', 'expired'].includes(type)), kept = operation.state.protocol;
     if (earlierAttemptsOf(history).possibleDispatch || kept.sessionBegin?.body || kept.sessionDelegation || kept.planned || kept.walletAnchor) return null;
-    return Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) });
+    const view = mapPurchaseView(operation);
+    if (view.outcome.code === 'purchase_held_unmatched') return view;
+    return Object.freeze({ ...view, outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) });
   }
   /** Cancel a purchase that got no yes. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
   async function endPurchase(operationId, code) {
@@ -278,6 +285,6 @@ export function unboundPurchasePorts() {
   const refuses = () => refuse('purchase_store_unavailable'), rejects = async () => refuses();
   const port = (names, answer = rejects) => Object.freeze(Object.fromEntries(names.map(name => [name, answer])));
   return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
-    walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: port(['requireReconciled']),
+    walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: Object.freeze({ requireReconciled: rejects, heldStep: refuses }),
     journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses) };
 }
