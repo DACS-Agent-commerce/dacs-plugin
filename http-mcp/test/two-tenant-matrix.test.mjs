@@ -57,11 +57,11 @@ const ROUTES = [
   ...rows('purchase action', EVERY, ['challenge', 'approve', 'handoff', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign', 'completion/request', 'completion/countersign'].map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('purchase action', [ON], [`POST ${PURCHASE}/decline`]),
   ...rows('start', APPROVAL, START_ROUTES.map((action) => `POST ${PURCHASE}/${action}`)),
-  ...rows('create', [ON], ['challenge', 'claim', 'pass'].map((action) => `POST ${CREATE}/${action}`)),
+  ...rows('create', APPROVAL, ['challenge', 'claim', 'pass', 'resume'].map((action) => `POST ${CREATE}/${action}`)),
   ...rows('evidence', EVERY, ['journal', 'result', 'retire'].map((action) => `POST ${CREATE}/${action}`)),
   // The error answers of the two CREATE routers.
   ...rows('public', EVERY, [`USE ${CREATE}`]),
-  ...rows('public', [ON], [`USE ${CREATE}`]),
+  ...rows('public', APPROVAL, [`USE ${CREATE}`]),
 ];
 const routesOf = (cell) => ROUTES.filter(([, , cells]) => cells.includes(cell)).map(([line]) => line).sort();
 const actionsOf = (cell, kinds) => ROUTES.filter(([line, kind, cells]) => kinds.includes(kind) && cells.includes(cell) && line.startsWith('POST ')).map(([line]) => line.slice(`POST ${PURCHASE}/`.length));
@@ -79,8 +79,8 @@ test('the tenant matrix matches each purchase and intent composition', async (t)
       assert.deepEqual(table.filter((line) => !found.includes(line)), [], `${cell}: rows without a mounted route`);
       assert.deepEqual(found, table, `${cell}: each route is mounted as often as the table says`);
       const count = (prefix, own) => found.filter((line) => line.startsWith(`POST ${prefix}/`) && own.some((action) => line.endsWith(`/${action}`))).length;
-      assert.equal(count(`${PURCHASE}/intent`, START_ROUTES.map((action) => action.slice(7))), APPROVAL.includes(cell) ? 3 : 0, `${cell}: Start routes`);
-      assert.equal(count(CREATE, ['challenge', 'claim', 'pass']), cell === ON ? 3 : 0, `${cell}: CREATE routes`);
+      assert.equal(count(`${PURCHASE}/intent`, START_ROUTES.map((action) => action.slice(7))), APPROVAL.includes(cell) ? 6 : 0, `${cell}: Start routes`);
+      assert.equal(count(CREATE, ['challenge', 'claim', 'pass', 'resume']), APPROVAL.includes(cell) ? 4 : 0, `${cell}: CREATE routes`);
       for (const line of [`GET ${RPC_PATH}`, `POST ${RPC_PATH}`, `POST ${BINDING_PATH}`]) assert.equal(found.filter((mounted) => mounted === line).length, cell === ON ? 1 : 0, `${cell}: ${line}`);
 
       const { a, b } = await twoTenants(h);
@@ -118,7 +118,7 @@ test('while purchases are off no purchase action tells one buyer about the other
       const h = await startHarness(CELLS[cell]());
       t.after(() => h.close());
       const { a, b } = await twoTenants(h), mine = savedPurchase(h, a), yours = savedPurchase(h, b);
-      const active = new Set(actionsOf(cell, ['purchase action'])), evidence = new Set(actionsOf(cell, ['evidence']));
+      const active = new Set(actionsOf(cell, ['purchase action', 'create'])), evidence = new Set(actionsOf(cell, ['evidence']));
       for (const action of actionsOf(cell, SCOPED)) {
         const asked = (id, token) => withoutEffect(h, undefined, `${cell} ${action}`, async () => said(await act(h, id, action, { token, address: b.address })));
         const foreign = await asked(mine.id, yours.token);
@@ -180,16 +180,21 @@ test('with purchases on each buyer reads its own purchase and no other', async (
   });
 
   await t.test('every action refuses the other buyer\'s token as it refuses an unknown purchase', async () => {
-    const held = new Set(actionsOf(ON, ['create'])), before = sessions();
+    const held = new Set(actionsOf(ON, ['create', 'start'])), before = sessions();
     for (const action of actionsOf(ON, SCOPED)) {
       const asked = (id, given) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { address: b.address, ...given })));
       const foreign = await asked(mine.id, { token: yours.token });
-      // The CREATE routes meet the purchase hold first; their account checks are asked where a test lifts it.
+      // The CREATE and Start routes meet the purchase hold first; their account checks are asked where a test lifts it.
       assert.deepEqual([foreign.status, foreign.body.error], held.has(action) ? [409, 'purchase_path_held'] : [404, 'not_found'], action);
       assert.deepEqual(await asked(UNKNOWN, { token: yours.token }), foreign, `${action}: an unknown purchase`);
       const bare = await asked(mine.id, {});
-      if (action.startsWith('agreement-create/')) assert.deepEqual([bare.status, bare.body.error], [400, 'invalid_request'], `${action}: no token`);
-      else assert.deepEqual(bare, foreign, `${action}: no token`);
+      if (action.startsWith('agreement-create/')) {
+        assert.deepEqual([bare.status, bare.body.error], [400, 'invalid_request'], `${action}: no token`);
+        assert.deepEqual(await asked(UNKNOWN, {}), bare, `${action}: unknown purchase with no token`);
+      } else if (action.startsWith('intent/')) {
+        assert.deepEqual([bare.status, bare.body.error], [409, 'intent_refused'], `${action}: no token`);
+        assert.deepEqual(await asked(UNKNOWN, {}), bare, `${action}: unknown purchase with no token`);
+      } else assert.deepEqual(bare, foreign, `${action}: no token`);
     }
     assert.equal(sessions(), before, 'a refused request opens no buyer session');
   });
@@ -250,19 +255,26 @@ test('with purchases on each buyer reads its own purchase and no other', async (
 });
 
 // The stop file is written after the start: a start that finds it keeps a row of its own.
-test('while writes are stopped a foreign purchase answers as an unknown one and only its own suspension is kept', async (t) => {
+test('while writes are stopped only the owner token saves a pause and every answer is identical', async (t) => {
   const { h, counters, a, b } = await enabled(t), mine = await prepared(a), yours = await prepared(b);
   writeFileSync(join(h.dataDir, 'KILL'), '');
   const suspensions = () => h.app.db.prepare('SELECT operation_id FROM stop_suspensions').all().map((row) => row.operation_id);
-  const recheck = async (id) => said(await act(h, id, 'protocol/recheck', { token: yours.token }));
+  const recheck = async (id, body) => said(await act(h, id, 'protocol/recheck', body));
   assert.deepEqual(suspensions(), []);
   const others = () => JSON.parse(snapshot(h).rows).filter(([name]) => name !== 'stop_suspensions'), before = others(), counted = counters();
 
-  const foreign = await recheck(mine.id);
+  const foreign = await withoutEffect(h, counters, 'other buyer token', () => recheck(mine.id, { token: yours.token }));
   assert.deepEqual([foreign.status, foreign.body.error], [409, 'writes_stopped']);
+  assert.deepEqual(suspensions(), []);
+  await withoutEffect(h, counters, 'wrong token', async () => assert.deepEqual(await recheck(mine.id, { token: 'x'.repeat(43) }), foreign));
+  await withoutEffect(h, counters, 'no token', async () => assert.deepEqual(await recheck(mine.id, {}), foreign));
+  await withoutEffect(h, counters, 'an unknown purchase', async () => assert.deepEqual(await recheck(UNKNOWN, { token: yours.token }), foreign));
+  assert.deepEqual(suspensions(), []);
+
+  const own = await recheck(mine.id, { token: mine.token });
+  assert.deepEqual(own, foreign, 'owner answer matches foreign and unknown');
   assert.deepEqual(suspensions(), [mine.id]);
-  await withoutEffect(h, counters, 'a repeat', async () => assert.deepEqual(await recheck(mine.id), foreign));
-  await withoutEffect(h, counters, 'an unknown purchase', async () => assert.deepEqual(await recheck(UNKNOWN), foreign));
+  await withoutEffect(h, counters, 'a repeat', async () => assert.deepEqual(await recheck(mine.id, { token: mine.token }), foreign));
   assert.deepEqual(others(), before, 'no other table changed');
   assert.deepEqual(counters(), counted);
 });

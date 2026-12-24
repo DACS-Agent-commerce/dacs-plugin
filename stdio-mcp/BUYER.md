@@ -269,6 +269,14 @@ The package holds these parts, but no tool uses them yet.
 - A purchase needs a node address that is only an HTTPS origin: the host, with a port if it is not 443, and at most a `/` after it (`purchase_https_required`, `rpc_endpoint_mismatch`), and a daily limit that you set (`purchase_limit_invalid`). There is no default limit.
 - A close first ends every open approval link, waits at most 10 seconds for what still runs and 5 seconds for each part to close, and closes the records last. `purchase_close_incomplete` names what did not close. Something that still hangs ends with the program; a lock it held stays (see Locks). It says nothing about the result of a payment.
 
+## How a purchase step opens your wallet
+
+The package holds this part, but no tool uses it yet.
+
+- Each approved step opens your keystore once, for that step alone, and the wallet closes with the step. Every input and fee limit is checked before the keystore is read; `purchase_composition_invalid` names the one that is missing or wrong.
+- The wallet works in passes, alone on the connection to the node, at or below the step's fee limit. After 10 seconds a pass signs and sends nothing more. Right before each signature and each send it checks the chain, the stop file, the approval and the reservation again.
+- While a purchase closes, no wallet opens and no pass starts (`purchase_composition_closed`). The choice on the page ends with its step. The saved approval ends when it expires or is closed.
+
 ## Saved purchases
 
 This version doesn't open the purchase store yet. The first three points say what holds once it does.

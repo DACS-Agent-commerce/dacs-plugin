@@ -22,6 +22,9 @@ const allowed = {
     names: ['../fixtures/client-hold-open.mjs'], preloads: []},
   'test/helpers/fee-ceiling-hook.mjs': {replaces: 'the client package in the fee test',
     names: ['../fixtures/fee-ceiling-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
+  // The test that imports it holds one test and runs in a process of its own.
+  'test/helpers/sdk-export-hook.mjs': {replaces: 'the client package, by itself with a fee limit that the test can change',
+    names: ['../fixtures/sdk-export-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/buyer/budget.test.mjs': {replaces: 'nothing itself: it starts a child with the fee hook',
     names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
@@ -33,6 +36,11 @@ const allowed = {
   // It loads the readers once more beside a client in which one or two functions are recorded, missing or malformed.
   'test/buyer/wallet-journal.test.mjs': {replaces: 'the client package, for the recovery readers only',
     names: ['?client=', '@kynesyslabs/dacs-client'], preloads: []},
+  // It wraps the keystore entry as the step wallet alone calls it. The real entry runs.
+  'test/helpers/keystore-entry-hook.mjs': {replaces: 'nothing: it notes what the step wallet asks of the client\'s keystore entry',
+    names: ['*?entry', '/src/step-wallet.mjs', '?entry', '@kynesyslabs/dacs-client/node-wallet', 'module'], preloads: []},
+  'test/buyer/step-wallet.test.mjs': {replaces: 'nothing itself: it starts children with the fee hook',
+    names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
   // It wraps one export of five modules that the wallet imports. The real one runs unless a test sets an observer.
   'test/helpers/wallet-spies.mjs': {replaces: 'one observed factory in each of five modules of the wallet',
     names: ['*?spy=*', '../dist/spend.js', './guards.mjs', './journal.mjs', './reservation-lane.mjs', './wallet-seam.mjs', '/src/', '?spy=',

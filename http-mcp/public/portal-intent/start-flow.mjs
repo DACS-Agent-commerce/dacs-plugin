@@ -183,7 +183,7 @@ export async function runStart({
     return answer;
   }
 
-  const started = await postOk('start', { token, address }, acceptStartFor, DEADLINE_SIGNED_MS);
+  const started = await postOk('start', { token, address, buyerClick: true }, acceptStartFor, DEADLINE_SIGNED_MS);
   const fence = gate.beginStart(address);
   try {
     const resume = started.start.resume;

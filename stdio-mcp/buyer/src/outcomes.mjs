@@ -13,7 +13,8 @@ const ANSWERS = Object.freeze({
 });
 /** Whether `given` carries one of the client's ten answer classes. An error, a caller's words and an unknown class do not. */
 export const isClientAnswer = given => typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass);
-const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove';
+const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove', HELD_UNMATCHED = 'purchase_held_unmatched';
+const isHeldUnmatched = given => given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation';
 const STOPS = [STOPPED, 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
 const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
 // The client's own words for why an answer is missing or a purchase is suspended. No other word becomes a cause.
@@ -47,6 +48,7 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const code = isCode(given?.code) ? given.code : REFUSED, transportInvoked = answer ? answer[2] : isUnsent ? false : null;
   const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
 
+  if (isHeldUnmatched(given)) return Object.freeze({ class: 'held', code: HELD_UNMATCHED, retry: 'resume', transportInvoked: null });
   if (recordedSuspension) {
     const cause = CAUSES.find(known => known === recordedSuspension.cause);
     return outcome('suspended', STOPS.includes(cause) ? STOPPED : cause ?? 'operation_suspended', 'resume', cause && { cause });
@@ -94,6 +96,8 @@ const PLAIN = Object.freeze({
   purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
   approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
   approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
+  purchase_held_unmatched: 'This purchase is held, because the records about it on this computer do not match. '
+    + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
 });
 /** The fixed text of a refusal before anything was signed, or null. */
 export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(PLAIN, code) ? PLAIN[code] : null;
@@ -116,6 +120,7 @@ const PASSED = ['funded_purchase_unavailable', 'approval_expiry_invalid', 'direc
  */
 export function toolRefusal(error) {
   try {
+    if (isHeldUnmatched(error)) return { code: HELD_UNMATCHED, message: plainRefusal(HELD_UNMATCHED) };
     const { code, details } = error;
     if (!isCode(code) || !(error instanceof OperationError || PASSED.includes(code))) return { code: REFUSED };
     const gateText = gateRefusalText(error), message = gateText ?? (code === 'approval_record_full' || details?.beforeSigning === true ? plainRefusal(code) : null);

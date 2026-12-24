@@ -14,6 +14,10 @@
 // purchase action answers sdk_purchases_off. get_listing answers not_configured
 // with reason sdk_purchases_off. Directory search, accounts, identity reads and
 // identity actions work as usual. The identity reader has no purchase methods.
+// With DACS_INTENT_APPROVAL on, the Agreement CREATE challenge, claim and pass
+// routes are mounted too, over the evidence routes' delivery and one relay
+// capability store. They answer sdk_purchases_off before any purchase read, so
+// no capability is issued; no wallet relay is mounted.
 //
 // With the switch on, the server bin builds the app through
 // src/sdk/enabled-bin-startup.mjs, and it gets the switch-on composition in
@@ -61,6 +65,7 @@ import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
 import { createStopGuard } from './stop-guard.mjs';
 import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
+import { createRelayAccess } from './wallet/relay-access.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
 import { createLegacyPublicationService } from './legacy-publications.mjs';
@@ -200,7 +205,7 @@ async function assembleApp(options, cleanup) {
   const held = new Map();
   const sdk = config.sdkPurchases === 'on'
     ? await composeSdkPurchasesOn({ held, config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
-      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: stopSync, preflight, purchaseClientNamespace })
+      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: stopSync, stoppedNow: stopGuard.stoppedNow, preflight, purchaseClientNamespace })
     : null;
   if (sdk) cleanup.closeSdk = () => sdk.close();
   let clientJournal = null, clientJournalOpens = 0;
@@ -219,7 +224,6 @@ async function assembleApp(options, cleanup) {
   const intents = config.intentApproval === 'on';
   const starts = sdk?.starts ?? createStartIntents({ purchases, accounts, chain, now });
   const startIntents = intents ? starts : null;
-  const createDelivery = sdk && intents ? sdk.delivery : null;
   // Historical owner history and nonce-proven cancellation; no publication writer.
   const agents = createLegacyPublicationService({ db, ops, coordinates, chain });
   const identityClient = new AsyncLocalStorage();
@@ -384,6 +388,8 @@ async function assembleApp(options, cleanup) {
     const { delivery, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
+    const createDelivery = intents ? delivery : null;
+    const relayAccess = sdk?.relayAccess ?? (intents ? createRelayAccess({ db, now }) : null);
     let native, signedAdmission = null;
     if (sdk) {
       tp1Relay = await sdk.createTp1Relay({ journal });
@@ -395,16 +401,16 @@ async function assembleApp(options, cleanup) {
       native = { nativeTransportFor: sdk.createNativeTransportFor({ journal, delivery }), nativeProfile, tp1Relay,
         signedAdmission, signedTransport: signedAdmission ? tp1Relay.nativeTransport : null };
     }
-    // The routers' options; with the switch on, both hold the composition's one relay capability store.
+    // The routers' options; with intent approval on, both hold the app's one relay capability store.
     routeInputs = Object.freeze({
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
         stopSync, stopGuard, purchaseReportRecorder,
         authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
-        ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
+        ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
       agreementCreate: createDelivery
-        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, signedAdmission, logger, now })
+        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
         : null,
     });
     const portalRouter = routerFactories.portal(routeInputs.portal);
@@ -426,7 +432,7 @@ async function assembleApp(options, cleanup) {
         return Number.isSafeInteger(nonce) && nonce >= 0 ? { status: 'observed', nonce } : { status: 'unavailable' };
       } catch { return { status: 'unavailable' }; }
     };
-    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, logger, now, readRetirementNonce }));
+    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, stopGuard, logger, now, readRetirementNonce }));
   }
   if (routeInputs.agreementCreate) app.use(routerFactories.agreementCreate(routeInputs.agreementCreate));
 
@@ -460,7 +466,7 @@ async function assembleApp(options, cleanup) {
     const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
       .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
     cleanup.stopRestartReadback = startRestartReadback({ ...createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-      paused: (id) => stopGuard.stoppedNow() || stopGuard.isSuspended(id) }), logger, now });
+      paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }) }), logger, now });
   }
 
   const close = () => closeApp(cleanup);

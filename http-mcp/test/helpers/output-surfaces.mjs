@@ -13,6 +13,7 @@ import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
+import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter, linkProofCode, linkToken } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { IDENTITY_READ_LIMITS } from '../../src/identities.mjs';
@@ -147,7 +148,7 @@ const plannedFields = prefix => [...bundleFields(prefix + 'identity.bundle.'), p
   ...expand(prefix + 'agreement.draft.', 'title jobId generatedAt terms.price parties[].role parties[].primaryClaim'), ...expand(prefix + 'agreement.draft.parties[].vetRecordRef.', anchored)];
 const extras = {
   view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
-  approve: 'payload payload.message paymentFeeCeilingOs relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
+  approve: 'payload payload.message paymentFeeCeilingOs relayAccess.capability relayAccess.expiresAt refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
   report: 'verification.outcome verification.chainMode paymentStatus walletReports poll.pending poll.afterMs',
@@ -204,7 +205,7 @@ export const SURFACES = [
   ...[rpc, DEVNET_NATIVE_RPC_PATH].map(path => route('GET', path, 'relay')),
   ...[rpc, rpc + '/github-user', DEVNET_NATIVE_RPC_PATH, DEVNET_NATIVE_BINDING_PATH, '/portal/api/devnet-native-wallet-profile', '/portal/api/embedded-wallet/profile'].map(path => route('POST', path, 'relay')),
   ...['/', '/assets/tx-signature.mjs', '/nonce/:address', '/network'].map(path => route('GET', probe + path, 'relay')), route('USE', probe + '/assets', 'asset'),
-  ...words('challenge claim pass').map(action => route('POST', purchase + 'agreement-create/' + action, 'json')),
+  ...words('challenge claim pass resume').map(action => route('POST', purchase + 'agreement-create/' + action, 'json')),
 ];
 
 const binding = 'purchase startup binding', authority = 'testnet wallet pin';
@@ -222,7 +223,7 @@ export const PENDING_P46B = [
 ];
 const notMounted = new Map([
   [probe, 'walletExtensionProbe'], [rpc, 'simulated-loopback'], ['/portal/showcase', 'showcaseWalkthrough'],
-  ['/portal/api/devnet-native-', 'native wallet transport'], [purchase + 'agreement-create/', 'sdkPurchases'], [purchase + 'decline', 'sdkPurchases'],
+  ['/portal/api/devnet-native-', 'native wallet transport'], [purchase + 'decline', 'sdkPurchases'],
 ]);
 const mounts = new WeakMap();
 function walkRoutes(router, found, prefix = '') {
@@ -363,7 +364,7 @@ function scan(found) {
       unresolved(expr);
     }
     visit(file, node => {
-      if (ts.isVariableDeclaration(node) && ['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(node.name.text)) {
+      if (ts.isVariableDeclaration(node) && ['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES', 'GUARDED_START_ROUTES'].includes(node.name.text)) {
         const map = node.initializer, fn = map.arguments[0];
         for (const action of paths(map.expression.expression)) found.add('POST ' + paths(fn.body, new Map([[fn.parameters[0].name.text, action]]))[0]);
       }
@@ -371,7 +372,7 @@ function scan(found) {
       const match = /^(?:app|router)\.(get|post|put|delete|all|use)$/.exec(node.expression.getText());
       if (!match) return;
       const [first] = node.arguments, method = match[1].toUpperCase();
-      if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(first.getText())) return;
+      if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES', 'GUARDED_START_ROUTES'].includes(first.getText())) return;
       if (method === 'USE') {
         if (first.getText().includes('res.status(404).json')) found.add('USE *');
         if (node.arguments.length === 1 || ['limiter', 'WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(node.arguments[1].getText()) || ['WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(first.getText())) return;
@@ -519,6 +520,9 @@ async function errorAnswers(call, purchases, discovered) {
 }
 
 const isStart = path => START_ROUTES.includes(path.slice(purchase.length));
+// One canonical body for each CREATE route. With purchases off these routes answer a well-formed request with a refusal only.
+const createPath = purchase + 'agreement-create/', createBodies = { challenge: { start: 'start', token: 'token' },
+  claim: { challengeId: 'challenge', feeCeilingOs: '1', signature: 'signature', token: 'token' }, pass: { hash: 'a'.repeat(64), history: [], start: 'start', token: 'token' }, resume: { start: 'start', token: 'token' } };
 /** Runs a purchase through the six Start routes with each form of the seller's name, and starts it again after every step and after its end. */
 async function driveStart({ identity, discovered, ...world }) {
   const text = HOSTILE.instruction;
@@ -600,6 +604,12 @@ async function drive(world, services, wallet, harness) {
       assert.ok(!response.headers.get('content-type').includes('json') && (await response.text()).length > 0);
     }
     if (type !== 'json' || path.startsWith(authorize) || path.startsWith(link) || isStart(path)) continue;
+    if (path.startsWith(createPath)) {
+      const refused = await request(path, createBodies[path.slice(createPath.length)], 409);
+      assert.equal(refused.error, 'sdk_purchases_off', path);
+      classify(discovered, 'portal:error-body', refused, 'error');
+      continue;
+    }
     const body = await row.drive(world);
     classify(discovered, row.id, body, 'answer');
     reach(world, row.id, world.fixture.answer);
@@ -721,13 +731,13 @@ async function compose(env, mounted) {
     const built = [build()];
     // The same router with other switches; relayAccess is present when a server has the payment relay.
     fixture.useRouter = (switches, relay) => {
-      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => 'fixture' } : null,
+      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => ({ capability: 'fixture', expiresAt: 'fixture' }) } : null,
         endPurchase: async () => fixture.ending }));
     };
     router.drainPurchasePolls = async drain => { for (const routes of built) await routes.drainPurchasePolls(drain); };
     return router.use(built[0]);
   };
-  const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal } } });
+  const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal, agreementCreate: createAgreementCreateRouter } } });
   try {
     const { origin, config, app: { app, services: { ops, accounts, linkSecret } } } = harness;
     if (env.DACS_SHOWCASE_LEDGER) assert.equal(config.showcaseLedger, true);

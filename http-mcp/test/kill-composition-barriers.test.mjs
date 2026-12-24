@@ -112,6 +112,7 @@ test('the raw stop callback reaches delivery, the pinned SDK factories, guard an
   }
   assert.equal(app.services.switchOn.delivery.gate(), 'writes_stopped', 'delivery gate sees KILL');
   assert.equal(captured.portal.stopGuard.stoppedNow(), true, 'stopGuard uses the same stop check');
+  assert.equal(captured.agreementCreate.stopGuard, captured.portal.stopGuard, 'agreementCreate router receives the same stopGuard by identity');
 
   // Latching the stopGuard does not change rawStop or the async browser reader.
   app.db.exec('PRAGMA query_only = ON');
@@ -191,6 +192,117 @@ test('signed native relay phases refuse writes_stopped while KILL is present onc
     } finally {
       server.close(); server.closeAllConnections?.();
       await held.close(); db.close(); rmSync(dataDir, { recursive: true, force: true });
+    }
+  `;
+  const child = spawnSync(process.execPath, ['--import', './test/helpers/lift-purchase-hold.mjs', '--input-type=module', '-e', script], {
+    cwd: join(HERE, '..'),
+    encoding: 'utf8',
+  });
+  assert.equal(child.status, 0, child.stderr || child.stdout);
+});
+
+test('admitAction and dispatchBuyerBegin check stopGuard.stoppedNow between buyer check and reservation without opening a session or reading the node', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    import * as recorderNamespace from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+    import { createApp } from './src/app.mjs';
+    import { loadConfig } from './src/config.mjs';
+    import { createPortalRouter } from './src/portal/routes.mjs';
+    import { createAgreementCreateRouter } from './src/portal/agreement-create-routes.mjs';
+    import { invokeBuyerBegin } from './src/sdk/switch-on.mjs';
+    import { createLogger } from './src/util/log.mjs';
+    import { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, seedHandoffPurchase, tp1Node } from './test/helpers/switch-on-world.mjs';
+    import { createEphemeralWallet } from './test/fixtures/wallet.mjs';
+
+    const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-admit-'));
+    const node = tp1Node();
+    let capturedPortal = null;
+    const config = loadConfig({
+      DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9',
+      DACS_ALLOW_INSECURE_LOCALHOST: '1',
+      DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
+      DACS_DATA_DIR: dataDir,
+      DACS_SDK_PURCHASES: 'on',
+      DACS_INTENT_APPROVAL: 'on',
+      DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+      DACS_CHAIN_NETWORK: 'demos-testnet',
+      DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY,
+    }, { recorderNamespace });
+    const app = await createApp({
+      config,
+      recorderNamespace,
+      fetchImpl: routedFetch(node),
+      logger: createLogger({ level: 'error', sink: () => {} }),
+      routerFactories: {
+        portal: (opts) => { capturedPortal = opts; return createPortalRouter(opts); },
+        agreementCreate: (opts) => createAgreementCreateRouter(opts),
+      },
+    });
+    try {
+      const { accounts, purchases, switchOn } = app.services;
+      const { stopGuard } = capturedPortal;
+      const wallet = createEphemeralWallet().address;
+      const acct = accounts.resolveFromToken({ issuer: 'external', subject: 'admit-buyer' });
+      const ch = app.services.challenges.issue({ purpose: 'link-wallet', address: wallet, accountId: acct.id, binding: { a: '1' } });
+      app.db.prepare('INSERT INTO wallets (address, account_id, scheme, linked_at, link_challenge_id) VALUES (?, ?, ?, ?, ?)')
+        .run(wallet, acct.id, 'ed25519', new Date().toISOString(), ch.challengeId);
+      const { id, token } = seedHandoffPurchase({ app }, { accountId: acct.id, wallet, jobId: 'job-admit', status: 'agreement_pending', state: { protocol: { stage: 'identity' } } });
+      const killPath = join(dataDir, 'KILL');
+      const recRows = () => app.db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?').all(id);
+      const startBefore = switchOn.starts.current(id);
+
+      const stagedCalls = [
+        ['agreementBeginRequest', () => invokeBuyerBegin(purchases, { accountId: acct.id, wallet, action: 'agreementBeginRequest', args: { operationId: id, token, address: wallet } })],
+        ['agreementBeginAccept', () => invokeBuyerBegin(purchases, { accountId: acct.id, wallet, action: 'agreementBeginAccept', args: { operationId: id, token, buyerProofSignature: 'ab'.repeat(64) } })],
+        ['agreementIdentity', () => purchases.agreementIdentity({ operationId: id, token, address: wallet })],
+        ['agreementDelegation', () => purchases.agreementDelegation({ operationId: id, token, delegationSignature: 'ab'.repeat(64) })],
+        ['agreementIdentityAccept', () => purchases.agreementIdentityAccept({ operationId: id, token, presentationSignature: 'ab'.repeat(64) })],
+        ['agreementContextAccept', () => purchases.agreementContextAccept({ operationId: id, token })],
+        ['agreementPlan', () => purchases.agreementPlan({ operationId: id, token, signature: 'ab'.repeat(64) })],
+        ['agreementSubmit', () => purchases.agreementSubmit({ operationId: id, token, agreementSignature: 'ab'.repeat(64) })],
+      ];
+
+      // 1. Stop file appears right after the buyer wallet check (between admitBuyer and admitEffect) in each staged step.
+      const origWalletOwner = accounts.walletOwner;
+      let armKill = false;
+      accounts.walletOwner = (addr) => {
+        const owner = origWalletOwner(addr);
+        if (armKill) { armKill = false; writeFileSync(killPath, ''); }
+        return owner;
+      };
+      for (const [label, run] of stagedCalls) {
+        rmSync(killPath, { force: true });
+        const readsBefore = node.reads.length;
+        armKill = true;
+        await assert.rejects(run(), (err) => err?.code === 'writes_stopped', label + ': stop between buyer check and reservation');
+        assert.deepEqual(recRows(), [], label + ': zero recovery rows');
+        assert.equal(switchOn.starts.current(id), startBefore, label + ': Start record unchanged');
+        assert.equal(node.reads.length, readsBefore, label + ': zero node reads');
+      }
+      accounts.walletOwner = origWalletOwner;
+
+      // 2. Latched stop (KILL removed while KILL.unrecorded is active -> rawStop() is false, stopGuard.stoppedNow() is true).
+      writeFileSync(killPath, '');
+      app.db.exec('PRAGMA query_only = ON');
+      stopGuard.commitObservation({ operationId: id, route: 'intent/start', cause: 'stopped' });
+      app.db.exec('PRAGMA query_only = OFF');
+      rmSync(killPath, { force: true });
+      assert.equal(capturedPortal.stopSync(), false, 'raw stop file is absent');
+      assert.equal(stopGuard.stoppedNow(), true, 'guard latch stays active');
+
+      for (const [label, run] of stagedCalls) {
+        const readsBefore = node.reads.length;
+        await assert.rejects(run(), (err) => err?.code === 'writes_stopped', label + ': latched stop refused');
+        assert.deepEqual(recRows(), [], label + ': latched stop writes zero recovery rows');
+        assert.equal(switchOn.starts.current(id), startBefore, label + ': latched stop leaves Start record');
+        assert.equal(node.reads.length, readsBefore, label + ': latched stop does zero node reads');
+      }
+    } finally {
+      await app.close();
+      rmSync(dataDir, { recursive: true, force: true });
     }
   `;
   const child = spawnSync(process.execPath, ['--import', './test/helpers/lift-purchase-hold.mjs', '--input-type=module', '-e', script], {
