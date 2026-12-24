@@ -143,7 +143,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
       const { terms, expiresAt } = seeded.read();
       opened.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify({ ...terms, approvalExpiresAt: expiresAt }), seeded.id);
     }
-    const { id, token } = seeded, owned ={ accountId, operationId: id }, handoff = { operationId: id, token }, read = () => opened.ops.get(accountId, id);
+    const { id, token } = seeded, owned = { accountId, operationId: id }, handoff = { operationId: id, token }, read = () => opened.ops.get(accountId, id);
     return { id, token, jobId, read, status: () => read().status,
       history: type => opened.ops.history(id).filter(event => event.type === type).map(event => event.data),
       submit: () => opened.service.agreementSubmit({ ...handoff, agreementSignature: buyer.signHex(seeded.agreementMessage) }),
