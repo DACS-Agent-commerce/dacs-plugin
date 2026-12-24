@@ -30,9 +30,10 @@ const allowed = {
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
     names: [], preloads: ['../helpers/activation-hook.mjs']},
   // It loads server.mjs once more to note which port the real runtime.mjs hands out. The hooks of its children are strings, so `names` does not list them.
+  // Another child on a PTY gets a temporary hook that observes runtime.mjs and cold-status.mjs below resolve-purchase.mjs.
   'test/buyer/runtime.test.mjs': {replaces: 'in its children: the purchase factory, the fee limits, the display checker and the Listing reader as server.mjs imports them, observed or stood in for',
     names: ['../../src/runtime.mjs', './runtime.mjs', '/src/server.mjs?noting-ports', '?noting-ports', 'module'],
-    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs']},
+    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', 'process']},
   'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
     names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/keystore-lock.test.mjs': {replaces: 'nothing itself: it starts the purchase server with its worker loaded first, which answers the admission reads',

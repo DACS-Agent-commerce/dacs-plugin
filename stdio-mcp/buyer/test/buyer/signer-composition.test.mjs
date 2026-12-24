@@ -85,7 +85,7 @@ row('the wallet logs in to the node afresh to confirm and to send, and closing A
     await paidStep(w, 'anchor-create', async ({owner, purchase, input}) => {
       const run = await w.runPaid(owner, input), {originalRequest, content} = run.shown;
       assert.deepEqual(w.trace.filter(name => ['record', 'permit', 'claim'].includes(name)), ['record', 'permit', 'claim']);
-      assert.deepEqual(await w.guard.retained(input), {operationId: purchase.id, content, originalRequest, writeState: 'issued'});
+      assert.deepEqual(await w.guard.retained(input), {operationId: purchase.id, content, originalRequest, writeState: 'claimed'});
       await stopsAt(w, run, phase, 'approval_binding_closed', () => w.guard.closeBinding(owner, input));
     });
   }

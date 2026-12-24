@@ -430,7 +430,7 @@ test('diagnostics reports availability, activation, wallet mode and stop on ever
   const inputs = { ...unboundPurchasePorts(), async getListing() {}, page: {}, terminal: {}, guards: { effectsStopped: () => false, effectsStoppedReason: () => null }, mode: 'keystore', clock: { now: () => 0 } };
   assert.deepEqual(createBuyerAdapter(inputs).diagnostics(), { ...on, fundedPurchaseAvailable: false, activation: 'held' });
   // A missing input stops the start of the buyer, and not a purchase later on.
-  for (const name of ['getListing', 'walletFor', 'assertPayeeAllowed', 'readers', 'ledger', 'journal', 'service', 'anchorPermit', 'savedPurchases', 'binding']) assert.throws(() => createBuyerAdapter({ ...inputs, [name]: undefined }), { code: HELD }, name);
+  for (const name of ['getListing', 'walletFor', 'assertPayeeAllowed', 'readers', 'ledger', 'journal', 'service', 'anchorPermit', 'savedPurchases', 'binding', 'purchasesOf']) assert.throws(() => createBuyerAdapter({ ...inputs, [name]: undefined }), { code: HELD }, name);
   assert.throws(() => createBuyerAdapter({ ...inputs, ledger: { reserve() {} } }), { code: HELD }, 'a ledger that cannot compare');
 });
 

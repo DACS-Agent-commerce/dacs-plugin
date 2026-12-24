@@ -25,7 +25,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
   agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',
   purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
-  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
+  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
   approval_expired: `You did not answer in time. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,

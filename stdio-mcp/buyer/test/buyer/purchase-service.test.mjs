@@ -67,6 +67,10 @@ test("a repeat lookup sees only this account's purchases", async t => {
     if (i === 0) await restart(world);
   }
   await assert.rejects(prepare(world, 'k', {listingId: 'report-changed'}), code('idempotency_conflict'));
+  // The purchases of one Listing: this account, this version and this seller, in the order in which they were saved.
+  const {terms: {listing: {listingId, version}, seller: {claim}}} = world.readers.operation(id), of = {listingId, version, seller: claim};
+  assert.ok(world.purchasesOf(of).includes(id));
+  assert.deepEqual([build(world, {wallet: party('another buyer').address}).purchasesOf(of), ...[{listingId: 'report-changed'}, {version: version + 1}, {seller: 'demos:' + 'e'.repeat(64)}].map(change => world.purchasesOf({...of, ...change}))], [[], [], [], []]);
   assert.equal(clientRows(world), before);
 });
 

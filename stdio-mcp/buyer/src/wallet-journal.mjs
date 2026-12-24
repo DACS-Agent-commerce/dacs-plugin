@@ -50,6 +50,15 @@ export async function openWalletJournal({path, journalIdentity, recordIdentity, 
 }
 
 /**
+ * A reader of every dispatch record of one wallet, whatever purchase or pass it is filed under: the client files an order record under the
+ * pass that sends it, and not under its purchase. Call it while `withEffectHistory` holds the lane, after its `readChecked()` checked them all.
+ */
+export function createWalletRecords({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
+  const lane = nativeWalletLaneKey({network, chainIdentity}, address);
+  return async () => (await durableJournal.entries()).map(([, record]) => record).filter(record => record?.lane === lane && isText(record.artifactHash));
+}
+
+/**
  * The four read-only ports of a recovery: `operation` and `history` of the saved purchase, `withEffectHistory(purchaseId, stage, work)`, which
  * runs `work` with the client's checked records of that purchase while the wallet's lane is held, and `passiveVerification(purchaseId, stage)`,
  * the client's own answer from the chain. Both use the ID of the saved operation, and refuse purchase_composition_invalid without one. The

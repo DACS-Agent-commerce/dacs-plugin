@@ -172,6 +172,7 @@ async function createFactoryWorld(t, {
       return reply(url, prog ?? { success: false }, prog ? 200 : 404);
     }
     const { method, params: [{ message, extra, data }] } = JSON.parse(init.body);
+    node.onMessage?.(message ?? extra);
     if (method === 'execute') {
       if (extra === 'confirmTx') node.confirms++;
       if (extra === 'broadcastTx') {
@@ -460,6 +461,17 @@ test('a real purchase runs through createPurchaseFactory up to the recorded Agre
   await w.factory.close();
   assert.equal(w.factory.built(), false);
   assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
+});
+
+test('a new block right after the claim of an order record ends that purchase in the real factory, and the next one goes through', async t => {
+  const w = await createFactoryWorld(t), { adapter } = await w.factory.get(), sent = () => [w.sigs.transactions, w.node.confirms, w.node.broadcasts];
+  const claims = () => Object.values(JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents ?? {}).map(slots => slots['1:anchor-create']?.writeState);
+  w.node.onMessage = () => { if (claims()[0] === 'claimed') { w.node.onMessage = null; w.node.height++; } };
+  const first = await settle(adapter.buy(w.request));
+  assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'agreement_rejected', 'none', ['unsent'], [0, 0, 0], null], first.message);
+  const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
+  assert.deepEqual([next.code, next.value?.status, claims().sort(), sent()], [null, 'awaiting_approval', ['issued', 'unsent'], [1, 1, 1]], next.message);
+  await Promise.allSettled(w.visits);
 });
 
 test('factory.get() builds to completion and factory.close() closes every opened resource so a fresh factory can reopen', async t => {

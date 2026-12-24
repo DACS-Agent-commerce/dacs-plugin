@@ -1,7 +1,7 @@
 // Phase guards during the anchor CREATE send: stop, expiry, closed approval, or lost reservation at sign, confirmTx, or broadcastTx.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertHeld, atDispatch, beforePhase, BOTH, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { assertHeld, assertReleased, atDispatch, beforePhase, BOTH, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { HOUR } from '../helpers/start-world.mjs';
 
 const PERMIT = 'bridgeWallet.authorizePaidWrite', CLAIM = 'guard.claimPreparedWrite', RECORD = 'guard.recordPreparedWrite', REFRESH = 'guard.refreshPreparedWrite', CHARGE = 'savedPurchases.saveCharge';
@@ -35,7 +35,11 @@ test('a stop, an expiry, a closed approval or a lost reservation at sign, confir
     await closing;
     assert.deepEqual([sentOf(run.effects), run.world.node.included], [sent, []]);
     assert.deepEqual(stepsOf(run.world), { ...ONCE, requests: phase === 'sign' ? 0 : 1 });
+    const held = name === 'a lost reservation' ? ['payment'] : BOTH;
+    // A claimed order record stays held during a stop, once its approval was closed, and while the journal and the ledger do not agree.
+    if (phase === 'sign' && name === 'an expiry') return assertReleased(run, { status: 'expired', code: 'unavailable' });
     // A refusal before the confirm request comes back as the wallet's own answer, and the client ends the purchase if its time is not over.
-    assertHeld(run, { held: name === 'a lost reservation' ? ['payment'] : BOTH, isClosed: isClose, isRejected: phase === 'confirmTx' && name !== 'an expiry' });
+    const writeState = phase === 'sign' || (isClose && phase === 'confirmTx') ? 'claimed' : 'issued';
+    assertHeld(run, { held, writeState, isClosed: isClose, isRejected: phase === 'confirmTx' && name !== 'an expiry' });
   });
 });
