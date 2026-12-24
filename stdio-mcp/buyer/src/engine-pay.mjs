@@ -82,7 +82,7 @@ function parseChallenge(raw) {
 /** Create the Pay driver over the adapter's injected ports. */
 export function createPayDriver({
   runStepFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases,
-  lane, guard, gates, journal, page, clock, outcomeOf,
+  lane, guard, gates, journal, page, clock, outcomeOf, countsToday,
 }) {
   void resumeStartStage; void outcomeOf;
   const asked = new Set();
@@ -131,7 +131,7 @@ export function createPayDriver({
     if (PROVEN_ENDINGS.includes(after.status)) {
       await markPaymentFailed(owner, purchaseId);
       const view = mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ? undefined : cancelRes }), ending = endingOf(after, readers.history(purchaseId));
-      return ending ? withCause(view, reason, `${ending.text} ${KEPT_AMOUNT_TEXT}`) : view;
+      return ending ? withCause(view, reason, countsToday(purchaseId) ? `${ending.text} ${KEPT_AMOUNT_TEXT}` : ending.text) : view;
     }
     return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ?? new OperationError(reason, reason) });
   }

@@ -267,7 +267,7 @@ test('33w-6: a network fee that changes with three pages ends the purchase', asy
     assert.equal(res.value.status, 'order_recorded_never_paid');
     assert.equal(res.value.outcome.code, 'order_recorded_never_paid');
     assert.equal(res.value.outcome.cause, 'paid_approval_stale');
-    assert.match(res.value.message, /The network fee changed three times before the payment was sent\./);
+    assert.equal(res.value.message, 'The network fee changed three times before the payment was sent. The payment was not signed or sent.');
     assert.equal(world.count('guard.claimPreparedWrite'), 0);
     assert.equal(world.count('service.nativePaymentLane'), 0);
     assert.equal(world.node.broadcasts, 0);
@@ -282,7 +282,7 @@ test('33w-6: a network fee that changes with three pages ends the purchase', asy
     const res = await world.pay(anchored);
     assert.equal(res.value.outcome.code, 'cancel_lost');
     assert.equal(res.value.outcome.cause, 'paid_approval_stale');
-    assert.equal(res.value.message, 'The network fee changed three times before the payment was sent. The payment was not signed or sent. This purchase is still open. Your next purchase ends it first if it can.');
+    assert.equal(res.value.message, 'The network fee changed three times before the payment was sent. The payment was not signed or sent. This purchase is still open. A new purchase (new_purchase: true) ends it first if it can.');
     const { held, active } = await world.saved(anchored.id);
     assert.deepEqual([held, active], [['anchor', 'payment'], null]);
     world.on('service.cancel', null);

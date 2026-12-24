@@ -79,9 +79,9 @@ const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never p
 /** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
 export const UNSIGNED_PAYMENT_TEXT = 'The payment was not signed or sent.';
 /** The network fee kept changing: the purchase ended, or it could not be ended yet. */
-export const FEE_CHANGED_TEXT = 'The network fee changed three times before the payment was sent.';
-export const FEE_CHANGED_OPEN_TEXT = `${FEE_CHANGED_TEXT} ${UNSIGNED_PAYMENT_TEXT} This purchase is still open. Your next purchase ends it first if it can.`;
-/** Follows an ending text when the payment page was not approved. The amount stays reserved on its day. */
+export const FEE_CHANGED_TEXT = `The network fee changed three times before the payment was sent. ${UNSIGNED_PAYMENT_TEXT}`;
+export const FEE_CHANGED_OPEN_TEXT = `${FEE_CHANGED_TEXT} This purchase is still open. A new purchase (new_purchase: true) ends it first if it can.`;
+/** Follows an ending text when the payment page was not approved, until the day of the reservation is over. */
 export const KEPT_AMOUNT_TEXT = 'The amount reserved for this payment counts toward your daily limit until midnight UTC.';
 /** The five fixed ending texts for one purchase ID. */
 export const endingTexts = id => Object.freeze([

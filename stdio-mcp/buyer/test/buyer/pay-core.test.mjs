@@ -8,6 +8,7 @@ import test from 'node:test';
 import { CEILING_OS, createAnchoredTemplate, createPayWorld, DEM, LISTING_ID, openFromTemplate, PRICE_OS, SELLER } from '../helpers/pay-world.mjs';
 
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
+const { endingTexts } = await import('../../src/outcomes.mjs');
 const { OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await import('@kynesyslabs/dacs-client');
 
 const payPages = world => world.pages.filter(p => p.kind === 'pay-approval' || p.kind === 'payment');
@@ -243,6 +244,23 @@ test('7 & 17 (Pay-only): midnight rollover runs once after Approval 2 answer, ha
     assert.equal(world.count('lane.rolloverIfDue'), 1, 'no second rollover');
     assert.equal(world.count('service.cancel'), 0);
     assert.equal(world.node.broadcasts, 0);
+  });
+
+  await t.test('arm 5: a no after midnight says nothing about the daily limit, because the amount counts on the day before', async t => {
+    const { world, anchored } = await openFromTemplate(t, await getMidnightTpl(t), {
+      answer(page, w) {
+        if (page.kind !== 'pay-approval') return 'approve';
+        w.advance(120_000);
+        return 'deny';
+      },
+    });
+    const left = world.ledger.remainingToday();
+    const res = await world.pay(anchored);
+    assert.equal(res.code, null, res.message);
+    assert.equal(res.value.outcome.cause, 'approval_declined');
+    assert.ok(endingTexts(anchored.id).includes(res.value.message), res.value.message);
+    assert.equal(world.ledger.remainingToday() > left, true, 'the amount does not count on the new day');
+    assert.deepEqual((await world.saved(anchored.id)).held, ['anchor', 'payment']);
   });
 
   await t.test('17 Pay-only source scan: single rolloverIfDue in buyer/src inside buyer-adapter.mjs', () => {
