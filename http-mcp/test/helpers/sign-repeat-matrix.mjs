@@ -119,15 +119,19 @@ export async function nextPurchase(w) {
   return { 'agreement-anchor: wallet anchor: wallet-fenced: another unresolved wallet handoff owns the nonce lane': 'create', unresolved_payment: 'payment' }[refused] ?? refused;
 }
 
-/** Opens a world, brings its purchase to `state` and runs `action` once. Returns the world with the facts before and after, the answer and the calls that the action caused. */
-export async function runCell(t, state, action) {
+/**
+ * Opens a world, brings its purchase to `state` and runs `action` once, with `withdraw` after the buyer asked to withdraw the approval.
+ * Returns the world with the facts before and after, the answers and the calls that the action caused.
+ */
+export async function runCell(t, state, action, { withdraw = false } = {}) {
   const w = await installedStart(t), { reach, reachSuspended, suspend, status } = STATES[state];
   if (action !== 'resuming re-check') await reach(w);
   else if (reachSuspended) await reachSuspended(w);
   else { await reach(w); await suspend(w); }
+  const withdrawal = withdraw ? await w.post('withdraw-approval') : null;
   const suspension = suspensionOf(w), before = await facts(w), marks = [w.node.reads.length, w.sellerRequests.length, w.submits.length + w.rechecks.length, w.calls.length];
   assert.deepEqual([before.status, suspension !== null], [status, action === 'resuming re-check'], `${state}: ${w.attempt()}`);
   const answer = await ACTIONS[action](w), after = await facts(w);
   const calls = { node: w.node.reads.slice(marks[0]), seller: w.sellerRequests.length - marks[1], client: w.submits.length + w.rechecks.length - marks[2], chain: w.calls.slice(marks[3]) };
-  return { w, before, answer, after, calls, suspension, suspensionAfter: suspensionOf(w) };
+  return { w, withdrawal, before, answer, after, calls, suspension, suspensionAfter: suspensionOf(w) };
 }
