@@ -1004,12 +1004,20 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's own inputs. Without
       // its delivery inputs the client would prepare a purchase whose delivery nobody can check, so they are checked here.
       const made = { ...native, sellerTransport: transport };
-      const sessionLane = (query) => {
-        const operation = typeof query.operationId === 'string' ? ops.get(accountId, query.operationId) : null;
+      const ownPurchase = (id) => {
+        const operation = typeof id === 'string' ? ops.get(accountId, id) : null;
         if (operation?.kind !== 'purchase' || operation.accountId !== accountId || operation.terms?.buyer?.wallet !== wallet) throw notFound();
+      };
+      const sessionLane = (query) => {
+        ownPurchase(query.operationId);
         return signedLane(query);
       };
-      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, closePayment, ...made, signedLane: clientLaneReader(sessionLane) };
+      // The closing action compares the account and the payer it is given with the purchase, so this session closes only its own payments.
+      const sessionClose = Object.freeze((input) => {
+        ownPurchase(input?.operationId);
+        return closePayment(input);
+      });
+      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, closePayment: closePayment && sessionClose, ...made, signedLane: clientLaneReader(sessionLane) };
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain: sessionChain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
@@ -1167,7 +1175,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db }), handoutMarks = createHandoutMarks({ db, now });
-  // Each session's client gets this one action. Without it every purchase action is refused (admitBuyer).
+  // Each session's client gets this one action for that session's own purchases. Without it every purchase action is refused (admitBuyer).
   let closePayment = null;
   try {
     const made = paymentCloseFactory({ db, accounts, recovery: rows, binding: currentBindingDigest, signedLane, now, log: logger });
