@@ -76,8 +76,8 @@ export function shownPurchase({ ops, delivery, accountId, operationId, status, n
 
 /**
  * Ends one purchase whose request no wallet fetched, in one write transaction, so a signature, a stored request or a fetch of the
- * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, or `expired`.
- * Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what the purchase's own store throws.
+ * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, `expired`, or
+ * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what the purchase's own store throws.
  */
 export function endAgreement({ db, ops, delivery, accountId, operationId, why, now }) {
   return transaction(db, () => {
@@ -91,7 +91,7 @@ export function endAgreement({ db, ops, delivery, accountId, operationId, why, n
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'expired' && !elapsed(operation, now)) return answer('not-pending');
     ops.transition(operationId, 'agreement_pending', why === 'expired' ? 'expired' : 'cancelled',
-      { data: { reason: why === 'expired' ? 'approval window elapsed' : 'the buyer declined; no wallet fetched the Agreement request' } });
+      { data: { reason: why === 'expired' ? 'approval window elapsed' : `the buyer ${why === 'withdrawn' ? 'withdrew the approval' : 'declined'}; no wallet fetched the Agreement request` } });
     return answer('ended');
   });
 }

@@ -39,6 +39,8 @@ export const deliveryOpenText = (id, { place = 'on this page', held = false } = 
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
 /** Fixed sentence when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. */
 export const WITHDRAWN_FETCHED_REQUEST_TEXT = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
+/** Fixed sentence when a withdrawal comes while the saved Agreement request was fetched by no wallet. */
+export const WITHDRAWN_UNFETCHED_REQUEST_TEXT = 'This purchase cannot go on. No wallet fetched its request. Check the purchase again, or say No on its page: that ends it and frees the wallet.';
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
 export function purchaseEndedText({ state, page }) {

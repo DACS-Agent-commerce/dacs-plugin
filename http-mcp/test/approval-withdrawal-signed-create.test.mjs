@@ -22,7 +22,8 @@ const { approvePayment, broadcast, confirm, createFlow, createRequest, fee, fini
 
 const MAY_BE_WRITTEN = 'The order record may still be written and cost its storage and network fees; no payment follows.';
 const STAYS_LOCKED = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
-const EXPECTED_NOTE = `${MAY_BE_WRITTEN} ${STAYS_LOCKED}`;
+const NOT_FETCHED = 'This purchase cannot go on. No wallet fetched its request. Check the purchase again, or say No on its page: that ends it and frees the wallet.';
+const EXPECTED_NOTE =`${MAY_BE_WRITTEN} ${STAYS_LOCKED}`;
 const count =(db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
 async function withdrawViaRoute(t, s, delivery = s.w.delivery) {
   const { w } = s;
@@ -166,12 +167,13 @@ test('the withdrawal answer tells of the order record and the wallet only while 
     assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true }]);
   });
 
-  await t.test('a request that no wallet fetched, and a purchase without a request: none', async (t) => {
-    for (const prepare of [issuedCreate, async () => {}]) {
+  await t.test('a request that no wallet fetched has its own sentence, also when the lane cannot be read; a purchase without a request has none', async (t) => {
+    const unreadable = s => ({ ...s.w.delivery, signedCreate: () => ({ provenSigned: false, mayBeSigned: true }) });
+    for (const [prepare, deliveryOf, body] of [[issuedCreate, s => s.w.delivery, { withdrawn: true, note: NOT_FETCHED }], [issuedCreate, unreadable, { withdrawn: true, note: NOT_FETCHED }], [async () => {}, s => s.w.delivery, { withdrawn: true }]]) {
       const s = await signedWorld(t);
       await prepare(s);
-      const withdrawn = await withdrawViaRoute(t, s);
-      assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true }]);
+      const withdrawn = await withdrawViaRoute(t, s, deliveryOf(s));
+      assert.deepEqual([withdrawn.status, withdrawn.body], [200, body]);
     }
   });
 });

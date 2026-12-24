@@ -162,6 +162,11 @@ is then answered from what it saved, or asks the purchase client itself. The
 step-by-step `agreement/sign` follows the same rules. A held purchase gets the
 refusal of its hold.
 
+A purchase whose approval was withdrawn does not wait for its wallet. While no
+wallet has fetched its request, each of these calls ends it as `cancelled` and
+frees the wallet; a Start or a sign step is then refused, because the purchase
+has ended. A stop, a pause and every hold answer first.
+
 In every other case the purchase client decides. It can end a purchase whose
 request no wallet fetched, or whose request is proven never signed. A Start of an
 ended purchase is refused, and the saved purchase shows where it stands.

@@ -1120,13 +1120,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
   // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
-    readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs });
+    readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs, endWithdrawn: id => delivery.endWithdrawn(id) });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db });
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
-    recoveryHeld, followStart: rows.followStart,
+    recoveryHeld, followStart: rows.followStart, endPurchase,
     deliveryIdFor(id) {
       const row = rows.get(id);
       if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');

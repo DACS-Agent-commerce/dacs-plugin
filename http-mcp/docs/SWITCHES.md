@@ -231,9 +231,9 @@ Directory search, accounts, identity reads and identity actions work as usual.
   skip both checks, so a payment can still be read back.
 - `POST /portal/api/purchase/:id/withdraw-approval` takes a purchase approval
   back and answers `{ "withdrawn": true }` (plus a fixed `note` while no
-  Agreement is recorded and a wallet fetched the request, or the relay already
-  admitted the Agreement lane as signed, or its state cannot be read), also
-  while the path is held. It also stops storing, binding, claiming, passes,
+  Agreement is recorded and its request is saved, or the relay already admitted
+  the Agreement lane as signed, or its state cannot be read), also while the path
+  is held. It also stops storing, binding, claiming, passes,
   grants, and unsigned relay steps or new leases for the Agreement record, while
   allowing one already-leased Agreement transaction for the stored request to
   finish confirming and broadcasting once, with its hash fixed at the first

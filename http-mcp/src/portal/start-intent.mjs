@@ -82,9 +82,10 @@ function readBody(action, body) {
  * Returns `{ mount, issue, admit, current, get }`. `purchases`, `accounts` and `now` are enough to keep and check records. A
  * Start also needs the parts of a server with SDK purchases on and refuses not_configured without one: `chain`'s nonce reader,
  * `readPurchase` and `admittedBindingFor` of the same composition as `purchases`, and the installed `paidWriteFeeCeilingOs`.
+ * `endWithdrawn(id)` ends a withdrawn purchase that no wallet fetched and resolves whether it is over; a new Start asks it first.
  */
 export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, readPurchase = null, admittedBindingFor = null, paidWriteFeeCeilingOs = null,
-  now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
+  endWithdrawn = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
   const records = new Map();
   // Evicting a Start must never make its old id available again in this process.
   const reservedTaken = new Set();
@@ -286,6 +287,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (missing) throw notConfigured(missing);
       if (!over && stepsSaved(saved(operation)) && !arrivals.has(id)) throw new OperationError('intent_refused', 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.');
       const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
+      if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);

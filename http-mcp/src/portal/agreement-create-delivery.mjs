@@ -290,13 +290,13 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   }
   /**
    * Whether the purchase only waits for its wallet to fetch the one saved request. The purchase, the claim the client saved for
-   * this request and the request itself are read in the same tick and must agree: open and in time, the Agreement signed, no
-   * seller-side suspension, and no other Start holding the request. False for anything else, a failed read included.
+   * this request and the request itself are read in the same tick and must agree: open and in time, not withdrawn, the Agreement
+   * signed, no seller-side suspension, and no other Start holding the request. False for anything else, a failed read included.
    */
   function awaitsFetch(operationId) {
     try {
       const row = stored.get(operationId), operation = purchase.get(operationId);
-      if (row?.state !== 'issued' || operation?.status !== 'agreement_pending' || gate() || gates.recoveryHeld?.(operationId)) return false;
+      if (row?.state !== 'issued' || operation?.status !== 'agreement_pending' || isWithdrawn(operation) || gate() || gates.recoveryHeld?.(operationId)) return false;
       if (![operation.expires_at, operation.handoff_expires_at].every(at => Date.parse(at) > now())) return false;
       const { protocol: p } = JSON.parse(operation.state), claims = createClaims.all(operationId);
       return p.stage === 'agreement-signing' && Boolean(p.signatures) && p.walletAnchorClaimed === true
@@ -322,16 +322,25 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     } catch { return true; }
   }
   /**
-   * Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet. The calls for one
-   * purchase run in the order they came, and each decides from what the one before it saved, whether that one failed or not. No
-   * wallet fetches the request before the last of them is over.
+   * Ends an open purchase whose approval was withdrawn and whose request no wallet fetched, and frees its wallet. Resolves whether
+   * it is over; a stop, a hold, a fetched request or a record that cannot be read leaves it as it is.
+   */
+  async function endWithdrawn(operationId) {
+    const operation = purchase.get(operationId);
+    if (!gates.endPurchase || !isWithdrawn(operation) || operation.status !== 'agreement_pending' || wasFetched(operationId) || gate() || gates.recoveryHeld?.(operationId)) return false;
+    return (await gates.endPurchase({ accountId: operation.account_id, operationId, why: 'withdrawn' })).ended.state === 'ended';
+  }
+  /**
+   * Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet or once a
+   * withdrawal ended it. The calls for one purchase run in the order they came, and each decides from what the one before it
+   * saved, whether that one failed or not. No wallet fetches the request before the last of them is over.
    */
   async function askClient({ operationId, journal, ask, readBack }) {
     const earlier = [...asking].findLast(other => other.operationId === operationId), call = { operationId, ...Promise.withResolvers() };
     asking.add(call);
     try {
       await earlier?.promise;
-      return await (awaitsFetch(operationId) || await fetchedUnproven(operationId, journal) ? readBack() : ask());
+      return await (await endWithdrawn(operationId) || awaitsFetch(operationId) || await fetchedUnproven(operationId, journal) ? readBack() : ask());
     } finally { asking.delete(call); call.resolve(); }
   }
   /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
@@ -406,7 +415,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, awaitsFetch, askClient, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, wasFetched, gate,
+    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');
