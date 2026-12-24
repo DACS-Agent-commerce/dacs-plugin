@@ -1,0 +1,100 @@
+// Nine moments that cut the write of an order short, and what the files say afterwards. The purchase runs through the real server, page, keystore
+// signer and client. At five moments its process is killed. Then a new server opens the same files: it may read, and it signs, sends and asks for
+// nothing. The payment has no cuts here, because this version makes none.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createFactoryWorld } from '../helpers/factory-world.mjs';
+import { atOrderRecord } from '../helpers/journal-cuts.mjs';
+
+const CHILD = fileURLToPath(new URL('../helpers/crash-child.mjs', import.meta.url)), STOP = 'STOP in the state folder';
+const read = result => JSON.parse(result.content[0].text), later = () => new Promise(resolve => setTimeout(resolve, 100));
+const loseAnswer = wanted => ({ onNode(event) { if (event === wanted) throw new TypeError('fetch failed'); } });
+const CONFIRMED = ['p1 signed', 'p1 confirm-started', 'p1 confirm-acknowledged'], STARTED = [...CONFIRMED, 'p2 signed', 'p2 dispatch-started'];
+const UNKNOWN = ['agreement_pending', 'unknown', 'purchase_in_progress'], REFUSED = ['agreement_rejected', 'readback-only', 'agreement_rejected'];
+
+/**
+ * How the write is cut, and what it leaves: the records of the order (the pass, the state and the cause), the signatures (messages, transactions),
+ * the calls that reached the node (checks, sends), and how the purchase reads.
+ */
+const CUTS = {
+  'P1, a kill after the signature and before its record': { kill: 'signature', records: [], effects: [6, 1, 0, 0], view: UNKNOWN },
+  'P2, a disk that refuses the record of the signature': { record: ['signed', () => {}, { fails: true }], records: [], effects: [7, 1, 0, 0], view: REFUSED },
+  'P3, a kill after the record of the signature': { kill: 'signed', records: ['p1 signed'], effects: [7, 1, 0, 0], view: UNKNOWN },
+  'P4, a stop after the record of the signature': { record: ['signed', world => world.raise(STOP)], records: ['p1 signed', 'p1 signed-held writes_stopped'], effects: [7, 1, 0, 0], view: REFUSED },
+  'P5, a kill after the record of the intent to send': { kill: 'dispatch-started', records: STARTED, effects: [8, 1, 1, 0], view: UNKNOWN },
+  'P6, a send whose answer is lost': { world: loseAnswer('broadcastTx'), records: [...STARTED, 'p2 dispatch-unknown effect_failed'], effects: [8, 1, 1, 1], view: UNKNOWN },
+  'P7, a kill after the send and before its answer': { kill: 'send', records: STARTED, effects: [8, 1, 1, 1], view: UNKNOWN },
+  'P8, a kill after the answer of the check and before the intent to send': { kill: 'confirm-acknowledged', records: CONFIRMED, effects: [7, 1, 1, 0], view: UNKNOWN },
+  'P9, a check whose answer is lost': { world: loseAnswer('confirmTx'), records: ['p1 signed', 'p1 confirm-started', 'p1 confirm-unknown effect_failed'], effects: [7, 1, 1, 0], view: REFUSED },
+};
+
+/** Run the purchase in a process of its own until it is killed at `moment`. The files stay in a folder of this test. */
+async function killedAt(t, moment) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'crash-'))), file = join(home, 'saved.json'), { NODE_TEST_CONTEXT, ...env } = process.env;
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const [signal, log] = await new Promise(resolve => execFile(process.execPath, [CHILD, moment, file], { env: { ...env, TMPDIR: home }, timeout: 60_000, signal: t.signal },
+    (error, _stdout, stderr) => resolve([error?.signal ?? error, stderr])));
+  assert.equal(signal, 'SIGKILL', log);
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+/** Run the purchase here into its cut and close the server. */
+async function cutHere(t, { world: options, record: [state, act, how] = [], view }) {
+  const world = await createFactoryWorld(t, options);
+  let cuts = 0;
+  if (state) atOrderRecord(t.mock, state, () => { cuts++; act(world); }, how);
+  const { status, outcome } = read(await (await world.serverTools())('dacs_buy', world.request));
+  await Promise.allSettled(world.visits);
+  await world.closeServer();
+  assert.deepEqual([cuts, status, outcome.class, outcome.code], [state ? 1 : 0, ...view]);
+  return JSON.parse(JSON.stringify(world.saved()));
+}
+
+/** What the files say: every record of the client's journal, and the two reserved amounts. */
+const evidenceOf = async world => ({ records: await world.records(), reserved: world.reserved() });
+
+describe('nine crash cuts of an order retain exact signed and dispatch evidence through the composed keystore signer', () => {
+  for (const [name, cut] of Object.entries(CUTS)) test(name, async t => {
+    const saved = cut.kill ? await killedAt(t, cut.kill) : await cutHere(t, cut), [, , confirms, broadcasts] = cut.effects;
+    assert.deepEqual([saved.signed.messages, saved.signed.transactions, saved.node.confirms, saved.node.broadcasts, saved.blocks.length], [...cut.effects, broadcasts]);
+
+    const world = await createFactoryWorld(t, { from: saved }), before = await evidenceOf(world), order = before.records.filter(({ kind }) => kind === 'create');
+    assert.deepEqual(order.map(({ passId, state, cause }) => [passId, state, cause?.code].filter(Boolean).join(' ')), cut.records);
+    assert.deepEqual(before.reserved.map(({ stage, released }) => [stage, released]).sort(), [['anchor', false], ['payment', false]], 'both amounts stay reserved');
+    const signed = order.filter(({ state }) => state === 'signed').map(({ bytes }) => JSON.parse(Buffer.from(bytes, 'base64')));
+    for (const { hash, signature } of [...signed, ...saved.blocks.map(block => block.signed)]) assert.deepEqual([hash, signature.data.replace('0x', '')], [signed[0].hash, saved.signed.given[0]], 'what is on record and what the node got is what the signer gave');
+
+    const call = await world.serverTools(), lock = `${world.keystorePath}.purchase-lock`, isUnchanged = when => assert.deepEqual([world.links, world.effects()], [[], { messages: 0, transactions: 0, confirms, broadcasts, requests: 0 }], when);
+    assert.equal(existsSync(lock), Boolean(cut.kill));
+    if (cut.kill) {
+      // A killed process leaves its lock. The server refuses until a person has removed it, as BUYER.md says.
+      assert.deepEqual(read(await call('dacs_buy', world.request)).code, 'buyer_operation_refused');
+      isUnchanged('while the lock is there');
+      rmSync(lock);
+    }
+    let purchaseId;
+    const isReadOnly = async when => {
+      const isStopped = existsSync(world.markers[STOP]);
+      for (let round = 0; round < 2; round++) {
+        const again = read(await call('dacs_buy', world.request));
+        purchaseId ??= again.purchaseId;
+        const views = [...isStopped ? [] : [again], ...purchaseId ? [read(await call('dacs_purchase_status', { purchaseId }))] : []];
+        if (isStopped) assert.equal(again.code, 'writes_stopped', when);
+        for (const { purchaseId: id, status, outcome } of views) assert.deepEqual([id, status, outcome.class, outcome.code, outcome.transportInvoked], [purchaseId, ...cut.view, null], when);
+        if (purchaseId) assert.equal((await call('dacs_buy', { purchaseId })).isError, true, 'a purchase cannot be continued by its ID');
+      }
+      await later();
+      isUnchanged(when);
+    };
+    await isReadOnly('after the restart');
+    if (existsSync(world.markers[STOP])) { world.clear(STOP); await isReadOnly('after the stop is gone'); }
+    assert.match(purchaseId, /^pur_/);
+    await world.closeServer();
+    assert.deepEqual(await evidenceOf(world), before, 'the records and the amounts are as the cut left them');
+  });
+});

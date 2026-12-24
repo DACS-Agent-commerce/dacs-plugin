@@ -67,10 +67,10 @@ async function writeBuyerKeystore(keyDir, fetchImpl, clock) {
   }
 }
 
-/** Counts what the wallet key signs. `onSigned(kind, count)` runs right after each signature, before the wallet hands it over. */
+/** Counts what the wallet key signs, and keeps the signatures of transactions as hex. `onSigned(kind, count)` runs right after each signature, before the wallet hands it over. */
 async function countSignatures(t, onSigned) {
   const { Demos } = await import('@kynesyslabs/demosdk/websdk'), proto = Object.getPrototypeOf(new Demos().crypto);
-  const { sign, signMessage } = Demos.prototype, { sign: keySign } = proto, inTransaction = new AsyncLocalStorage(), counts = { messages: 0, transactions: 0 };
+  const { sign, signMessage } = Demos.prototype, { sign: keySign } = proto, inTransaction = new AsyncLocalStorage(), counts = { messages: 0, transactions: 0, given: [] };
   t.mock.method(Demos.prototype, 'sign', function (...args) { return inTransaction.run(true, () => Reflect.apply(sign, this, args)); });
   t.mock.method(Demos.prototype, 'signMessage', function (...args) {
     const count = ++counts.messages;
@@ -80,7 +80,7 @@ async function countSignatures(t, onSigned) {
     const signed = Reflect.apply(keySign, this, args);
     if (!inTransaction.getStore()) return signed;
     const count = ++counts.transactions;
-    return Promise.resolve(signed).then(async bytes => { await onSigned?.('transaction', count); return bytes; });
+    return Promise.resolve(signed).then(async result => { counts.given.push(Buffer.from(result.signature).toString('hex')); await onSigned?.('transaction', count); return result; });
   });
   return counts;
 }
@@ -90,24 +90,27 @@ async function countSignatures(t, onSigned) {
  * - `answer({number, link, html, world})` runs when a link is shown and answers 'approve', 'deny' or anything else for no press.
  * - `onAnswer(answer, number, world)` runs when a page got its answer, before the purchase goes on with it.
  * - `onSigned(kind, count, world)` runs after each signature. `onNode(event, world)` runs at 'confirmTx' and 'broadcastTx', before the answer.
+ * - `onRead(count, world)` runs at each request to the node, before the answer.
  * - `node.chain` is the chain identity the node gives, and `node.isLost` loses the answer of a broadcast.
  * - `settings` are laid over the settings of the server. With `usesDefaultState` the state folder is the one the server takes by itself, in a home of its own.
+ * - `startAt` is the time at which the world begins. The client writes the real time into its locks, so a world whose process gets killed begins now.
+ * - `from` is what `saved()` of another world gave. This one has its files and its node and goes on a minute later. Signatures and links are counted anew.
  */
-export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer, onSigned, onNode, stopWithClient: wrap = stopWithClient, settings = {}, usesDefaultState = false } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-world-'))), stateDir = join(dir, usesDefaultState ? '.demos-mcp' : 'state'), keyDir = join(dir, 'keys');
+export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer, onSigned, onNode, onRead, stopWithClient: wrap = stopWithClient, settings = {}, usesDefaultState = false, from = null, startAt = from?.startAt ?? START } = {}) {
+  const dir = from?.dir ?? realpathSync(mkdtempSync(join(tmpdir(), 'factory-world-'))), stateDir = join(dir, usesDefaultState ? '.demos-mcp' : 'state'), keyDir = join(dir, 'keys');
   if (usesDefaultState) { const { HOME } = process.env; process.env.HOME = dir; t.after(() => { process.env.HOME = HOME; }); }
   chmodSync(dir, 0o700);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const folder of [stateDir, keyDir]) mkdirSync(folder, { mode: 0o700 });
-  const began = performance.now();
+  if (!from) for (const folder of [stateDir, keyDir]) mkdirSync(folder, { mode: 0o700 });
+  const began = performance.now() - (from ? from.elapsed + 60_000 : 0);
   // It moves with performance.now(), because the approval guard compares the two clocks.
-  const clock = { now: () => Math.floor(START + performance.now() - began) };
+  const clock = { now: () => Math.floor(startAt + performance.now() - began) };
   t.mock.method(Date, 'now', clock.now);
-  new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
+  if (!from) new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
 
-  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: START }), locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
-  const summary = () => listingRow(listing, { anchor: { kind: 'storage-program', locator }, catalogObservedAt: START - 3_600_000, offering: { title: listing.offering.title }, pricing: { kind: 'fixed' } });
-  const node = { nonce: 7, height: FIRST_BLOCK, confirms: 0, broadcasts: 0, reads: 0, chain: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, isLost: false }, blocks = [];
+  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: startAt }), locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
+  const summary = () => listingRow(listing, { anchor: { kind: 'storage-program', locator }, catalogObservedAt: startAt - 3_600_000, offering: { title: listing.offering.title }, pricing: { kind: 'fixed' } });
+  const node = { nonce: 7, height: FIRST_BLOCK, confirms: 0, broadcasts: 0, reads: 0, chain: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, isLost: false, ...from?.node }, blocks = [...from?.blocks ?? []];
   let statusReads = 0, world = null;
   const programs = () => blocks.map(({ signed: { hash, content } }) => {
     const { data, metadata, programName, storageAddress } = content.data[1];
@@ -153,6 +156,7 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
   async function nodeFetch(input, init) {
     const url = new URL(input?.url ?? input), program = url.pathname.split('/storage-program/')[1];
     node.reads++;
+    onRead?.(node.reads, world);
     if (program) {
       const found = program === locator ? { success: true, storageAddress: locator, owner: SELLER.address, data: listing } : programs().find(({ storageAddress }) => storageAddress === program);
       return reply(url, found ?? { success: false }, found ? 200 : 404);
@@ -181,7 +185,8 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
   }
   t.mock.method(globalThis, 'fetch', (input, init) => new URL(input?.url ?? input).origin === new URL(RPC_URL).origin ? nodeFetch(input, init) : nativeFetch(input, init));
 
-  const keystorePath = await writeBuyerKeystore(keyDir, nodeFetch, clock), sigs = await countSignatures(t, (kind, count) => onSigned?.(kind, count, world));
+  // The client loads the wallet SDK with its first wallet, and only then can the signatures be counted. So a world over old files writes a spare keystore.
+  const written = await writeBuyerKeystore(from ? mkdtempSync(join(dir, 'spare-')) : keyDir, nodeFetch, clock), keystorePath = from ? join(keyDir, 'buyer.keystore') : written, sigs = await countSignatures(t, (kind, count) => onSigned?.(kind, count, world));
   const links = [], visits = [];
   const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, link) {
     const number = links.push(link);
@@ -228,9 +233,13 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
     doubles.sellers.set(SELLER_ORIGIN, seller);
     sellers.push(seller);
   }
-  /** The tools of the real server over the same files, node and Directory. */
-  const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps,
-    fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } }));
+  /** The tools of the real server over the same files, node and Directory. `world.closeServer()` closes the newest one with its purchase parts. */
+  async function serverTools() {
+    const server = await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps,
+      fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } });
+    world.closeServer = () => server.close();
+    return connectTools(t, server);
+  }
 
   const markers = { 'KILL in the state folder': join(stateDir, 'KILL'), 'STOP in the state folder': join(stateDir, 'STOP'), 'KILL beside the keystore': join(keyDir, 'KILL') };
   world = { dir, stateDir, keyDir, keystorePath, clock, node, sigs, links, visits, env, runtimeDeps, purchaseConfig, markers, openFactory, serverTools, sellers,
@@ -239,6 +248,8 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
   Object.assign(world, openFactory());
   /** What left the wallet and what reached the node and the seller. */
   world.effects = () => ({ messages: sigs.messages, transactions: sigs.transactions, confirms: node.confirms, broadcasts: node.broadcasts, requests: sellers.reduce((sum, { requests }) => sum + requests.length, 0) });
+  /** What another world needs to go on after this one, as plain data. */
+  world.saved = () => ({ dir, startAt, elapsed: performance.now() - began, node, blocks, signed: { ...sigs } });
   /** The states of what the client's own journal has about each signed or sent artifact, in order. Every factory has to be closed. */
   world.records = async () => {
     const journal = openDurableWalletJournal({ path: `${keystorePath}.wallet-journal.sqlite`, mode: 'open' });
