@@ -110,6 +110,7 @@ test('an ended Start keeps both stages reserved while anything saved leaves open
     'an unreadable order record': proof => { proof.operation.state.protocol.walletAnchor = undefined; },
     'no order record after a request for one': proof => { delete proof.operation.state.protocol.walletAnchor; },
     'an expiry whose history only shows a cancel': proof => { proof.operation.status = 'expired'; },
+    'a stage that alone names a recorded Agreement': proof => { proof.operation.state.protocol.stage = 'agreement-anchored'; },
     'a recorded Agreement': proof => { proof.operation.state.protocol.agreement = {}; },
     'a purchase that is not over': proof => { proof.operation.status = 'agreement_pending'; },
     'an open Approval 1': proof => { proof.approval1.closed = false; },
