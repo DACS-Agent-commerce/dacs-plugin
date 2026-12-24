@@ -334,6 +334,25 @@ test('a purchase held because its records do not match gets its own code and tex
   const view = saved({ protocol: { sellerSuspension: suspended.recordedSuspension }, history: events(...START, 'seller_suspended') }).view({ clientResult: gateError('unmatched-reservation') });
   assert.deepEqual([view.outcome, view.next, view.message], [heldRow, 'resume', HELD_TEXT]);
 
+  // A held purchase with retained session_gone_reapprove keeps next: resume instead of re-approve.
+  const lost = [...events(...START, 'protocol_seller_session_begin_signed'), { seq: 5, at: '', type: 'seller_request_failed', data: { code: 'session_gone_reapprove' } }];
+  for (const [label, heldStep, input] of [
+    ['durable held view with session_gone_reapprove', () => 'unmatched-reservation', undefined],
+    ['held gate refusal with session_gone_reapprove', () => null, { clientResult: gateError('unmatched-reservation') }],
+  ]) {
+    const heldView = saved({ history: lost, heldStep }).view(input);
+    assert.deepEqual([heldView.outcome, heldView.next, heldView.message], [heldRow, 'resume', HELD_TEXT], label);
+  }
+
+  // When a step passes its own clientResult, a durable heldStep does not replace that result.
+  const heldDurable = saved({ heldStep: () => 'unmatched-reservation' });
+  const stepOk = heldDurable.view({ clientResult: { answerClass: 'result' }, historyMark: 0 });
+  assert.deepEqual([stepOk.outcome.class, stepOk.outcome.code, stepOk.message], ['result', 'buyer_operation_refused', null]);
+  const stepCaller = heldDurable.view({ clientResult: { code: 'unavailable', message: 'A fixed text.' } });
+  assert.deepEqual([stepCaller.outcome.code, stepCaller.message], ['unavailable', 'A fixed text.']);
+  const stepStopped = heldDurable.view({ clientResult: local('writes_stopped') });
+  assert.equal(stepStopped.outcome.code, 'writes_stopped');
+
   // Real reconciliation after a full run on killed A and matched B, through a real step frame.
   const DEM = 1_000_000_000n, dir = mkdtempSync(join(tmpdir(), 'outcomes-held-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

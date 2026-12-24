@@ -591,6 +591,29 @@ row('a closed purchase that is not over passes the gate, then approval 1 refuses
   assert.deepEqual([w.guard.lastRefusal(id).code, w.permits, w.artifacts(), w.effects()], [FULL, startPermits, startArtifacts, startEffects]);
 });
 
+row('a missing archive passes beforeNew unchanged and approval 1 refuses before any signature or request to sign', async t => {
+  const w = await createWorld(t), movedId = idOf(7001), pendingId = idOf(7002), purchase = w.add(makePurchase({id: idOf(7003)})), {id} = purchase;
+  const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}});
+  await w.journal.withLock(async owner => {
+    await finish(w, owner, movedId);
+    await finish(w, owner, pendingId, {padding: 60_000});
+    await leaveRoom(w.journal, owner, id, {bound: 'section', short: 5_000});
+    assert.equal(await w.journal.archiveApprovals(owner, each => each === movedId, id), 1);
+  });
+  const archiveFile = filesOf(w.dir + '/keys').archive;
+  fs.unlinkSync(archiveFile);
+  const startEffects = w.effects(), startArtifacts = w.artifacts(), startPermits = w.permits;
+  assert.equal(purchaseRoom(document(w), id).room, false);
+  assert.equal(approvalRecordHasRoom(document(w)), true);
+  await gates.beforeNew();
+  assert.equal(fs.existsSync(archiveFile), false);
+  assert.deepEqual(w.effects(), startEffects);
+  await w.journal.withLock(owner => refuses(w, 'approval_archive_missing', () => w.guard.recordApproval1(owner, purchase.approval1)));
+  assert.equal(document(w).approvals?.[id], undefined);
+  assert.ok(pendingId in document(w).approvals);
+  assert.deepEqual([w.guard.lastRefusal(id).code, w.permits, w.artifacts(), w.effects()], ['approval_archive_missing', startPermits, startArtifacts, startEffects]);
+});
+
 row('payment reservation unreleased is counted, and movable and unmovable bounds match recordApproval1 at both limits', async t => {
   for (const bound of BOUNDS) for (const over of [0, 1]) {
     const label = `unreleased ${bound} +${over}`;
