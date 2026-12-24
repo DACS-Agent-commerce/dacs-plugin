@@ -59,7 +59,7 @@ test('only a closed purchase that sent nothing may leave with reserved amounts, 
     'a reservation that is still open': document => { document.reservations.find(row => row.purchaseId === id).state = 'open'; },
     'an open move to another day': document => { (document.moves ??= []).push({ stage: 'anchor', key: JSON.stringify([id, 'anchor']), moveId: 'm1:anchor', state: 'open' }); },
   })) assert.equal(changed(change), null, name);
-  await world.journal.withLock(async owner => {
+  await world.journal.withLock(async () => {
     const stages = isUnsent => world.lane.releasedStages()(id, isUnsent);
     assert.deepEqual([stages(true), stages()], [null, null], 'on the day of the reservation');
     world.advance(24 * HOUR);
