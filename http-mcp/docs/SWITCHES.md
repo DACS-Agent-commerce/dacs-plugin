@@ -154,6 +154,9 @@ or listing verifier:
 - every purchase action answers `sdk_purchases_off`, and the portal's wallet
   report answers 503 `not_configured` with `details.reason` `sdk_purchases_off`;
 - `get_listing` answers `not_configured` with `details.reason` `sdk_purchases_off`;
+- with `DACS_INTENT_APPROVAL` on, the Agreement CREATE challenge, claim and pass
+  routes are mounted. A well-formed request answers 409 `sdk_purchases_off`, and
+  no relay capability is issued;
 - `/health` reports `sdkPurchases: { switch: "off", evidence: "unavailable" }`.
 
 Directory search, accounts, identity reads and identity actions work as usual.
