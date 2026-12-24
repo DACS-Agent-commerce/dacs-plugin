@@ -18,8 +18,9 @@ const OTHER_CHAIN = 'e5'.repeat(32), NOTHING = { messages: 0, transactions: 0, c
 const read = result => JSON.parse(result.content[0].text);
 /** Run the server in a child whose buyer reads the record of this name. It ends with the test. */
 async function askWith(t, name) {
-  const { NODE_TEST_CONTEXT, ...env } = process.env, child = fileURLToPath(new URL('../helpers/pin-child.mjs', import.meta.url));
-  const { stdout } = await promisify(execFile)(process.execPath, [child], { env: { ...env, NODE_ENV: 'test', DACS_TEST_PIN_RECORD: name }, signal: t.signal, timeout: 120_000 });
+  const env = { ...process.env, NODE_ENV: 'test', DACS_TEST_PIN_RECORD: name }, child = fileURLToPath(new URL('../helpers/pin-child.mjs', import.meta.url));
+  delete env.NODE_TEST_CONTEXT;
+  const { stdout } = await promisify(execFile)(process.execPath, [child], { env, signal: t.signal, timeout: 120_000 });
   return JSON.parse(stdout);
 }
 test.beforeEach(forget);

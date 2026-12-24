@@ -55,7 +55,7 @@ export async function startDoubles(t) {
   async function start(name, answerFor) {
     const server = createServer(async (request, response) => {
       const url = new URL(request.url, 'http://127.0.0.1');
-      let body = '', found = null;
+      let body = '', found;
       for await (const chunk of request) if ((body += chunk).length > MAX_BODY) break;
       try { found = answerFor({ method: request.method, url, body }); } catch { found = null; }
       const label = found ? `${name}: ${found[0]}` : `${name}: ${request.method} ${url.pathname}${url.search} ${body.slice(0, 200)}`;

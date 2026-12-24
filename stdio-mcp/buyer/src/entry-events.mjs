@@ -18,8 +18,8 @@ export function wireEntryShutdown({ stdin, transport, proc, close, onDone }) {
     if (errors.length) throw errors[0];
   }
 
-  /** Starts the shutdown, or returns the promise of the one that runs. `reason` says what started it; nothing depends on it. */
-  function shutdown(_reason) {
+  /** Starts the shutdown, or returns the promise of the one that runs. */
+  function shutdown() {
     if (stored) return stored;
     let begin;
     stored = new Promise(resolve => { begin = resolve; });
@@ -33,9 +33,9 @@ export function wireEntryShutdown({ stdin, transport, proc, close, onDone }) {
     if (isTransportClosed) return;
     isTransportClosed = true;
     keptCallback?.call(transport);
-    shutdown('transport');
+    shutdown();
   };
-  stdin.on('end', () => { shutdown('end'); });
-  for (const signal of ['SIGINT', 'SIGTERM']) proc.on(signal, () => { shutdown(signal); });
+  stdin.on('end', () => { shutdown(); });
+  for (const signal of ['SIGINT', 'SIGTERM']) proc.on(signal, () => { shutdown(); });
   return { shutdown };
 }

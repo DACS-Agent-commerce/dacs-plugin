@@ -35,9 +35,10 @@ const CUTS = {
 
 /** Run the purchase in a process of its own until it is killed at `moment`. The files stay in a folder of this test. */
 async function killedAt(t, moment) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'crash-'))), file = join(home, 'saved.json'), { NODE_TEST_CONTEXT, ...env } = process.env;
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'crash-'))), file = join(home, 'saved.json'), env = { ...process.env, TMPDIR: home };
+  delete env.NODE_TEST_CONTEXT;
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const [signal, log] = await new Promise(resolve => execFile(process.execPath, [CHILD, moment, file], { env: { ...env, TMPDIR: home }, timeout: 60_000, signal: t.signal },
+  const [signal, log] = await new Promise(resolve => execFile(process.execPath, [CHILD, moment, file], { env, timeout: 60_000, signal: t.signal },
     (error, _stdout, stderr) => resolve([error?.signal ?? error, stderr])));
   assert.equal(signal, 'SIGKILL', log);
   return JSON.parse(readFileSync(file, 'utf8'));
