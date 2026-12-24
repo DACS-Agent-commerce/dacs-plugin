@@ -133,7 +133,7 @@ their link there.
 | `DACS_DIRECTORY_ORIGIN` | Canonical HTTPS origin of the DACS Directory (always required) |
 | `DEMOS_STATE_DIR` | Absolute folder path (defaults to `~/.demos-mcp` when unset); holds `limits.json` and the `KILL`/`STOP` stop files |
 | `DEMOS_KEYSTORE` | Keystore path; defaults to `<DEMOS_STATE_DIR>/wallet.keystore.json`. `DEMOS_MNEMONIC_FILE` is refused |
-| `DEMOS_KEYSTORE_PASSPHRASE_FILE` | File with the keystore's password and at most one line end, readable by you alone (`chmod 600`). If neither this nor `DEMOS_KEYSTORE` is set, `<DEMOS_STATE_DIR>/wallet.passphrase` is used. The file is read each time a purchase step opens the wallet, and a link counts as the file it leads to |
+| `DEMOS_KEYSTORE_PASSPHRASE_FILE` | File with the keystore's password and at most one line end. It must be your own regular file, not a link, readable by you alone (`chmod 600`) and at most 4096 bytes. If neither this nor `DEMOS_KEYSTORE` is set, `<DEMOS_STATE_DIR>/wallet.passphrase` is used. The file is read each time a purchase step opens the wallet |
 | `DEMOS_KEYSTORE_PASSPHRASE` | The password itself. If it is set, the file is not read. Prefer the file, and never put the password in an MCP host configuration |
 | `DEMOS_NETWORK` / `DEMOS_ALLOW_MAINNET` | Testnet only in keystore mode; `DEMOS_NETWORK=mainnet` or truthy `DEMOS_ALLOW_MAINNET` refuses startup (prints no error code) |
 

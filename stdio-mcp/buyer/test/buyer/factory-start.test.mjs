@@ -3,6 +3,7 @@
 // member of dacsProtocol built by the factory itself. Also covers client disconnect and stopWithClient wiring.
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -575,13 +576,12 @@ test('a client that leaves right after a wallet signature stops the next request
 });
 
 const named = { fileOf: ({ dir }) => join(dir, 'unlock'), settings: file => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file }) };
-for (const [name, { isDefaultKeystore = false, fileOf, settings, put = (file, text) => putFile(file, text + '\n') }] of Object.entries({
+for (const [name, { isDefaultKeystore = false, fileOf, settings }] of Object.entries({
   'the file that is named': named,
-  'a private file that the named link leads to': { ...named, put: (file, text) => { putFile(file + '.target', text); rmSync(file, { force: true }); symlinkSync(file + '.target', file); } },
   'the default file beside the default keystore': { isDefaultKeystore: true, fileOf: ({ stateDir }) => join(stateDir, 'wallet.passphrase'), settings: () => ({}) },
 })) {
   test(`a purchase opens its wallet with the password that is in ${name} when the wallet opens`, async t => {
-    const output = watchOutput(t), EARLIER = 'TEST-an-earlier-password';
+    const output = watchOutput(t), EARLIER = 'TEST-an-earlier-password', put = (file, text) => putFile(file, text + '\n');
     let file;
     const w = await createFactoryWorld(t, {
       isDefaultKeystore,
@@ -654,6 +654,9 @@ test('a password that cannot be read refuses before any approval and before anyt
     'a folder': file => mkdirSync(file, { mode: 0o700 }),
     'a link to nothing': (file, target) => symlinkSync(target, file),
     'a link to a file that others can read': (file, target) => { putFile(target, PASSPHRASE, 0o644); symlinkSync(target, file); },
+    'a link to a private file': (file, target) => { putFile(target, PASSPHRASE); symlinkSync(target, file); },
+    'a pipe': file => execFileSync('mkfifo', ['-m', '600', file]),
+    'a file that is too large': file => putFile(file, PASSPHRASE + '\n'.repeat(4096)),
   };
   for (const [name, put] of Object.entries(broken)) await t.test(name, async t => {
     const output = watchOutput(t), errors = [];
