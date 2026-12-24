@@ -211,7 +211,8 @@ const TP1_BOOT_KEYS = ['authorityUrl', 'bindingUrl', 'chainIdentity', 'network',
 function detectSimulatedProfile() {
   profileRead = (async () => {
     const profile = await api('/portal/api/embedded-wallet/profile');
-    if (profile?.writes === 'off' || profile?.writes === 'simulated-loopback') pageSdk = false;
+    if (profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network) pageSdk = null;
+    else if (profile?.writes === 'off' || profile?.writes === 'simulated-loopback') pageSdk = false;
     else if (profile?.writes === 'testnet-tp1') {
       const exact = typeof profile === 'object' && !Array.isArray(profile)
         && Reflect.ownKeys(profile).length === TP1_BOOT_KEYS.length && TP1_BOOT_KEYS.every((k) => Object.hasOwn(profile, k));

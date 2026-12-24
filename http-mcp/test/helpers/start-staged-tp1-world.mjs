@@ -9,6 +9,7 @@ import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-
 import { createIntentGate } from '../../public/portal-intent/gate.mjs';
 import * as portal from '../../public/portal-intent/intent.mjs';
 import { sellerTextLine } from '../../public/portal/seller-text.mjs';
+import { PURPOSES, renderChallengeMessage } from '../../src/wallet/challenges.mjs';
 import c0 from '../fixtures/c0-agreement.json' with { type: 'json' };
 import { createWorld } from './effect-boundary-doubles.mjs';
 import { createFakeIndexedDb } from './indexeddb-double.mjs';
@@ -23,8 +24,18 @@ const hexOf = (bytes) => Buffer.from(bytes).toString('hex');
 const emptyHistory = (lane) => ({ success: true, data: { lane, identity: null, hash: null, records: [] } });
 
 /** Builds one coherent TP-1 purchase and all six stage answers matching the server contract. */
-export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin', feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, sessionKeySeed = 3, buyerAddress = null } = {}) {
+export async function makeStagedFixture({
+  needsProof = true, resumeKind = 'begin', feeCeilingOs = PAID_WRITE_FEE_CEILING_OS,
+  sessionKeySeed = 3, buyerAddress = null, jobId = null, purchaseId = null, recordId = null,
+} = {}) {
   const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
+  if (purchaseId) input.view.id = purchaseId;
+  if (recordId) input.start.intent.id = recordId;
+  if (jobId) {
+    input.view.terms.protocol.jobId = jobId;
+    input.view.termsHash = sha256Hex(canonicalize(input.view.terms));
+    input.start.delegation.payload = { ...input.start.delegation.payload, jobId };
+  }
   if (buyerAddress) {
     const claim = `did:demos:agent:${buyerAddress.slice(2)}`;
     input.wallet = buyerAddress;
@@ -56,6 +67,11 @@ export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin
   const proofMessage = `dacs-session-begin:v1:${portal.canonicalJson(proofBody)}`;
 
   const agreementInput = structuredClone(c0.input);
+  if (jobId) {
+    agreementInput.jobId = jobId;
+    agreementInput.buyer.vetRecordRef.anchor = { kind: 'storage-program', locator: compositeVerificationAddress(jobId, buyerAddress ? scope.buyer : agreementInput.buyer.identityBundle.presentedBy) };
+    agreementInput.seller.vetRecordRef.anchor = { kind: 'storage-program', locator: compositeVerificationAddress(jobId, agreementInput.seller.identityBundle.presentedBy) };
+  }
   if (buyerAddress) {
     agreementInput.buyer.identityBundle.presentedBy = scope.buyer;
     agreementInput.buyer.identityBundle.claims = [{ ref: scope.buyer }];
@@ -102,9 +118,14 @@ export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin
   } else if (resumeKind === 'failed-vet') {
     resume = { kind: 'failed', code: 'party_vet_non_pass', freshPurchase: false };
     startDelegation = null;
+  } else if (resumeKind === 'failed-validator-lost') {
+    resume = { kind: 'failed', code: 'context_challenge_failed', freshPurchase: true };
+    startDelegation = null;
   } else if (resumeKind === 'create-recovery') {
     resume = { kind: 'create-recovery', delivery: { id: delivery.id, state: 'claimed' } };
     startDelegation = null;
+  } else if (resumeKind === 'draft') {
+    resume = null;
   }
 
   const answers = {
@@ -322,6 +343,24 @@ export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKi
     wait: async (ms) => { w.waits.push(ms); w.time += ms; },
   });
   return w;
+}
+
+/** Builds one valid Agreement CREATE claim challenge for testing gate.signCreateClaim restoration. */
+export function makeServedClaim(fx, { time = now, ttl = 300_000, state = 'issued', origin = ORIGIN } = {}) {
+  const delivery = { id: fx.delivery.id, state, requestHash: sha256Hex('request'), feeCeilingOs: '4000000000' };
+  const expiresAt = new Date(time + ttl).toISOString();
+  const binding = {
+    operation: fx.intent.purchase, 'terms-hash': fx.intent.termsHash, 'agreement-hash': fx.plan.agreementHash,
+    start: fx.intent.record, delivery: delivery.id, 'request-hash': delivery.requestHash,
+    'delivery-expires': String(fx.intent.expiresAt), account: fx.intent.account,
+  };
+  return {
+    challengeId: `chl_${'c'.repeat(16)}`, expiresAt, delivery,
+    message: renderChallengeMessage({
+      origin, purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, address: fx.input.wallet, binding,
+      nonce: 'n'.repeat(22), issuedAt: new Date(time).toISOString(), expiresAt,
+    }),
+  };
 }
 
 export { sha256Hex, PAID_WRITE_FEE_CEILING_OS, sellerTextLine };

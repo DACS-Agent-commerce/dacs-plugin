@@ -359,3 +359,190 @@ test('full six-stage Start runs end to end through the real createSdkWalletSessi
   assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.identityMessage, signature: w.posts[3].body.signature }), true);
   assert.equal(verifyDemosSignature({ address: w.wallet, message: `dacs-payee-bound-agreement:v1:${fx.plan.agreementHash}`, signature: w.posts[5].body.agreementSignature }), true);
 });
+
+test('Start refuses wrong_wallet, not_configured and intent_unsupported before any dialog or signature', async () => {
+  for (const [status, code, message] of [
+    [409, 'wrong_wallet', 'connect the wallet bound to this purchase'],
+    [503, 'not_configured', 'admitted buyer session is unavailable'],
+    [409, 'intent_unsupported', 'this purchase keeps per-step wallet approvals'],
+  ]) {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status, json: { error: code, message } }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code, status }, code);
+    assert.deepEqual(w.posts.map((p) => p.stage), ['start'], code);
+    assert.equal(w.dialogs.length, 0, code);
+    assert.equal(w.signed.length, 0, code);
+    assert.equal(w.stage5Calls.length, 0, code);
+  }
+});
+
+test('delegation bundle nonce mismatch refuses before identity signing, while valid challenge derives exact presentation bytes', async () => {
+  // Mismatched sessionNonce between seller challenge and unsigned bundle refuses with zero identity signatures.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const badChallenge = { ...fx.challenge, sessionNonce: 'ff'.repeat(32) };
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'delegation'
+        ? { status: 200, json: { ...fx.answers.delegation.json, challenge: badChallenge } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'job' });
+    assert.equal(w.signed.length, 0);
+    assert.equal(w.posts.some((p) => p.stage === 'presentation'), false);
+  }
+
+  // Valid challenge signs exact dacs-bundle-presentation:v1:<sha256> matching the served identity.message.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx);
+    await runStart(w.runArgs());
+    const idSig = w.signed.find((s) => s.purpose === 'identity-presentation');
+    assert.ok(idSig);
+    assert.equal(idSig.message, fx.identityMessage);
+    assert.match(idSig.message, /^dacs-bundle-presentation:v1:[0-9a-f]{64}$/);
+  }
+});
+
+test('resume of every saved stage (draft, reuse-delegation, pending 202 poll, accepted and signed past challenge expiry) skips prior signatures and rejects bad resume nonce', async () => {
+  // Saved unsigned delegation draft (resume: null) skips /begin, shows step 2 only, signs delegation -> identity -> agreement.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'draft' });
+    const w = makeStagedWorld(fx);
+    await runStart(w.runArgs());
+    assert.deepEqual(w.posts.map((p) => p.stage), ['start', 'delegation', 'presentation', 'context', 'sign']);
+    assert.equal(w.dialogs.length, 1);
+    assert.deepEqual(w.signed.map((s) => s.purpose), ['delegation', 'identity-presentation', 'agreement']);
+    assert.equal(w.stage5Calls.length, 1);
+    assert.equal(w.stage5Calls[0].recovery, undefined);
+  }
+
+  // pending-presentation polls 202 unsigned at >=2s spacing then completes context and Agreement.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-presentation' });
+    let presCalls = 0;
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'presentation') {
+          presCalls += 1;
+          if (presCalls === 1) return { status: 202, json: { error: 'context_attempt_pending', message: 'still checking' } };
+        }
+        return fx.answers[stage];
+      },
+    });
+    await runStart(w.runArgs());
+    assert.equal(presCalls, 2);
+    assert.deepEqual(w.signed.map((s) => s.purpose), ['agreement']);
+    assert.ok(w.waits.length >= 1 && w.waits.every((ms) => ms >= 2000));
+  }
+
+  // Accepted and signed resumes still succeed after the original seller challenge expired (no first-admission expiry recheck).
+  for (const resumeKind of ['accepted', 'signed']) {
+    const fx = await makeStagedFixture({ resumeKind });
+    const w = makeStagedWorld(fx);
+    w.time = fx.challenge.expiresAt + 60_000;
+    const view = await runStart(w.runArgs());
+    assert.equal(view.status, 'awaiting_approval', resumeKind);
+    assert.equal(w.signed.filter((s) => s.purpose === 'identity-presentation').length, 0, `${resumeKind}: zero identity signatures`);
+    assert.equal(w.signed.filter((s) => s.purpose === 'agreement').length, resumeKind === 'accepted' ? 1 : 0, resumeKind);
+    assert.equal(w.stage5Calls.length, 1, resumeKind);
+  }
+
+  // Missing or foreign challenge.sessionNonce on pending/accepted/signed resume refuses before Agreement signing.
+  for (const resumeKind of ['pending-context', 'accepted', 'signed']) {
+    const fxMissing = await makeStagedFixture({ resumeKind });
+    const noNonceStart = structuredClone(fxMissing.answers.start.json);
+    delete noNonceStart.start.resume.challenge.sessionNonce;
+    const w1 = makeStagedWorld(fxMissing, { onStage: async () => ({ status: 200, json: noNonceStart }) });
+    await assert.rejects(runStart(w1.runArgs()), { code: 'bounded_shape' }, `${resumeKind}: missing nonce`);
+    assert.equal(w1.signed.length, 0, `${resumeKind}: missing nonce zero signatures`);
+
+    const fxForeign = await makeStagedFixture({ resumeKind });
+    const badNonceStart = structuredClone(fxForeign.answers.start.json);
+    badNonceStart.start.resume.challenge.sessionNonce = 'ee'.repeat(32);
+    const w2 = makeStagedWorld(fxForeign, { onStage: async () => ({ status: 200, json: badNonceStart }) });
+    await assert.rejects(runStart(w2.runArgs()), { name: 'IntentMismatch', field: 'identity_nonce' }, `${resumeKind}: foreign nonce`);
+    assert.equal(w2.signed.length, 0, `${resumeKind}: foreign nonce zero signatures`);
+    assert.equal(w2.posts.some((p) => p.stage === 'sign'), false, `${resumeKind}: no stage 4 POST`);
+  }
+});
+
+test('seller-key change refuses session_gone_reapprove with zero renewals, and a fresh unpaid purchase with a new key requires fresh approvals', async () => {
+  // Existing purchase with changed seller key -> 409 session_gone_reapprove, zero renewal or further stage POSTs, zero signatures.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'start'
+        ? { status: 409, json: { error: 'session_gone_reapprove', message: 'the seller session key changed' } }
+        : fx.answers[stage]),
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.equal(err.code, 'session_gone_reapprove');
+    assert.match(err.message, /new unpaid purchase/i);
+    assert.deepEqual(w.posts.map((p) => p.stage), ['start']);
+    assert.equal(w.dialogs.length, 0);
+    assert.equal(w.signed.length, 0);
+  }
+
+  // Distinct fresh unpaid purchase with new jobId and new seller sessionPublicKey.
+  const freshJob = '01M4F1QVZYWQKAXBWNQPHZXXZT';
+  const fxNew = await makeStagedFixture({ resumeKind: 'begin', needsProof: true, sessionKeySeed: 9, jobId: freshJob, purchaseId: 'pur_fresh_key_01', recordId: 'rec_fresh_key_000001' });
+
+  // Declining step 2 dialog on the new key signs zero delegations and posts no /delegation.
+  {
+    const w = makeStagedWorld(fxNew, { dialog: (_req, n) => (n === 1 ? true : 'rejected') });
+    await assert.rejects(runStart(w.runArgs()), { code: 'not_approved_in_time' });
+    assert.equal(w.signed.filter((s) => s.purpose === 'delegation').length, 1, 'only step 1 proof signed');
+    assert.equal(w.posts.some((p) => p.stage === 'delegation'), false);
+  }
+
+  // Approving both fresh step 1 proof and fresh step 2 draft completes with one new delegation signature naming the new job and key.
+  {
+    const w = makeStagedWorld(fxNew);
+    const view = await runStart(w.runArgs());
+    assert.equal(view.status, 'awaiting_approval');
+    assert.equal(w.dialogs.length, 2);
+    assert.ok(w.dialogs[1].message.includes(fxNew.delegation.payload.sessionPublicKey));
+    assert.ok(w.dialogs[1].message.includes(freshJob));
+    assert.equal(w.signed.length, 4);
+    assert.equal(w.stage5Calls.length, 1);
+    assert.equal(w.stage5Calls[0].id, 'pur_fresh_key_01');
+  }
+});
+
+test('held sign answer dropped by gate.finish refuses via captureLive before stage5, and context_challenge_failed throws IntentMismatch before buildIntent or dialog', async () => {
+  // Held stage 4 answer after finish refuses before stage5.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'signed' });
+    const reached = later(), release = later();
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'sign') { reached.resolve(); await release.promise; return fx.answers.sign; }
+        return fx.answers[stage];
+      },
+    });
+    const pending = runStart(w.runArgs());
+    await reached.promise;
+    w.gate.finish();
+    release.resolve();
+    await assert.rejects(pending, { name: 'IntentMismatch', field: 'superseded' });
+    assert.equal(w.stage5Calls.length, 0);
+  }
+
+  // Failed bootstrap context_challenge_failed (validator_lost) throws before buildIntent, gate.open or stage5.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'failed-validator-lost' });
+    const w = makeStagedWorld(fx);
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.equal(err.name, 'IntentMismatch');
+    assert.equal(err.field, 'bootstrap');
+    assert.equal(err.bootstrapCode, 'context_challenge_failed');
+    assert.equal(err.freshPurchase, true);
+    assert.equal(w.dialogs.length, 0);
+    assert.equal(w.signed.length, 0);
+    assert.equal(w.stage5Calls.length, 0);
+  }
+});
