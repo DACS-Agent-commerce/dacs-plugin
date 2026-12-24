@@ -13,15 +13,18 @@ globalThis.location ??= new URL(globalThis.document.baseURI);
 const [
   { canonicalize, compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, sha256Hex },
   { TP1_APPROVED_IDENTITY_RECORD },
-  { PAID_WRITE_FEE_CEILING_OS },
+  { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, PAID_WRITE_FEE_CEILING_OS },
   { createKeylessPurchaseSource },
   { createPurchaseWalletBridge },
+  { AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES, AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES },
   { createAgreementCreateJournal },
   { boundedJson },
   { canonicalValue, utf8Length },
   { applyIntentHooks },
   { createAgreementCreateRouter },
   { createPortalRouter },
+  { createWalletRpcRouter, WALLET_RPC_PATH },
+  { RELAY_PHASES },
   { verifyDemosSignature },
   { default: c0 },
   { createFakeIndexedDb },
@@ -31,6 +34,7 @@ const [
   { HOUR },
   { switchOnHarness },
   { createFakeClock, createFakeLocks },
+  { approvePayment, createRequest, issue, lane, paymentContent, signedWorld },
   { Demos, validateMnemonic },
 ] = await Promise.all([
   import('@kynesyslabs/dacs'),
@@ -38,12 +42,15 @@ const [
   import('@kynesyslabs/dacs-client'),
   import('@kynesyslabs/dacs-client/node-wallet'),
   import('@kynesyslabs/dacs-client/purchase/wallet-bridge'),
+  import('../public/portal/agreement-create-limits.mjs'),
   import('../public/portal/agreement-create-journal.mjs'),
   import('../public/portal/embedded-wallet/bounded-http.mjs'),
   import('../public/portal/embedded-wallet/canonical-value.mjs'),
   import('../src/portal/intent-hooks.mjs'),
   import('../src/portal/agreement-create-routes.mjs'),
   import('../src/portal/routes.mjs'),
+  import('../src/portal/wallet-rpc.mjs'),
+  import('../src/wallet/relay-access.mjs'),
   import('../src/wallet/demos-signature.mjs'),
   import('./fixtures/c0-agreement.json', { with: { type: 'json' } }),
   import('./helpers/indexeddb-double.mjs'),
@@ -53,6 +60,7 @@ const [
   import('./helpers/relay-world.mjs'),
   import('./helpers/switch-on-world.mjs'),
   import('./helpers/wallet-fence-doubles.mjs'),
+  import('./helpers/signed-relay-world.mjs'),
   import('../public/portal/embedded-wallet/demos-runtime.mjs'),
 ]);
 
@@ -705,4 +713,321 @@ test('browser read-after-put refuses reordered signedTransaction.content with jo
   assert.equal(answer.error.code, 'outcome_unknown');
   assert.equal(answer.error.cause, 'journal_error');
   assert.equal(node.broadcasts.length, 0, 'must not broadcast when readback sorted signedTransaction.content');
+});
+
+test('largest allowed Agreement passes mounted relay check and broadcast, and one byte over the pre-sign bound is refused before signing', async (t) => {
+  // 1. Largest allowed Agreement at REQUEST_LIMIT (65,536 bytes, ~193.8 KiB confirmTx and ~194.6 KiB broadcastTx
+  //    with full confirmation answer wrapper) signed by real Demos.sign() passes mounted relay check and broadcast.
+  const buyerDemos = new Demos();
+  const buyerMnemonic = buyerDemos.newMnemonic(256);
+  await buyerDemos.connectWallet(buyerMnemonic, { algorithm: 'ed25519' });
+  const buyerAddress = buyerDemos.getAddress().toLowerCase();
+  const s = await signedWorld(t, {
+    wallet: {
+      address: buyerAddress,
+      claim: `did:demos:agent:${buyerAddress.slice(2)}`,
+      signHex: () => { throw new Error('use real Demos wallet'); },
+    },
+  });
+  // Make the scripted node return a realistic full confirmation answer (reference_block, gas_operation, 512 B message, custom_charges).
+  const baseFetch = s.node.fetch;
+  s.node.fetch = async (url, init) => {
+    const res = await baseFetch(url, init);
+    if (init?.body && JSON.parse(init.body).params?.[0]?.extra === 'confirmTx') {
+      const json = await res.json();
+      json.response.data = {
+        valid: true,
+        reference_block: 41,
+        message: 'm'.repeat(512),
+        gas_operation: { fees: { network_fee: '1000000000', rpc_fee: '0', additional_fee: '0' } },
+        custom_charges: null,
+        transaction: json.response.data.transaction,
+      };
+      return Response.json(json);
+    }
+    return res;
+  };
+
+  class RealSignDemos extends Demos {
+    async connect(url) { this.rpc_url = url; }
+    async nodeCall(m) {
+      if (m === 'getAddressNonce') return 0;
+      if (m === 'getLastBlockNumber') return 41;
+      if (m === 'getNetworkParameters') return { networkFee: 1, rpcFee: 0 };
+      if (m === 'getNetworkInfo') return { chainId: 1, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } };
+      throw new Error(`unexpected nodeCall ${m}`);
+    }
+  }
+  const realDemos = new RealSignDemos();
+  await realDemos.connect('http://127.0.0.1/');
+  await realDemos.connectWallet(buyerMnemonic, { algorithm: 'ed25519' });
+
+  const { request } = createRequest(s);
+  const op = request.transaction.content.data[1];
+  op.metadata.pad = '';
+  const room = 65536 - Buffer.byteLength(canonicalize(request));
+  op.metadata.pad = '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+  assert.equal(Buffer.byteLength(canonicalize(request)), 65536);
+
+  s.w.db.prepare("UPDATE operations SET terms=?, job_id=? WHERE id='purchase'").run(JSON.stringify({ ...s.w.load().terms, network: NETWORK }), request.jobId);
+  await s.w.send(request);
+  const start = s.w.start();
+  assert.ok(s.w.delivery.bindStart({ operationId: 'purchase', start }));
+  const claimed = s.w.delivery.claim({ operationId: 'purchase', start, consume() {}, mintRelay() { return issue(s.w, 'create', start.expiresAt); } });
+  const relay = claimed.relayAccess;
+  const reqFromStore = JSON.parse(Buffer.from(claimed.request, 'base64').toString('utf8'));
+  const signedTx = await realDemos.sign(structuredClone(reqFromStore.transaction), { nonce: 1 });
+  assert.notEqual(JSON.stringify(signedTx.content), canonicalize(signedTx.content));
+
+  const confirmBody = JSON.stringify({ method: 'execute', params: [{ extra: 'confirmTx', data: signedTx }] });
+  assert.ok(Buffer.byteLength(confirmBody) > 190_000, `expected >190 KiB confirmTx, got ${Buffer.byteLength(confirmBody)}`);
+  assert.ok(Buffer.byteLength(confirmBody) <= AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES);
+
+  let tick = 0;
+  const realHeader = async () => {
+    const identity = `ed25519:${buyerAddress}`;
+    const timestamp = String(s.clock.now() + ++tick);
+    const sig = await realDemos.signMessage(sha256Hex(`${identity}:${timestamp}`), { algorithm: 'ed25519', raw: true });
+    return { identity, timestamp, signature: sig.data.replace(/^0x/, '') };
+  };
+
+  const l = lane(s, relay);
+  const bound = await l.bind({ headers: await realHeader() });
+  assert.equal(bound.status, 200, JSON.stringify(bound));
+  const sig = await l.signature(bound.body.binding, undefined, { headers: await realHeader() });
+  assert.equal(sig.status, 200, JSON.stringify(sig));
+
+  const confirmed = await l.confirm(signedTx, { headers: await realHeader() });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed));
+  const broadcastBody = JSON.stringify({ method: 'execute', params: [{ extra: 'broadcastTx', data: confirmed.body }] });
+  assert.ok(Buffer.byteLength(broadcastBody) > Buffer.byteLength(confirmBody));
+  assert.ok(Buffer.byteLength(broadcastBody) <= AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES);
+
+  const claimRes = await l.claim(sig.body.leaseId, signedTx.hash, { headers: await realHeader() });
+  assert.equal(claimRes.status, 200, JSON.stringify(claimRes));
+  const bcast = await l.broadcast(confirmed.body, { headers: await realHeader() });
+  assert.equal(bcast.status, 200, JSON.stringify(bcast));
+  assert.equal(JSON.stringify(s.node.confirms[0]), JSON.stringify(signedTx));
+  assert.equal(JSON.stringify(s.node.broadcasts[0]), JSON.stringify(signedTx));
+
+  // 2. Page pre-sign bound check: 1 byte over (AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES - AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES)
+  //    is refused before the wallet signs with zero inner signatures and a plain sentence for the buyer.
+  const world = await startMountedWorld(t);
+  const { h, node, clock, accountId, publicOrigin } = world;
+  const overMnemonic = new Demos().newMnemonic(256);
+  const jobId = '1'.repeat(26);
+  const logicalAddress = `dacs3:agreement:${jobId}`;
+  const programName = logicalAddress.replaceAll(':', '%3A');
+  const nonce = 1;
+  const { buyerAddress: overAddr, buyerDid: overDid, artifact: probeArt } = await makeSignedAgreement({ buyerMnemonic: overMnemonic, jobId });
+  const to = 'stor-' + sha256Hex(`${overAddr}:${programName}:${nonce}:`).slice(0, 40);
+  const startupBinding = h.app.services.switchOn.startupResult.binding;
+  const makeOverReq = (art, padLen) => {
+    const chash = sha256Hex(canonicalize(Object.fromEntries(Object.entries(art).filter(([k]) => k !== 'signatures'))));
+    const ehash = sha256Hex(canonicalize(art));
+    const netBinding = {
+      source: 'devnet-agreement-transport/v1',
+      bindingVersion: 'dacs-demos-network-binding/v1',
+      network: NETWORK,
+      chainIdentity: CHAIN,
+      pinVersion: TP1_APPROVED_IDENTITY_RECORD.pinVersion,
+      endpoint: startupBinding.local.endpoint,
+      transportAuthority: startupBinding.local.transportAuthority,
+      bindingId: sha256Hex(JSON.stringify(['dacs-demos-network-binding/v1', NETWORK, CHAIN, TP1_APPROVED_IDENTITY_RECORD.pinVersion, startupBinding.local.endpoint, startupBinding.local.transportAuthority])),
+      settlementPublication: {
+        policy: 'dacs-settlement-publication/v1',
+        artifactKind: 'SettlementEvidence',
+        phase: 'pay-dem',
+        railId: 'demos-native:DEM',
+        phaseIndex: 2,
+        authority: 'TEST-' + 'a'.repeat(padLen),
+      },
+    };
+    const metadata = { logicalAddress, contentHash: chash, envelopeHash: ehash, artifactKind: 'Agreement', networkBinding: netBinding };
+    const opObj = { operation: 'CREATE_STORAGE_PROGRAM', storageAddress: to, programName, encoding: 'json', data: art, metadata, acl: { mode: 'public' }, salt: '', storageLocation: 'onchain' };
+    const content = { type: 'storageProgram', from: overAddr, to, amount: 0, nonce, timestamp: clock.now(), network: NETWORK, chainIdentity: CHAIN, data: ['storageProgram', opObj], transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } };
+    return { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: NETWORK, owner: overDid, artifactKind: 'Agreement', jobId, logicalAddress, contentHash: chash, envelopeHash: ehash, transaction: { content, signature: null, hash: '', status: '', blockNumber: null } };
+  };
+  const candidateLimit = AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES - AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES;
+  const probeDemos = new RealSignDemos();
+  await probeDemos.connect('http://127.0.0.1/');
+  await probeDemos.connectWallet(overMnemonic, { algorithm: 'ed25519' });
+  const baseSigned = await probeDemos.sign(structuredClone(makeOverReq(probeArt, 0).transaction), { nonce });
+  baseSigned.signature = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
+  const baseSignedBytes = utf8Length(JSON.stringify(baseSigned));
+  // Each byte added to artifact repeats 2x in signed.content; each byte added to authority repeats 3x.
+  // Pick artifact pad (0..2 bytes) and authority pad so signedCandidate is EXACTLY candidateLimit + 1 bytes!
+  const diff = candidateLimit + 1 - baseSignedBytes;
+  const artExtra = diff % 3 === 1 ? 2 : diff % 3 === 2 ? 1 : 0;
+  const { artifact: exactArt } = await makeSignedAgreement({ buyerMnemonic: overMnemonic, jobId, targetBytes: utf8Length(canonicalize(probeArt)) + artExtra });
+  const exactBaseSigned = await probeDemos.sign(structuredClone(makeOverReq(exactArt, 0).transaction), { nonce });
+  exactBaseSigned.signature = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
+  const exactDiff = candidateLimit + 1 - utf8Length(JSON.stringify(exactBaseSigned));
+  assert.equal(exactDiff % 3, 0);
+  const overReq = makeOverReq(exactArt, exactDiff / 3);
+  const overSigned = await probeDemos.sign(structuredClone(overReq.transaction), { nonce });
+  overSigned.signature = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
+  assert.equal(utf8Length(JSON.stringify(overSigned)), candidateLimit + 1, 'signedCandidate must be exactly 1 byte over the pre-sign bound');
+  assert.ok(utf8Length(canonicalize(overReq)) <= 96 * 1024, 'must fit wallet 96 KiB request cap so pre-sign relay bound is what refuses');
+
+  const innerSigns = [];
+  class CountingDemos extends Demos {
+    async connectWallet(...args) {
+      await super.connectWallet(...args);
+      const rawSign = this.crypto.sign.bind(this.crypto);
+      this.crypto.sign = async (...sArgs) => {
+        if (!this._authing) innerSigns.push(sArgs[1]);
+        return rawSign(...sArgs);
+      };
+    }
+    async signMessage(msg, opts) {
+      if (opts?.raw === true) {
+        this._authing = true;
+        try { return await super.signMessage(msg, opts); } finally { this._authing = false; }
+      }
+      return super.signMessage(msg, opts);
+    }
+    async connect(url) { this.rpc_url = url; }
+  }
+
+  // Seed wallet & relay capability for overAddr so bind and signature pass and refusal happens right at pre-sign checkEnvelope.
+  const at = new Date(clock.now()).toISOString();
+  const expiresAt = new Date(clock.now() + HOUR).toISOString();
+  h.app.db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
+  h.app.db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(overAddr, accountId, at, `linked-${overAddr}`);
+  const { operation: overOp } = h.app.services.ops.createIdempotent({
+    accountId, kind: 'purchase', idempotencyKey: 'over-relay-bound', request: { jobId }, status: 'agreement_pending',
+    terms: { buyer: { accountId, wallet: overAddr }, network: NETWORK, protocol: { jobId } }, termsHash: 't', expiresAt, state: { protocol: { stage: 'agreement-signing' } },
+  });
+  h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, overOp.id);
+  const relayCap = h.app.services.switchOn.relayAccess.mint({ operationId: overOp.id, phases: RELAY_PHASES, expiresAt: clock.now() + HOUR });
+
+  // Intercept only binding so the padded settlementPublication binding passes bind/signature, exercising real sdk-provider checkEnvelope.
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const rawUrl = input instanceof Request ? input.url : String(input);
+    const fullUrl = rawUrl.startsWith('/') ? publicOrigin + rawUrl : rawUrl;
+    if (new URL(fullUrl).pathname === DEVNET_NATIVE_BINDING_PATH) {
+      const b = JSON.parse(String(init.body || '{}'));
+      const observed = {
+        ...overReq.transaction.content.data[1].metadata.networkBinding,
+        connectionId: 'over-bound-conn',
+        source: { kind: 'block-zero-hash', blockNumber: 0, blockHash: CHAIN, fallbackDocumentation: null },
+        observedAt: clock.now(),
+        expiresAt: clock.now() + 60_000,
+      };
+      return Response.json(b.phase === 'bind' ? { binding: observed } : b.phase === 'signature' ? { binding: observed, leaseId: 'a'.repeat(32) } : { released: true });
+    }
+    return prevFetch(input, init);
+  };
+  t.after(() => { globalThis.fetch = prevFetch; });
+
+  const overSession = createSdkWalletSession({
+    DemosCtor: CountingDemos, validateMnemonic, approve: async () => true,
+    transactionTransport: tp1Transport(publicOrigin),
+    anchorJournal: { get: async () => undefined, put: async () => {}, withWalletLock: async (_k, w) => w() },
+    indexedDB: createFakeIndexedDb(), locks: createFakeLocks(), clock: createFakeClock(),
+  });
+  t.after(() => overSession.lock());
+  await overSession.importMnemonic(overMnemonic);
+  overSession.setRelayAccess(relayCap.capability);
+
+  const beforeSigns = innerSigns.length;
+  const beforeConfirms = node.confirms.length;
+  const beforeBroadcasts = node.broadcasts.length;
+  const overAnswer = await overSession.request(
+    { method: 'sendTransaction', params: [overReq], effect: { operationId: overOp.id } },
+    { feeCeilingOs: PAID_WRITE_FEE_CEILING_OS },
+  );
+  assert.equal(overAnswer.success, false, JSON.stringify(overAnswer));
+  assert.equal(overAnswer.error.code, 'agreement_too_large', JSON.stringify(overAnswer));
+  assert.match(overAnswer.error.message, /too large/i);
+  assert.match(overAnswer.error.message, /nothing was signed/i);
+  assert.equal(innerSigns.length, beforeSigns, 'zero inner signatures when over relay size bound');
+  assert.equal(node.confirms.length, beforeConfirms, 'zero confirmations');
+  assert.equal(node.broadcasts.length, beforeBroadcasts, 'zero broadcasts');
+});
+
+test('large bodies on DEVNET_NATIVE_RPC_PATH get 64 KiB limit without a live Agreement grant, and payment with Agreement grant is refused', async (t) => {
+  const s = await signedWorld(t);
+  const { request, content } = createRequest(s);
+  s.w.db.prepare("UPDATE operations SET terms=?, job_id=? WHERE id='purchase'").run(JSON.stringify({ ...s.w.load().terms, network: NETWORK }), request.jobId);
+  await s.w.send(request);
+  const start = s.w.start();
+  assert.ok(s.w.delivery.bindStart({ operationId: 'purchase', start }));
+  const claimed = s.w.delivery.claim({ operationId: 'purchase', start, consume() {}, mintRelay() { return issue(s.w, 'create', start.expiresAt); } });
+  const createRelay = claimed.relayAccess;
+  const largePad = { method: 'execute', params: [{ extra: 'confirmTx', data: { pad: 'x'.repeat(70_000) } }] };
+  assert.ok(Buffer.byteLength(JSON.stringify(largePad)) > 65_536);
+
+  // 1. Without any relay permission header -> 403 before body read; with a capability that has no grant -> 413 (64 KiB cap).
+  const noPerm = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, {});
+  assert.equal(noPerm.status, 403);
+  const plainCap = s.w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES, expiresAt: start.expiresAt });
+  const noGrant = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: plainCap.capability });
+  assert.equal(noGrant.status, 413, 'capability without create grant must stay at 64 KiB limit');
+
+  // 2. With a live Agreement permission of another purchase (foreign account or wrong wallet identity) -> 413 (64 KiB cap).
+  const savedAccount = s.state.account;
+  s.state.account = 'acct-other';
+  const foreignAcct = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: createRelay.capability });
+  assert.equal(foreignAcct.status, 413, 'foreign account presenting another purchase capability must get 64 KiB answer');
+  s.state.account = savedAccount;
+
+  const wrongWalletHeaders = { ...s.header(), identity: 'ed25519:0x' + '2'.repeat(64) };
+  const wrongWallet = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: createRelay.capability, headers: wrongWalletHeaders });
+  assert.equal(wrongWallet.status, 413, 'mismatched wallet identity must get 64 KiB answer');
+
+  // 3. Large body on DEVNET_NATIVE_BINDING_PATH even with live Agreement permission -> 413 (64 KiB cap).
+  const largeBind = await s.post(DEVNET_NATIVE_BINDING_PATH, { phase: 'bind', address: s.wallet.address, pad: 'x'.repeat(70_000) }, { capability: createRelay.capability });
+  assert.equal(largeBind.status, 413, 'binding path must stay at 64 KiB limit');
+
+  // 4. Over-bound (> AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES) even with live Agreement permission -> 413.
+  const overMax = { method: 'execute', params: [{ extra: 'confirmTx', data: { pad: 'x'.repeat(AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES) } }] };
+  const overMaxRes = await s.post(DEVNET_NATIVE_RPC_PATH, overMax, { capability: createRelay.capability });
+  assert.equal(overMaxRes.status, 413, 'body over AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES must return 413');
+
+  // Verify passive lookup saved/admitted/consumed nothing: signed_relay_auth has 0 rows and grant is still unsigned!
+  assert.equal(s.w.db.prepare('SELECT count(*) AS n FROM signed_relay_auth').get().n, 0, 'passive lookup must save nothing');
+  assert.equal(s.w.db.prepare('SELECT lane_stage FROM signed_relay_grants WHERE capability_hash=?').get(createRelay.capabilityHash).lane_stage, 'unsigned');
+
+  // 5. Payment call with a live Agreement permission is refused as today (403, nothing sent to node).
+  const createLane = lane(s, createRelay);
+  const leaseId = await createLane.lease();
+  const payTx = s.signTx(paymentContent(s.wallet.address));
+  const payWithCreate = await createLane.confirm(payTx);
+  assert.equal(payWithCreate.status, 403, 'payment call under Agreement grant must be refused');
+  assert.equal(s.node.confirms.length, 0);
+  assert.equal(s.node.broadcasts.length, 0);
+  assert.ok(leaseId);
+
+  // 6. Ended (expired) Agreement permission -> 413 (64 KiB cap).
+  const savedNow = s.clock.at;
+  s.clock.at += 2 * HOUR;
+  const expiredRes = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: createRelay.capability });
+  assert.equal(expiredRes.status, 413, 'expired Agreement permission must get 64 KiB answer');
+  s.clock.at = savedNow;
+
+  // 7. Payment permission (`kind === 'pay'`) -> 413 (64 KiB cap).
+  const sPay = await signedWorld(t);
+  approvePayment(sPay.w);
+  const payRelay = issue(sPay.w, 'pay');
+  const payLarge = await sPay.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: payRelay.capability });
+  assert.equal(payLarge.status, 413, 'live payment permission must stay at 64 KiB limit');
+
+  // 8. Simulated WALLET_RPC_PATH stays at 64 KiB limit.
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const simApp = express().use(createWalletRpcRouter({
+    config: { publicOrigin: 'http://127.0.0.1', embeddedWallet: { writes: 'simulated-loopback' }, chain: { rpcUrl: 'http://127.0.0.1:1', network: 'testnet', timeoutMs: 1000 } },
+    fetchImpl: async () => { throw new Error('must not fetch'); },
+  }));
+  const simServer = http.createServer(simApp);
+  await new Promise((r) => simServer.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => { simServer.close(r); simServer.closeAllConnections(); }));
+  const simRes = await fetch(`http://127.0.0.1:${simServer.address().port}${WALLET_RPC_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(largePad),
+  });
+  assert.equal(simRes.status, 413, 'WALLET_RPC_PATH must stay at 64 KiB limit');
+  assert.ok(content);
 });

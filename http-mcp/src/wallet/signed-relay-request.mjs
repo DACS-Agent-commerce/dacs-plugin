@@ -3,9 +3,11 @@
 // original signed content to the retained payment or storage request.
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import * as createLimits from '../../public/portal/agreement-create-limits.mjs';
 import { verifyDemosSignature } from './demos-signature.mjs';
 
 const MAX_BYTES = 65536;
+const CREATE_MAX_BYTES = createLimits.AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES ?? 204800;
 const MAX_HEADER_BYTES = 512;
 const AUTH_WINDOW_MS = 120000;
 const STORAGE_CHUNK_BYTES = 10240;
@@ -43,11 +45,12 @@ const bytes = (value) => typeof value === 'string' || value instanceof Uint8Arra
 
 /** Checks the body first and then the retained bytes. Returns a refusal or throws for invalid options. */
 export function checkSizes(input) {
-  const { rawBody, retainedRequest } = options(input);
-  for (const [value, cause] of [[rawBody, 'signed_relay_body_too_large'], [retainedRequest, 'signed_relay_request_too_large']]) {
+  const { rawBody, retainedRequest, rawBodyLimit = MAX_BYTES } = options(input);
+  if (!Number.isSafeInteger(rawBodyLimit) || rawBodyLimit < 1 || rawBodyLimit > CREATE_MAX_BYTES) throw new TypeError('signed_relay_input_invalid');
+  for (const [value, cause, limit] of [[rawBody, 'signed_relay_body_too_large', rawBodyLimit], [retainedRequest, 'signed_relay_request_too_large', MAX_BYTES]]) {
     if (value == null) continue;
     if (!bytes(value)) return invalidBody();
-    if (Buffer.byteLength(value) > MAX_BYTES) return refused(cause);
+    if (Buffer.byteLength(value) > limit) return refused(cause);
   }
   return ok;
 }

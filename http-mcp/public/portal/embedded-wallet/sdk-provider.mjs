@@ -61,7 +61,10 @@
 import { txSignatureText } from './tx-signature.mjs';
 import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 import { canonicalValue, sha256Hex as sha256HexOfText, utf8Length } from './canonical-value.mjs';
-import { AGREEMENT_CREATE_FINISH_HEADROOM_BYTES, AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES } from '../agreement-create-limits.mjs';
+import {
+  AGREEMENT_CREATE_FINISH_HEADROOM_BYTES, AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES,
+  AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES, AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES,
+} from '../agreement-create-limits.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
@@ -1778,6 +1781,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       approved: { ...structuredClone(plan), storageFeeOs: plan.storageFeeOs.toString(), debit: approvedDebitRecord },
     });
     const checkEnvelope = (signedCandidate) => {
+      if (utf8Length(JSON.stringify(signedCandidate)) + AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES > AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES) {
+        return 'agreement_too_large';
+      }
+      if (!usingBound) return true;
       const bytes = utf8Length(canonicalValue(issuedRecord(signedCandidate)));
       return (bytes + AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES <= AGREEMENT_CREATE_JOURNAL_MAX_BYTES
         && bytes + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES <= AGREEMENT_CREATE_JOURNAL_MAX_BYTES + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES)
@@ -1798,7 +1805,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const sign = async (arm, signStep) => {
       if (usingBound) await storeLock(lane, () => checkNonceLane(), signStep && Object.freeze({ handle: signStep.handle, journalLock: signStep.journalLock }));
       if (source) lease = await sourcePhase({ phase: 'signature', binding });
-      ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view, checkEnvelope: usingBound ? checkEnvelope : undefined }));
+      ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view, checkEnvelope: pin ? checkEnvelope : undefined }));
       stillCurrent(started);
       return signed;
     };
