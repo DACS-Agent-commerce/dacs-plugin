@@ -21,18 +21,16 @@ const [
   { boundedJson },
   { canonicalValue, utf8Length },
   { applyIntentHooks },
-  { createAgreementCreateRouter },
-  { createPortalRouter },
   { createWalletRpcRouter, WALLET_RPC_PATH },
   { RELAY_PHASES },
   { verifyDemosSignature },
   { default: c0 },
+  { openSignedInPage, startHttpsApp },
   { createFakeIndexedDb },
   { nodeTook },
   { NODE2_REVIEWED_NODE_VERSION },
   { transport: tp1Transport },
   { HOUR },
-  { switchOnHarness },
   { createFakeClock, createFakeLocks },
   { approvePayment, createRequest, issue, lane, paymentContent, signedWorld },
   { Demos, validateMnemonic },
@@ -47,18 +45,16 @@ const [
   import('../public/portal/embedded-wallet/bounded-http.mjs'),
   import('../public/portal/embedded-wallet/canonical-value.mjs'),
   import('../src/portal/intent-hooks.mjs'),
-  import('../src/portal/agreement-create-routes.mjs'),
-  import('../src/portal/routes.mjs'),
   import('../src/portal/wallet-rpc.mjs'),
   import('../src/wallet/relay-access.mjs'),
   import('../src/wallet/demos-signature.mjs'),
   import('./fixtures/c0-agreement.json', { with: { type: 'json' } }),
+  import('./helpers/https-page-world.mjs'),
   import('./helpers/indexeddb-double.mjs'),
   import('./helpers/node-broadcast-answer.mjs'),
   import('./helpers/node2-reviewed-build.mjs'),
   import('./helpers/portal-tp1.mjs'),
   import('./helpers/relay-world.mjs'),
-  import('./helpers/switch-on-world.mjs'),
   import('./helpers/wallet-fence-doubles.mjs'),
   import('./helpers/signed-relay-world.mjs'),
   import('../public/portal/embedded-wallet/demos-runtime.mjs'),
@@ -173,67 +169,23 @@ function createScriptedNode(clock, { networkFee = 1, rpcFee = 0 } = {}) {
   return node;
 }
 
-// Boots the real app with mounted relay, journal, and evidence routes over HTTPS publicOrigin.
-async function startMountedWorld(t, { networkFee = 1, rpcFee = 0 } = {}) {
+// The app with its own routers at an https origin, and a purchase page there where the wallet of `mnemonic` is signed in.
+async function startMountedWorld(t, mnemonic, { networkFee = 1, rpcFee = 0 } = {}) {
   const clock = { now: () => Date.now() };
   const node = createScriptedNode(clock, { networkFee, rpcFee });
-  const accountId = 'acct_signed_form';
-  const publicOrigin = 'https://127.0.0.1:18443';
-  const { h } = await switchOnHarness(t, {
-    node,
-    env: { DACS_INTENT_APPROVAL: 'on', DACS_TRUST_PROXY: '1' },
-    settings: { publicOrigin, allowInsecureLocalhost: true, trustProxy: true, embeddedWallet: { writes: 'testnet-tp1' } },
-    appOptions: {
-      now: clock.now,
-      routerFactories: {
-        portal: (opts) => createPortalRouter({
-          ...opts,
-          requestAccount: async () => accountId,
-          nativeTransportFor: async (access, request) => {
-            if (request.phase === 'rpc') { request.check = () => {}; return opts.signedTransport; }
-            return opts.nativeTransportFor(access, request);
-          },
-        }),
-        agreementCreate: createAgreementCreateRouter,
-      },
-    },
-  });
-
-  const savedFetch = globalThis.fetch;
-  const savedLocation = globalThis.location;
-  const targetOrigin = new URL(publicOrigin);
   const relayLog = [];
   const journalLog = [];
-
-  globalThis.fetch = async (input, init = {}) => {
-    const rawUrl = input instanceof Request ? input.url : String(input);
-    const fullUrl = rawUrl.startsWith('/') ? publicOrigin + rawUrl : rawUrl;
-    const url = new URL(fullUrl);
-    const headers = new Headers(init.headers);
-    if (url.origin === publicOrigin && !headers.has('origin')) headers.set('origin', publicOrigin);
-    let fetchTarget = fullUrl;
-    if (url.origin === targetOrigin.origin && targetOrigin.origin !== h.origin) {
-      headers.set('x-forwarded-proto', 'https');
-      headers.set('x-forwarded-host', targetOrigin.host);
-      headers.set('connection', 'close');
-      fetchTarget = h.origin + url.pathname + url.search;
-    }
-    const resp = await savedFetch(fetchTarget, { ...init, headers });
-    if (url.pathname.includes('/devnet-native-wallet-')) {
-      const bodyLen = typeof init.body === 'string' ? Buffer.byteLength(init.body) : 0;
-      relayLog.push({ path: url.pathname, status: resp.status, bodyLen, errorBody: resp.status !== 200 ? await resp.clone().text() : null });
-    } else if (url.pathname.endsWith('/agreement-create/journal')) {
-      journalLog.push({ path: url.pathname, status: resp.status, bodyLen: typeof init.body === 'string' ? Buffer.byteLength(init.body) : 0 });
-    }
-    return resp;
-  };
-  globalThis.location = new URL(`${publicOrigin}/portal/purchase/pur_signed_form`);
-  t.after(() => {
-    globalThis.fetch = savedFetch;
-    if (savedLocation === undefined) delete globalThis.location; else globalThis.location = savedLocation;
-  });
-
-  return { h, node, clock, accountId, publicOrigin, relayLog, journalLog };
+  async function exchange({ path, body }, forward) {
+    const answer = await forward(), entry = { path, status: answer.status, bodyLen: body.length };
+    if (path.includes('/devnet-native-wallet-')) relayLog.push({ ...entry, errorBody: answer.status !== 200 ? answer.body.toString() : null });
+    else if (path.endsWith('/agreement-create/journal')) journalLog.push(entry);
+    return answer;
+  }
+  const { h, proxy } = await startHttpsApp(t, { node, now: clock.now, exchange });
+  const buyer = new Demos();
+  await buyer.connectWallet(mnemonic, { algorithm: 'ed25519' });
+  const { accountId } = await openSignedInPage(t, { h, proxy }, buyer);
+  return { h, node, clock, accountId, publicOrigin: proxy.origin, relayLog, journalLog };
 }
 
 // Builds a real-shaped payee-bound Agreement signed by generated buyer and seller keys.
@@ -294,18 +246,15 @@ async function makeSignedAgreement({ buyerMnemonic, jobId, targetBytes = null })
 // Runs the real Agreement CREATE flow end-to-end with real Demos.sign() (no sorting),
 // mounted relay, server journal, installed client bridge finish, and direct + restart readback.
 async function runRealSignedAgreementFlow(t, { targetBytes = null, jobId = c0.input.jobId } = {}) {
-  const world = await startMountedWorld(t);
+  const buyerMnemonic = new Demos().newMnemonic(256);
+  const world = await startMountedWorld(t, buyerMnemonic);
   const { h, node, clock, accountId, publicOrigin, relayLog } = world;
 
-  const buyerMnemonic = new Demos().newMnemonic(256);
   const { buyerDemos, buyerAddress, buyerDid, sellerAddress, sellerDid, draft, artifact } =
     await makeSignedAgreement({ buyerMnemonic, jobId, targetBytes });
 
   // Seed purchase in the app's database so delivery.walletFactoryFor(opId) accepts bridge.anchor().
-  const at = new Date(clock.now()).toISOString();
   const expiresAt = new Date(clock.now() + HOUR).toISOString();
-  h.app.db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
-  h.app.db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(buyerAddress, accountId, at, `linked-${buyerAddress}`);
   const plan = createFixedPriceAgreementSigningPlan(draft);
   const terms = {
     buyer: { accountId, wallet: buyerAddress },
@@ -516,16 +465,13 @@ test('non-roundtripping key order is refused before signing or sending, and tamp
 
   // 2. Server refuses raw HTTP journal put whose signedTransaction.content has number-like keys out of JSON.parse order,
   //    and refuses tampered / legacy-sorted records as unreadable (409 evidence_conflict, never null) while hasReadbackHash stays readable.
-  const world = await startMountedWorld(t);
-  const { h, clock, accountId, publicOrigin } = world;
   const buyerMnemonic = new Demos().newMnemonic(256);
+  const world = await startMountedWorld(t, buyerMnemonic);
+  const { h, clock, accountId, publicOrigin } = world;
   const { buyerDemos, buyerAddress, buyerDid, sellerAddress, sellerDid, draft, artifact } =
     await makeSignedAgreement({ buyerMnemonic, jobId: c0.input.jobId });
 
-  const at = new Date(clock.now()).toISOString();
   const expiresAt = new Date(clock.now() + HOUR).toISOString();
-  h.app.db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
-  h.app.db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(buyerAddress, accountId, at, `linked-${buyerAddress}`);
   const plan = createFixedPriceAgreementSigningPlan(draft);
   const terms = { buyer: { accountId, wallet: buyerAddress }, seller: { claim: sellerDid, payee: sellerAddress }, network: NETWORK, protocol: { jobId: c0.input.jobId } };
   const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({
@@ -634,16 +580,13 @@ test('non-roundtripping key order is refused before signing or sending, and tamp
 });
 
 test('browser read-after-put refuses reordered signedTransaction.content with journal_error and zero broadcasts', async (t) => {
-  const world = await startMountedWorld(t);
-  const { h, node, clock, accountId, publicOrigin } = world;
   const buyerMnemonic = new Demos().newMnemonic(256);
+  const world = await startMountedWorld(t, buyerMnemonic);
+  const { h, node, clock, accountId, publicOrigin } = world;
   const { buyerDemos, buyerAddress, buyerDid, sellerAddress, sellerDid, draft, artifact } =
     await makeSignedAgreement({ buyerMnemonic, jobId: c0.input.jobId });
 
-  const at = new Date(clock.now()).toISOString();
   const expiresAt = new Date(clock.now() + HOUR).toISOString();
-  h.app.db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
-  h.app.db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(buyerAddress, accountId, at, `linked-${buyerAddress}`);
   const plan = createFixedPriceAgreementSigningPlan(draft);
   const terms = { buyer: { accountId, wallet: buyerAddress }, seller: { claim: sellerDid, payee: sellerAddress }, network: NETWORK, protocol: { jobId: c0.input.jobId } };
   const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({
@@ -812,14 +755,14 @@ test('largest allowed Agreement passes mounted relay check and broadcast, and on
 
   // 2. Page pre-sign bound check: 1 byte over (AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES - AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES)
   //    is refused before the wallet signs with zero inner signatures and a plain sentence for the buyer.
-  const world = await startMountedWorld(t);
-  const { h, node, clock, accountId, publicOrigin } = world;
   const overMnemonic = new Demos().newMnemonic(256);
+  const world = await startMountedWorld(t, overMnemonic);
+  const { h, node, clock, accountId, publicOrigin } = world;
   const jobId = '1'.repeat(26);
   const logicalAddress = `dacs3:agreement:${jobId}`;
   const programName = logicalAddress.replaceAll(':', '%3A');
   const nonce = 1;
-  const { buyerAddress: overAddr, buyerDid: overDid, artifact: probeArt } = await makeSignedAgreement({ buyerMnemonic: overMnemonic, jobId });
+  const { buyerDemos: overDemos, buyerAddress: overAddr, buyerDid: overDid, artifact: probeArt } = await makeSignedAgreement({ buyerMnemonic: overMnemonic, jobId });
   const to = 'stor-' + sha256Hex(`${overAddr}:${programName}:${nonce}:`).slice(0, 40);
   const startupBinding = h.app.services.switchOn.startupResult.binding;
   const makeOverReq = (art, padLen) => {
@@ -859,7 +802,7 @@ test('largest allowed Agreement passes mounted relay check and broadcast, and on
   // Pick artifact pad (0..2 bytes) and authority pad so signedCandidate is EXACTLY candidateLimit + 1 bytes!
   const diff = candidateLimit + 1 - baseSignedBytes;
   const artExtra = diff % 3 === 1 ? 2 : diff % 3 === 2 ? 1 : 0;
-  const { artifact: exactArt } = await makeSignedAgreement({ buyerMnemonic: overMnemonic, jobId, targetBytes: utf8Length(canonicalize(probeArt)) + artExtra });
+  const { draft: exactDraft, artifact: exactArt } = await makeSignedAgreement({ buyerMnemonic: overMnemonic, jobId, targetBytes: utf8Length(canonicalize(probeArt)) + artExtra });
   const exactBaseSigned = await probeDemos.sign(structuredClone(makeOverReq(exactArt, 0).transaction), { nonce });
   exactBaseSigned.signature = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
   const exactDiff = candidateLimit + 1 - utf8Length(JSON.stringify(exactBaseSigned));
@@ -890,37 +833,27 @@ test('largest allowed Agreement passes mounted relay check and broadcast, and on
     async connect(url) { this.rpc_url = url; }
   }
 
-  // Seed wallet & relay capability for overAddr so bind and signature pass and refusal happens right at pre-sign checkEnvelope.
-  const at = new Date(clock.now()).toISOString();
+  // Claims the purchase with the same Agreement and a short label, so the app's relay binds and leases and the refusal comes from
+  // the size check before signing.
   const expiresAt = new Date(clock.now() + HOUR).toISOString();
-  h.app.db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
-  h.app.db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(overAddr, accountId, at, `linked-${overAddr}`);
-  const { operation: overOp } = h.app.services.ops.createIdempotent({
+  const { operation: overOp, handoffToken: overToken } = h.app.services.ops.createIdempotent({
     accountId, kind: 'purchase', idempotencyKey: 'over-relay-bound', request: { jobId }, status: 'agreement_pending',
-    terms: { buyer: { accountId, wallet: overAddr }, network: NETWORK, protocol: { jobId } }, termsHash: 't', expiresAt, state: { protocol: { stage: 'agreement-signing' } },
+    terms: { buyer: { accountId, wallet: overAddr }, network: NETWORK, protocol: { jobId } }, termsHash: 't', expiresAt,
+    state: { protocol: { stage: 'agreement-signing', planned: { draft: exactDraft, plan: createFixedPriceAgreementSigningPlan(exactDraft) } } },
   });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, overOp.id);
-  const relayCap = h.app.services.switchOn.relayAccess.mint({ operationId: overOp.id, phases: RELAY_PHASES, expiresAt: clock.now() + HOUR });
-
-  // Intercept only binding so the padded settlementPublication binding passes bind/signature, exercising real sdk-provider checkEnvelope.
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init = {}) => {
-    const rawUrl = input instanceof Request ? input.url : String(input);
-    const fullUrl = rawUrl.startsWith('/') ? publicOrigin + rawUrl : rawUrl;
-    if (new URL(fullUrl).pathname === DEVNET_NATIVE_BINDING_PATH) {
-      const b = JSON.parse(String(init.body || '{}'));
-      const observed = {
-        ...overReq.transaction.content.data[1].metadata.networkBinding,
-        connectionId: 'over-bound-conn',
-        source: { kind: 'block-zero-hash', blockNumber: 0, blockHash: CHAIN, fallbackDocumentation: null },
-        observedAt: clock.now(),
-        expiresAt: clock.now() + 60_000,
-      };
-      return Response.json(b.phase === 'bind' ? { binding: observed } : b.phase === 'signature' ? { binding: observed, leaseId: 'a'.repeat(32) } : { released: true });
-    }
-    return prevFetch(input, init);
-  };
-  t.after(() => { globalThis.fetch = prevFetch; });
+  const { switchOn, clientJournal } = h.app.services;
+  switchOn.reserveEffectIds({ operationId: overOp.id, accountId, wallet: overAddr, effect: 'agreementSubmit' });
+  const { delivery, starts } = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
+  const queued = await delivery.walletFactoryFor(overOp.id)().request({ method: 'sendTransaction', params: [makeOverReq(exactArt, 0)] }, { feeCeilingOs: PAID_WRITE_FEE_CEILING_OS });
+  assert.equal(queued.error.code, 'outcome_unknown', JSON.stringify(queued));
+  const overStart = starts.issue(h.app.services.ops.get(accountId, overOp.id), overAddr);
+  const ask = async (step, body) => (await boundedJson(`${publicOrigin}/portal/api/purchase/${encodeURIComponent(overOp.id)}/agreement-create/${step}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: canonicalValue({ token: overToken, ...body }), maxBytes: 98_304, accept: (j, { status }) => status === 200,
+  })).json;
+  const served = await ask('challenge', { start: overStart.id });
+  const claimSig = await overDemos.signMessage(served.message, { algorithm: 'ed25519', raw: false });
+  const { relayAccess: relayCap } = await ask('claim', { challengeId: served.challengeId, signature: claimSig.data, feeCeilingOs: served.delivery.feeCeilingOs });
 
   const overSession = createSdkWalletSession({
     DemosCtor: CountingDemos, validateMnemonic, approve: async () => true,

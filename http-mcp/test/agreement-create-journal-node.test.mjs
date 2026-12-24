@@ -31,17 +31,16 @@ const [
   { createIntentGate },
   { buildIntent, canonicalJson, createClaimMessage, createFeeLimit },
   { walletLane },
-  { createAgreementCreateRouter },
-  { createPortalRouter },
   { default: c0 },
   { largeAgreement, signedAgreement, party: makeParty },
   { createFakeIndexedDb },
-  { startLoopbackHttpsProxy },
+  { openSignedInPage, startHttpsApp },
+  { pageFetch, startLoopbackHttpsProxy },
   { nodeTook },
   { NODE2_REVIEWED_NODE_VERSION },
+  { CookieJar },
   { transport: tp1Transport },
   { HOUR },
-  { switchOnHarness },
   { party: tp1Party, purchase: makePurchaseFixture },
   { fixtureListing },
   { createFakeClock, createFakeLocks },
@@ -63,17 +62,16 @@ const [
   import('../public/portal-intent/gate.mjs'),
   import('../public/portal-intent/intent.mjs'),
   import('../src/portal/agreement-create-lane.mjs'),
-  import('../src/portal/agreement-create-routes.mjs'),
-  import('../src/portal/routes.mjs'),
   import('./fixtures/c0-agreement.json', { with: { type: 'json' } }),
   import('./helpers/create-evidence-world.mjs'),
   import('./helpers/indexeddb-double.mjs'),
+  import('./helpers/https-page-world.mjs'),
   import('./helpers/loopback-https-proxy.mjs'),
   import('./helpers/node-broadcast-answer.mjs'),
   import('./helpers/node2-reviewed-build.mjs'),
+  import('./helpers/oauth.mjs'),
   import('./helpers/portal-tp1.mjs'),
   import('./helpers/relay-world.mjs'),
-  import('./helpers/switch-on-world.mjs'),
   import('./helpers/tp1-create-content.mjs'),
   import('./fixtures/listings.mjs'),
   import('./helpers/wallet-fence-doubles.mjs'),
@@ -202,114 +200,38 @@ function createAnsweringNode(clock, { networkFee = 1, rpcFee = 0 } = {}) {
   return node;
 }
 
-// Boots the real app with SDK purchases + intent approval + testnet-tp1 over HTTPS publicOrigin,
-// plus a real browser wallet session and gate wired through publicFetch(h).
-async function createDirectDriver(t, { clock = { now: () => Date.now() }, node = createAnsweringNode(clock), networkFee = 1, rpcFee = 0, mutateJournalGet = null, directLargeRpc = false } = {}) {
+// The app with its own routers at an https origin, a page there whose new buyer wallet is signed in, and that page's gate and
+// wallet session. The recorded requests are those that reached the origin over TLS. `mutateJournalGet(record)` changes the record
+// of a journal get on its way back. `relayAnswer({ text, node }, forward)` gives the answer to a relay request; `forward()` asks
+// the app, as every relay request does without it.
+async function createDirectDriver(t, { clock = { now: () => Date.now() }, node = createAnsweringNode(clock), networkFee = 1, rpcFee = 0, mutateJournalGet = null, relayAnswer = (_request, forward) => forward() } = {}) {
   if (networkFee !== 1 || rpcFee !== 0) node = createAnsweringNode(clock, { networkFee, rpcFee });
-  const accountId = 'acct_test';
-  const publicOrigin = 'https://127.0.0.1:18443';
-  let portalTransportBinding = null;
-  const { h } = await switchOnHarness(t, {
-    node,
-    env: { DACS_INTENT_APPROVAL: 'on', DACS_TRUST_PROXY: '1' },
-    settings: { publicOrigin, allowInsecureLocalhost: true, trustProxy: true, embeddedWallet: { writes: 'testnet-tp1' } },
-    appOptions: {
-      now: clock.now,
-      routerFactories: {
-        portal: (opts) => {
-          portalTransportBinding = opts.nativeProfile?.transportBinding ?? opts.signedTransport?.transportBinding ?? null;
-          return createPortalRouter({
-            ...opts,
-            requestAccount: async () => accountId,
-            nativeTransportFor: async (access, request) => {
-              if (request.phase === 'rpc') { request.check = () => {}; return opts.signedTransport; }
-              return opts.nativeTransportFor(access, request);
-            },
-          });
-        },
-        agreementCreate: createAgreementCreateRouter,
-      },
-    },
-  });
-
-  const savedFetch = globalThis.fetch;
-  const savedLocation = globalThis.location;
-  const targetOrigin = new URL(publicOrigin);
   const journalRequests = [];
   const relayRequests = [];
   const claimRequests = [];
-  const wrappedFetch = async (input, init = {}) => {
-    const rawUrl = input instanceof Request ? input.url : String(input);
-    const fullUrl = rawUrl.startsWith('/') ? publicOrigin + rawUrl : rawUrl;
-    const url = new URL(fullUrl);
-    const headers = new Headers(init.headers);
-    if (url.origin === publicOrigin && !headers.has('origin')) headers.set('origin', publicOrigin);
-    let relayEntry = null;
-    if (url.pathname.endsWith('/agreement-create/journal')) {
-      const bodyText = typeof init.body === 'string' ? init.body : '';
-      let parsed = null;
-      try { parsed = JSON.parse(bodyText); } catch { /* ignore */ }
-      journalRequests.push({ path: url.pathname, headers: Object.fromEntries(headers.entries()), body: bodyText, op: parsed?.op, lane: parsed?.lane });
-    } else if (url.pathname.endsWith('/agreement-create/claim')) {
-      claimRequests.push({ path: url.pathname, body: init.body });
-    } else if (url.pathname.includes('/devnet-native-wallet-')) {
-      relayEntry = { path: url.pathname, body: init.body };
-      relayRequests.push(relayEntry);
+  async function exchange({ path, headers, body }, forward) {
+    const text = body.toString();
+    if (path.endsWith('/agreement-create/claim')) claimRequests.push({ path, body: text });
+    if (path.endsWith('/agreement-create/journal')) {
+      const { op, lane } = JSON.parse(text), answer = await forward();
+      journalRequests.push({ path, headers, body: text, op, lane, status: answer.status });
+      const record = mutateJournalGet && op === 'get' && answer.status === 200 ? JSON.parse(answer.body).record : null;
+      return record ? { ...answer, body: JSON.stringify({ record: mutateJournalGet(record) }) } : answer;
     }
-    if (directLargeRpc && url.pathname === '/portal/api/devnet-native-wallet-rpc') {
-      const resp = await node.fetch('https://node.chain.invalid/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: init.body });
-      if (relayEntry) relayEntry.status = resp.status;
-      return resp;
-    }
-    if (directLargeRpc && url.pathname === '/portal/api/devnet-native-wallet-binding') {
-      const b = JSON.parse(String(init.body || '{}'));
-      const observed = {
-        ...(portalTransportBinding ?? {}),
-        connectionId: 'direct-large-conn',
-        source: { kind: 'block-zero-hash', blockNumber: 0, blockHash: CHAIN, fallbackDocumentation: null },
-        observedAt: clock.now(),
-        expiresAt: clock.now() + 60_000,
-      };
-      const payload = b.phase === 'bind' ? { binding: observed }
-        : b.phase === 'signature' ? { binding: observed, leaseId: 'direct-large-lease' }
-          : b.phase === 'broadcast' ? { binding: observed, leaseId: b.leaseId }
-            : { released: true };
-      const resp = Response.json(payload);
-      if (relayEntry) relayEntry.status = resp.status;
-      return resp;
-    }
-    let fetchTarget = fullUrl;
-    if (url.origin === targetOrigin.origin && targetOrigin.origin !== h.origin) {
-      headers.set('x-forwarded-proto', 'https');
-      headers.set('x-forwarded-host', targetOrigin.host);
-      headers.set('connection', 'close');
-      fetchTarget = h.origin + url.pathname + url.search;
-    }
-    const resp = await savedFetch(fetchTarget, { ...init, headers });
-    if (relayEntry) {
-      relayEntry.status = resp.status;
-      if (resp.status !== 200) relayEntry.errorBody = await resp.clone().text();
-    }
-    if (mutateJournalGet && url.pathname.endsWith('/agreement-create/journal')) {
-      const parsedReq = JSON.parse(String(init.body || '{}'));
-      if (parsedReq.op === 'get' && resp.status === 200) {
-        const json = await resp.json();
-        if (json.record) {
-          const changed = mutateJournalGet(json.record);
-          return new Response(JSON.stringify({ record: changed }), { status: 200, headers: { 'content-type': 'application/json' } });
-        }
-        return new Response(JSON.stringify(json), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-    }
-    return resp;
-  };
-
-  globalThis.fetch = wrappedFetch;
-  globalThis.location = new URL(`${publicOrigin}/portal/purchase/pur_test`);
-  t.after(() => {
-    globalThis.fetch = savedFetch;
-    if (savedLocation === undefined) delete globalThis.location; else globalThis.location = savedLocation;
-  });
+    if (!path.includes('/devnet-native-wallet-')) return forward();
+    const entry = { path, body: text };
+    relayRequests.push(entry);
+    const answer = await relayAnswer({ text, node }, forward);
+    entry.status = answer.status;
+    if (answer.status !== 200) entry.errorBody = answer.body.toString();
+    return answer;
+  }
+  const { h, proxy } = await startHttpsApp(t, { node, now: clock.now, exchange }), publicOrigin = proxy.origin;
+  const mnemonic = new Demos().newMnemonic(256);
+  const signer = new Demos();
+  await signer.connectWallet(mnemonic, { algorithm: 'ed25519' });
+  const { accountId, address } = await openSignedInPage(t, { h, proxy }, signer);
+  const { json: { transportBinding } } = await boundedJson(`${publicOrigin}/portal/api/devnet-native-wallet-profile`, { method: 'POST', maxBytes: 4096, accept: (j) => Boolean(j?.transportBinding) });
 
   const indexedDB = createFakeIndexedDb();
   const locks = createFakeLocks();
@@ -358,9 +280,7 @@ async function createDirectDriver(t, { clock = { now: () => Date.now() }, node =
   });
   t.after(() => session.lock());
   gate.attach(session);
-  const mnemonic = new Demos().newMnemonic(256);
-  const account = await session.importMnemonic(mnemonic);
-  const address = account.address;
+  assert.equal((await session.importMnemonic(mnemonic)).address, address);
 
   const { db, services: { ops, switchOn, clientJournal } } = h.app;
   const ports = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
@@ -368,11 +288,8 @@ async function createDirectDriver(t, { clock = { now: () => Date.now() }, node =
   // Seeds an agreement-signing purchase + approved Start + checked Agreement in the gate,
   // and queues a delivery via the operation wallet (either directly or through the client bridge).
   async function seedAndClaim({ jobId, agreementDraft, agreementArtifact, request, feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, queueViaBridge = false, bridgeInput = null, bridge = null } = {}) {
-    const at = new Date(clock.now()).toISOString();
     const expiresAt = new Date(clock.now() + HOUR).toISOString();
     const buyerDid = `did:demos:agent:${address.slice(2)}`;
-    db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
-    db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(address, accountId, at, `linked-${address}`);
 
     const sellerParty = tp1Party(2);
     const liveListing = fixtureListing(sellerParty, { now: clock.now() });
@@ -381,7 +298,7 @@ async function createDirectDriver(t, { clock = { now: () => Date.now() }, node =
     const useJobId = jobId ?? input.view.terms.protocol.jobId;
     input.wallet = address;
     input.now = clock.now();
-    input.view.terms.buyer.wallet = address;
+    input.view.terms.buyer = { ...input.view.terms.buyer, accountId, wallet: address };
     input.view.terms.protocol.jobId = useJobId;
     input.view.expiresAt = expiresAt;
     input.start.intent.expiresAt = expiresAt;
@@ -438,7 +355,7 @@ async function createDirectDriver(t, { clock = { now: () => Date.now() }, node =
       assert.equal(anchored.status, 'indeterminate');
       assert.equal(anchored.code, 'outcome_unknown');
     } else {
-      const reqValue = request ?? await buildValidCreateRequest({ address, mnemonic, sellerParty, jobId: useJobId, draft, agreementArtifact, binding: portalTransportBinding ?? switchOn.startupResult.binding, nonce: node.nonce + 1, clock });
+      const reqValue = request ?? await buildValidCreateRequest({ address, mnemonic, sellerParty, jobId: useJobId, draft, agreementArtifact, binding: transportBinding, nonce: node.nonce + 1, clock });
       const opWallet = ports.delivery.walletFactoryFor(id)();
       const queued = await opWallet.request({ method: 'sendTransaction', params: [reqValue] }, { feeCeilingOs });
       assert.equal(queued.success, false);
@@ -505,8 +422,8 @@ async function createDirectDriver(t, { clock = { now: () => Date.now() }, node =
   }
 
   return {
-    h, node, clock, publicOrigin, accountId, address, mnemonic, session, gate, ports, clientJournal, portalTransportBinding,
-    indexedDB, locks, fakeClock, DriverDemos, wrappedFetch,
+    h, node, clock, publicOrigin, accountId, address, mnemonic, session, gate, ports, clientJournal, transportBinding,
+    indexedDB, locks, fakeClock, DriverDemos,
     journalRequests, relayRequests, claimRequests, signEvents, innerSignCalls,
     seedAndClaim,
   };
@@ -600,7 +517,7 @@ async function buildLargeCreateRequest(d, authority, { lineBreaks = 0 } = {}) {
     pinVersion: TP1_APPROVED_IDENTITY_RECORD.pinVersion,
     endpoint: 'https://node.chain.invalid/',
     transportAuthority: 'tp1-node',
-    bindingId: d.portalTransportBinding?.bindingId ?? d.h.app.services.switchOn.startupResult.binding.bindingId,
+    bindingId: d.transportBinding.bindingId,
     // The label fills the request between the portal 64 KiB cap and the wallet 96 KiB cap.
     settlementPublication: {
       policy: 'dacs-settlement-publication/v1',
@@ -644,6 +561,15 @@ test('reordered canonical HTTP readback passes and retained signed bytes are sen
   assert.equal(puts.length, 2, 'exactly issued and accepted puts');
   assert.ok(gets.length >= 2, 'nonce lane check and post-issue readback');
   assert.equal(binding.lane, walletLane({ network: NETWORK, chainIdentity: CHAIN, address: d.address }));
+
+  // The app's own relay answered every read and each signed phase once, at the page's https origin.
+  assert.equal(new URL(d.publicOrigin).protocol, 'https:');
+  const signedPhase = ({ method, phase, params }) => (method === 'execute' ? params[0].extra : phase);
+  const relayed = d.relayRequests.filter((r) => r.body).map((r) => [signedPhase(JSON.parse(r.body)) ?? 'read', r.status]);
+  assert.deepEqual(relayed.filter(([name]) => name !== 'read'),
+    [['bind', 200], ['signature', 200], ['confirmTx', 200], ['broadcast', 200], ['broadcastTx', 200], ['release', 403]]);
+  const reads = relayed.filter(([name]) => name === 'read');
+  assert.ok(reads.length > 0 && reads.every(([, status]) => status === 200), JSON.stringify(reads));
 });
 
 test('mutated readback and undefined post-issue readback fail with journal_error and zero broadcasts', async (t) => {
@@ -1036,6 +962,27 @@ test('a journal bound for one purchase refuses the CREATE of another before anyt
   assert.equal(d.signEvents.length, 1);
 });
 
+test('two passes at once in one tab on the bound journal give one signature and one send', async (t) => {
+  const d = await createDirectDriver(t);
+  const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim();
+  Object.defineProperty(d.node, 'nonce', { get: () => 0, set() {} });
+  let approvals = 0;
+  const session = await openTab(t, d, { approve: async () => { approvals += 1; return true; } });
+  const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
+  adapter.useLane(session.bindCreateJournal(adapter, id).lane);
+  session.setRelayAccess(claimed.relayAccess.capability);
+  const signedBefore = d.innerSignCalls.length;
+  const answers = await Promise.all([1, 2].map(() => session.request(
+    { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs })));
+  assert.equal(d.signEvents.length, 1, JSON.stringify(answers));
+  assert.equal(d.innerSignCalls.length - signedBefore, 1);
+  assert.equal(d.node.broadcasts.length, 1);
+  assert.deepEqual(answers.map((a) => a.success).sort(), [false, true]);
+  assert.equal(answers.find((a) => !a.success).error.code, 'busy');
+  assert.equal(approvals, 1, 'the second pass is refused before it is shown');
+  assert.equal(d.journalRequests.filter((r) => r.op === 'put').length, 2, 'one issued and one accepted put');
+});
+
 test('two tabs that both approved the CREATE on the bound journal give one signature and one send', async (t) => {
   const d = await createDirectDriver(t);
   const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim();
@@ -1066,10 +1013,29 @@ test('two tabs that both approved the CREATE on the bound journal give one signa
   assert.equal(d.journalRequests.filter((r) => r.op === 'put').length, 2, 'one issued and one accepted put');
 });
 
+// The app queues a request of at most 64 KiB, and its relay confirms and sends only the queued one. For a larger request the
+// node answers the confirmation and the broadcast, and the broadcast claim gets the lease's own answer again. Every read, the
+// binding and the lease stay the app's.
+function largeRequestRelay() {
+  let lease = null;
+  return async ({ text, node }, forward) => {
+    const body = text && JSON.parse(text);
+    if (body.method === 'execute') {
+      const answer = await node.fetch('https://node.chain.invalid/', { method: 'POST', body: text });
+      return { status: answer.status, headers: { 'content-type': 'application/json' }, body: await answer.text() };
+    }
+    if (body.phase === 'broadcast') return lease;
+    const answer = await forward();
+    if (body.phase === 'signature') lease = answer;
+    return answer;
+  };
+}
+
 test('the largest record whose accepted form fits the journal is sent, and one byte more is refused before signing', async (t) => {
-  const d = await createDirectDriver(t, { directLargeRpc: true });
-  const { id, token, claimed, feeCeilingOs } = await d.seedAndClaim();
-  const run = async (label, shape) => {
+  // Each size has its own purchase, since a claimed purchase signs once.
+  const run = async (label, { relay, ...shape } = {}) => {
+    const d = await createDirectDriver(t, relay);
+    const { id, token, claimed, feeCeilingOs } = await d.seedAndClaim();
     const bodies = [];
     let record = null;
     // Keeps the record in memory: the mounted route holds this purchase to the smaller request that was claimed.
@@ -1085,12 +1051,11 @@ test('the largest record whose accepted form fits the journal is sent, and one b
     adapter.useLane(session.bindCreateJournal(adapter, id).lane);
     session.setRelayAccess(claimed.relayAccess.capability);
     const signed = d.innerSignCalls.length, sent = d.node.broadcasts.length;
-    d.node.nonce = 0;
     const request = await buildLargeCreateRequest(d, 'TEST-' + label, shape);
     const answer = await session.request({ method: 'sendTransaction', params: [request], effect: { operationId: id } }, { feeCeilingOs });
     return { answer, bodies, signed: d.innerSignCalls.length - signed, sent: d.node.broadcasts.length - sent };
   };
-  const fits = await run('"'.repeat(19_435) + 'x'.repeat(5));
+  const fits = await run('"'.repeat(19_435) + 'x'.repeat(5), { relay: { relayAnswer: largeRequestRelay() } });
   assert.equal(fits.answer.success, true, JSON.stringify(fits.answer.error));
   assert.deepEqual(fits.bodies, [AGREEMENT_CREATE_JOURNAL_MAX_BYTES - 1, AGREEMENT_CREATE_JOURNAL_MAX_BYTES]);
   assert.deepEqual([fits.signed, fits.sent], [1, 1]);
@@ -1135,7 +1100,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
 
   // 2. Pre-sign refusal in sdk-provider before inner signer when candidate record + wrapper exceeds the journal limit.
   await t.test('pre-sign size check refuses journal_envelope_too_large with zero inner signatures and zero puts', async (st) => {
-    const d = await createDirectDriver(st, { directLargeRpc: true });
+    const d = await createDirectDriver(st);
     const { id, token, claimed, feeCeilingOs } = await d.seedAndClaim();
     const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
     const large = await largeAgreement(false);
@@ -1181,7 +1146,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
 
   // 3. Real installed client bridge finish: anchor -> browser pass -> resume -> verifyReceipt === 'valid' + restart recovery signs nothing.
   await t.test('installed client bridge finishes on the same lane and restart recovery signs nothing', async (st) => {
-    const d = await createDirectDriver(st, { directLargeRpc: true });
+    const d = await createDirectDriver(st);
     const jobId = c0.input.jobId;
     const buyerDid = `did:demos:agent:${d.address.slice(2)}`;
     const seller = makeParty('seller');
@@ -1265,10 +1230,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     st.after(async () => { keyBuf.fill(0); await srcSession.close(); });
 
     // Seed purchase row first so delivery.walletFactoryFor(id) can bind to it.
-    const at = new Date(d.clock.now()).toISOString();
     const expiresAt = new Date(d.clock.now() + HOUR).toISOString();
-    d.h.app.db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(d.accountId, d.accountId, at);
-    d.h.app.db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(d.address, d.accountId, at, `linked-${d.address}`);
     const plan = createFixedPriceAgreementSigningPlan(clientDraft);
     const terms = {
       buyer: { accountId: d.accountId, wallet: d.address },
@@ -1442,6 +1404,9 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     try {
       assert.match(proxy.origin, /^https:\/\/127\.0\.0\.1:\d+$/);
       assert.match(proxy.cert, /^-----BEGIN CERTIFICATE-----/);
+      // Only a request that trusts this certificate gets an answer.
+      assert.equal((await pageFetch(proxy, new CookieJar())('/health')).status, 200);
+      await assert.rejects(fetch(`${proxy.origin}/health`), (error) => error.cause?.code === 'DEPTH_ZERO_SELF_SIGNED_CERT');
     } finally {
       await proxy.close();
     }
