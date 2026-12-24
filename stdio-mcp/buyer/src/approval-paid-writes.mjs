@@ -199,8 +199,9 @@ export function createPaidWrites({
     return paid;
   }
   /**
-   * Whether the stored write was approved on another connection than this one and never claimed. A claim saves `issued` before the wallet is
-   * asked, so nothing was signed for it. Only a payment names its connection. The stored preview itself stays unusable here.
+   * Whether the stored write was approved on another connection than this one and never claimed. A claim is saved before the wallet is
+   * asked, as `issued` for a payment and as `claimed` for an order record, so nothing was signed for it. Only a payment names its
+   * connection. The stored preview itself stays unusable here.
    */
   function isFromEarlierConnection(owner, {slots, slot, selector}) {
     if (slots[slot]?.writeState !== 'approved') return false;

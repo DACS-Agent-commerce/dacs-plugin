@@ -3,8 +3,9 @@
 // the settings and the chain's answer are scripted. Two tests use a real terminal of their own. No key, network or node.
 import assert from 'node:assert/strict';
 import {execFile, execFileSync, spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, unlinkSync, writeFileSync, writeSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test as nodeTest} from 'node:test';
@@ -32,6 +33,7 @@ const NOTICE = 'Opening runs the same checks as starting the app. It can finish 
 const UNCLEAR = 'The records give no clear answer. I cannot offer a repair.', CANNOT = 'This command cannot repair these records. Keep all files and ask for help.';
 const CHANGED = 'Something changed or could not be read again. I did not apply this repair. Start the command again.';
 const UNCONFIRMED = 'I cannot confirm the result. Check the records again before another attempt.';
+const NOT_YET = 'This version cannot open the wallet yet. Nothing was changed. (purchase_composition_invalid)';
 const STOPPING = 'Stopping after this step.', INTERRUPTED = 'I cannot confirm the result of this repair. You can safely start this command again: it reads the records first.';
 const CUT = 'This step did not end in time, and I cannot confirm its result. The wallet lock may be left behind. Follow "Locks" in BUYER.md before you start again.';
 const QUESTION = 'To confirm exactly this, type the purchase ID. Press Enter to stop.', ASKS_NAME = 'Type your name for the record. Press Enter to stop.';
@@ -396,7 +398,7 @@ function savedView(w, id) {
  * Runs the command for `id` over the wallet files of `w`, which are opened again as a new process does, with the ordinary reconciliation.
  * `lines` are the typed answers, or functions that do something first and then answer. `ports` may change what the command is given.
  */
-async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: change = given => given, open = async () => {}, write = () => {}, terminal = {}, cold = asked => savedView(w, asked)} = {}) {
+async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: change = given => given, open = async () => {}, write = () => {}, terminal = {}, cold = asked => savedView(w, asked), settings = CONFIG} = {}) {
   const run = {events: [], shown: '', calls: [], accepted: [], errors: [], atPrompt: []}, waiting = [...lines], {error} = console, lock = `${w.keystoreRealPath}.purchase-lock`;
   const lease = {write(shown) { run.events.push('write'); write(shown, run); run.shown += shown; }, close() { run.events.push('release'); }};
   console.error = (...words) => run.errors.push(words.join(' '));
@@ -408,10 +410,10 @@ async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: 
         const line = waiting.shift();
         return typeof line === 'function' ? line() : line ?? null;
       }, ...terminal},
-      loadSettings: async () => { run.events.push('settings'); return CONFIG; },
-      createColdStatus(config, heldStep) { assert.equal(config, CONFIG); assert.equal(heldStep(id), null); return async asked => { run.events.push('status'); return cold(asked); }; },
+      loadSettings: async () => { run.events.push('settings'); return settings; },
+      createColdStatus(config, heldStep) { assert.equal(config, settings); assert.equal(heldStep(id), null); return async asked => { run.events.push('status'); return cold(asked); }; },
       async openPorts(config) {
-        assert.equal(config, CONFIG);
+        assert.equal(config, settings);
         run.events.push('open');
         run.shownAtOpen = run.shown;
         await w.start();
@@ -937,6 +939,23 @@ test("without a person's terminal the command refuses and reads nothing", async 
   });
 });
 
+test('only a setting that this version does not have lets the command say that nothing was changed', async t => {
+  const {w, id} = await lostPayment(t), OPENING = 'Opening stopped. Earlier work may have completed. Close the app and check the records again.';
+  async function refusedOpening(code, details, settings = CONFIG) {
+    const run = await command(w, id, {settings, open: async () => { throw Object.assign(Error('words'), {code, details}); }});
+    assert.deepEqual([run.calls, run.errors, run.events.includes('read'), run.events.at(-1)], [[], [], false, 'release']);
+    return [run.answer, run.shown.trimEnd().split('\n').at(-1)];
+  }
+  const uncertain = code => ['check-again', OPENING + ' (' + code + ')'];
+  for (const field of ['approvalOrigin', 'trustedNode']) {
+    assert.deepEqual(await refusedOpening('purchase_composition_invalid', {field}), ['stopped', NOT_YET], field);
+    // A setting that is there and refused, and the same name in another refusal, prove nothing about what was opened.
+    assert.deepEqual(await refusedOpening('purchase_composition_invalid', {field}, Object.freeze({...CONFIG, [field]: 'given'})), uncertain('purchase_composition_invalid'), field);
+    assert.deepEqual(await refusedOpening('rpc_identity_mismatch', {field}), uncertain('rpc_identity_mismatch'), field);
+  }
+  for (const details of [undefined, {field: 'keystorePath'}]) assert.deepEqual(await refusedOpening('purchase_composition_invalid', details), uncertain('purchase_composition_invalid'));
+});
+
 test('no tool and no other module can start the command', async () => {
   const folder = new URL('../../src/', import.meta.url), names = readdirSync(folder).filter(name => name.endsWith('.mjs')), source = name => readFileSync(new URL(name, folder), 'utf8');
   const naming = word => names.filter(name => source(name).includes(word)).sort();
@@ -1205,6 +1224,14 @@ test('the command resolves mismatched purchases over the real purchase factory a
     (doc.reservations ??= []).push({intentId: 'open-anchor-1', key: keyOf(abandonId, 'anchor'), purchaseId: abandonId, stage: 'anchor', state: 'open', parts: text(parts(0n, ceiling, STORAGE))});
   }));
   await seed.close();
+
+  // The shipped command itself, with every setting that the guide names: it stops before the wallet and changes no file.
+  const files = () => Object.fromEntries(readdirSync(dir, {recursive: true}).filter(name => !/-(?:wal|shm)$/.test(name) && statSync(join(dir, name)).isFile()).sort()
+    .map(name => [name, createHash('sha256').update(readFileSync(join(dir, name))).digest('hex')]));
+  const kept = files(), shipped = await runGuarded([linkedId], {env: {DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1',
+    DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: key, DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid'}});
+  assert.deepEqual([shipped.code, shipped.shown.trimEnd().split(/\r?\n/), shipped.stdout, shipped.stderr], [1, [NOTICE, NOT_YET], '', '']);
+  assert.deepEqual(files(), kept);
 
   const runFactoryCommand = async id => {
     const waiting = [NAME, id], shown = [], cfgForRun = Object.freeze({...purchaseConfig});

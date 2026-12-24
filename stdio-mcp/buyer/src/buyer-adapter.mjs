@@ -199,7 +199,8 @@ const claimedText = ({ state: { protocol, ...state }, ...operation }, { updatedA
  *   and paidMembers() then hold it, its limit and the two functions that preview and permit it.
  * - arm({prepared, content}) hands over one preview that the buyer approved. Only the next runPass(n, run) uses it, whatever comes of it: for
  *   the same request, limit, charge and purchase it gets the permit, claims the approval and lets the wallet be asked once.
- * - sendResult() is {claim, refusal} of the last pass. Unless the claim is 'none', the CREATE may be out and must not be sent again.
+ * - sendResult() is {claim, refusal} of the last pass. Unless the claim is 'none', the CREATE must not be sent again. It may be
+ *   out, except while its saved state is still `claimed`: `issued` is saved before the first request.
  * Outside the live step and pass everything refuses purchase_composition_invalid.
  */
 export function createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getPublicAccount, getWriteProfile } = {}) {

@@ -32,6 +32,7 @@ const TEXT = {
   status: 'The saved purchase cannot be read. Nothing was opened.',
   notice: 'Opening runs the same checks as starting the app. It can finish work already proved for any purchase, including recording a payment or freeing a reserved amount. '
     + 'Stopping does not undo that work. Your confirmation covers only the part shown below.',
+  notYet: 'This version cannot open the wallet yet. Nothing was changed.',
   opening: 'Opening stopped. Earlier work may have completed. Close the app and check the records again.',
   notHeld: 'The opening check found no mismatch hold for this purchase. This command made no repair.',
   heldElsewhere: 'This purchase is held for another reason, which this command cannot end.',
@@ -301,7 +302,11 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     if (args?.length !== 1 || !isPurchaseId(args[0])) throw new Ending(`purchase_id_invalid: ${TEXT.argument}`);
     const [purchaseId] = args, config = await orEnd(loadSettings, TEXT.settings), cold = await orEnd(() => createColdStatus(config, () => null)(purchaseId), TEXT.status);
     say(TEXT.notice);
-    ports = await orEnd(() => deferSignals(() => openPorts(config)), TEXT.opening, 'check-again');
+    ports = await orEnd(() => deferSignals(() => openPorts(config)).catch(error => {
+      // The factory names a missing setting before it opens anything, and no setting of this version gives these two.
+      const field = error?.code === 'purchase_composition_invalid' && error.details?.field;
+      throw ['approvalOrigin', 'trustedNode'].includes(field) && config[field] === undefined ? new Ending(withCode(TEXT.notYet, error)) : error;
+    }), TEXT.opening, 'check-again');
     if (interrupted) return 'stopped';
     const shown = await orEnd(() => deferSignals(() => ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, reading => reading))), TEXT.unclear), {saved, audit} = shown;
     if (interrupted) return 'stopped';

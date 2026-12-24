@@ -86,9 +86,9 @@ function baseView(overrides = {}) {
   };
 }
 
-test('the answer for a held purchase names the command that resolves it', async t => {
-  const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. '
-    + "To resolve it, close this app, open a terminal in the plugin's stdio-mcp folder and run: npm run resolve:purchase -- followed by the purchase ID.";
+test('the answer for a held purchase names no command while the command cannot open the wallet', async t => {
+  const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. '
+    + 'It cannot be resolved by hand yet. Do not buy it again.';
   const now = Date.now(), operation = { id: PID, status: 'agreement_pending', createdAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString(),
     terms: { protocol: {}, domain: { chainIdentity: 'c'.repeat(64) } }, state: { protocol: { stage: 'identity' } } };
   let step, thrown;
@@ -112,8 +112,10 @@ test('the answer for a held purchase names the command that resolves it', async 
   assert.deepEqual([OUTWARD_REFUSALS.purchase_held_unmatched, fixedRefusalText('purchase_held_unmatched', Error('any'))], [HELD_TEXT, HELD_TEXT]);
   const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')), lists = read('./fixtures/refusal-codes.json');
   assert.doesNotMatch(JSON.stringify(lists), /purchase_held_unmatched/);
-  // The command that the text names is there: its script, the staging before it and its published file.
-  const [, name] = /npm run ([a-z:]+) -- followed by the purchase ID\.$/.exec(HELD_TEXT), { scripts } = read('../../../package.json');
+  // The guide alone names the command, and says that it does not open the wallet yet. It is there: its script, the staging before it and its published file.
+  assert.doesNotMatch(HELD_TEXT, /npm|resolve:/);
+  const guide = readFileSync(new URL('../../../BUYER.md', import.meta.url), 'utf8'), { scripts } = read('../../../package.json');
+  const [, name] = /`npm run ([a-z:]+) -- <purchase id>` .* In this version the command always stops before it opens the wallet, says so and changes nothing; a later version turns it on\. /.exec(guide);
   assert.deepEqual([scripts[name], scripts[`pre${name}`]], ['node buyer/src/resolve-purchase.mjs', 'node buyer/scripts/stage-config.mjs']);
   assert.ok(read('../../package.json').files.includes('src/resolve-purchase.mjs') && existsSync(new URL('../../src/resolve-purchase.mjs', import.meta.url)));
 });
