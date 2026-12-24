@@ -383,7 +383,10 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
   const id = effect?.operationId, nonce = tx.content?.nonce;
   // This page may close before the wallet answers, so the payment is noted before the wallet is asked.
   const noted = notesPayments();
-  const check = () => { requireSameWallet(checked, checkedAddress, approved?.payer ?? checkedAddress, approved && approvedTerms(approved)); beforeAsk?.(); };
+  const check = () => {
+    requireSameWallet(checked, checkedAddress, approved?.payer ?? checkedAddress, approved && approvedTerms(approved));
+    try { beforeAsk?.(); } catch (error) { throw Object.assign(error, { notAsked: true }); }
+  };
   const send = async () => {
     if (proof && noted) proof.pending = () => {
       const note = paymentNotes.read(id);
@@ -676,8 +679,15 @@ async function purchaseFlow(id) {
   };
   const sameSigner = (t, network = false) => {
     const checked = provider, checkedAddress = address;
-    return () => requireSameWallet(checked, checkedAddress, t.buyer.wallet, network ? t : null, network);
+    let asked = false;
+    return () => {
+      try { requireSameWallet(checked, checkedAddress, t.buyer.wallet, network ? t : null, network); asked = true; }
+      catch (error) { throw asked ? Object.assign(error, { message: 'The wallet was changed, so it was not asked for the next signature.' }) : error; }
+    };
   };
+  // The Agreement broker waits before each of its requests, so the wallet is compared again at the request itself.
+  const brokerSign = (sameWallet) => async (message) => { sameWallet(); return walletSign(message); };
+  const brokerWallet = (sameWallet) => ({ request: (request) => { sameWallet(); return provider.request(request); } });
   // Step-by-step signing is for purchases without the SDK, on a page that knows its profile.
   const needStepByStep = (t) => {
     if (typeof pageSdk !== 'boolean') throw Object.assign(new Error('This page could not read its wallet profile, so nothing is signed. Reload the page to try again.'), { code: 'profile_unknown' });
@@ -770,13 +780,13 @@ async function purchaseFlow(id) {
       if (offlineAgreementBroker) {
         log('Authenticate this exact Agreement browser session with your linked wallet. Payment remains held.');
         sameWallet();
-        await offlineAgreementBroker.authenticate({ address, sign: walletSign });
+        await offlineAgreementBroker.authenticate({ address, sign: brokerSign(sameWallet) });
       } else log('The explicitly injected packaged wallet must approve the exact simulated storage CREATE and its network debit. Payment remains held.');
     }
     let next = await api(`/portal/api/purchase/${id}/agreement/sign`, { token, agreementSignature, anchorSignature });
     if (offlineAgreementBroker && !planned.signRequest.anchorMessage && next.evidence?.protocol?.stage === 'agreement-signing') {
       log('Review and deliberately approve the exact Agreement CREATE and complete simulated debit in the packaged wallet.');
-      await offlineAgreementBroker.approveOne(provider);
+      await offlineAgreementBroker.approveOne(brokerWallet(sameWallet));
       next = await recheckUntilSettled();
     }
     log(`DACS step: ${next.evidence?.protocol?.stage ?? next.status}.`, next.status === 'awaiting_approval' ? 'ok' : '');
@@ -864,13 +874,34 @@ async function purchaseFlow(id) {
   const retryKept = async () => {
     const kept = keptPayment;
     if (!kept) return;
+    if (!provider || !address) throw new Error(kept.reason);
     needWallet({ writes: 'payment' });
     if (notesPayments()) await paymentNotes.requireNotes(id);
     if (paymentNotes.read(id)) { keptPayment = null; render(kept.view); paymentNotes.refuseNoted(id); }
-    try { const record = approvedRecord(); matchTerms(record, kept.view.terms); matchApproved(record, kept.view.payload, address); } catch (error) { refuse(error.message); }
-    const wallet = provider;
-    wallet?.setRelayAccess?.(kept.view.relayAccess?.capability);
-    await pay(kept.view);
+    // The purchase may have ended elsewhere: the wallet is asked only while the server still waits for this payment.
+    const now = await api(`/portal/api/purchase/${id}/view`, { token });
+    render(now);
+    if (keptPayment !== kept || !['approved', 'payment_handoff'].includes(now.status)) return;
+    try { const record = approvedRecord(); matchTerms(record, kept.view.terms); matchApproved(record, kept.view.payload, address); }
+    catch (error) { if (error.message === NO_APPROVAL) refuse(NO_APPROVAL); throw new Error(kept.reason); }
+    // The old reason stops being true once the wallet is asked. A new refusal keeps the payment again.
+    keptPayment = null;
+    render(kept.view);
+    await payHanded(kept.view);
+  };
+  // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
+  const payHanded = async (next, checked = provider, checkedAddress = address) => {
+    if (provider === checked && address === checkedAddress) provider.setRelayAccess?.(next.relayAccess?.capability);
+    else if (next.payload && matchesApproval(next, checkedAddress)) {
+      const error = walletChanged(checkedAddress);
+      keptPayment = { view: next, reason: error.message };
+      render(next);
+      throw error;
+    }
+    await pay(next);
+  };
+  const matchesApproval = (view, payer) => {
+    try { const record = approvedPayments.read(id); matchTerms(record, view.terms); matchApproved(record, view.payload, payer); return true; } catch { return false; }
   };
   const endProof = (error) => {
     if (error?.code !== 'payment_recovery_uncertain' || typeof unsent !== 'object' || !unsent || unsent.ended || !lastView) return;
@@ -1031,11 +1062,11 @@ async function purchaseFlow(id) {
           current = false;
           return next;
         };
+        const checked = provider, checkedAddress = address;
         const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
         const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
-        provider.setRelayAccess?.(next.relayAccess?.capability);
         log('Approval recorded.', 'ok');
-        await pay(next);
+        await payHanded(next, checked, checkedAddress);
       }));
     } else if (keptPayment) {
       nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason), action(simLabel('Send payment from wallet'), retryKept));
@@ -1047,9 +1078,9 @@ async function purchaseFlow(id) {
         if (notesPayments()) await paymentNotes.requireNotes(id);
         // A handoff gives a native payment out only once, so the approval and the wallet's network are checked before it.
         try { approvedRecord(); } catch (error) { refuse(error.message); }
+        const checked = provider, checkedAddress = address;
         const next = await api(`/portal/api/purchase/${id}/handoff`, { token });
-        provider.setRelayAccess?.(next.relayAccess?.capability);
-        await pay(next);
+        await payHanded(next, checked, checkedAddress);
       }));
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
