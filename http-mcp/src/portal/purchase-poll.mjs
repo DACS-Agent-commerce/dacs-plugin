@@ -36,6 +36,8 @@ export function createPurchasePoll({ waitMs = PURCHASE_POLL_WAIT_MS, keepMs = PU
     return deliver(entry.outcome);
   }
   return {
+    /** Whether a workflow of `id` runs or keeps an outcome nobody collected, so a poll of it would not start its own work. */
+    has(id) { sweep(); return entries.has(id); },
     async poll(id, work, current) {
       sweep();
       const retained = entries.get(id);

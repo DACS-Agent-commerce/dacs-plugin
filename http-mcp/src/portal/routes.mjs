@@ -531,6 +531,19 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (!purchaseReportRecorder) throw new OperationError('not_configured', 'the passive wallet report recorder is not configured', { reason: 'purchase_report_recorder_missing' });
     return purchaseReportRecorder.record({ operationId: operation.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode }).walletReports;
   };
+  // A reported hash is saved before its payment is read, and that read waits while another wallet's signature holds the node
+  // connection. Once the hash is saved the page gets its answer after one poll, and its check joins the same work. Until then,
+  // and for a report without a hash, the answer waits for the work itself.
+  const reportAnswer = async ({ params, body }, work) => {
+    if (!body?.txHash) return work();
+    const key = purchasePoll.has(params.id) ? Symbol(params.id) : params.id, named = String(body.txHash).toLowerCase().replace(/^0x/, '');
+    const current = () => { try { return purchases.portalOperation(params.id, body.token); } catch { return null; } };
+    for (;;) {
+      const { result, pending } = await purchasePoll.poll(key, work, current);
+      if (!pending) return result;
+      if (result && purchases.portalEvidence(result).reportedTxHash === named) return { operation: result, verification: { outcome: 'unavailable' }, poll: { pending: true, afterMs: 1000 } };
+    }
+  };
   router.post('/portal/api/purchase/:id/report', json, api(async (req) => {
     const operation = stopGuard ? actionPurchase(req) : null;
     let passiveOp = null, result = null;
@@ -541,14 +554,14 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (!passiveOp) {
       try {
         const work = () => purchases.reportWalletResult({ operationId: req.params.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode });
-        result = await (operation && stopGuard ? observeSdkSuspension(operation.id, req.body?.token, 'report', work) : work()).catch(reportNotTaken);
+        result = await reportAnswer(req, () => (operation && stopGuard ? observeSdkSuspension(operation.id, req.body?.token, 'report', work) : work())).catch(reportNotTaken);
       } catch (error) {
         if (operation && stopGuard && SDK_STOP_CODES.has(error?.code)) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);
         else throw error;
       }
     }
     if (passiveOp) return purchaseView(passiveOp, { verification: null, walletReports: recordPassiveReport(passiveOp, req) });
-    return purchaseView(result.operation, { verification: result.verification, ...paymentStatus(result) });
+    return purchaseView(result.operation, { verification: result.verification, ...(result.poll ? { poll: result.poll } : {}), ...paymentStatus(result) });
   }));
 
   // One Start approval for the embedded wallet (switch on only).

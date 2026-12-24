@@ -19,6 +19,17 @@ test('one-second fake-clock purchase polls share one in-flight workflow; lost HT
   assert.equal(calls,1);assert.equal(timers.size,0);await poll.drain();
 });
 
+test('has() is true for work that runs and for an outcome nobody collected, and false after either is gone',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock);let complete;
+  const work=()=>new Promise(resolve=>complete=resolve),current=()=>({stage:'pending'});
+  assert.equal(poll.has('purchase'),false);
+  const first=poll.poll('purchase',work,current);await tick();assert.equal(poll.has('purchase'),true);assert.equal(poll.has('other'),false);
+  clock.advance(1000);await first;complete({stage:'verified'});await tick();assert.equal(poll.has('purchase'),true);
+  await poll.poll('purchase',work,current);assert.equal(poll.has('purchase'),false);
+  const again=poll.poll('purchase',work,current);await tick();clock.advance(1000);await again;complete({});await tick();
+  clock.advance(30001);assert.equal(poll.has('purchase'),false);
+});
+
 // Fake clock: timers fire only when the test advances time.
 function fakeClock(){
   const timers=new Map();let time=0,seq=0;

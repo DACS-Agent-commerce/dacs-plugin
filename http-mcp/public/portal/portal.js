@@ -1078,6 +1078,8 @@ async function purchaseFlow(id) {
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
     log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
+    // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
+    if (reported.poll?.pending) render(await recheckUntilSettled());
   }
   window.addEventListener('storage', (event) => {
     if (unsent && !unsent.ended && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);
