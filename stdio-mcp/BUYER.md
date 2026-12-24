@@ -177,6 +177,11 @@ purpose). It is built around two separate local approvals, **Start** and **Pay**
 - **Pay** is not built. Nothing asks for the payment, and nothing is paid.
 - Continuing a purchase is not built. A `dacs_buy` with a `purchaseId` refuses with
   `resume_unbuilt`, and no purchase view offers it.
+- While the daily limit refuses, a `dacs_buy` that names a saved purchase, by its
+  `purchaseId` or by its Listing, answers the saved view of that purchase, as
+  `dacs_purchase_status` does. A Listing finds only the purchase that was started
+  without `new_purchase`; any other one needs its `purchaseId`. If the saved records
+  cannot be read, the answer is the code of the limit.
 
 When the wallet does not open after the first approval, for example because the
 password is wrong, nothing is signed or sent. The purchase ends and the amounts it
@@ -231,7 +236,7 @@ this server resumes or settles an unknown purchase (`resume` refuses with
 ## Limits and cost
 
 - `DEMOS_STATE_DIR` must be an absolute path. It holds `limits.json`, the daily limit that onboarding saves. A purchase is refused with `purchase_limit_missing` if that file is missing, or `purchase_limit_damaged` if it is unreadable, damaged or larger than 4096 bytes, with a fixed message that names neither the file path nor the amount.
-- Give the real path of your keystore file, not a link to it. A keystore made by an older version may hold no public address; a later version will refuse it with `keystore_address_unavailable`, and this version does not check it yet. Onboarding cannot repair such a file: it makes a new wallet with a new address. Keep the old file and its recovery phrase, and move its money first.
+- Give the real path of your keystore file, not a link to it. A keystore made by an older version may hold no public address. `dacs_purchase_status` refuses it with `keystore_address_unavailable`, and so does a purchase once purchases open. Onboarding cannot repair such a keystore: it makes a new wallet with a new address. Keep the old file and its recovery phrase, and move its money first. The same code appears when the keystore file cannot be found or read: check the path in `DEMOS_KEYSTORE`, or make a wallet first if you have not set it.
 - A purchase makes two paid writes: the order record and the payment. The network fees and the storage of both writes together are at most 18 DEM, on top of the price. Until each write is done, the wallet holds 18 DEM for it, and for the order record also its storage. It holds the price and all of these amounts on the daily limit first, for example 39 or 40 DEM for a price of 1 DEM. That figure is a hold, not the cost.
 - A held amount is lowered only by verified evidence of what a write used, and the used part stays charged. An unknown outcome keeps the whole amount.
 - A purchase whose journal and ledger disagree stays withheld, and what the ledger holds for it stays charged. A damaged ledger or journal stops every purchase of that wallet.

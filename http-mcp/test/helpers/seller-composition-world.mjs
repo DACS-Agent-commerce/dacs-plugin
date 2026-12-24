@@ -46,7 +46,7 @@ const { canonicalize, contentHash, demosSignedTransactionProofHash, deriveFixedP
   signFixedPriceAgreement } = await import('@kynesyslabs/dacs');
 const wire = await import('@kynesyslabs/dacs/wire');
 const client = await import('@kynesyslabs/dacs-client');
-const { admitTp1Authority, createNodeAuthorityCapability, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
+const { admitTp1Authority, createKeylessPurchaseSource, createNodeAuthorityCapability, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 // The same module the installed factories check their native capabilities against, and the lane keys beside it.
 const native = await import(new URL('./devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
@@ -109,10 +109,12 @@ export function gateway() {
  * (each delegated resolution), `policies` (each policy call, by the gate or the client), `sends` (each seller request), `factory` (each protocol factory call and its protocol) and
  * `forbidden` (calls of a member no test may reach). With `automaticRecheck` the page's `auto/recheck` route is mounted over
  * the composition's own reader, as it is once the purchase path is open; `reserved` then lists each recovery reservation.
+ * With `relayed` the buyer's payment source is the client's keyless one, which sends nothing, and a stand-in answers for the relay
+ * whether it took a signed payment: `'signed'` once `pay` sent it, else `'unsigned'`; `laneAsked` lists each question.
  */
-export async function sellerComposition(t, { automaticRecheck = false } = {}) {
+export async function sellerComposition(t, { automaticRecheck = false, relayed = false } = {}) {
   const world = { clock: START, stop: false, local: null, sale: null, policy: null, resolve: null, answer: null, atEntry: null, atFees: null, connecting: null, nonce: 0, silent: false,
-    trace: [], queries: [], entries: [], lookups: [], policies: [], sends: [], factory: { calls: [], protocols: [], fault: null }, forbidden: [], transfers: new Map() };
+    trace: [], queries: [], entries: [], lookups: [], policies: [], sends: [], factory: { calls: [], protocols: [], fault: null }, forbidden: [], transfers: new Map(), laneAsked: [] };
   globalThis.testSellerComposition = world;
   const now = () => world.clock, stopped = () => world.stop;
   const closers = [];
@@ -211,6 +213,14 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     };
   }
 
+  // The relay's answer for one purchase's payment, by the operation ids `pay` sent for.
+  const relaySigned = new Set();
+  function signedLane({ operationId, kind }) {
+    world.laneAsked.push({ operationId, kind });
+    if (kind !== 'native' || typeof operationId !== 'string') throw new TypeError('TEST-unknown-lane-question');
+    return relaySigned.has(operationId) ? 'signed' : 'unsigned';
+  }
+
   /** The slot's input for one buyer session, each member built here and none by the slot. */
   async function slotInputs(accountId, wallet, isCurrent = () => true) {
     const claim = claimForAddress(wallet);
@@ -225,7 +235,8 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
       transportOwner: owner, journal, fetchImpl, now, fallback: { blockZeroUnavailable: 'literal-error', documentation: RECORD.provenance.documentation },
       blockZeroErrorEnvelope: native.DEVNET_NODE2_BLOCK_ZERO_ERROR_ENVELOPE, blockOneLayout: native.DEVNET_NODE2_BLOCK_LAYOUT, reviewedBlockTwoHash: native.TP1_REVIEWED_BLOCK_TWO_HASH,
       boundary: Object.fromEntries(['holdFence', 'withOperation', 'signPass', 'dispatchPass', 'signAuthentication', 'signerFor'].map((name) => [name, forbid(`native ${name}`)])) };
-    const agreement = native.createDevnetAgreementTransport(transport);
+    const agreement = relayed ? (await createKeylessPurchaseSource({ admission, owner, journal, stopped, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS })).sourceCapability
+      : native.createDevnetAgreementTransport(transport);
     closers.push(() => agreement.close());
     const settlement = native.createDevnetSettlementTransport({ ...transport, authorityBinding: binding, settlementPublication: { policy: native.DEVNET_SETTLEMENT_POLICY,
       artifactKind: 'SettlementEvidence', phase: 'pay-dem', railId: 'demos-native:DEM', phaseIndex: 2, authority } });
@@ -250,7 +261,8 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
       sellerTransport: client.createSourceDemoSellerTransport(transportOptions), nativeSellerCommitment: client.createDevnetNativeCommitmentCapability({ authority, binding }),
       nativeAgreementPayment: agreement, nativePaymentEvidence: client.createNativePaymentEvidenceConsumer({ rpcUrl: RPC, sourceCapability: settlement, fetchImpl, now }),
       demDeliveryContext: client.createDemDeliveryContextRouteCaller({ authority, binding }),
-      nativeDemDelivery: client.createNativeDemDeliveryCapability({ authority, binding, submit: forbid('submit'), reconcile: forbid('reconcile'), read: forbid('read'), verifyReceipt: forbid('verifyReceipt') }) };
+      nativeDemDelivery: client.createNativeDemDeliveryCapability({ authority, binding, submit: forbid('submit'), reconcile: forbid('reconcile'), read: forbid('read'), verifyReceipt: forbid('verifyReceipt') }),
+      ...(relayed && { signedLane }) };
     const buyerAccess = { assertWallet(asked) { if (asked !== wallet) throw new Error('TEST-another-wallet'); } };
     const options = { accountId, wallet, admission, stopped, chain, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
       buyerAccess, ...FEE_CAPS, dacsProtocol, listingVerifier, service: FIXED_TEXT };
@@ -357,8 +369,8 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
   // What the chain and the seller hold for each purchase, by job id.
   const jobs = new Map();
   world.jobOf = (order) => jobs.get(world.row(order).terms.protocol.jobId);
-  /** Takes the order past begin to its signed Agreement: both parties' signatures, the wallet's delegation, the command capability and the verified CREATE. */
-  world.agreed = async (order) => {
+  /** Takes the order past begin to its signed Agreement: both parties' signatures, the wallet's delegation, the command capability and the verified CREATE, sent with the account number `createNonce`. */
+  world.agreed = async (order, { createNonce = 1 } = {}) => {
     await world.begun(order);
     const { terms, state: { protocol: { sessionBegin } } } = world.row(order), { jobId } = terms.protocol, { wallet } = order.buyer;
     const { scope, approvalSnapshot } = sessionBegin, { expiresAt } = scope;
@@ -377,7 +389,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
       nativeAddress: `stor-${txHash.slice(0, 40)}`, transactionRef: { kind: 'demos-storage-program', value: txHash }, writer, nonce, state: 'finalized', observationDisposition: 'established', observedAt: START,
       blockRef: { id: digest(txHash), height: '1', timestamp: START }, evidence: { kind: 'demos-bft-write-proof-v1', value: base64url(canonicalize({ proofVersion: '1', chainIdentity: RECORD.chainIdentity, writer, operation: 'create',
         signedTransactionHash: proofHash, finalityProofHash: digest(txHash), nativeRead: { programName: logicalToStorageProgramName(address), valueHash: hash, observedAt: START } })) } });
-    const anchorReceipt = receiptOf({ address: logicalAddress, hash: agreementHash, writer: wallet.claim, txHash: create.hash, nonce: '1', proofHash: demosSignedTransactionProofHash(create) });
+    const anchorReceipt = receiptOf({ address: logicalAddress, hash: agreementHash, writer: wallet.claim, txHash: create.hash, nonce: String(createNonce), proofHash: demosSignedTransactionProofHash(create) });
     const committedAt = START, record = { finalityCommitmentVersion: '1', jobId, agreementHash, listingRef: pin, parties: [wallet.claim, seller.claim], pattern: 'fixed-price', createdAt: committedAt };
     const address = finalityCommitmentAddress(jobId), txHash = digest(record);
     const commitment = { address, ref: { anchor: { kind: 'storage-program', locator: address }, contentHash: digest(record), signer: seller.claim }, contentHash: digest(record), signer: seller.claim, committedAt };
@@ -390,8 +402,8 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     const { journal } = world.sessionOf(order.buyer);
     await journal.put(`sr2/adapter/TEST-${jobId}`, { stage: 'verified', authorizationProfile: EMBEDDED_CREATE, logicalAddress, writer: wallet.claim, transactionHash: create.hash, hash: agreementHash, authorizedTransaction: create });
     const lane = walletLane({ network: RECORD.network, chainIdentity: RECORD.chainIdentity, address: wallet.address });
-    await journal.put(walletLaneKey(lane), { lane, stage: 'broadcast-accepted', nonce: 1, hash: create.hash, signedTransaction: { hash: create.hash, content: { from: wallet.address, nonce: 1 } } });
-    world.nonce = 1;
+    await journal.put(walletLaneKey(lane), { lane, stage: 'broadcast-accepted', nonce: createNonce, hash: create.hash, signedTransaction: { hash: create.hash, content: { from: wallet.address, nonce: createNonce } } });
+    world.nonce = createNonce;
     const payload = { version: '1', kind: 'seller-session-delegation', buyer: wallet.claim, sessionPublicKey: sellerSession.address.slice(2), seller: seller.claim, listingPin: pin, jobId, notBefore: START - 30_000, expiresAt, profile: sellerBinding.profile };
     const sessionDelegation = { payload, signature: base64url(wallet.signBytes(await wire.sellerSessionDelegationSigningBytes(payload, sellerBinding, local))) };
     world.save(order, { stage: 'agreement-signing', planned: { plan: { agreementHash }, draft: agreement, anchorAddress: logicalAddress }, signatures: { agreement: 'TEST-retained-contribution' }, sessionDelegation,
@@ -400,8 +412,8 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     return job;
   };
   /** Takes the order past its Agreement to a saved seller commitment, by the real submit step. */
-  world.committed = async (order) => {
-    const job = await world.agreed(order);
+  world.committed = async (order, options) => {
+    const job = await world.agreed(order, options);
     await facade.agreementSubmit(order.args);
     return job;
   };
@@ -420,6 +432,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     await journal.put(native.nativeWalletLaneKey(agreement.pins, from), record);
     await journal.put(`devnet/native-transfer/${hash}`, record);
     world.transfers.set(hash, { content, state });
+    relaySigned.add(order.id);
     return hash;
   };
   world.nodeAnswer = ({ message, data }) => {
