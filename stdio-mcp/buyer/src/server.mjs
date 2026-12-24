@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
-import { isSellerAnswer, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { isSellerAnswer, markRefusalProof, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
@@ -170,13 +170,23 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   const checkClosed = () => { if (disconnect.signal.aborted) throw Error('purchase_composition_closed'); };
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
   const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
-  const runPurchase = async call => {
+  const heldStep = id => factory?.heldStep(id) ?? null;
+  /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands, and while the records cannot be read it
+   * says nothing about a purchase. Both errors are noted. */
+  const startedOr = async (refusal, asked) => {
+    const { startedPurchase } = await import('./cold-status.mjs');
+    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(refusal, 'before-signing'); });
+    if (!view) throw refusal;
+    noteRefusal('dacs_buy', refusal, 'call');
+    return view;
+  };
+  const runPurchase = async (call, asked) => {
     const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit }, { createGuards }] = await Promise.all([
       import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
     assertPurchaseRuntime();
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
     assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
-    assertDailyLimit(purchaseConfig, clock());
+    try { assertDailyLimit(purchaseConfig, () => new Date(clock())); } catch (refusal) { return startedOr(refusal, asked); }
     try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
     if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
@@ -184,8 +194,8 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     if (disconnect.signal.aborted) closeBehind(factory);
     return call((await factory.get()).adapter);
   };
-  const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords)), resume: input => runPurchase(a => a.resume(input)),
-    status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, pid => factory?.heldStep(pid) ?? null))(id) });
+  const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords), coords), resume: input => runPurchase(a => a.resume(input), input),
+    status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, heldStep))(id) });
   const projectListing = async (result, request) => {
     const [{ projectBuyerListing }, { STDIO_PURCHASE_ACTIVATION }] = await Promise.all([import('./listing.mjs'), import('./activation.mjs')]);
     return projectBuyerListing(result, { request, activation: STDIO_PURCHASE_ACTIVATION, mode: 'keystore', verifier: { async verify(asked) {

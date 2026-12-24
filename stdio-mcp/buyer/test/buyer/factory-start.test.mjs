@@ -4,11 +4,13 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
+import { runEntry } from '../helpers/entry-child.mjs';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
@@ -28,7 +30,7 @@ const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
 const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
-const { noteRefusal, toToolResult } = await import('../../src/seller-output.mjs');
+const { noteRefusal, OUTWARD_REFUSALS, toToolResult } = await import('../../src/seller-output.mjs');
 const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
@@ -111,11 +113,12 @@ async function countWalletSignatures(t, onMessageSigned) {
  * Stand up a real purchase factory with a scripted node, Directory and seller.
  * Every member of `dacsProtocol` is built by `createPurchaseFactory` itself.
  * `password({dir, stateDir})` returns the settings that say where the keystore's password is. With `isDefaultKeystore` the keystore lies where
- * the server looks for it when `DEMOS_KEYSTORE` is unset.
+ * the server looks for it when `DEMOS_KEYSTORE` is unset. `settings` replaces single settings of the environment.
  */
 async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
   isDefaultKeystore = false,
+  settings = {},
   answer = () => 'approve',
   onPagePrepared = null,
   onBroadcast = null,
@@ -316,6 +319,7 @@ async function createFactoryWorld(t, {
     ...password({ dir, stateDir }),
     DEMOS_RPC_URL: RPC_URL,
     DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
+    ...settings,
   };
   const runtimeDeps = {
     fetchImpl: nodeFetch,
@@ -323,9 +327,21 @@ async function createFactoryWorld(t, {
     purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN },
   };
   const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
+  const answerFetch = (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init);
   /** The tools of the real server over the same files, node and Directory. */
-  const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps,
-    fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } }));
+  const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps, fetchImpl: answerFetch } }));
+  /** Runs jobs of entry-child.mjs in another process, over the same files, node and Directory. */
+  async function inChild({ jobs, reported }) {
+    const relay = createServer(async (request, response) => {
+      const { url, init } = JSON.parse(Buffer.concat(await request.toArray()).toString());
+      const answered = await answerFetch(url, init).catch(() => null);
+      response.writeHead(answered?.status ?? 599).end(answered && await answered.text());
+    });
+    await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
+    try {
+      return await runEntry({ jobs: jobs.map(job => ({ env, ...job })), reported, watched: [dir], startAt: clock.now(), relay: `http://127.0.0.1:${relay.address().port}/`, trustedNode, approvalOrigin: APPROVAL_ORIGIN });
+    } finally { relay.closeAllConnections(); await new Promise(resolve => relay.close(resolve)); }
+  }
 
   const stopFn = wrapStopWithClient
     ? (page, signal) => wrapStopWithClient(stopWithClient(page, signal), page, signal)
@@ -393,7 +409,7 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild };
 }
 
 const NO_PASSWORD = {
@@ -765,4 +781,144 @@ test('runtime wires stopWithClient onto the approval page so a client disconnect
   assert.equal(w.node.confirms, 0);
   assert.equal(w.node.broadcasts, 0);
   assert.deepEqual(w.seller.requests, []);
+});
+
+/** Every file below `dir` with its bytes. */
+const filesOf = dir => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+  .map(({ parentPath, name }) => join(parentPath, name)).sort().map(path => [path, readFileSync(path, 'base64')]));
+
+test('through the real server a limit of 4000 DEM lets a purchase reach its first page, 10 DEM do not cover its fees, and without a limit setting nobody is asked', async t => {
+  for (const [cap, code, pages] of [['4000', 'approval_declined', 1], ['10', 'purchase_budget_cap_exceeded', 0], [undefined, 'purchase_limit_invalid', 0], ['', 'purchase_limit_invalid', 0], ['${user_config.daily_cap_dem}', 'purchase_limit_invalid', 0]]) {
+    const w = await createFactoryWorld(t, { settings: { DEMOS_DAILY_CAP_DEM: cap }, answer: () => 'deny' }), answer = await (await w.serverTools())('dacs_buy', w.request);
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([answer.structuredContent.code ?? answer.structuredContent.outcome?.code, w.links.length], [code, pages], `${cap}: ${inspect(answer.structuredContent)}`);
+    assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.budgetLedger().keyedAll()], [{ messages: 0, transactions: 0 }, 0, 0, [], []], String(cap));
+    t.mock.restoreAll();
+  }
+});
+
+test('while the daily limit refuses, a repeated dacs_buy answers the saved view of a started purchase and changes nothing', async t => {
+  const w = await createFactoryWorld(t), { purchaseId } = await (await w.factory.get()).adapter.buy(w.request), limitsFile = join(w.stateDir, 'limits.json');
+  await Promise.allSettled(w.visits);
+  await w.factory.close();
+  assert.ok(w.budgetLedger().spentToday() > 10n * DEM, 'the Start is debited');
+  const saved = readFileSync(limitsFile, 'utf8'), limitOf = dailyCapOs => JSON.stringify({ ...JSON.parse(saved), dailyCapOs: String(dailyCapOs) }) + '\n';
+  const missing = 'purchase_limit_missing', damaged = 'purchase_limit_damaged', used = 'purchase_budget_cap_exceeded', invalid = 'purchase_limit_invalid';
+  const limits = { lowered: [used, limitOf(10n * DEM)], zero: [used, limitOf(0n)], missing: [missing, null], damaged: [damaged, '{broken'] };
+  const put = (file, text) => { if (text === null) rmSync(file, { force: true }); else writeFileSync(file, text); };
+  const refusal = code => ({ code, message: OUTWARD_REFUSALS[code] });
+  // SQLite's own shared index is left out, and so is a log of it that holds nothing.
+  const files = () => Object.fromEntries(Object.entries(filesOf(w.dir)).filter(([path, bytes]) => !path.endsWith('-shm') && !(path.endsWith('-wal') && bytes === '')));
+  const effects = () => [w.links.length, { ...w.sigs }, w.node.confirms, w.node.broadcasts, w.seller.requests.length, w.budgetLedger().keyedAll()];
+  const { verified, ...view } = (await (await w.serverTools())('dacs_purchase_status', { purchaseId })).structuredContent, done = effects();
+  assert.deepEqual([verified, view.purchaseId, view.status, view.outcome.class, view.approvals, view.labels.verification], [false, purchaseId, 'awaiting_approval', 'unknown', { 1: 'approved', 2: 'open' }, 'Saved record only. Not verified.']);
+  assert.doesNotMatch(JSON.stringify(view), /Nothing was signed/);
+  const repeats = [w.request, { purchaseId }];
+
+  await t.test('in a new process', async () => {
+    const others = [{ ...w.request, version: 2 }, { purchaseId: 'pur_' + 'a'.repeat(16) }, { ...w.request, new_purchase: true }], cases = Object.entries(limits).map(([name, [code, text]]) => {
+      const stateDir = join(w.dir, name);
+      mkdirSync(stateDir, { mode: 0o700 });
+      put(join(stateDir, 'limits.json'), text);
+      return [name, code, { DEMOS_STATE_DIR: stateDir }];
+    });
+    cases.push(['no limit setting', invalid, { DEMOS_DAILY_CAP_DEM: undefined }]);
+    const before = files(), rows = await w.inChild({ jobs: cases.map(([, , settings]) => ({ env: { ...w.env, ...settings }, calls: [...repeats, ...others].map(args => ['dacs_buy', args]) })) });
+    for (const [index, [name, code]] of cases.entries()) for (const [at, { answer, databases, requests, links, opened }] of rows[index].entries()) {
+      const isRepeat = at < repeats.length, isNew = at === rows[index].length - 1;
+      expectResult(answer, isRepeat ? view : refusal(code), !isRepeat);
+      assert.deepEqual([databases, requests, links], [isNew ? [] : [w.keystorePath + '.purchases.sqlite'], 0, 0], `${name} ${at}`);
+      assert.deepEqual(opened.filter(path => /lock|wallet-journal/.test(path)), [], `${name} ${at}`);
+    }
+    assert.deepEqual([files(), effects()], [before, done]);
+  });
+
+  await t.test('and with records that cannot be read it only names the limit', async t => {
+    const call = await w.serverTools(), output = watchOutput(t);
+    const faults = { '.purchases.sqlite': 'purchase_store_unavailable', '.purchases.json': 'purchase_journal_unreadable', '': 'keystore_address_unavailable' };
+    t.after(() => writeFileSync(limitsFile, saved));
+    for (const [suffix, fault] of Object.entries(faults)) {
+      const path = w.keystorePath + suffix, kept = readFileSync(path);
+      writeFileSync(path, 'x');
+      try {
+        for (const [code, text] of Object.values(limits)) for (const args of repeats) {
+          put(limitsFile, text);
+          const before = files(), written = output.stderr.length;
+          expectResult(await call('dacs_buy', args), { code }, true);
+          assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${fault} at call\ndacs-buyer dacs_buy: ${code} at call\n`);
+          assert.deepEqual([files(), effects()], [before, done], `${suffix} ${code}`);
+        }
+      } finally { writeFileSync(path, kept); }
+    }
+  });
+
+  await t.test('in the server that has shown it before', async t => {
+    const call = await w.serverTools(), shown = await call('dacs_buy', w.request), output = watchOutput(t);
+    assert.deepEqual([shown.structuredContent.purchaseId, shown.structuredContent.status], [purchaseId, 'awaiting_approval']);
+    t.after(() => writeFileSync(limitsFile, saved));
+    for (const [name, [code, text]] of Object.entries(limits)) for (const args of repeats) {
+      put(limitsFile, text);
+      const before = files(), written = output.stderr.length;
+      expectResult(await call('dacs_buy', args), view);
+      assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
+      assert.deepEqual([files(), effects()], [before, done], name);
+    }
+  });
+});
+
+test('with a count of zero purchases a day nobody is asked, and a count that becomes zero on the open page refuses the approved Start at its debit', async t => {
+  const code = 'purchase_budget_cap_exceeded';
+  for (const [when, pages, listed] of [['before', 0, { code, message: OUTWARD_REFUSALS[code] }], ['on the page', 1, { code }], ['never', 1]]) await t.test(when, async t => {
+    const setCount = dailyPurchases => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), dailyPurchases }) + '\n');
+    const w = await createFactoryWorld(t, { answer() { if (when === 'on the page') setCount(0); return 'approve'; } }), file = join(w.stateDir, 'limits.json');
+    setCount(when === 'before' ? 0 : 1);
+    const spent = w.budgetLedger().spentToday(), answer = await (await w.serverTools())('dacs_buy', w.request);
+    await Promise.allSettled(w.visits);
+    assert.equal(w.links.length, pages);
+    if (listed) {
+      expectResult(answer, listed, true);
+      assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.budgetLedger().keyedAll(), w.budgetLedger().spentToday()], [{ messages: 0, transactions: 0 }, 0, 0, [], spent]);
+    // The control: with room for one purchase the same Start is debited and goes on to its first signature.
+    } else assert.deepEqual([answer.structuredContent.code, w.budgetLedger().keyedAll().length > 0, w.budgetLedger().spentToday() > spent, w.sigs.messages > 0], [undefined, true, true, true], inspect(answer.structuredContent));
+  });
+});
+
+test('under a Node version below the floor buy and status open no journal, database, spend file or keystore, and under the running one they do', async t => {
+  const w = await createFactoryWorld(t), saved = (await (await w.factory.get()).adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+  await w.factory.close();
+  assert.equal(saved.status, 'awaiting_approval');
+  const status = ['dacs_purchase_status', { purchaseId: saved.purchaseId }];
+  const before = filesOf(w.dir), [refused] = await w.inChild({ jobs: [{ calls: [status, ['dacs_buy', { ...w.request, new_purchase: true }], ['dacs_buy', { purchaseId: saved.purchaseId }]] }], reported: '23.3.0' });
+  const listed = { code: 'runtime_unsupported', message: OUTWARD_REFUSALS.runtime_unsupported.replace(process.version, 'v23.3.0') };
+  assert.match(listed.message, /v23\.3\.0/);
+  assert.equal(refused.length, 3);
+  for (const { answer, ...used } of refused) {
+    expectResult(answer, listed, true);
+    assert.deepEqual(used, { opened: [], databases: [], requests: 0, links: 0 });
+  }
+  assert.deepEqual(filesOf(w.dir), before);
+
+  // The control: without another version the status reads the store, and a wallet with no open purchase reaches the first page. So the counters
+  // do see an opening.
+  const [[shown]] = await w.inChild({ jobs: [{ calls: [status] }] });
+  assert.deepEqual([shown.answer.structuredContent.purchaseId, shown.answer.structuredContent.verified], [saved.purchaseId, false]);
+  assert.ok(shown.databases.length > 0 && shown.opened.includes(w.keystorePath), inspect(shown));
+  t.mock.restoreAll();
+  const other = await createFactoryWorld(t), [[buy]] = await other.inChild({ jobs: [{ calls: [['dacs_buy', other.request]] }] });
+  assert.deepEqual([buy.links, buy.databases.length > 0, buy.opened.some(path => path.includes('/spend-ledger.json')), buy.requests > 0], [1, true, true, true], inspect(buy));
+  assert.equal(buy.answer.structuredContent.outcome?.code ?? buy.answer.structuredContent.code, 'approval_declined');
+});
+
+test("a purchase factory called directly refuses a Node version that passes the floor and is outside the client's own range", async t => {
+  const w = await createFactoryWorld(t), before = filesOf(w.dir), jobs = [{ direct: true }];
+  for (const reported of ['22.13.0', '23.4.0', '24.0.0']) {
+    const [[{ answer, databases, links }]] = await w.inChild({ jobs, reported }), after = filesOf(w.dir);
+    assert.deepEqual([answer, databases, links, w.node.confirms, w.node.broadcasts], [{ code: 'runtime_unsupported', built: false }, [], 0, 0, 0], reported);
+    // The keystore and the limits are as they were, and no spend file is there.
+    assert.deepEqual(Object.fromEntries(Object.keys(before).map(path => [path, after[path]])), before, reported);
+    assert.deepEqual(Object.keys(after).filter(path => path.endsWith('spend-ledger.json')), [], reported);
+  }
+  const [[{ answer }]] = await w.inChild({ jobs });
+  assert.deepEqual(answer, { code: null, built: true });
 });

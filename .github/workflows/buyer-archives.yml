@@ -1,0 +1,96 @@
+name: buyer-archives
+
+# Starts only by hand: both jobs need the approval record from a repository variable, and buyer-floor has no refusal tests yet, so it always ends with exit 2.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  buyer:
+    name: buyer archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # The oldest supported release; the suite starts it by this path.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20.19.0"
+      - run: echo "DACS_TEST_NODE_20_19_0=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.3"
+      - name: Save the approval record as it is
+        env:
+          APPROVAL_RECORD: ${{ vars.DACS_BUYER_APPROVAL_RECORD }}
+        run: |
+          mkdir "$RUNNER_TEMP/buyer-archives"
+          echo "DACS_BUYER_CANDIDATE_DIR=$RUNNER_TEMP/buyer-archives" >> "$GITHUB_ENV"
+          node -e '
+            const bytes = Buffer.from(process.env.APPROVAL_RECORD);
+            if (bytes.length < 1 || bytes.length > 16384) { console.error("the approval record is missing or over 16384 bytes"); process.exit(2); }
+            require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/buyer-approval.json", bytes, { flag: "wx" });'
+      # Nothing is installed before the approved archives agree with every lock.
+      - name: Verify the SDK archives
+        run: node scripts/ci/verify-buyer-archives.mjs --approval-record "$RUNNER_TEMP/buyer-approval.json" --repo "$GITHUB_WORKSPACE" --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"
+      - run: node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"
+      - run: node scripts/ci/seed-sdk-cache.mjs buyer "$DACS_BUYER_CANDIDATE_DIR" "$RUNNER_TEMP/buyer-npm-cache"
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/buyer-npm-cache"
+        working-directory: stdio-mcp
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/buyer-npm-cache"
+        working-directory: stdio-mcp/buyer
+      - run: rm -rf dist
+        working-directory: stdio-mcp
+      - run: npm run build
+        working-directory: stdio-mcp
+      # The buyer tests run as in stdio-buyer.yml: every test must pass, except the ones that buyer/expected-failures.json names.
+      - run: npm run test:buyer:expected
+        working-directory: stdio-mcp
+        env:
+          TMPDIR: ${{ runner.temp }}
+      - run: npm run test:buyer:installed
+        working-directory: stdio-mcp
+
+  buyer-floor:
+    name: buyer-floor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20.19.0"
+      - name: Save the approval record as it is
+        env:
+          APPROVAL_RECORD: ${{ vars.DACS_BUYER_APPROVAL_RECORD }}
+        run: |
+          mkdir "$RUNNER_TEMP/buyer-archives"
+          echo "DACS_BUYER_CANDIDATE_DIR=$RUNNER_TEMP/buyer-archives" >> "$GITHUB_ENV"
+          node -e '
+            const bytes = Buffer.from(process.env.APPROVAL_RECORD);
+            if (bytes.length < 1 || bytes.length > 16384) { console.error("the approval record is missing or over 16384 bytes"); process.exit(2); }
+            require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/buyer-approval.json", bytes, { flag: "wx" });'
+      - name: Verify the SDK archives
+        run: node scripts/ci/verify-buyer-archives.mjs --approval-record "$RUNNER_TEMP/buyer-approval.json" --repo "$GITHUB_WORKSPACE" --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"
+      - run: node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"
+      - run: node scripts/ci/seed-sdk-cache.mjs buyer "$DACS_BUYER_CANDIDATE_DIR" "$RUNNER_TEMP/buyer-npm-cache"
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/buyer-npm-cache"
+        working-directory: stdio-mcp
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/buyer-npm-cache"
+        working-directory: stdio-mcp/buyer
+      - run: rm -rf dist
+        working-directory: stdio-mcp
+      - run: npm run build
+        working-directory: stdio-mcp
+      - run: node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"
+      - run: |
+          echo "unverifiable: this job has no runtime refusal suite" >&2
+          exit 2

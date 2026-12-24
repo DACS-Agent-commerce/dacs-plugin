@@ -1,5 +1,6 @@
 // The saved view of a purchase over real purchase stores, journals and the client's own rows. Nothing here signs, sends or opens a wallet.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
@@ -13,7 +14,7 @@ import {approve, awaitingApproval, createWorld, DAY, party, pay, prepare, READ_B
 const {createLocalPurchaseAccount} = await import('@kynesyslabs/dacs-client');
 const {foreignLock, purchaseId} = await import('./store-fixture.mjs');
 const {STAGES, world: reconcileWorld} = await import('./reconcile-fixture.mjs');
-const {createColdStatus} = await import('../../src/cold-status.mjs');
+const {createColdStatus, startedPurchase} = await import('../../src/cold-status.mjs');
 const {createPurchaseViewMapper} = await import('../../src/buyer-adapter.mjs');
 const {createGuards} = await import('../../src/guards.mjs');
 const {outcomeOf} = await import('../../src/outcomes.mjs');
@@ -266,6 +267,34 @@ test("a status read finds only this wallet's own purchases, and refuses another 
   const elsewhere = createColdStatus({keystorePath: join(w.dir, 'none.json'), chainRpcUrl: HTTPS}, () => null);
   for (const given of [undefined, null, '', 'one', 1, {}, [id], `${id}\n`, `../${id}`, id.toUpperCase()]) await assert.rejects(elsewhere(given), {code: 'purchase_id_invalid'}, String(given));
   await assert.rejects(elsewhere(id), {code: 'keystore_address_unavailable'});
+});
+
+test('a request finds the purchase that it names or repeats in the same view, and no other one', async t => {
+  const w = await savedWorld(t), {id, terms, state} = await prepare(w, 'other'), {db, store} = w.store, stranger = party('stranger'), config = {keystorePath: w.keystorePath, chainRpcUrl: HTTPS};
+  const listing = {listingId: 'report-one', version: 1, seller: party('seller').claim}, request = {...listing, newPurchase: false};
+  const key = 'stdio-first:' + createHash('sha256').update(JSON.stringify(Object.values(listing))).digest('hex'), find = asked => startedPurchase(config, () => null, asked);
+  const save = accountId => w.ops().createIdempotent({accountId, kind: 'purchase', idempotencyKey: key, request: {}, status: 'agreement_pending', terms, termsHash: 'c'.repeat(64),
+    expiresAt: new Date(Date.now() + DAY).toISOString(), state}).operation.id;
+  const foreign = save(createLocalPurchaseAccount({db, store, wallet: stranger.address}).accountId);
+  assert.deepEqual([await find(request), await find({purchaseId: foreign}), await find({purchaseId: purchaseId('unknown')})], [null, null, null]);
+
+  const first = save(w.accountId), before = [rowsOf(w), filesOf(w.dir)];
+  for (const asked of [request, {purchaseId: first}]) assert.deepEqual(await find(asked), savedView(w, first));
+  assert.deepEqual(await find({purchaseId: id}), savedView(w, id));
+  for (const asked of [{...request, newPurchase: true}, {...request, version: 2}, {...request, listingId: 'report-two'}, {...request, seller: stranger.claim}]) assert.equal(await find(asked), null, JSON.stringify(asked));
+  assert.deepEqual([rowsOf(w), filesOf(w.dir)], before);
+
+  // A purchase with a payment that may be out is read in the same way.
+  const paid = (await awaitingApproval(w, 'paid')).id;
+  await pay(w, paid);
+  assert.deepEqual(await find({purchaseId: paid}), savedView(w, paid));
+
+  db.prepare("UPDATE operations SET state = '{' WHERE id = ?").run(first);
+  for (const asked of [request, {purchaseId: first}]) await assert.rejects(find(asked), {code: UNAVAILABLE});
+  // Without saved purchases nothing is found, and the keystore is not looked at.
+  const alone = join(w.dir, 'alone.json');
+  fs.writeFileSync(alone, 'x');
+  for (const asked of [request, {purchaseId: first}]) assert.equal(await startedPurchase({keystorePath: alone, chainRpcUrl: HTTPS}, () => null, asked), null);
 });
 
 test('any number of status reads leaves a held purchase held, with its debit and its files as they were', async t => {
