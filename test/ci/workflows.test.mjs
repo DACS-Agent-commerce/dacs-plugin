@@ -1144,6 +1144,21 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     assert.equal(ctrl.requests.length, 4);
   });
 
+  subtest('an archive that holds another package name or another version stops the whole install, also when its bytes match the approval and every lock', async () => {
+    for (const name of [CORE, DEMOSDK]) for (const [label, fields] of [['another name', { name: `${name}-other` }], ['another version', { version: OTHER_VERSION }]]) {
+      const { checkout, record, plan, bundle } = makeDownloadFixture({ bundleOptions: { inside: { [name]: fields } } });
+      const item = bundle.find((entry) => entry.name === name);
+      assert.equal(readJson(path.join(checkout, STDIO_LOCK)).packages[`node_modules/${name}`].integrity, item.integrity, `${name} ${label}: the lock names these bytes`);
+      for (const job of BUYER_JOBS) {
+        const run = await runBuyerWithPlan(job, checkout, record, plan);
+        assert.deepEqual([run.verify.status, run.verify.stdout, run.verify.stderr], [2, '', `${quoted(name)}: archive package.json does not match ${item.version}\n`], `${job} ${name} ${label}`);
+        assert.equal(run.requests.length, 4, `${job} ${name} ${label}: every archive was requested`);
+        assert.deepEqual(readdirSync(run.candidateDir), [], `${job} ${name} ${label}: no archive is left`);
+        assert.equal(run.npmCalls, '', `${job} ${name} ${label}: no npm call`);
+      }
+    }
+  });
+
   subtest('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async () => {
     const assertFailed = (run, status, expectedLine, label) => {
       assert.equal(run.verify.status, status, `${label}: ${run.verify.stderr}`);

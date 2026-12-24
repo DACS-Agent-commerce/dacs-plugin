@@ -152,11 +152,14 @@ export function makeTgz(files) {
   return gzipSync(Buffer.concat(blocks));
 }
 
-/** Creates valid .tgz files on disk for each { name, version } package, with core carrying ./wire and TP1_APPROVED_IDENTITY_RECORD. */
-export function makeBuyerArchiveBundle(packages, { coreWireTarget = './wire.js', coreWireText = 'export const TP1_APPROVED_IDENTITY_RECORD = Object.freeze({});\n', includeCoreWireFile = true } = {}) {
+/**
+ * Creates valid .tgz files on disk for each { name, version } package, with core carrying ./wire and TP1_APPROVED_IDENTITY_RECORD.
+ * `inside` maps a package name to the fields that the package.json in its archive holds instead; the digest is always that of the written file.
+ */
+export function makeBuyerArchiveBundle(packages, { inside = {}, coreWireTarget = './wire.js', coreWireText = 'export const TP1_APPROVED_IDENTITY_RECORD = Object.freeze({});\n', includeCoreWireFile = true } = {}) {
   const dir = makeTempDir('buyer-tgz');
   return packages.map(({ name, version }) => {
-    const pkgJson = { name, version, ...(name === '@kynesyslabs/dacs' && coreWireTarget !== null ? { exports: { './wire': coreWireTarget } } : {}) };
+    const pkgJson = { name, version, ...(name === '@kynesyslabs/dacs' && coreWireTarget !== null ? { exports: { './wire': coreWireTarget } } : {}), ...inside[name] };
     const entries = { 'package/package.json': JSON.stringify(pkgJson) };
     if (name === '@kynesyslabs/dacs' && coreWireTarget && includeCoreWireFile) {
       entries[`package/${coreWireTarget.replace(/^\.\//, '')}`] = coreWireText;
