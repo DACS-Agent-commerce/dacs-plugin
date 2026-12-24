@@ -626,11 +626,12 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
  * approved network record. An approved `buy` goes on until the order record is verified on the network. It never asks for the payment.
+ * `purchasesOf({listingId, version, seller})` answers the IDs of all saved purchases of a Listing.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  */
-export function createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, requirePassword = () => {} }) {
-  needFunctions(requirePassword, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
+export function createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
+  needFunctions(requirePassword, purchasesOf, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed, lane });
@@ -725,6 +726,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     });
   }
 
+  /** Whether the saved time of a purchase is over while it is open, or while an ended one still has an amount reserved. */
+  const isOverdue = kept => approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && isKept(kept.id)));
+
   return Object.freeze({
     async buy(args) {
       const { newPurchase, ...request } = purchaseInput(args, 'newPurchase');
@@ -733,7 +737,11 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       const { listingId, version, seller } = request;
       const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : `stdio-first:${createHash('sha256').update(JSON.stringify([listingId, version, seller])).digest('hex')}`;
       const known = newPurchase ? null : readers.operationByKey(idempotencyKey), isKnown = known !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
-      if (isKnown && approvalDeadlineMs(known) <= clock.now() && (UNPAID.includes(known.status) || (ENDED.includes(known.status) && isKept(known.id)))) {
+      // No repeat finds a purchase that was started as a new one, so each call first ends the overdue ones of its Listing. A failure ends nothing.
+      for (const id of orElse(() => purchasesOf(request), [])) if (id !== known?.id) {
+        try { const kept = readers.operation(id); if (isOverdue(kept)) await endOverdue(kept); } catch { /* It stays as it is. */ }
+      }
+      if (isKnown && isOverdue(known)) {
         // A failure ends nothing, and the saved purchase says how far it came.
         await endOverdue(known).catch(() => {});
         const left = readers.operation(known.id);
@@ -810,5 +818,5 @@ export function unboundPurchasePorts() {
   return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
     walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: Object.freeze({ requireReconciled: rejects, heldStep: refuses }),
     journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses),
-    anchorPermit: port(['withStep']), savedPurchases: port(['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']), binding: Object.freeze({}) };
+    anchorPermit: port(['withStep']), savedPurchases: port(['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']), binding: Object.freeze({}), purchasesOf: refuses };
 }

@@ -237,7 +237,8 @@ function readHandoffSecret(db) {
 }
 
 /** Build the client's purchase service and its protocol factory on an open store, which stays the caller's to close. `readers` need no
- * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. Throws TypeError('stop_seam_invalid') first,
+ * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. `purchasesOf({listingId, version, seller})`
+ * answers the IDs of all saved purchases of one Listing, the oldest first. Throws TypeError('stop_seam_invalid') first,
  * then purchase_store_option_invalid with the `option`, the refusal of a missing handoff secret, or the client's own construction errors. */
 export function buildPurchaseService({db, store, coordinates, admission, wallet, origin, stopped, chain, verifier, service: listingService,
   config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs} = {}) {
@@ -254,7 +255,10 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   // A service with a member nobody reviewed keeps no purchase open after its day.
   late.open = Object.keys(service).every(name => PURCHASE_SERVICE_MEMBERS.includes(name));
   if (openHandles.has(db)) feeTies.set(service, {db, chain});
-  return Object.freeze({service, protocol, accountId, readers: Object.freeze({
+  const ofListing = `SELECT id FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
+    AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
+  const purchasesOf = ({listingId, version, seller}) => db.prepare(ofListing).all(accountId, listingId, version, seller).map(({id}) => id);
+  return Object.freeze({service, protocol, accountId, purchasesOf, readers: Object.freeze({
     operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
     operationByKey(key) {
       if (!isText(key)) throw refusal('buy_input_invalid');
