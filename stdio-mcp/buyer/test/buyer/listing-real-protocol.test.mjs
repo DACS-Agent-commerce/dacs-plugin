@@ -61,6 +61,9 @@ const allowed = {
   'test/helpers/start-client.mjs': {replaces: "two exports of the client as buyer-adapter.mjs imports it, for start tests",
     names: ['*?double=adapter', '/buyer/src/buyer-adapter.mjs', '?double=', '@kynesyslabs/dacs-client', 'adapter', 'module'],
     preloads: []},
+  // It keeps the parts that buyer-adapter.mjs hands to one function of the purchase server. The real function runs.
+  'test/helpers/start-resume-parts.mjs': {replaces: 'nothing: it notes the parts and the calls of the start resume',
+    names: ['*?observe=start-resume', './start-resume.mjs', '/buyer/src/buyer-adapter.mjs', '?observe=', 'module', 'start-resume'], preloads: []},
   // It runs alone in a process that install-archive.test.mjs starts.
   'test/helpers/seller-held-entry.mjs': {replaces: "one function of the client's seller connector, and one text of its protocol code when the caller names a cut",
     names: ['* holds the replaced text once', 'dacs/*'], preloads: []},
