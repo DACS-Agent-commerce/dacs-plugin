@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalize, CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS, readAnchorReservedWriteId } from '@kynesyslabs/dacs-client';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
+import { createPayDriver } from './engine-pay.mjs';
 import { projectBuyerListing } from './listing.mjs';
 import { earlierAttemptsOf, endingOf, isClientAnswer, limitRefusal, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
@@ -575,8 +576,39 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
   const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });
-  // eslint-disable-next-line no-unused-vars -- the function is not called yet
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
+  const asking = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
+  function moveIdFor(purchaseId) {
+    const { revision, moves = [] } = journal.liveView(), keys = ['anchor', 'payment'].map(s => JSON.stringify([purchaseId, s]));
+    const open = moves.filter(m => m?.state === 'open' && keys.includes(m.key));
+    if (!open.length) return `roll:${purchaseId}:${revision}`;
+    const prefixes = new Set(open.map(m => {
+      const suffix = ':' + m.stage;
+      demand(m.key === JSON.stringify([purchaseId, m.stage]) && typeof m.moveId === 'string' && m.moveId.endsWith(suffix), 'purchase_budget_reconciliation_required');
+      return m.moveId.slice(0, -suffix.length);
+    }));
+    const [prefix] = prefixes, match = prefixes.size === 1 ? /^roll:([^:]+):(0|[1-9][0-9]*)$/.exec(prefix) : null;
+    demand(match && match[1] === purchaseId && Number.isSafeInteger(Number(match[2])) && Number(match[2]) < revision, 'purchase_budget_reconciliation_required');
+    return prefix;
+  }
+  const rolloverFor = purchaseId => ({ owner }) => { demand(journal.isLive(owner), 'purchase_lane_owner_required'); return lane.rolloverIfDue(owner, { purchaseId, moveId: moveIdFor(purchaseId) }); };
+  async function verifyPayPrice(operation) {
+    const { listing: { listingId, version }, seller: { claim: seller }, price: { amountOs } } = operation.terms;
+    const checked = await verifier.verify({ listingId, version, seller, purchaseId: operation.id, fresh: true });
+    if (checked?.transactable !== true || checked?.price?.amountOs !== amountOs) refuse('terms_changed');
+  }
+  const whileAsking = async (id, run) => { asking.add(id); try { return await run(); } finally { asking.delete(id); } };
+  async function payFrame(step) {
+    const isPayEffect = step.approval === 2 && step.stages.length > 0;
+    const result = await runStepFrame({
+      ...step, rollover: undefined,
+      record: ctx => step.record({ ...ctx, rollover: rolloverFor(step.purchaseId), verifyPrice: verifyPayPrice, isStopped, whileAsking }),
+      ...(isPayEffect ? { async afterCleanup({ owner, result: out }) { if (out?.confirmedCancellation === true || out?.paymentClaimed === true) await reconciliation.run(owner, { purchaseId: step.purchaseId }); } } : {}),
+    });
+    return result && typeof result === 'object' && Object.hasOwn(result, 'view') ? result.view : result;
+  }
+  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf });
+  void payDriver;
 
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. */
   async function requirePurchasable(request) {
@@ -657,6 +689,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       const operation = readers.operation(id);
       if (!created) {
         if (operation.status === 'agreement_pending') gates.payee(operation);
+        if (operation.status === 'awaiting_approval' && asking.has(operation.id) && approvalDeadlineMs(operation) > clock.now()) {
+          return Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: null }), next: 'resume' });
+        }
         // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
         return (['cancelled', 'expired'].includes(operation.status) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
       }
@@ -704,7 +739,7 @@ export function createPurchaseTools(buyer, onError = () => {}) {
 export function unboundPurchasePorts() {
   const refuses = () => refuse('purchase_store_unavailable'), rejects = async () => refuses();
   const port = (names, answer = rejects) => Object.freeze(Object.fromEntries(names.map(name => [name, answer])));
-  return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
+  return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode', 'assertSellerReceiptReservation']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
     walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: port(['requireReconciled']),
     journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses),
     anchorPermit: port(['withStep']), savedPurchases: port(['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']), binding: Object.freeze({}) };
