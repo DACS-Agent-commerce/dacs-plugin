@@ -780,7 +780,13 @@ async function purchaseFlow(id) {
   }
   const recheckAction = () => action('Re-check DACS steps', async () => {
     explicitRecheck = true;
-    try { render(await recheckUntilSettled()); } finally { explicitRecheck = false; }
+    try { render(await recheckUntilSettled()); } catch (error) {
+      if (error?.code === 'payment_recovery_uncertain' && typeof unsent === 'object' && unsent && !unsent.ended && lastView) {
+        unsent = { ended: true };
+        render(lastView);
+      }
+      throw error;
+    } finally { explicitRecheck = false; }
   }, { cls: 'secondary', id: 'dacs-recheck' });
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
