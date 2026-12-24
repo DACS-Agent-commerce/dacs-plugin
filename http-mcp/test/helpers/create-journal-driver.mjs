@@ -197,7 +197,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
     if (answer.status !== 200) entry.errorBody = answer.body.toString();
     return answer;
   }
-  const { h, proxy } = await startHttpsApp(t, { node, now: clock.now, exchange, appOptions: { recorderNamespace } }), publicOrigin = proxy.origin;
+  const { h, proxy, settings } = await startHttpsApp(t, { node, now: clock.now, exchange, appOptions: { recorderNamespace } }), publicOrigin = proxy.origin;
   const mnemonic = new Demos().newMnemonic(256);
   const signer = new Demos();
   await signer.connectWallet(mnemonic, { algorithm: 'ed25519' });
@@ -406,7 +406,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
   }
 
   return {
-    h, node, clock, publicOrigin, accountId, address, mnemonic, session, gate, ports, clientJournal, transportBinding,
+    h, settings, node, clock, publicOrigin, accountId, address, mnemonic, session, gate, ports, clientJournal, transportBinding,
     indexedDB, locks, fakeClock, DriverDemos,
     journalRequests, relayRequests, claimRequests, purchaseRequests, signEvents, innerSignCalls,
     seedPurchase, seedApproved, seedAndClaim,

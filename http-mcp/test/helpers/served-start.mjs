@@ -44,8 +44,9 @@ export function signedAnswers(p, delivery) {
 
 /**
  * Opens the page of driver `d` and unlocks its wallet. `onSession` may wrap the session that the page gets, `indexedDB` is this
- * browser's database, `module` another instance of the Start module, as a second tab has. Returns the page: `click(p, options)` runs the Start of a seeded purchase, `dialogs` are the approvals that were
- * asked, `posts` the paths that the page posted to, `lock()` is the wallet UI's lock, and `api` asks a route as the page does.
+ * browser's database, `module` another instance of the Start module, as a second tab has. Returns the page: `click(p, options)`
+ * runs the Start of a seeded purchase (`answers: null` sends its requests to the app), `dialogs` are the approvals that were asked,
+ * `posts` the paths that the page posted to, `lock()` is the wallet UI's lock, and `api` asks a route as the page does.
  */
 export async function openServedPage(t, d, { onSession = (session) => session, indexedDB = d.indexedDB, sdk = true, module = start } = {}) {
   const w = { dialogs: [], posts: [], scripts: new Map(), session: null };
@@ -75,8 +76,8 @@ export async function openServedPage(t, d, { onSession = (session) => session, i
     return json;
   };
   w.click = (p, options = {}) => {
-    const answers = options.answers ?? signedAnswers(p, d.ports.delivery.forOperation(p.id)), base = `/portal/api/purchase/${p.id}/intent`;
-    w.scripts.set(`${base}/start`, answers.start).set(`${base}/sign`, answers.sign);
+    const answers = options.answers === undefined ? signedAnswers(p, d.ports.delivery.forOperation(p.id)) : options.answers, base = `/portal/api/purchase/${p.id}/intent`;
+    if (answers) w.scripts.set(`${base}/start`, answers.start).set(`${base}/sign`, answers.sign);
     return module.run({ id: p.id, token: p.token, address: d.address, api: options.api ?? w.api, log: options.log ?? (() => {}), recheck: options.recheck });
   };
   return w;
