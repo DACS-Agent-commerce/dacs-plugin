@@ -77,10 +77,11 @@ requires its original `wallet-journal.sqlite` on startup.
 
 Schema version 4 requires the two delivery tables with the delivery's fee limit,
 `purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, and the
-five triggers: four that keep a withdrawn purchase from an approval (`withdrawn_before_approval`),
+six triggers: four that keep a withdrawn purchase from an approval (`withdrawn_before_approval`),
 a payment handoff (`withdrawn_before_handoff`), a delivery insert (`withdrawn_before_delivery`), or
-a delivery claim (`withdrawn_before_claim`), and one that forbids deleting a delivery row
-(`agreement_create_deliveries_no_delete`). There is no migration.
+a delivery claim (`withdrawn_before_claim`), one that forbids deleting a delivery row
+(`agreement_create_deliveries_no_delete`), and one that keeps the owner, wallet, binding and
+delivery of a recovery row fixed (`purchase_session_recovery_fixed`). There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
@@ -110,7 +111,9 @@ the delivery. A failed read leaves it pending. Retry the same request to check a
 
 The response gives `retirement.state`. Retirement is refused with `readback_only`
 when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
-the signed relay lane is `signed` or cannot be read. Both `pending-retirement` and
+the signed relay lane is `signed` or cannot be read, also with purchases off. No route
+writes a `result` event: `/result` reports go to the client journal, where the retire
+route reads them before it asks for the retirement. Both `pending-retirement` and
 `retired` block effect authority (new browser stages, recovery passes, signed relay
 grants, admissions, leases and sends). Reads and result reports remain available.
 A retry after `retired` returns that state without another nonce read or result check,

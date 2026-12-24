@@ -1,53 +1,50 @@
 // Worker thread for two-connection SQLite race tests: runs an action on its own database connection
-// and synchronizes with the main thread via SharedArrayBuffer while holding a write transaction.
+// and synchronizes with the main thread (two-conn-race.mjs) via SharedArrayBuffer. A `-hold` action keeps its write
+// transaction open; a `-wait` action begins while the main thread holds its own and answers `waited`, whether its
+// transaction opened only after the main thread let go.
 import { parentPort, workerData } from 'node:worker_threads';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createApprovalWithdrawal } from '../../src/sdk/approval-withdrawal.mjs';
 import { createAgreementCreateDelivery } from '../../src/portal/agreement-create-delivery.mjs';
 import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
+import { GATE, HOLD_MS, LIMIT_MS, raise } from './two-conn-race.mjs';
 
-const { databasePath, action, operationId, accountId, nowMs, sab, holdMs = 40, retireArgs } = workerData;
-const gate = sab ? new Int32Array(sab) : null;
+const { databasePath, action, operationId, accountId, nowMs, sab, retireArgs } = workerData;
+const gate = new Int32Array(sab), holds = action.endsWith('-hold');
 const db = openDatabase(databasePath);
+let entered = false, waited = false;
 
-function holdInsideTx() {
-  if (!gate) return;
-  Atomics.store(gate, 0, 1);
-  Atomics.notify(gate, 0);
-  // Keep the write transaction open briefly so the other connection blocks on SQLite's write lock.
-  Atomics.wait(gate, 1, 0, holdMs);
+// Runs at the first read or clock call inside the write transaction.
+function inTransaction() {
+  if (entered || !db.isTransaction) return;
+  entered = true;
+  if (!holds) { waited = Atomics.load(gate, GATE.letGo) === 1; return; }
+  raise(gate, GATE.held);
+  Atomics.wait(gate, GATE.never, 0, HOLD_MS);
 }
 
+function run() {
+  const now = () => { inTransaction(); return nowMs; };
+  if (action.startsWith('withdraw-')) return createApprovalWithdrawal({ db, now })(operationId, accountId);
+  if (!action.startsWith('retire-')) throw new Error(`unknown action: ${action}`);
+  const signedLane = createSignedLaneReader({ db });
+  return createAgreementCreateDelivery({
+    db, starts: { current: () => null, get: () => null }, signedLane: (input) => { inTransaction(); return signedLane(input); }, now,
+    gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false },
+  }).retire(retireArgs);
+}
+
+const answer = (fields) => parentPort.postMessage({ ...fields, ...(!holds && { waited }) });
 try {
-  if (action === 'withdraw-hold') {
-    const withdraw = createApprovalWithdrawal({ db, now: () => { holdInsideTx(); return nowMs; } });
-    parentPort.postMessage({ ok: true, result: withdraw(operationId, accountId) });
-  } else if (action === 'withdraw-wait') {
-    const withdraw = createApprovalWithdrawal({ db, now: () => nowMs });
-    if (gate) Atomics.wait(gate, 0, 0, 5000);
-    parentPort.postMessage({ ok: true, result: withdraw(operationId, accountId) });
-  } else if (action === 'retire-hold' || action === 'retire-wait') {
-    const signedLane = createSignedLaneReader({ db });
-    let held = false;
-    const delivery = createAgreementCreateDelivery({
-      db, starts: { current: () => null, get: () => null }, signedLane,
-      gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false },
-      now: () => {
-        if (action === 'retire-hold' && !held) { held = true; holdInsideTx(); }
-        return nowMs;
-      },
-    });
-    if (action === 'retire-wait' && gate) Atomics.wait(gate, 0, 0, 5000);
-    parentPort.postMessage({ ok: true, result: delivery.retire(retireArgs) });
-  } else {
-    throw new Error(`unknown action: ${action}`);
-  }
+  parentPort.postMessage({ ready: true });
+  Atomics.wait(gate, holds ? GATE.begun : GATE.held, 0, LIMIT_MS);
+  if (!holds) raise(gate, GATE.begun);
+  answer({ ok: true, result: run() });
 } catch (error) {
-  if (gate && Atomics.load(gate, 0) === 0) {
-    Atomics.store(gate, 0, 1);
-    Atomics.notify(gate, 0);
-  }
-  parentPort.postMessage({ ok: false, code: error?.code ?? null, causeCode: error?.causeCode ?? null, message: error?.message ?? String(error) });
+  // The main thread may be blocked on either flag; the answer then shows the reason.
+  raise(gate, GATE.held);
+  raise(gate, GATE.begun);
+  answer({ ok: false, code: error?.code ?? null, causeCode: error?.causeCode ?? null, message: error?.message ?? String(error) });
 } finally {
   if (db.isOpen) db.close();
 }
