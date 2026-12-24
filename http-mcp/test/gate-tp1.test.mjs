@@ -2,7 +2,7 @@
 // `signed` holds what the wallet signed after the gate's consent, so an empty list means zero signer calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compositeVerificationAddress, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, identityBundleHash, sha256Hex } from '@kynesyslabs/dacs';
+import { compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, identityBundleHash, sha256Hex, signedBytes } from '@kynesyslabs/dacs';
 import { PAID_WRITE_FEE_CEILING_OS as ceiling } from '@kynesyslabs/dacs-client';
 import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../public/portal/seller-session-delegation.mjs';
 import { createIntentGate, START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
@@ -10,8 +10,11 @@ import * as portal from '../public/portal-intent/intent.mjs';
 import { createSignatureJournal } from '../public/portal-intent/signature-journal.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { sellerTextLine } from '../public/portal/seller-text.mjs';
-import { PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
+import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
+import { createChallengeService, PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
+import express from 'express';
 import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
+import { deliveryWorld } from './helpers/create-delivery-world.mjs';
 import { UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
 import { captureWalletDebit, now, offlinePurchase, party, purchase, tp1CreateContent } from './helpers/tp1-create-content.mjs';
 
@@ -38,14 +41,21 @@ function walletGate({ claimSignature, dialog = () => true } = {}) {
 
 const okSubmit = async (sig) => sig;
 
-/** An approved testnet Start, brought up to `stage` (open, identity, agreement). */
-async function started(stage = 'open', { record, ...options } = {}) {
-  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
+/** An approved testnet Start, brought up to `stage` (open, identity, agreement). `deadlineSec` is the delivery time its Listing gives. */
+async function started(stage = 'open', { record, deadlineSec, ...options } = {}) {
+  const verifiedListing = structuredClone(c0.input.verifiedListing);
+  if (deadlineSec) {
+    const { listing, pin } = verifiedListing;
+    listing.terms.deadlineSecAfterCommit = deadlineSec;
+    pin.contentHash = contentHash(listing);
+    listing.signature.value = party(2).signBytes(signedBytes('dacs-listing:v1:', pin.contentHash)).toString('base64url');
+  }
+  const input = purchase(sameWireProfile, { verifiedListing });
   if (record) input.start.intent.id = record;
   const w = walletGate(options), intent = await portal.buildIntent(input);
   const bundle = structuredClone(c0.input.buyer.identityBundle);
   delete bundle.presentation;
-  const generatedAt = c0.input.generatedAt - 1, draft = deriveFixedPriceAgreement({ ...structuredClone(c0.input), generatedAt });
+  const generatedAt = c0.input.generatedAt - 1, draft = deriveFixedPriceAgreement({ ...structuredClone(c0.input), verifiedListing, generatedAt });
   const idMessage = `dacs-bundle-presentation:v1:${identityBundleHash(c0.input.buyer.identityBundle)}`;
   const delMessage = portal.delegationMessage(intent, input.start.delegation.payload, { now, check: checkSellerSessionDelegation }).message;
   Object.assign(w, { intent, bundle, generatedAt, draft, plan: createFixedPriceAgreementSigningPlan(draft), challenge: { sessionNonce: bundle.sessionNonce, expiresAt: now + 60_000 },
@@ -64,7 +74,7 @@ async function started(stage = 'open', { record, ...options } = {}) {
 
 /** The claim answer as the server renders it for this Start. `line` changes one binding line, `ttl` the challenge's life. */
 function served(w, { ttl = 300_000, state = 'issued', line = {}, statement = PURPOSES.AGREEMENT_CREATE_CLAIM, origin = ORIGIN, address = w.wallet, issuedAt = w.time, nonce = 'n'.repeat(22) } = {}) {
-  const delivery = { id: 'd'.repeat(22), state, requestHash: sha256Hex('request'), feeCeilingOs: '4000000000' };
+  const delivery = { id: 'd'.repeat(22), state, requestHash: sha256Hex('request'), feeCeilingOs: '4000000000', retirement: null };
   const expiresAt = new Date(w.time + ttl).toISOString();
   const binding = { operation: w.intent.purchase, 'terms-hash': w.intent.termsHash, 'agreement-hash': w.plan.agreementHash, start: w.intent.record, delivery: delivery.id,
     'request-hash': delivery.requestHash, 'delivery-expires': String(w.intent.expiresAt), account: w.intent.account, ...line };
@@ -216,6 +226,21 @@ test('after a pending, an accepted and a signed resume the Agreement draft is st
   }
 });
 
+test('an Agreement is not signed once its delivery deadline is over, and one signed before is still read back', async () => {
+  for (const [late, step] of [[-1, 'sign'], [0, 'sign'], [1, 'sign'], [1, 'note']]) {
+    // This seller gives five minutes, so its deadline ends inside the Start's own ten.
+    const w = await started('open', { deadlineSec: 300 }), { gate, draft } = w;
+    await gate.noteIdentity(w.bundle, { challengeNonce: w.challenge.sessionNonce });
+    gate.noteChallengeGeneratedAt(w.generatedAt);
+    await gate.checkVetRefs(w.vetRefs, draft);
+    w.time = draft.terms.deadline + late;
+    if (step === 'note') await gate.noteAgreement(draft);
+    else if (late < 0) await gate.signAgreement(draft, { submit: okSubmit });
+    else await assert.rejects(gate.signAgreement(draft, { submit: okSubmit }), mismatch('expiry'));
+    assert.equal(w.signed.length, step === 'sign' && late < 0 ? 1 : 0, `${step} ${late}`);
+  }
+});
+
 test('the purchase\'s challenge time is kept once: a second different or an unreadable one is refused', async () => {
   const w = await started('identity'), { gate } = w;
   for (const value of [undefined, null, '1', 1.5, -1, NaN]) assert.throws(() => gate.noteChallengeGeneratedAt(value), mismatch('agreement'));
@@ -324,6 +349,39 @@ test('the claim the wallet derives is the server\'s own message for the same inp
   assert.equal(w.signed[2], answer.message);
 });
 
+/** The answer of the app's own claim route for the Start of `w`, over a saved request whose withdrawal events have these `states`. */
+async function routeAnswer(t, w, states = []) {
+  const world = deliveryWorld({ clock: { at: now, now: () => w.time } }), { intent } = w; t.after(() => world.close());
+  assert.equal((await world.send(world.request, { feeCeilingOs: '4000000000' })).error.code, 'outcome_unknown', 'the request is saved');
+  const { delivery_id: id } = world.db.prepare('SELECT delivery_id FROM agreement_create_deliveries').get();
+  states.forEach((state, at) => world.db.prepare("INSERT INTO agreement_create_events VALUES (?, ?, 'retirement', ?, ?)").run(id, at + 1, JSON.stringify({ state }), iso(now)));
+  world.db.prepare("INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(intent.account, intent.account, iso(now));
+  // The purchase, its account and its Start are this gate's; the saved request, the route and the challenge service are the app's.
+  const operation = { id: intent.purchase, accountId: intent.account, termsHash: intent.termsHash, expiresAt: iso(intent.expiresAt),
+    terms: { buyer: { wallet: w.wallet } }, state: { protocol: { planned: { plan: { agreementHash: w.plan.agreementHash } } } } };
+  const start = { id: intent.record, operationId: operation.id, accountId: operation.accountId, wallet: w.wallet, termsHash: operation.termsHash, expiresAt: intent.expiresAt };
+  const app = express().use(createAgreementCreateRouter({ delivery: { ...world.delivery, bindStart: () => true, forOperation: () => world.delivery.forOperation('purchase') },
+    challenges: createChallengeService({ db: world.db, origin: ORIGIN, ttlSeconds: 300, now: () => w.time }), purchases: { portalOperation: () => operation },
+    accounts: { walletOwner: () => operation.accountId }, relayAccess: world.relayAccess, starts: { current: () => start, get: () => start }, now: () => w.time }));
+  const server = app.listen(0, '127.0.0.1'); t.after(() => { server.close(); server.closeAllConnections(); });
+  await new Promise((resolve) => server.once('listening', resolve));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/portal/api/purchase/${operation.id}/agreement-create/challenge`,
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: portal.canonicalJson({ start: start.id, token: 'purchase' }) });
+  const answer = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(answer));
+  return answer;
+}
+
+test('the wallet signs the answer of the app\'s own claim route, and none for a request that is being withdrawn or was', async (t) => {
+  for (const [states, retirement] of [[[], null], [['pending'], 'pending-retirement'], [['pending', 'retired'], 'retired']]) {
+    const w = await started('agreement'), answer = await routeAnswer(t, w, states);
+    assert.deepEqual([answer.delivery.state, answer.delivery.retirement], ['issued', retirement]);
+    assert.deepEqual(Object.keys(answer.delivery).sort(), Object.keys(served(w).delivery).sort(), 'the hand-made answer of this file has the same members');
+    if (retirement === null) await claim(w, answer); else await assert.rejects(claim(w, answer), mismatch('claim'));
+    assert.deepEqual(w.signed.slice(2), retirement === null ? [answer.message] : []);
+  }
+});
+
 const statement = 'Claim this purchase\'s one Agreement record request with this wallet.';
 const refusedClaims = {
   'the answer is missing': ['claim', () => null],
@@ -333,6 +391,10 @@ const refusedClaims = {
   'the challenge id has another form': ['claim', (answer) => ({ ...answer, challengeId: 'chl_short' })],
   'the delivery has an extra member': ['claim', has({ kind: 'other' })],
   'the delivery has no fee limit member': ['claim', (answer) => ({ ...answer, delivery: without(answer.delivery, 'feeCeilingOs') })],
+  'the delivery does not say whether it was withdrawn': ['claim', (answer) => ({ ...answer, delivery: without(answer.delivery, 'retirement') })],
+  'the delivery is being withdrawn': ['claim', has({ retirement: 'pending-retirement' })],
+  'the delivery was withdrawn': ['claim', has({ retirement: 'retired' })],
+  'the delivery\'s withdrawal is unknown': ['claim', has({ retirement: undefined })],
   'the delivery id has another form': ['claim', has({ id: 'd' })],
   'the delivery\'s request hash is not a hash': ['claim', has({ requestHash: 'A'.repeat(64) })],
   'the delivery state is claimed': ['claim', has({ state: 'claimed' })],

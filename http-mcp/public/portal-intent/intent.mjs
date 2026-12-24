@@ -664,8 +664,9 @@ export function createClaimMessage(intent, served, { origin, start, agreementHas
   if (start !== intent.record || !plainOrigin(origin)) bad('is for another Start or origin');
   const delivery = served?.delivery;
   if (!exactKeys(served, ['challengeId', 'message', 'expiresAt', 'delivery']) || typeof served.challengeId !== 'string' || !/^chl_[A-Za-z0-9_-]{16}$/.test(served.challengeId)
-    || !exactKeys(delivery, ['id', 'state', 'requestHash', 'feeCeilingOs']) || typeof delivery.id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(delivery.id) || !isHex64(delivery.requestHash)) bad('has an unexpected shape');
+    || !exactKeys(delivery, ['id', 'state', 'requestHash', 'feeCeilingOs', 'retirement']) || typeof delivery.id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(delivery.id) || !isHex64(delivery.requestHash)) bad('has an unexpected shape');
   if (delivery.state !== 'issued') bad('was already used, or its delivery ended');
+  if (delivery.retirement !== null) bad('is for a request that may have been withdrawn');
   createFeeLimit(intent, delivery.feeCeilingOs);
   const { message, expiresAt } = served;
   if (typeof message !== 'string' || message.length > 4096 || message.includes('\r')) bad('is not a readable message');

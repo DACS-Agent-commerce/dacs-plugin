@@ -760,7 +760,9 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       const checked = current('agreement');
       const mine = generation;
       const derived = await agreementFor(checked, draft);
-      const signature = await signDerived('agreement', derived.message, mine, undefined, { purpose: 'agreement', submit });
+      // Testnet: no new signature once the delivery deadline is over. noteAgreement still reads back an Agreement signed before.
+      const expiresAt = checked.profile === TP1_KIND ? draft.terms.deadline : undefined;
+      const signature = await signDerived('agreement', derived.message, mine, expiresAt, { purpose: 'agreement', submit });
       agreementHash = derived.agreementHash;
       return signature;
     },
