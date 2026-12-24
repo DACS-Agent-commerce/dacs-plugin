@@ -1,0 +1,260 @@
+// Lets a person at a terminal repair the records of one part of a purchase whose journal and spending file disagree. It shows what the
+// records, the wallet's own history and the chain say, asks for the purchase ID, reads all of it again and then calls the reservation lane
+// once. Which part, which repair and which amounts follow from the records alone. Nothing here signs, sends, reserves or raises anything,
+// and an answer that is missing, changed or unclear repairs nothing.
+import * as fs from 'node:fs';
+import {isDeepStrictEqual} from 'node:util';
+import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
+import {osToDem} from '../dist/amount.js';
+import {reservationKey} from '../dist/spend.js';
+import {endingOf} from './outcomes.mjs';
+import {isPurchaseId} from './purchase-id.mjs';
+import {paymentIssued} from './purchase-store.mjs';
+import {UNSENT} from './reservation-lane.mjs';
+
+const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation';
+const LINE_BYTES = 256, LINE_END = 10, NAME_LENGTH = 128, CONTROLS = /[\x00-\x1f\x7f-\x9f]/;
+/** The parts of a purchase in the order in which they are looked at. */
+const PARTS = {anchor: 'Order record', payment: 'Payment to the seller'};
+const ABANDON = 'abandoned-no-write', LINK = 'link-ledger-only', REPLAY = 'replay-settlement';
+const ZERO = {priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n};
+const TEXT = {
+  noTerminal: 'This command needs a person at a terminal. Nothing was read or changed.',
+  terminalFailed: 'The terminal could not be read or written. This command made no repair.',
+  argument: 'Give exactly one purchase ID. Nothing was read or changed.',
+  settings: 'The settings of this command are missing or not accepted. Nothing was opened.',
+  status: 'The saved purchase cannot be read. Nothing was opened.',
+  notice: 'Opening runs the same checks as starting the app. It can finish work already proved for any purchase, including recording a payment or freeing a reserved amount. '
+    + 'Stopping does not undo that work. Your confirmation covers only the part shown below.',
+  opening: 'Opening stopped. Earlier work may have completed. Close the app and check the records again.',
+  notHeld: 'The opening check found no mismatch hold for this purchase. This command made no repair.',
+  heldElsewhere: 'This purchase is held for another reason, which this command cannot end.',
+  moved: 'The saved purchase changed while its records were opened. Start the command again.',
+  unclear: 'The records give no clear answer. I cannot offer a repair.',
+  cannot: 'This command cannot repair these records. Resume this purchase in the app to check again.',
+  askName: 'Type your name for the record. Press Enter to stop.',
+  noName: 'No name was given. This command made no repair.',
+  askId: 'To confirm exactly this, type the purchase ID. Press Enter to stop.',
+  noId: 'The purchase ID was not typed. This command made no repair.',
+  changed: 'Something changed since you read this. I did not apply this repair. Start the command again.',
+  unconfirmed: 'I cannot confirm the result. Check the records again before another attempt.',
+};
+const SAYS = {
+  [REPLAY]: 'A settlement was started for this part, but the spending file never took it.',
+  [ABANDON]: "A reservation was started for this part, but no amount was reserved. The wallet's own record shows that nothing was sent for this purchase.",
+  [LINK]: 'An amount is reserved in the spending file, but the purchase file has no entry for it.',
+};
+
+/** Ends a run with one of the fixed texts and the answer of the command. */
+class Ending extends Error {
+  constructor(text, answer = 'stopped') { super(text); this.answer = answer; }
+}
+/** The text with the error's code when that is one of the short codes. The words of an error are never shown. */
+const withCode = (text, error) => typeof error?.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(error.code) ? `${text} (${error.code})` : text;
+/** Resolves what `work` does. A failure ends the run with this text, or with the text that `work` chose itself. */
+async function orEnd(work, text, answer) {
+  try { return await work(); } catch (error) { throw error instanceof Ending ? error : new Ending(withCode(text, error), answer); }
+}
+
+function atTerminal(work) {
+  try { return work(); } catch (cause) { throw Object.assign(new Error(UNAVAILABLE, {cause}), {code: UNAVAILABLE}); }
+}
+/**
+ * Reads one line that a person types at the controlling terminal and returns it without its end, or null for a line that is no answer: over
+ * 256 bytes, ended by the end of the input, not UTF-8 or with a control character. It takes no byte after the line. Terminal I/O that fails
+ * throws approval_terminal_unavailable.
+ */
+export function readTerminalLine({openSync = fs.openSync, readSync = fs.readSync, closeSync = fs.closeSync} = {}) {
+  const fd = atTerminal(() => openSync('/dev/tty', 'r')), bytes = Buffer.alloc(LINE_BYTES + 1);
+  let length = 0, isWhole = false;
+  try {
+    atTerminal(() => {
+      while (!isWhole && length <= LINE_BYTES && readSync(fd, bytes, length, 1, null) === 1) if (bytes[length] === LINE_END) isWhole = true; else length++;
+    });
+  } finally { atTerminal(() => closeSync(fd)); }
+  if (!isWhole) return null;
+  try {
+    const line = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes.subarray(0, length));
+    return CONTROLS.test(line) ? null : line;
+  } catch { return null; }
+}
+
+/** Whether the saved text amounts are exactly these. */
+const sameAmounts = (saved, amounts) => Object.entries(amounts).every(([name, amount]) => saved?.[name] === String(amount));
+const asAmounts = saved => Object.fromEntries(Object.keys(ZERO).map(name => [name, BigInt(saved[name])]));
+const total = amounts => Object.values(amounts).reduce((sum, amount) => sum + amount, 0n);
+
+/**
+ * What the records of one stage allow: `{kind, stage, key, row, settlement, audit, record}`, or null when no repair fits them. Rows that
+ * contradict each other end the run, so a doubtful part is never passed over for the next one.
+ */
+function repairOf(view, records, purchaseId, stage) {
+  const key = reservationKey(purchaseId, stage), own = ({purchaseId: id, stage: its}) => id === purchaseId && its === stage;
+  const [rows, settlements, audits, debits] = [view.reservations, view.settlementIntents, view.resolutionAudit, records].map(all => {
+    const found = all.filter(row => own(row) || row.key === key);
+    if (!found.every(row => own(row) && row.key === key)) throw new Ending(TEXT.cannot);
+    return found;
+  });
+  const active = rows.filter(({state}) => state === 'open' || state === 'linked'), started = settlements.filter(({state}) => state === 'open'), pending = audits.filter(({state}) => state === 'pending');
+  const [row = null] = active, [settlement = null] = started, [audit = null] = pending, [record = null] = debits, found = {stage, key, row, settlement, audit, record};
+  if ([active, started, pending, debits].some(({length}) => length > 1) || (row && record && !sameAmounts(row.parts, record.parts))) throw new Ending(TEXT.cannot);
+
+  if (settlement) {
+    const isExact = row?.state === 'linked' && row.binding && record && !record.released && settlement.release === true && !record.settlements.some(({id}) => id === settlement.settlementId)
+      && (!audit || (audit.kind === REPLAY && audit.target?.settlementId === settlement.settlementId));
+    if (!isExact) throw new Ending(TEXT.cannot);
+    return {kind: REPLAY, ...found};
+  }
+  if (audit) throw new Ending(TEXT.cannot);
+  // Neither of the other two repairs fits a stage that was moved to another day or settled before.
+  if (view.moves.some(move => move.key === key) || settlements.some(({state}) => state !== 'closed-refused')) return null;
+  if (row && !record) return row.state === 'open' && !row.binding ? {kind: ABANDON, ...found} : null;
+  if (!row && record) return record.settlements.length === 0 && record.moves.length === 0 && !record.released ? {kind: LINK, ...found} : null;
+  return null;
+}
+
+/** Whether the client or the journal says that a write of this purchase left, which the wallet's history may not show. */
+function saysSent(journal, owner, purchaseId, operation, history) {
+  const {entries} = journal.liveView(), {payment, agreementAnchor} = entries[purchaseId] ?? {}, slots = journal.approvalView(owner).useIntents[purchaseId] ?? {};
+  return operation.state?.protocol?.walletAnchorClaimed === true || paymentIssued(operation, history) || [payment, agreementAnchor].some(state => state === 'issued' || state === 'done')
+    || ['1:anchor-create', '2:payment'].some(name => Object.hasOwn(slots, name) && slots[name].writeState !== 'approved');
+}
+
+/** Ends the run unless the complete checked history shows for every signed artifact that it was never sent. */
+async function requireNothingSent(readChecked) {
+  const records = await readChecked();
+  if (!Array.isArray(records) || Object.values(Object.groupBy(records, ({artifactHash}) => artifactHash)).some(group => classifyDispatchHistory(group).status !== 'never-transmitted')) throw new Ending(TEXT.unclear);
+}
+
+/** The outcome that this wallet's evidence registers now for a started settlement. Without a decisive answer the run ends. */
+async function provenOutcome({settlementEvidence, readers}, {stage, settlement}, binding, readChecked) {
+  let outcome;
+  if (settlement.settlementId.endsWith(':revoked')) {
+    const records = await readChecked();
+    outcome = settlementEvidence.acceptRevocation(binding, {records});
+  } else {
+    const before = await readChecked(), answer = await readers.passiveVerification(binding.purchaseId, stage), latest = await readChecked();
+    // Only the answer about this very part is one. That another transaction used the nonce says nothing about it.
+    if (!isDeepStrictEqual(latest, before) || answer?.status !== 'verified' || answer.stage !== stage || answer.operationId !== binding.operationId) throw new Ending(TEXT.unclear);
+    outcome = settlementEvidence.acceptPassiveResult(answer, binding);
+  }
+  if (settlementEvidence.isVerifiedEvidence(outcome, binding) !== true) throw new Ending(TEXT.unclear);
+  return outcome;
+}
+
+/**
+ * Reads under the live owner what the records say now, and runs `use(reading, outcome)` while the scopes that prove it are open. The reading
+ * is a copy of every fact that the person is shown or that the repair depends on. No repair and no proof end the run.
+ */
+async function readRepair(ports, owner, purchaseId, use) {
+  const {heldStep, journal, ledger, readers, withSettlementHistory} = ports, step = heldStep(purchaseId);
+  if (step !== UNMATCHED) throw new Ending(step === null ? TEXT.notHeld : TEXT.heldElsewhere);
+  const operation = readers.operation(purchaseId), history = readers.history(purchaseId), view = journal.liveView(), records = ledger.keyedAll();
+  if (operation?.id !== purchaseId || !Array.isArray(view.resolutionAudit)) throw new Ending(TEXT.unclear);
+
+  const stages = Object.keys(PARTS), keys = stages.map(stage => reservationKey(purchaseId, stage));
+  // A move or the release of an unsent Start that is not finished belongs to the resume of this purchase, whichever part it is about.
+  if (view.moves.some(({key, state}) => state === 'open' && keys.includes(key)) || view.settlementIntents.some(({purchaseId: id, state, intentId, settlementId}) =>
+    id === purchaseId && state === 'open' && [intentId, settlementId].some(name => name.startsWith(UNSENT)))) throw new Ending(TEXT.cannot);
+  let repair = null;
+  for (const stage of stages) repair ??= repairOf(view, records, purchaseId, stage);
+  if (!repair) throw new Ending(TEXT.cannot);
+
+  const {kind, stage, row, settlement, record} = repair, ending = endingOf(operation, history);
+  // As in the view of a purchase: an order that was recorded and never paid is shown under that name.
+  const saved = {status: ending?.code === 'order_recorded_never_paid' ? ending.code : operation.status, stage: operation.state?.protocol?.stage ?? null, ending: ending?.code ?? null};
+  const reading = more => structuredClone({purchaseId, status: operation.status, saved, ...repair, ...more});
+  if (kind === LINK) return use(reading());
+  return withSettlementHistory(owner, purchaseId, stage, async ({readChecked}) => {
+    if (kind === ABANDON) {
+      if (saysSent(journal, owner, purchaseId, operation, history)) throw new Ending(TEXT.unclear);
+      await requireNothingSent(readChecked);
+      return use(reading());
+    }
+    const binding = {purchaseId, operationId: row.binding.operationId, stage, reservedWriteId: row.binding.reservedWriteId}, outcome = await provenOutcome(ports, repair, binding, readChecked);
+    const retained = outcome.kind === 'revoked' ? ZERO : {...record.remaining, networkFeeOs: outcome.feeOs};
+    if (!sameAmounts(settlement.retained, retained)) throw new Ending(TEXT.unclear);
+    return use(reading({binding, outcome, retained}), outcome);
+  });
+}
+
+/** Everything that the person confirms, as the lines of the screen. */
+function screenOf({purchaseId, saved, kind, stage, row, record, audit, outcome, retained}) {
+  const {priceOs, networkFeeOs, storageFeeOs} = record?.remaining ?? asAmounts(row.parts), dem = amount => `${osToDem(amount)} DEM`;
+  const amounts = `price ${dem(priceOs)}, network fee ${dem(networkFeeOs)}, storage ${dem(storageFeeOs)}.`;
+  const lines = [`Purchase: ${purchaseId}`, `Saved status: ${saved.status}`, `Part: ${PARTS[stage]}`,
+    record ? `Reserved for this part: ${amounts} It counts on ${record.day}.` : `Planned for this part, charged on no day: ${amounts}`, SAYS[kind]];
+  if (kind === REPLAY) {
+    lines.push(outcome.kind === 'revoked' ? "The wallet's own record shows that this was never sent, and the order was cancelled."
+      : `The chain shows that this ${stage === 'payment' ? 'payment was made' : 'order record was written'}.`);
+    if (audit) lines.push(`An earlier try by ${audit.operatorId} at ${audit.assertedAt} was not finished. This run finishes it under that name and time.`);
+  }
+  lines.push('If you confirm:', kind === ABANDON ? 'The started reservation is marked as given up. No amount changes.' : kind === LINK ? 'The missing entry is added. The amount stays reserved on its day.'
+    : `${dem(total(retained))} stays counted on ${record.day}, and ${dem(total(record.remaining) - total(retained))} is freed.`, 'This command signs nothing and sends nothing.');
+  return lines.join('\n');
+}
+
+/** What the lane is asked for: the reading, the person's assertion and, for a settlement, the outcome that is registered now. */
+function requestOf({purchaseId, kind, stage, key, row, record, settlement, retained}, {operatorId, assertedAt}, outcome) {
+  const proof = {operatorId, assertedAt, key, stage}, more = {[ABANDON]: () => ({intentId: row.intentId, noDispatch: true}), [LINK]: () => ({parts: record.parts, ledgerRevision: record.revision}),
+    [REPLAY]: () => ({settlementId: settlement.settlementId, retained, evidence: outcome})};
+  return {purchaseId, kind, proof: {...proof, ...more[kind]()}};
+}
+
+/**
+ * Runs the command once for the one purchase ID in `args`. Resolves 'resolved' after one repair, 'stopped' when the lane was not asked for
+ * one, and 'check-again' when a result, the opening or the closing of the records is not certain. It never rejects.
+ * - terminal: `acquire()` answers the write lease, `readTerminalLine()` one typed line or null. It is taken before anything else.
+ * - loadSettings() is awaited once. Its answer goes unchanged to createColdStatus(config, heldStep), which reads the saved purchase and
+ *   creates no file, and to openPorts(config), which opens the records and runs the ordinary reconciliation.
+ * - openPorts answers `{heldStep, journal, ledger, lane, settlementEvidence, readers, withSettlementHistory, close}`, all of one wallet. When it
+ *   rejects it has closed what it opened.
+ * The questions are asked with no lock held. What the person read is read again under a new lock, and only the same facts are repaired.
+ */
+export async function resolvePurchase({args, terminal, clock, loadSettings, createColdStatus, openPorts}) {
+  let lease, ports, answer, hasCalled = false;
+  try { lease = terminal.acquire(); } catch { console.error(`${UNAVAILABLE}: ${TEXT.noTerminal}`); return 'stopped'; }
+  const say = text => lease.write(text + '\n'), ask = question => { say(question); return terminal.readTerminalLine(); };
+
+  async function steps() {
+    if (args?.length !== 1 || !isPurchaseId(args[0])) throw new Ending(`purchase_id_invalid: ${TEXT.argument}`);
+    const [purchaseId] = args, config = await orEnd(loadSettings, TEXT.settings), cold = await orEnd(() => createColdStatus(config, () => null)(purchaseId), TEXT.status);
+    say(TEXT.notice);
+    ports = await orEnd(() => openPorts(config), TEXT.opening, 'check-again');
+    const shown = await orEnd(() => ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, reading => reading)), TEXT.unclear), {saved, audit} = shown;
+    if (cold?.purchaseId !== purchaseId || cold.status !== saved.status || cold.stage !== saved.stage || (saved.ending && cold.outcome?.code !== saved.ending)) throw new Ending(TEXT.moved);
+
+    say(screenOf(shown));
+    const name = audit ? audit.operatorId : await ask(TEXT.askName);
+    if (typeof name !== 'string' || !name || name.length > NAME_LENGTH || CONTROLS.test(name)) throw new Ending(TEXT.noName);
+    if (await ask(TEXT.askId) !== purchaseId) throw new Ending(TEXT.noId);
+    const assertion = {operatorId: name, assertedAt: audit ? audit.assertedAt : new Date(clock.now()).toISOString()};
+    try {
+      await ports.journal.withLock(owner => readRepair(ports, owner, purchaseId, async (reading, outcome) => {
+        if (!isDeepStrictEqual(reading, shown)) throw new Ending(TEXT.changed);
+        hasCalled = true;
+        await ports.lane.resolveMismatch(owner, requestOf(reading, assertion, outcome));
+      }));
+    } catch (error) { throw hasCalled ? new Ending(withCode(TEXT.unconfirmed, error), 'check-again') : new Ending(TEXT.changed); }
+    say(`Repaired ${PARTS[shown.stage]} for ${purchaseId}. Restart the app to check the whole purchase and any remaining hold.`);
+    return 'resolved';
+  }
+
+  // Each of these runs whatever happened before it. What fails here could not be told to the person, or was left open.
+  const failures = [], attempt = async work => { try { await work(); } catch (error) { failures.push(error); } };
+  await attempt(async () => {
+    try { answer = await steps(); } catch (error) {
+      if (!(error instanceof Ending)) throw error;
+      ({answer} = error);
+      say(error.message);
+    }
+  });
+  const untold = failures.length;
+  await attempt(() => ports?.close());
+  const isUncertain = hasCalled || answer === 'check-again' || failures.length > untold;
+  await attempt(() => lease.close());
+  if (!failures.length) return answer;
+  const {code} = failures[0], text = isUncertain ? TEXT.unconfirmed : TEXT.terminalFailed;
+  console.error(code === UNAVAILABLE ? `${code}: ${text}` : text);
+  return isUncertain ? 'check-again' : 'stopped';
+}

@@ -50,6 +50,8 @@ test('the inventory keeps all five entries, each on the required server module',
   }
   const pairs = config.entries.flatMap(e => e.modules.map(m => `${m.file}:${m.registration}`));
   assert.equal(new Set(pairs).size, pairs.length);
+  // Only a person at a terminal repairs a purchase, so no tool is listed on that command.
+  assert.doesNotMatch(JSON.stringify(config), /resolve.?purchase/i);
 });
 
 test('the inventory keeps the root dependency checks and the buyer roots as optional', () => {

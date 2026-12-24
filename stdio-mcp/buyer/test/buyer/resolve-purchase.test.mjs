@@ -1,0 +1,554 @@
+// The command with which a person repairs the records of one part of a purchase: what it shows, what it asks and when it calls the lane.
+// The wallet, journal, ledger, lane, evidence and reconciliation are the shipped ones on files in a temporary folder. The terminal, the clock,
+// the settings and the chain's answer are scripted. Two tests use a real terminal of their own. No key, network or node.
+import assert from 'node:assert/strict';
+import {execFile, spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {existsSync, readdirSync, readFileSync, readSync, writeSync} from 'node:fs';
+import {test as nodeTest} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
+
+const self = fileURLToPath(import.meta.url), isChild = process.argv[2] === 'terminal';
+const test = isChild ? () => {} : nodeTest;
+// The fixture comes first: its loader hooks have to be there before anything loads the client.
+const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
+const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
+const {readTerminalLine, resolvePurchase} = await import('../../src/resolve-purchase.mjs');
+const NAME = 'Ann Example', AT = '2026-12-24T09:00:00.000Z', LATER = '2026-12-24T11:30:00.000Z', CONFIG = Object.freeze({config: 'one'});
+const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', ANCHOR_OPEN = 'anchor-readback-unavailable';
+const NOTICE = 'Opening runs the same checks as starting the app. It can finish work already proved for any purchase, including recording a payment or freeing a reserved amount. '
+  + 'Stopping does not undo that work. Your confirmation covers only the part shown below.';
+const UNCLEAR = 'The records give no clear answer. I cannot offer a repair.', CANNOT = 'This command cannot repair these records. Resume this purchase in the app to check again.';
+const CHANGED = 'Something changed since you read this. I did not apply this repair. Start the command again.';
+const UNCONFIRMED = 'I cannot confirm the result. Check the records again before another attempt.';
+const QUESTION = 'To confirm exactly this, type the purchase ID. Press Enter to stop.', ASKS_NAME = 'Type your name for the record. Press Enter to stop.';
+const repaired = (part, id) => `Repaired ${part} for ${id}. Restart the app to check the whole purchase and any remaining hold.`;
+const keyOf = (id, stage) => JSON.stringify([id, stage]), stopped = () => { throw Error('stopped here'); };
+
+/**
+ * One run with a real terminal: the shipped lease and line reader over small scripted records, where the ledger has an amount that the
+ * journal does not know. The lines are typed on the other side of that terminal. Prints what happened, with all that the terminal showed.
+ */
+async function atTerminal({id, args = [id], lines = [], until}) {
+  const events = [], calls = [], master = Number(process.env.DEMO_MASTER), parts = {priceOs: 1_500_000_000n, networkFeeOs: 1n, storageFeeOs: 0n};
+  const operation = {id, status: 'awaiting_approval', state: {protocol: {stage: 'agreement-anchored'}}}, record = {key: keyOf(id, 'payment'), purchaseId: id, stage: 'payment',
+    day: '2026-12-24', parts, remaining: parts, released: false, revision: 3, settlements: [], moves: []};
+  if (master) for (const line of lines) writeSync(master, line);
+  const answer = await resolvePurchase({args, clock: {now: () => Date.parse(AT)}, terminal: {...createApprovalTerminal(), readTerminalLine},
+    loadSettings: async () => { events.push('settings'); return CONFIG; },
+    createColdStatus: () => async () => { events.push('status'); return {purchaseId: id, status: operation.status, stage: operation.state.protocol.stage}; },
+    openPorts: async () => {
+      events.push('open');
+      return {heldStep: () => UNMATCHED, readers: {operation: () => operation, history: () => []}, ledger: {keyedAll: () => [record]}, settlementEvidence: {}, withSettlementHistory: assert.fail,
+        journal: {withLock: work => work({}), liveView: () => ({revision: 1, entries: {}, reservations: [], moves: [], settlementIntents: [], resolutionAudit: []})},
+        lane: {async resolveMismatch(owner, request) { calls.push(request); }}, async close() { events.push('close'); }};
+    }});
+  let shown = '';
+  const bytes = Buffer.alloc(4096);
+  while (until && !shown.includes(until)) shown += bytes.toString('utf8', 0, readSync(master, bytes));
+  console.log(JSON.stringify({answer, events, calls, shown}, (_, value) => typeof value === 'bigint' ? String(value) : value));
+  process.exitCode = answer === 'resolved' ? 0 : 1;
+}
+/** Runs `atTerminal` in a process of its own, with a private controlling terminal or with none, and answers `{code, stdout, stderr}`. */
+async function child(given, {detached = false, input = '', env = {}, extra = []} = {}) {
+  const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url)), node = [process.execPath, '--disable-warning=ExperimentalWarning', self, 'terminal', JSON.stringify(given), ...extra];
+  const running = promisify(execFile)(detached ? 'setsid' : 'python3', detached ? ['--wait', ...node] : [launcher, ...node], {env: {PATH: process.env.PATH, ...env}, timeout: 60_000});
+  running.child.stdin.end(input);
+  const {code = 0, stdout, stderr} = await running.catch(error => error);
+  return {code, stdout, stderr};
+}
+
+if (isChild) await atTerminal(JSON.parse(process.argv[3]));
+
+const parts = (priceOs, networkFeeOs, storageFeeOs) => ({priceOs, networkFeeOs, storageFeeOs});
+const text = amounts => Object.fromEntries(Object.entries(amounts).map(([name, amount]) => [name, String(amount)]));
+/** The saved status as the shipped view of a purchase shows it, read before anything is opened. */
+function savedView(w, id) {
+  const operation = w.readers.operation(id);
+  if (!operation) throw Object.assign(Error('no such purchase'), {code: 'purchase_not_found'});
+  return createPurchaseViewMapper({readers: w.readers, guard: {reapproval: stopped}, guards: {effectsStoppedReason: () => null}, clock: w.clock, handoffTtlMs: 86_400_000, outcomeOf})(operation);
+}
+/**
+ * Runs the command for `id` over the wallet files of `w`, which are opened again as a new process does, with the ordinary reconciliation.
+ * `lines` are the typed answers, or functions that do something first and then answer. `ports` may change what the command is given.
+ */
+async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: change = given => given, open = async () => {}, write = () => {}, terminal = {}} = {}) {
+  const run = {events: [], shown: '', calls: [], accepted: [], errors: [], atPrompt: []}, waiting = [...lines], {error} = console, lock = `${w.keystoreRealPath}.purchase-lock`;
+  const lease = {write(shown) { run.events.push('write'); write(shown, run); run.shown += shown; }, close() { run.events.push('release'); }};
+  console.error = (...words) => run.errors.push(words.join(' '));
+  try {
+    run.answer = await resolvePurchase({args, clock: {now: () => Date.parse(at)},
+      terminal: {acquire() { run.events.push('acquire'); return lease; }, async readTerminalLine() {
+        run.events.push('read');
+        run.atPrompt.push({shown: run.shown, bytes: w.bytes(), isLocked: existsSync(lock)});
+        const line = waiting.shift();
+        return typeof line === 'function' ? line() : line ?? null;
+      }, ...terminal},
+      loadSettings: async () => { run.events.push('settings'); return CONFIG; },
+      createColdStatus(config, heldStep) { assert.equal(config, CONFIG); assert.equal(heldStep(id), null); return async asked => { run.events.push('status'); return savedView(w, asked); }; },
+      async openPorts(config) {
+        assert.equal(config, CONFIG);
+        run.events.push('open');
+        run.shownAtOpen = run.shown;
+        await w.start();
+        await w.run();
+        run.opened = w.bytes();
+        await open();
+        return change({heldStep: w.reconciliation.heldStep, journal: w.journal, ledger: w.ledger, readers: w.ports, withSettlementHistory: (...given) => withSettlementHistory(w.evidence, ...given),
+          settlementEvidence: {...w.evidence, acceptPassiveResult(result, binding) { run.accepted.push(result); return w.evidence.acceptPassiveResult(result, binding); }},
+          lane: {...w.lanes, async resolveMismatch(owner, request) { run.calls.push(request); return w.lanes.resolveMismatch(owner, request); }}, async close() { run.events.push('close'); }}, run);
+      }});
+  } finally { console.error = error; }
+  run.waiting = waiting.length;
+  run.after = w.bytes();
+  return run;
+}
+/** Nothing was asked of the lane, and neither file changed after the opening. Everything that was opened is closed. */
+function noCall(run, name, {asked = 0, answer = 'stopped', says} = {}) {
+  assert.deepEqual([run.answer, run.calls, run.events.filter(event => event === 'read').length], [answer, [], asked], name);
+  if (run.opened) assert.deepEqual(run.after, run.opened, name);
+  assert.deepEqual(run.events.slice(run.events.includes('open') ? -2 : -1), run.events.includes('open') ? ['close', 'release'] : ['release'], name);
+  if (says) assert.ok(run.shown.trimEnd().split('\n').at(-1).startsWith(says), `${name}: ${run.shown}`);
+}
+/** A run whose settlement was saved in the journal and never reached the ledger, as after a stop between the two. */
+async function loseSettlement(w) {
+  const {ledger} = w, {settle} = ledger;
+  ledger.settle = stopped;
+  await w.run();
+  ledger.settle = settle;
+}
+/** Purchase `id` has paid, the chain shows its transfer, and its settlement was lost. Purchase `other` waits to pay. */
+async function lostPayment(t, options) {
+  const w = await world(t), other = await w.buy('other', {bindAnchor: false}), id = await w.buy('paid', options);
+  await w.land(id, await w.pay(id));
+  await loseSettlement(w);
+  const [{settlementId, retained, state}] = w.intents(id);
+  assert.deepEqual([w.intents(id).length, retained, state, w.record(id, 'payment').settlements, w.entry(id).payment], [1, text(parts(PRICE, ceiling, 0n)), 'open', [], 'issued']);
+  return {w, id, other, settlementId};
+}
+/** Purchase `id` was cancelled with this stage bound and never sent, and the settlement that frees it was lost. */
+async function lostRelease(t, stage, {states = [['p1', 'signed']], lose = true} = {}) {
+  const w = await world(t), id = await w.buy('ended', stage === 'anchor' ? {anchor: states, named: true, intent: false, slot: null, committed: false} : {});
+  if (stage === 'payment') { await w.bind(id, 'payment'); await w.records(id, 'payment', states, {named: true}); } else await w.edit(document => { document.entries[id].agreementAnchor = 'approved'; });
+  assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
+  if (lose) await loseSettlement(w);
+  return {w, id};
+}
+/** Another process takes the wallet lock of `w`. Answers the function that ends that process, and with it the lock. */
+async function lockElsewhere(w) {
+  const script = `const {createPurchaseJournal} = await import(process.argv[1]);
+    await createPurchaseJournal({keystorePath: process.argv[2]}).withLock(async () => { console.log('held'); for await (const _ of process.stdin); });`;
+  const other = spawn(process.execPath, ['--input-type=module', '-e', script, new URL('../../src/journal.mjs', import.meta.url).href, w.keystorePath], {stdio: ['pipe', 'pipe', 'inherit'], timeout: 60_000}), ended = once(other, 'close');
+  await Promise.race([once(other.stdout, 'data'), ended.then(() => assert.fail('the other process has no lock'))]);
+  return async () => { other.stdin.end(); assert.deepEqual(await ended, [0, null]); };
+}
+/** Both rows of a purchase are saved in the journal, and the ledger has neither amount. */
+async function lostDebits(t) {
+  const w = await world(t), {reserveKeyed} = w.ledger;
+  w.ledger.reserveKeyed = stopped;
+  await assert.rejects(w.buy('planned', {bindAnchor: false}), /stopped here/);
+  w.ledger.reserveKeyed = reserveKeyed;
+  const id = w.saved().active;
+  await w.edit(document => { document.entries[id].agreementAnchor = 'approved'; });
+  assert.deepEqual([w.saved().reservations.map(row => [row.stage, row.state]), w.ledger.keyedAll()], [[['anchor', 'open'], ['payment', 'open']], []]);
+  return {w, id};
+}
+const audits = w => w.saved().resolutionAudit ?? [];
+
+test('a person sees a settlement that never reached the ledger, confirms it, and it is settled once', async t => {
+  const {w, id, other, settlementId} = await lostPayment(t, {anchor: SENT, named: true}), sent = {...w.transport}, day = w.record(id, 'payment').day;
+  const theirs = () => [w.entry(other), w.intents(other), w.record(other, 'anchor'), w.record(other, 'payment')], before = theirs();
+  const run = await command(w, id);
+  assert.equal(run.answer, 'resolved');
+  assert.deepEqual(run.events, ['acquire', 'settings', 'status', 'write', 'open', 'write', 'write', 'read', 'write', 'read', 'write', 'close', 'release']);
+  assert.equal(run.shownAtOpen, NOTICE + '\n');
+  // The whole screen is there before the first question.
+  for (const fact of [`Purchase: ${id}`, `Saved status: ${w.readers.operation(id).status}`, 'Part: Payment to the seller', `Reserved for this part: price 1.5 DEM, network fee ${ceiling / dem} DEM, storage 0 DEM. It counts on ${day}.`,
+    'A settlement was started for this part, but the spending file never took it.', 'The chain shows that this payment was made.', `${ceiling / dem + 1n}.5 DEM stays counted on ${day}, and 0 DEM is freed.`,
+    'This command signs nothing and sends nothing.']) assert.ok(run.atPrompt[0].shown.split('\n').includes(fact), `${fact}\n${run.atPrompt[0].shown}`);
+  assert.ok(run.atPrompt[0].shown.endsWith(ASKS_NAME + '\n') && run.atPrompt[1].shown.endsWith(QUESTION + '\n'));
+  assert.ok(!run.shown.includes(w.readers.operation(id).terms.seller.payee));
+  assert.deepEqual(run.atPrompt.map(({bytes, isLocked}) => [bytes, isLocked]), [[run.opened, false], [run.opened, false]]);
+  const retained = parts(PRICE, ceiling, 0n);
+  assert.deepEqual(run.calls, [{purchaseId: id, kind: 'replay-settlement', proof: {operatorId: NAME, assertedAt: AT, key: keyOf(id, 'payment'), stage: 'payment', settlementId, retained, evidence: {kind: 'executed', feeOs: ceiling}}}]);
+  assert.equal(run.shown.trimEnd().split('\n').at(-1), repaired('Payment to the seller', id));
+  const record = w.record(id, 'payment');
+  assert.deepEqual([record.settlements.map(event => [event.id, event.released, event.retained]), record.remaining, record.day], [[[settlementId, true, retained]], retained, day]);
+  assert.deepEqual(audits(w).map(({operatorId, assertedAt, state, target}) => [operatorId, assertedAt, state, target]), [[NAME, AT, 'done', {settlementId}]]);
+  assert.deepEqual([w.intents(id).map(row => row.state), theirs(), w.entry(id).payment], [['done'], before, 'issued']);
+  // The next ordinary start records the payment. The order record, whose own answer is missing, still holds the purchase.
+  await w.start();
+  await w.run();
+  assert.deepEqual([w.entry(id).payment, w.reconciliation.heldStep(id), w.record(id, 'payment').settlements.length, w.charged(id, 'anchor'), w.transport], ['done', ANCHOR_OPEN, 1, ceiling + STORAGE, sent]);
+  noCall(await command(w, id), 'a second run', {says: 'This purchase is held for another reason, which this command cannot end.'});
+});
+
+test('a cancelled write that was never sent is released once, on the latest record of the wallet alone', async t => {
+  for (const [stage, part, amounts] of [['payment', 'Payment to the seller', parts(PRICE, ceiling, 0n)], ['anchor', 'Order record', parts(0n, ceiling, STORAGE)]]) {
+    const {w, id} = await lostRelease(t, stage), [{settlementId}] = w.intents(id), zero = parts(0n, 0n, 0n), total = Object.values(amounts).reduce((sum, amount) => sum + amount, 0n), other = stage === 'anchor' ? 'payment' : 'anchor';
+    const run = await command(w, id), {revision} = JSON.parse(run.opened[1]), whole = total % dem ? `${total / dem}.5` : `${total / dem}`;
+    assert.equal(run.answer, 'resolved', run.shown);
+    for (const fact of [`Part: ${part}`, "The wallet's own record shows that this was never sent, and the order was cancelled.", `0 DEM stays counted on ${w.record(id, stage).day}, and ${whole} DEM is freed.`])
+      assert.ok(run.atPrompt[0].shown.split('\n').includes(fact), `${fact}\n${run.atPrompt[0].shown}`);
+    assert.deepEqual(run.calls, [{purchaseId: id, kind: 'replay-settlement', proof: {operatorId: NAME, assertedAt: AT, key: keyOf(id, stage), stage, settlementId, retained: zero,
+      evidence: {kind: 'revoked', bindingClosedRevision: revision, clientOperation: 'cancelled'}}}]);
+    assert.deepEqual([w.charged(id, stage), w.record(id, stage).settlements.length, w.intents(id).map(row => row.state), run.accepted, w.record(id, other).settlements], [0n, 1, ['done'], [], []]);
+  }
+  // The lane takes only the object that this wallet registered in this scope. Everything else is refused, and nothing is freed.
+  const {w, id} = await lostRelease(t, 'payment');
+  const twist = change => ({ports: given => ({...given, settlementEvidence: {...given.settlementEvidence, ...change(w.evidence)}})});
+  for (const [name, change] of [['a copy of the outcome', real => ({acceptRevocation: (...args) => ({...real.acceptRevocation(...args)})})], ['a copy of the records', real => ({acceptRevocation: (binding, {records}) => real.acceptRevocation(binding, {records: [...records]})})],
+    ['no array', real => ({acceptRevocation: binding => real.acceptRevocation(binding, {})})]]) noCall(await command(w, id, twist(change)), name, {says: UNCLEAR});
+  assert.equal(w.charged(id, 'payment'), PRICE + ceiling);
+});
+
+test('a request that was started for a cancelled write never frees its amount', async t => {
+  for (const [name, states] of Object.entries({'a refused confirm': CONFIRM_REFUSED, 'a dispatch that was held back': DISPATCH_WITHHELD})) {
+    const {w, id} = await lostRelease(t, 'payment', {states, lose: false}), key = keyOf(id, 'payment');
+    await w.edit(document => { (document.settlementIntents ??= []).push({stage: 'payment', key, purchaseId: id, intentId: 'cut', settlementId: `${id}:payment:9:revoked`, release: true, retained: text(parts(0n, 0n, 0n)), historySeq: 9, expectedRevision: 1, state: 'open'}); });
+    noCall(await command(w, id), name, {says: UNCLEAR});
+    assert.deepEqual([w.charged(id, 'payment'), w.record(id, 'payment').settlements], [PRICE + ceiling, []], name);
+  }
+});
+
+test("an order record's settlement is not repaired while no answer about it counts as proof", async t => {
+  const w = await world(t), id = await w.buy('one', {anchor: SENT, named: true}), key = keyOf(id, 'anchor');
+  await w.edit(document => { document.settlementIntents = [{stage: 'anchor', key, purchaseId: id, intentId: 'cut', settlementId: `${id}:anchor:9:executed`, release: true, retained: text(parts(0n, ceiling, STORAGE)), historySeq: 9, expectedRevision: 1, state: 'open'}]; });
+  const {status, evidence} = w.verified(id), own = {status, stage: 'anchor', operationId: id, evidence};
+  for (const [name, answer, accepted] of [['its own answer', own, [own]], ["the payment's answer", w.verified(id), []], ['no answer', undefined, []]]) {
+    w.answer = () => answer;
+    const run = await command(w, id);
+    noCall(run, name, {says: UNCLEAR});
+    assert.deepEqual([run.accepted, w.charged(id, 'anchor')], [accepted, ceiling + STORAGE], name);
+  }
+});
+
+test('a started reservation and a missing entry are resolved one part at a time', async t => {
+  const {w, id} = await lostDebits(t), rows = () => w.saved().reservations.map(row => [row.stage, row.state]);
+  const [first, second] = w.saved().reservations;
+  for (const name of Object.keys(first.parts)) {
+    let isLate = false;
+    const shownOf = view => { const shown = structuredClone(view); if (isLate) shown.reservations[0].parts[name] = '7'; return shown; };
+    noCall(await command(w, id, {lines: [NAME, () => { isLate = true; return id; }], ports: given => ({...given, journal: {...given.journal, liveView: () => shownOf(given.journal.liveView())}})}), `the planned ${name}`, {asked: 2, says: CHANGED});
+  }
+  const one = await command(w, id);
+  assert.equal(one.answer, 'resolved', one.shown);
+  for (const fact of ['Part: Order record', `Planned for this part, charged on no day: price 0 DEM, network fee ${ceiling / dem} DEM, storage ${STORAGE / dem} DEM.`, 'The started reservation is marked as given up. No amount changes.',
+    "A reservation was started for this part, but no amount was reserved. The wallet's own record shows that nothing was sent for this purchase."]) assert.ok(one.atPrompt[0].shown.split('\n').includes(fact), one.shown);
+  assert.deepEqual(one.calls, [{purchaseId: id, kind: 'abandoned-no-write', proof: {operatorId: NAME, assertedAt: AT, intentId: first.intentId, key: first.key, stage: 'anchor', noDispatch: true}}]);
+  assert.deepEqual([rows(), w.ledger.keyedAll(), one.shown.trimEnd().split('\n').at(-1)], [[['anchor', 'abandoned-no-write'], ['payment', 'open']], [], repaired('Order record', id)]);
+  const two = await command(w, id);
+  assert.deepEqual([two.answer, two.calls.map(({proof}) => [proof.stage, proof.intentId]), rows()], ['resolved', [['payment', second.intentId]], [['anchor', 'abandoned-no-write'], ['payment', 'abandoned-no-write']]]);
+  assert.equal(two.shown.trimEnd().split('\n').at(-1), repaired('Payment to the seller', id));
+  assert.deepEqual(audits(w).map(({kind, stage, state, target}) => [kind, stage, state, target]), [first, second].map(({stage, intentId}) => ['abandoned-no-write', stage, 'done', {intentId}]));
+  noCall(await command(w, id), 'nothing is left', {says: 'The opening check found no mismatch hold for this purchase.'});
+});
+
+test('an amount that only the ledger knows gets its missing entry, and stays reserved on its day', async t => {
+  const w = await world(t), id = await w.buy('one'), record = w.record(id, 'payment'), ledgerFile = w.bytes()[0], spent = w.spent();
+  await w.edit(document => { document.reservations = document.reservations.filter(row => row.stage !== 'payment'); });
+  const run = await command(w, id);
+  assert.equal(run.answer, 'resolved', run.shown);
+  for (const fact of ['An amount is reserved in the spending file, but the purchase file has no entry for it.', 'The missing entry is added. The amount stays reserved on its day.', `Reserved for this part: price 1.5 DEM, network fee ${ceiling / dem} DEM, storage 0 DEM. It counts on ${record.day}.`])
+    assert.ok(run.atPrompt[0].shown.split('\n').includes(fact), run.shown);
+  assert.deepEqual(run.calls, [{purchaseId: id, kind: 'link-ledger-only', proof: {operatorId: NAME, assertedAt: AT, key: record.key, stage: 'payment', parts: record.parts, ledgerRevision: record.revision}}]);
+  const [added] = w.saved().reservations.filter(row => row.stage === 'payment');
+  assert.deepEqual([added.state, added.parts, added.ledgerRevision, w.record(id, 'payment'), w.spent(), w.bytes()[0]], ['linked', text(record.parts), record.revision, record, spent, ledgerFile]);
+});
+
+test('a started reservation is not given up while anything says that a write may have left', async t => {
+  const {w, id} = await lostDebits(t), {operation, withEffectHistory} = w.ports, history = rows => async (asked, stage, work) => work({records: rows, laneOwner: {}, readChecked: async () => rows});
+  const row = (state, more) => ({artifactHash: 'a'.repeat(64), passId: 'p1', state, kind: 'create', ...more});
+  const entry = change => given => ({...given, journal: {...given.journal, liveView: () => { const shown = structuredClone(given.journal.liveView()); Object.assign(shown.entries[id], change); return shown; }}});
+  const cases = {
+    'an unanswered dispatch': {effects: history([row('signed'), row('dispatch-started', {passId: 'p2'})])},
+    'an unanswered dispatch of the other part': {effects: history([row('signed', {kind: 'native'}), row('dispatch-started', {passId: 'p2', kind: 'native'})])},
+    'one clean and one sent artifact': {effects: history([row('signed'), row('signed', {artifactHash: 'b'.repeat(64)}), row('dispatch-started', {artifactHash: 'b'.repeat(64), passId: 'p2'})])},
+    'an unreadable history': {effects: async () => stopped()}, 'a second read that fails': {effects: async (asked, stage, work) => work({records: [], laneOwner: {}, readChecked: stopped})},
+    'an answer that is no history': {effects: history(undefined)},
+    'a claimed order record of the client': {operation: asked => { const saved = operation(asked); return {...saved, state: {...saved.state, protocol: {...saved.state.protocol, walletAnchorClaimed: true}}}; }},
+    'an order record that the journal calls done': {ports: entry({agreementAnchor: 'done'})}, 'an order record that the journal calls issued': {ports: entry({agreementAnchor: 'issued'})},
+    'a payment that the journal calls issued': {ports: entry({payment: 'issued'})},
+    // Last, because it stays.
+    'a claimed order record of the journal': {before: () => w.keepSlot(id, 'issued')},
+  };
+  for (const [name, {effects = null, operation: other = operation, before, ports}] of Object.entries(cases)) {
+    await before?.();
+    noCall(await command(w, id, {ports, open: async () => { w.effects = effects; w.ports.operation = other; }}), name, {says: UNCLEAR});
+    w.effects = null;
+    w.ports.operation = operation;
+  }
+  noCall(await command(w, id, {ports: given => ({...given, journal: {...given.journal, liveView: () => { const shown = structuredClone(given.journal.liveView()); for (const row of shown.reservations) row.binding = {operationId: id, reservedWriteId: 'x'}; return shown; }}})}), 'a bound write', {says: CANNOT});
+  assert.equal(w.ports.withEffectHistory, withEffectHistory);
+  assert.deepEqual([w.saved().reservations.map(({state}) => state), audits(w)], [['open', 'open'], []]);
+});
+
+test('an unclear answer from the chain resolves nothing', async t => {
+  const {w, id, other} = await lostPayment(t), good = w.verified(id), before = w.bytes(), refused = code => Object.assign(Error('a text of the node'), {code});
+  const cases = {
+    'a nonce that another transaction used': w.unused(id), 'an unused nonce with more proof': {...w.unused(id), evidence: {...w.unused(id).evidence, nonceSlotProof: true}}, 'no answer yet': w.unavailable(id),
+    'an unknown status': {...good, status: 'settled'}, 'nothing': undefined, 'a refusal': refused('rpc_unavailable'), 'an aborted read': Object.assign(Error('This operation was aborted'), {name: 'AbortError'}),
+    'the other part': {...good, stage: 'anchor'}, 'another purchase': {...good, operationId: other}, 'another write': {...good, evidence: {...good.evidence, nonce: good.evidence.nonce + 1}},
+  };
+  const reads = answer => () => { if (answer instanceof Error) throw answer; return answer; };
+  for (const [name, answer] of Object.entries(cases)) {
+    const passes = () => w.seen.filter(([kind]) => kind === 'passive').length, isJudged = name === 'another write';
+    w.answer = reads(answer);
+    const at = await command(w, id);
+    noCall(at, name, {says: UNCLEAR});
+    assert.deepEqual([passes(), at.accepted.length], [1, isJudged ? 1 : 0], name);
+    assert.ok(!at.shown.includes('a text of the node') && !at.shown.includes('The chain shows'), name);
+    // The same answer after a clear one, once the person has confirmed.
+    w.answer = reads(good);
+    const later = await command(w, id, {lines: [NAME, () => { w.answer = reads(answer); return id; }]});
+    noCall(later, `${name}, after the confirmation`, {asked: 2, says: CHANGED});
+    assert.deepEqual([passes(), later.accepted.length], [2, isJudged ? 2 : 1], name);
+  }
+  assert.deepEqual([w.bytes(), w.entry(id).payment, w.charged(id, 'payment'), w.reconciliation.heldStep(id)], [before, 'issued', PRICE + ceiling, UNMATCHED]);
+  await assert.rejects(w.setPayment(other, 'issued'), {code: 'purchase_journal_active_holder_invalid'});
+  // The wallet's history changes while the chain is asked.
+  let reading = 0;
+  w.answer = () => good;
+  const grown = async (asked, stage, work) => work({records: [], laneOwner: {}, readChecked: async () => reading++ ? [{artifactHash: 'a'.repeat(64), passId: 'p1', state: 'signed', kind: 'native'}] : []});
+  noCall(await command(w, id, {open: async () => { w.effects = grown; }}), 'a history that grew', {says: UNCLEAR});
+  assert.equal(reading, 2);
+});
+
+test('a change between the screen and the answer stops the command', async t => {
+  const {w, id, other} = await lostPayment(t), {operation} = w.ports, key = keyOf(id, 'payment');
+  w.answer = () => w.verified(id);
+  let isLate = false;
+  const mine = rows => rows.find(row => row.key === key), late = change => given => isLate ? change(structuredClone(given)) ?? given : given;
+  const view = change => given => ({...given, journal: {...given.journal, liveView: () => late(shown => { change(shown); return shown; })(given.journal.liveView())}});
+  const debits = change => given => ({...given, ledger: {keyedAll: () => late(rows => change(rows) ?? rows)(given.ledger.keyedAll())}});
+  const pending = (more, target) => shown => { shown.resolutionAudit = [...shown.resolutionAudit ?? [], {purchaseId: id, kind: 'replay-settlement', key, stage: 'payment', operatorId: 'Bo', assertedAt: AT, state: 'pending', target: {settlementId: mine(shown.settlementIntents).settlementId, ...target}, ...more}]; };
+  const cases = {
+    'the saved status': given => ({...given, readers: {...given.readers, operation: asked => ({...operation(asked), ...(isLate && {status: 'payment_uncertain'})})}}),
+    'the hold': given => ({...given, heldStep: asked => isLate ? null : given.heldStep(asked)}), 'another hold': given => ({...given, heldStep: asked => isLate ? ANCHOR_OPEN : given.heldStep(asked)}),
+    'the reservation': view(shown => { mine(shown.reservations).intentId = 'new'; }), 'the ledger revision of the reservation': view(shown => { mine(shown.reservations).ledgerRevision++; }),
+    'the bound operation': view(shown => { mine(shown.reservations).binding.operationId = other; }), 'the bound write': view(shown => { mine(shown.reservations).binding.reservedWriteId += '1'; }), 'no binding': view(shown => { delete mine(shown.reservations).binding; }),
+    'the key of the reservation': view(shown => { mine(shown.reservations).key = keyOf(id, 'anchor'); }), 'the planned amounts': view(shown => { mine(shown.reservations).parts.priceOs = '1'; }),
+    'the settlement': view(shown => { mine(shown.settlementIntents).settlementId += '0'; }), 'the row of the settlement': view(shown => { mine(shown.settlementIntents).intentId = 'new'; }), 'the release': view(shown => { mine(shown.settlementIntents).release = false; }),
+    'the retained price': view(shown => { mine(shown.settlementIntents).retained.priceOs = '1'; }), 'the retained fee': view(shown => { mine(shown.settlementIntents).retained.networkFeeOs = '1'; }),
+    'a finished settlement': view(shown => { mine(shown.settlementIntents).state = 'done'; }), 'the order record first': view(shown => { shown.settlementIntents.push({...mine(shown.settlementIntents), stage: 'anchor', key: keyOf(id, 'anchor')}); }),
+    'the day': debits(rows => { mine(rows).day = '2026-01-01'; }), 'the ledger revision': debits(rows => { mine(rows).revision++; }), 'the amounts': debits(rows => { mine(rows).parts.priceOs++; }), 'what is left of the amounts': debits(rows => { mine(rows).remaining.priceOs--; }),
+    'no debit': debits(rows => rows.filter(row => row.key !== key)), 'a ledger that took it': debits(rows => { mine(rows).settlements.push({id: mine(w.journal.liveView().settlementIntents).settlementId, released: true, retained: parts(PRICE, ceiling, 0n), prior: parts(PRICE, ceiling, 0n)}); }),
+    'another try under way': view(pending()), 'another try for another settlement': view(pending({}, {settlementId: 'x'})), 'two tries': view(shown => { pending()(shown); pending({operatorId: 'Cy'})(shown); }),
+    'an unreadable list of tries': view(shown => { shown.resolutionAudit = null; }),
+    'the fee of the outcome': given => ({...given, settlementEvidence: {...given.settlementEvidence, acceptPassiveResult: (...args) => { const outcome = given.settlementEvidence.acceptPassiveResult(...args); return isLate ? Object.freeze({...outcome, feeOs: 1n}) : outcome; }}}),
+    'an outcome that is not registered': given => ({...given, settlementEvidence: {...given.settlementEvidence, isVerifiedEvidence: (...args) => !isLate && w.evidence.isVerifiedEvidence(...args)}}),
+  };
+  const lines = () => [NAME, () => { isLate = true; return id; }];
+  for (const [name, change] of Object.entries(cases)) {
+    isLate = false;
+    noCall(await command(w, id, {lines: lines(), ports: change}), name, {asked: 2, says: CHANGED});
+  }
+  // A pending row that is there from the start is part of what the person reads. It must be the same one again.
+  await w.edit(document => { pending()(document); });
+  for (const [name, change] of Object.entries({name: audit => { audit.operatorId = 'Cy'; }, time: audit => { audit.assertedAt = LATER; }, target: audit => { audit.target.settlementId = 'x'; }, end: audit => { audit.state = 'done'; }})) {
+    isLate = false;
+    noCall(await command(w, id, {lines: lines().slice(1), ports: view(shown => change(shown.resolutionAudit.at(-1)))}), `the ${name} of the earlier try`, {asked: 1, says: CHANGED});
+  }
+  await w.edit(document => { document.resolutionAudit = []; });
+  // Another process finishes the same repair while the question waits.
+  const raced = await command(w, id, {lines: [NAME, async () => {
+    const theirs = await w.locked(owner => withSettlementHistory(w.evidence, owner, id, 'payment', async () => {
+      const outcome = w.evidence.acceptPassiveResult(w.verified(id), w.binding(id, 'payment'));
+      return w.lanes.resolveMismatch(owner, {purchaseId: id, kind: 'replay-settlement', proof: {operatorId: 'Bo', assertedAt: AT, key, stage: 'payment', settlementId: w.intents(id)[0].settlementId, retained: parts(PRICE, ceiling, 0n), evidence: outcome}});
+    }));
+    assert.equal(theirs.length, 2);
+    return id;
+  }]});
+  assert.deepEqual([raced.answer, raced.calls, raced.shown.trimEnd().split('\n').at(-1)], ['stopped', [], CHANGED]);
+  assert.deepEqual([audits(w).map(({operatorId}) => operatorId), w.record(id, 'payment').settlements.length], [['Bo'], 1]);
+});
+
+test('a saved purchase that changed while its records were opened is not shown', async t => {
+  const {w, id} = await lostRelease(t, 'payment'), {operation} = w.ports;
+  noCall(await command(w, id, {ports: given => ({...given, readers: {...given.readers, operation: asked => ({...operation(asked), status: 'awaiting_approval'})}})}), 'another status', {says: 'The saved purchase changed while its records were opened. Start the command again.'});
+  noCall(await command(w, id, {ports: given => ({...given, readers: {...given.readers, operation: asked => ({...operation(asked), id: purchaseId('else')})}})}), 'another purchase', {says: UNCLEAR});
+  // Cancelled and expired are shown under one name here. A change from one to the other still stops the repair.
+  let isLate = false;
+  noCall(await command(w, id, {lines: [NAME, () => { isLate = true; return id; }], ports: given => ({...given, readers: {...given.readers, operation: asked => ({...operation(asked), ...(isLate && {status: 'expired'})})}})}), 'the raw status', {asked: 2, says: CHANGED});
+  // The proof of the release names the journal's revision, so a save in between makes it another proof.
+  const saved = await command(w, id, {lines: [NAME, async () => { await w.edit(() => {}); return id; }]});
+  assert.deepEqual([saved.answer, saved.calls, saved.shown.trimEnd().split('\n').at(-1), w.record(id, 'payment').settlements], ['stopped', [], CHANGED, []]);
+  // An ended purchase that stays as it is can be repaired.
+  assert.equal((await command(w, id)).answer, 'resolved');
+});
+
+test('a result that cannot be confirmed is reported so, and the lane is never called twice', async t => {
+  const {w, id} = await lostPayment(t);
+  w.answer = () => w.verified(id);
+  const failing = resolve => given => ({...given, lane: {...given.lane, resolveMismatch: (...args) => resolve(given.lane.resolveMismatch, args)}});
+  const refused = await command(w, id, {ports: (given, run) => failing(async (_, [, request]) => { run.calls.push(request); throw Object.assign(Error('words of the lane'), {code: 'purchase_resolution_mismatch'}); })(given)});
+  assert.deepEqual([refused.answer, refused.calls.length, refused.after], ['check-again', 1, refused.opened]);
+  assert.ok(refused.shown.trimEnd().endsWith(`${UNCONFIRMED} (purchase_resolution_mismatch)`) && !refused.shown.includes('words of the lane'), refused.shown);
+  // The repair is saved, and its answer is lost.
+  const lost = await command(w, id, {ports: failing(async (resolve, args) => { await resolve(...args); throw Error('words of the disk'); })});
+  assert.deepEqual([lost.answer, lost.calls.length, w.record(id, 'payment').settlements.length, audits(w).map(({state}) => state)], ['check-again', 1, 1, ['done']]);
+  assert.ok(lost.shown.trimEnd().endsWith(UNCONFIRMED) && !lost.shown.includes('Repaired'), lost.shown);
+});
+
+test('only the typed purchase ID confirms', async t => {
+  const {w, id, other} = await lostPayment(t);
+  w.answer = () => w.verified(id);
+  for (const line of ['', 'yes', 'y', other, id + ' ', ' ' + id, id + 'x', id.slice(0, -1), id.toUpperCase(), id + id, null, undefined]) noCall(await command(w, id, {lines: [NAME, line]}), `the answer ${line}`, {asked: 2, says: 'The purchase ID was not typed. This command made no repair.'});
+  for (const name of ['', null, 'n'.repeat(129), 'a\tb', 'a\u0085b']) noCall(await command(w, id, {lines: [name, id]}), `the name ${name}`, {asked: 1, says: 'No name was given. This command made no repair.'});
+  const longest = 'ñ'.repeat(128), run = await command(w, id, {lines: [longest, id]});
+  assert.deepEqual([run.answer, audits(w).map(({operatorId}) => operatorId)], ['resolved', [longest]]);
+});
+
+test('a line from the terminal is one whole line of at most 256 bytes, and nothing after it is read', () => {
+  function reader(bytes, faults = {}) {
+    const source = Buffer.from(bytes), seen = [];
+    let at = 0;
+    return {seen, left: () => source.subarray(at).toString(), openSync(...args) { seen.push(['open', ...args]); return 7; }, closeSync(fd) { seen.push(['close', fd]); }, readSync(fd, target, offset, length) {
+      const taken = Math.min(length, source.length - at);
+      source.copy(target, offset, at, at + taken);
+      at += taken;
+      return taken;
+    }, ...faults};
+  }
+  const closed = [['open', '/dev/tty', 'r'], ['close', 7]], word = 'x'.repeat(256);
+  for (const [bytes, line, left = ''] of [['one\n', 'one'], ['\n', ''], [' a b \n', ' a b '], ['ñandú 😀\n', 'ñandú 😀'], ['\ufeffa\n', '\ufeffa'], [word + '\n', word], ['one\ntwo\n', 'one', 'two\n'],
+    [word + 'x\n', null, '\n'], [word + 'x'.repeat(50), null, 'x'.repeat(49)], ['', null], ['one', null], [word, null], ['a\rb\n', null], ['a\x00\n', null], ['a\x1b[A\n', null], ['a\x7f\n', null], ['a\u0085\n', null],
+    [[0xff, 0x0a], null], [[0x61, 0xc3, 0x0a], null], [[0xed, 0xa0, 0x80, 0x0a], null]]) {
+    const given = reader(bytes);
+    assert.deepEqual([readTerminalLine(given), given.left(), given.seen], [line, left, closed], JSON.stringify(bytes));
+  }
+  const refusal = {code: UNAVAILABLE, message: UNAVAILABLE};
+  const noOpen = reader('a\n', {openSync: stopped}), noRead = reader('a\n', {readSync: stopped}), noClose = reader('a\n', {closeSync: stopped});
+  for (const given of [noOpen, noRead, noClose]) assert.throws(() => readTerminalLine(given), refusal);
+  assert.deepEqual([noOpen.seen, noRead.seen], [[], closed]);
+});
+
+test("without a person's terminal the command refuses and reads nothing", async t => {
+  const id = purchaseId('one'), answers = `${NAME}\n${id}\n`;
+  // No terminal: an answer on standard input, as an argument or in the environment is no answer.
+  for (const [given, options] of [[{id}, {}], [{id}, {input: answers}], [{id, args: [id, '--yes']}, {input: answers, extra: ['--yes']}], [{id}, {env: {DACS_RESOLVE_CONFIRM: id, YES: '1'}}]]) {
+    const {code, stdout, stderr} = await child(given, {detached: true, ...options});
+    assert.deepEqual([code, JSON.parse(stdout), stderr.startsWith(`${UNAVAILABLE}: `), stderr.trimEnd().split('\n').length], [1, {answer: 'stopped', events: [], calls: [], shown: ''}, true, 1]);
+  }
+  // A terminal, and a wrong argument.
+  for (const args of [[], [id, id], ['pur_short'], [id + '\n'], ['--yes']]) {
+    const {code, stdout, stderr} = await child({id, args, until: 'purchase ID'});
+    const {answer, events, calls, shown} = JSON.parse(stdout);
+    assert.deepEqual([code, answer, events, calls, shown.startsWith('purchase_id_invalid: '), stderr], [1, 'stopped', [], [], true, ''], args.join());
+  }
+  // A terminal and a person.
+  const good = await child({id, lines: [`${NAME}\n`, `${id}\n`], until: 'any remaining hold.'}), {answer, events, calls, shown} = JSON.parse(good.stdout);
+  assert.deepEqual([good.code, good.stderr, answer, events], [0, '', 'resolved', ['settings', 'status', 'open', 'close']]);
+  assert.deepEqual(calls.map(({kind, proof}) => [kind, proof.operatorId, proof.assertedAt, proof.stage]), [['link-ledger-only', NAME, AT, 'payment']]);
+  assert.ok(shown.includes(NOTICE) && shown.includes(repaired('Payment to the seller', id)));
+  // The end of the input after the right letters is no line.
+  const ended = await child({id, lines: [`${NAME}\n`, `${id}\x04\x04`], until: 'made no repair.'});
+  assert.deepEqual([ended.code, JSON.parse(ended.stdout).answer, JSON.parse(ended.stdout).calls], [1, 'stopped', []]);
+  await t.test('a terminal that fails later stops the questions and the call', async t => {
+    const {w, id: held} = await lostPayment(t), broken = Object.assign(Error(UNAVAILABLE), {code: UNAVAILABLE}), fails = part => shown => { if (shown.includes(part)) throw broken; };
+    w.answer = () => w.verified(held);
+    for (const [part, asked, hasOpened] of [['Opening runs', 0, false], ['Purchase: ', 0, true], [ASKS_NAME, 0, true], [QUESTION, 1, true]]) {
+      const run = await command(w, held, {write: fails(part)});
+      noCall(run, part, {asked});
+      assert.deepEqual([run.events.includes('open'), run.errors.length, run.errors[0].startsWith(`${UNAVAILABLE}: `)], [hasOpened, 1, true], part);
+    }
+    noCall(await command(w, held, {lines: [() => { throw broken; }]}), 'a failed read of the name', {asked: 1});
+    noCall(await command(w, held, {lines: [NAME, () => { throw broken; }]}), 'a failed read of the ID', {asked: 2});
+    // What was opened stays closed properly when the opening or the closing fails.
+    const unopened = await command(w, held, {open: async () => { throw Object.assign(Error('words of the node'), {code: 'rpc_identity_mismatch'}); }});
+    assert.deepEqual([unopened.answer, unopened.calls, unopened.events.at(-1)], ['check-again', [], 'release']);
+    assert.ok(unopened.shown.trimEnd().endsWith('Opening stopped. Earlier work may have completed. Close the app and check the records again. (rpc_identity_mismatch)'), unopened.shown);
+    const unclosed = await command(w, held, {lines: [''], ports: given => ({...given, close: async () => stopped()})});
+    assert.deepEqual([unclosed.answer, unclosed.calls, unclosed.events.at(-1), unclosed.errors.length], ['check-again', [], 'release', 1]);
+    // The repair is done and cannot be reported.
+    const unsaid = await command(w, held, {write: fails('Repaired')});
+    assert.deepEqual([unsaid.answer, unsaid.calls.length, unsaid.errors, unsaid.events.slice(-2)], ['check-again', 1, [`${UNAVAILABLE}: ${UNCONFIRMED}`], ['close', 'release']]);
+    assert.equal(w.record(held, 'payment').settlements.length, 1);
+  });
+});
+
+test('no tool and no other module can start the command', async () => {
+  const folder = new URL('../../src/', import.meta.url), names = readdirSync(folder).filter(name => name.endsWith('.mjs')), source = name => readFileSync(new URL(name, folder), 'utf8');
+  const naming = word => names.filter(name => source(name).includes(word)).sort();
+  assert.ok(names.length > 40);
+  assert.deepEqual([naming('resolveMismatch'), naming('resolve-purchase')], [['reservation-lane.mjs', 'resolve-purchase.mjs'], []]);
+  const own = source('resolve-purchase.mjs');
+  assert.equal(own.split('.resolveMismatch(').length, 2);
+  // Nothing here can sign, send, open a wallet or take an answer from anywhere but the terminal.
+  assert.deepEqual([...own.matchAll(/from '([^']+)'/g)].map(match => match[1]).sort(), ['../dist/amount.js', '../dist/spend.js', './outcomes.mjs', './purchase-id.mjs', './purchase-store.mjs', './reservation-lane.mjs',
+    '@kynesyslabs/dacs-client/wallet/effect-history', 'node:fs', 'node:util']);
+  assert.doesNotMatch(own, /process\.|import\(|stdin|passphrase|mnemonic/i);
+  assert.deepEqual(Object.keys(await import('../../src/resolve-purchase.mjs')).sort(), ['readTerminalLine', 'resolvePurchase']);
+  assert.deepEqual([...source('server.mjs').match(/dacs_\w+/g)].filter((name, index, all) => all.indexOf(name) === index).sort(), ['dacs_buy', 'dacs_get_listing', 'dacs_purchase_status', 'dacs_search']);
+});
+
+test('an interrupted resolution is finished under the first name and time', async t => {
+  // Stopped after the audit row was saved and before the ledger was asked.
+  const {w, id, settlementId} = await lostPayment(t), cut = settle => ({ports: given => { const real = w.ledger.settle; w.ledger.settle = (...args) => { settle(real, args); stopped(); }; return given; }});
+  w.answer = () => w.verified(id);
+  const first = await command(w, id, cut(() => {}));
+  assert.deepEqual([first.answer, first.calls.length, audits(w).map(({state}) => state), w.record(id, 'payment').settlements], ['check-again', 1, ['pending'], []]);
+  noCall(await command(w, id, {at: LATER, lines: ['']}), 'a person who stops', {asked: 1});
+  const again = await command(w, id, {at: LATER, lines: [id]});
+  assert.equal(again.answer, 'resolved', again.shown);
+  assert.ok(again.atPrompt[0].shown.includes(`An earlier try by ${NAME} at ${AT} was not finished. This run finishes it under that name and time.`) && !again.shown.includes(ASKS_NAME), again.shown);
+  assert.deepEqual(again.calls.map(({proof}) => [proof.operatorId, proof.assertedAt, proof.settlementId]), [[NAME, AT, settlementId]]);
+  assert.deepEqual([audits(w).map(({operatorId, assertedAt, state}) => [operatorId, assertedAt, state]), w.record(id, 'payment').settlements.length], [[[NAME, AT, 'done']], 1]);
+
+  // Stopped after the ledger took it. The next start alone finishes the rows, and no person is asked.
+  const late = await lostRelease(t, 'payment');
+  const second = await command(late.w, late.id, {ports: given => { const real = late.w.ledger.settle; late.w.ledger.settle = (...args) => { real.apply(late.w.ledger, args); stopped(); }; return given; }});
+  assert.deepEqual([second.answer, audits(late.w).map(({state}) => state), late.w.record(late.id, 'payment').settlements.length], ['check-again', ['pending'], 1]);
+  const [ledger] = late.w.bytes(), finished = await command(late.w, late.id, {at: LATER});
+  noCall(finished, 'after the next start', {says: 'The opening check found no mismatch hold for this purchase.'});
+  assert.deepEqual([audits(late.w).map(({operatorId, assertedAt, state}) => [operatorId, assertedAt, state]), late.w.intents(late.id).map(({state}) => state), late.w.bytes()[0]], [[[NAME, AT, 'done']], ['done'], ledger]);
+});
+
+test('opening the records can finish the proven work of another purchase, whatever the person answers', async t => {
+  const w = await world(t), ended = await w.buy('ended');
+  await w.bind(ended, 'payment', 99);
+  assert.equal((await w.service.cancel({accountId: w.accountId, operationId: ended})).cancelled, true);
+  await loseSettlement(w);
+  const paid = await w.buy('paid'), hash = await w.pay(paid);
+  await w.land(paid, hash);
+  const run = await command(w, ended, {lines: ['']});
+  noCall(run, 'a person who stops', {asked: 1});
+  assert.equal(run.shownAtOpen, NOTICE + '\n');
+  assert.deepEqual([w.entry(paid).payment, w.record(paid, 'payment').settlements.length, w.charged(ended, 'payment'), w.reconciliation.heldStep(ended)], ['done', 1, PRICE + ceiling, UNMATCHED]);
+});
+
+test('a purchase that is unknown, not held or held for another reason gets no operator repair', async t => {
+  const {w, id, other} = await lostPayment(t), unknown = purchaseId('unknown'), files = () => readdirSync(w.dir).sort(), before = files();
+  w.answer = () => w.verified(id);
+  const none = await command(w, unknown);
+  noCall(none, 'an unknown purchase', {says: 'The saved purchase cannot be read. Nothing was opened. (purchase_not_found)'});
+  assert.deepEqual([none.events, files()], [['acquire', 'settings', 'status', 'write', 'release'], before]);
+  const NOT_HELD = 'The opening check found no mismatch hold for this purchase.', ELSEWHERE = 'This purchase is held for another reason, which this command cannot end.';
+  noCall(await command(w, other), 'a purchase that matches', {says: NOT_HELD});
+  for (const [step, says] of [[null, NOT_HELD], [ANCHOR_OPEN, ELSEWHERE], ['payment-readback-unavailable', ELSEWHERE]]) noCall(await command(w, id, {ports: given => ({...given, heldStep: () => step})}), `held at ${step}`, {says});
+  // An open move or an open release of an unsent Start on either part leaves the purchase to its own resume.
+  const zero = text(parts(0n, 0n, 0n)), view = change => given => ({...given, journal: {...given.journal, liveView: () => { const shown = structuredClone(given.journal.liveView()); change(shown); return shown; }}});
+  for (const stage of ['anchor', 'payment']) {
+    noCall(await command(w, id, {ports: view(shown => shown.moves.push({key: keyOf(id, stage), stage, moveId: 'restart:x', state: 'open'}))}), `an open move of the ${stage}`, {says: CANNOT});
+    noCall(await command(w, id, {ports: view(shown => shown.settlementIntents.push({key: keyOf(id, stage), stage, purchaseId: id, intentId: `unsent:${stage}:1`, settlementId: `unsent:${stage}:1`, retained: zero, release: true, historySeq: 1, expectedRevision: 1, state: 'open'}))}), `an unsent release of the ${stage}`, {says: CANNOT});
+  }
+  // Rows that contradict each other are left alone.
+  const mine = rows => rows.find(row => row.key === keyOf(id, 'payment'));
+  for (const [name, change] of Object.entries({'two started settlements': shown => shown.settlementIntents.push({...mine(shown.settlementIntents), settlementId: 'x'}), 'two reservations': shown => shown.reservations.push({...mine(shown.reservations), intentId: 'x'}),
+    'other amounts': shown => { mine(shown.reservations).parts.priceOs = '1'; }, 'no binding': shown => { delete mine(shown.reservations).binding; }, 'a settlement that releases nothing': shown => { mine(shown.settlementIntents).release = false; },
+    'a row under the key of another part': shown => { mine(shown.settlementIntents).stage = 'anchor'; }})) noCall(await command(w, id, {ports: view(change)}), name, {says: CANNOT});
+  // The saved settlement keeps other amounts than the ones that the outcome gives.
+  for (const name of ['priceOs', 'networkFeeOs', 'storageFeeOs']) noCall(await command(w, id, {ports: view(shown => { mine(shown.settlementIntents).retained[name] = '7'; })}), `another retained ${name}`, {says: UNCLEAR});
+  // Another process has the wallet while the records are read, and then while they are read again.
+  let release;
+  const taken = async () => { release = await lockElsewhere(w); };
+  const locked = await command(w, id, {open: taken});
+  noCall(locked, 'a wallet that is in use', {says: `${UNCLEAR} (journal_locked)`});
+  assert.ok(existsSync(`${w.keystoreRealPath}.purchase-lock`));
+  await release();
+  noCall(await command(w, id, {lines: [NAME, async () => { await taken(); return id; }]}), 'a wallet that is taken at the question', {asked: 2, says: CHANGED});
+  await release();
+  assert.equal((await command(w, id)).answer, 'resolved');
+});
