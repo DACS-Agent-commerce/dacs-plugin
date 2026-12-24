@@ -863,7 +863,8 @@ test('a payment is refused when its agreement transaction cannot be read back', 
     method: 'POST', headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: c.journalCapability },
     body: canonicalize({ token: operationId, op: 'put', lane: record.lane, record }),
   });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 409);
+  c.append(record);
   assert.deepEqual(w.delivery.events(w.row().delivery_id)[0].body.record, record);
   assert.equal(record.approved.debit.totalOs, '0');
   missing();

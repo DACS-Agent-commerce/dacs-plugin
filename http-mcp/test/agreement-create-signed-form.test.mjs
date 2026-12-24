@@ -11,7 +11,7 @@ globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wall
 globalThis.location ??= new URL(globalThis.document.baseURI);
 
 const [
-  { canonicalize, compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, sha256Hex },
+  { canonicalize, compositeVerificationAddress, createFixedPriceAgreementSigningPlan, sha256Hex },
   { TP1_APPROVED_IDENTITY_RECORD },
   { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, PAID_WRITE_FEE_CEILING_OS },
   { createKeylessPurchaseSource },

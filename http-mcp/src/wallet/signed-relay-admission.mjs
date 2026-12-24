@@ -276,9 +276,14 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   // Passive read-only lookup for body-limit selection before parsing: uses up, admits and saves nothing.
   function hasLiveCreateGrant(access) {
     try {
-      if (!validAccess(access)) return false;
-      const { grant } = live(access);
-      return grant.kind === 'create';
+      if (!validAccess(access) || access.recheck() !== true) return false;
+      const grant = grantByHash.get(access.capabilityHash), at = now();
+      if (grant?.kind !== 'create' || grant.operation_id !== access.operationId || !(grant.expires_at > at)) return false;
+      const winner = holder(db, grant.operation_id, 'create');
+      if (winner ? winner.capability_hash !== grant.capability_hash : grant.lane_stage !== 'unsigned') return false;
+      const retained = authority(grant.operation_id, 'create', at);
+      return retained.accountId === grant.account_id && sameWallet(retained.wallet, grant.wallet)
+        && retained.hash === grant.approved_hash;
     } catch { return false; }
   }
 
@@ -334,13 +339,12 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     });
   }
 
-  return {
+  return Object.defineProperty({
     grantPayment: guarded(({ operationId, relay }) => grant(operationId, relay, 'pay', 'handoff')),
     grantCreate: guarded(({ operationId, relay, issuer }) => grant(operationId, relay, 'create', issuer)),
     admitBinding: guarded(input => admit(input, false)),
     admitExecute: guarded(input => admit(input, true)),
     recordLease: guarded(recordLease),
     currentAuthorization,
-    hasLiveCreateGrant,
-  };
+  }, 'hasLiveCreateGrant', { value: hasLiveCreateGrant });
 }

@@ -305,7 +305,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   // owned by this request's account and wallet. Uses up, admits and saves nothing; full checks run after parsing.
   async function allowsLargeCreateRpc(req, res) {
     if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function'
-      || purchasePathHeld() || isStopped() || req.get('origin') !== config.publicOrigin) return false;
+      || purchasePathHeld() || req.get('origin') !== config.publicOrigin) return false;
     const identity = req.get('identity');
     if (typeof identity !== 'string' || !/^ed25519:/i.test(identity)) return false;
     try {
