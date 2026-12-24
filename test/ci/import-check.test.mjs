@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { IMPORT_CHECK_LIMITS } from '../../scripts/public-gate/redact.mjs';
-import { REPO_ROOT, git, makeTempDir, sha256, snapshotTree } from '../lib/gate-fixtures.mjs';
+import { REPO_ROOT, git, makeTempDir, makeTempRoot, sha256, snapshotTree } from '../lib/gate-fixtures.mjs';
 import { CHECKER, HTTP_CONFIG, STDIO_CONFIG, answer, commitFiles, createScenario, pluginFiles } from '../lib/import-check-fixtures.mjs';
 
 const FOLDERS = { 'http-mcp': 'http-mcp', stdio: 'stdio-mcp' };
@@ -656,7 +655,7 @@ test('a repository path that is not the top of a Git checkout, given with --repo
   });
   for (const [label, repo] of [
     ['a subfolder', path.join(checkout.dir, 'folder')], ['the .git directory', path.join(checkout.dir, '.git')],
-    ['a directory outside Git', mkdtempSync(path.join(tmpdir(), 'outside-git-'))], ['an absent path', path.join(checkout.dir, 'absent')],
+    ['a directory outside Git', makeTempRoot('outside-git-')], ['an absent path', path.join(checkout.dir, 'absent')],
   ]) {
     await t.test(`${label} is refused`, () => {
       refused(run(['--repo', repo]), 'repo-not-checkout-top');

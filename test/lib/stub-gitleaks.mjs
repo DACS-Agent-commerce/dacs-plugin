@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { GITLEAKS_PIN } from '../../scripts/ci/install-gitleaks.mjs';
+import { makeTempRoot } from './gate-fixtures.mjs';
 
 const BASE62 = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
@@ -65,7 +65,7 @@ else {
  * `settings`: version, finds [{ marker?, rule, file? }] (`file`: a pattern the scanned file's name must match), exitCode, rawReport, hang, flood.
  */
 export function writeStubGitleaks(settings = {}) {
-  const directory = mkdtempSync(path.join(tmpdir(), 'gate-stub-gitleaks-'));
+  const directory = makeTempRoot('gate-stub-gitleaks-');
   const log = path.join(directory, 'calls.log');
   const binary = path.join(directory, 'gitleaks');
   writeFileSync(binary, STUB_SOURCE({ version: GITLEAKS_PIN.version, finds: [], ...settings, log }));
