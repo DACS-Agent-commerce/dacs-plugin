@@ -2,7 +2,12 @@
 // and in-memory recovery of an unasked handed-over payment on both the default and automatic pages.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import http from 'node:http';
 import vm from 'node:vm';
+import express from 'express';
+import { autoAdvancePortalSource } from '../src/portal/auto-advance-assets.mjs';
+import { createPortalRouter } from '../src/portal/routes.mjs';
 import { portalHarness, tabLocks, tabStorage } from './helpers/portal-auto-harness.mjs';
 
 const BUYER = `0x${'1'.repeat(64)}`;
@@ -775,6 +780,76 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     assert.ok(log.includes(c.expectedFirstSigns ? NEXT_SIGNATURE : CHANGED), `${c.name}: ${log}`);
     // Once a wallet signed, the page must not say that no wallet was asked.
     assert.equal(log.includes('no wallet was asked'), c.expectedFirstSigns === 0, c.name);
+  }
+});
+
+/** The signature steps of the automatic page: the route whose answer comes before the request, and what the tab's journal holds. */
+const SUMMARY = { amount: '1', amountOs: '1', payee: 'TEST-payee', deadline: 'TEST-deadline' };
+const SIGN_AGREEMENT = 'Sign the DACS Agreement';
+const JOURNALED_STEPS = [
+  { name: 'the identity presentation', status: 'agreement_pending', stage: 'identity', button: SIGN_AGREEMENT, route: '/agreement/identity',
+    signed: [], held: [], signs: ['TEST-identity', 'TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
+  { name: 'the Agreement of a saved plan', status: 'agreement_pending', stage: 'agreement-signing', button: SIGN_AGREEMENT, route: '/agreement/plan',
+    signed: [], held: [], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-signature'] },
+  { name: 'the Agreement of a new plan', status: 'agreement_pending', stage: 'identity', button: SIGN_AGREEMENT, route: '/agreement/plan',
+    signed: ['TEST-identity'], held: ['agreement-plan-presentation'], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
+  { name: 'the completed bundle', status: 'settled_verified', stage: 'awaiting-countersignature', button: 'Counter-sign completed bundle', route: '/completion/request',
+    signed: [], held: [], signs: ['TEST-bundle', 'TEST-bundle-anchor'], journal: ['bundle'] },
+];
+
+for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while ${step.route} is answered is not asked for ${step.name}, the step is not journaled, and after switching back one click signs once`, async () => {
+  const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
+  for (const [name, change] of CHANGES) {
+    const first = embeddedWallet({ profile }), other = embeddedWallet({ profile }), ext = extensionWallet();
+    const view = { status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
+    let changing = true;
+    const h = portalHarness(view, async (path, _body, enrich) => {
+      if (path.endsWith('/agreement/plan')) view.evidence.protocol.stage = 'agreement-signing';
+      if (changing && path.endsWith(step.route)) { changing = false; change(h, { first, other, ext }); }
+      const signRequest = path.endsWith('/agreement/identity') ? { message: 'TEST-identity' }
+        : path.endsWith('/agreement/plan') ? { agreementHash: 'TEST-hash', summary: SUMMARY, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' }
+          : path.endsWith('/completion/request') ? { bundleHash: 'TEST-hash', bundleMessage: 'TEST-bundle', anchorMessage: 'TEST-bundle-anchor' } : null;
+      if (signRequest) return { ok: true, data: { signRequest } };
+      return { ok: true, data: enrich(path.endsWith('/agreement/sign') ? { status: 'awaiting_approval' } : path.endsWith('/completion/countersign') ? { status: 'settled_verified', evidence: { protocol: { stage: 'completed' } } } : view) };
+    }, { profile });
+    const messages = () => first.calls.map((call) => call.params[0]), journal = () => h.storage.keys().filter((key) => key.startsWith('dacs:auto:')).map((key) => key.replace('dacs:auto:TEST:', ''));
+    const button = () => h.document.getElementById('flow').querySelectorAll('button').find((b) => b.text === step.button);
+    try {
+      setWallet(h, { provider: first.provider });
+      await h.start();
+      await button().fire('click');
+      assert.equal(changing, false, name);
+      assert.deepEqual([...other.calls, ...ext.calls], [], name);
+      assert.deepEqual(messages(), step.signed, name);
+      assert.deepEqual(journal(), step.held, name);
+      const log = h.document.getElementById('log').text;
+      assert.ok(log.includes(step.signed.length ? NEXT_SIGNATURE : CHANGED), `${name}: ${log}`);
+      assert.doesNotMatch(log, /already made in this tab/, name);
+
+      setWallet(h, { provider: first.provider });
+      assert.notEqual(button().disabled, true, name);
+      await button().fire('click');
+      assert.deepEqual(messages(), [...step.signed, ...step.signs], name);
+      assert.deepEqual(journal(), step.journal, name);
+      assert.deepEqual([...other.calls, ...ext.calls], [], name);
+      assert.equal(h.requests.filter((r) => /\/(?:agreement\/sign|completion\/countersign)$/.test(r.path)).length, 1, name);
+    } finally { h.destroy(); }
+  }
+});
+
+test('the server serves the automatic page as the tests here run it', async () => {
+  const router = createPortalRouter({ config: { portalAutoAdvance: 'on' }, db: { prepare: () => ({ get() {}, run() {} }) }, purchases: {}, logger: { error() {}, info() {}, debug() {} }, timeline: { record() {} } });
+  const server = http.createServer(express().use(router));
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  try {
+    const portal = readFileSync(new URL('../public/portal/portal.js', import.meta.url), 'utf8');
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/portal/assets/auto-portal.js`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), autoAdvancePortalSource(portal));
+  } finally {
+    await router.drainPurchasePolls();
+    server.closeAllConnections();
+    await new Promise((resolve) => { server.close(resolve); });
   }
 });
 
