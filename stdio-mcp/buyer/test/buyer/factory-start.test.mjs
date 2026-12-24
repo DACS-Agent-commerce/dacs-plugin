@@ -179,7 +179,7 @@ async function createFactoryWorld(t, {
   let statusReads = 0;
 
   async function nodeFetch(input, init) {
-    await onNodeRequest?.(init?.body);
+    await onNodeRequest?.(init?.body, String(input?.url ?? input));
     const url = new URL(input?.url ?? input);
     const progLocator = url.pathname.split('/storage-program/')[1];
     if (progLocator) {
@@ -1064,4 +1064,72 @@ test('the wallet exists only after its marker is saved and a failed save signs n
   assert.deepEqual((await wallet.store.listPurchases()).map(({ purchaseId }) => purchaseId), [id], 'the wallet reads the purchases of the one open store');
   await w.factory.close();
   assert.deepEqual(await answers(wallet.store), unavailable, 'and none once the factory is closed');
+});
+
+/** Notes each Listing that the purchase verifier hands to the sources of the authority reader. */
+function noteRegistrations(noted) {
+  return { createStdioAuthoritySources(make, given) {
+    const sources = make(given);
+    return { ...sources, registerVerifiedListing(pin) { noted.push(structuredClone(pin)); return sources.registerVerifiedListing(pin); } };
+  } };
+}
+const pinOf = ({ listing, locator }) => ({ listingId: listing.listingId, version: 1, seller: SELLER.claim, contentHash: contentHash(listing), anchor: { kind: 'storage-program', locator } });
+
+test("the purchase verifier wrapper registers the verdict's own content hash and full anchor only for a fresh transactable exact tuple", async t => {
+  const noted = [];
+  let atNode = null;
+  const w = await createFactoryWorld(t, { moreListings: ['fixture-second'], onNodeRequest: (body, url) => atNode?.(url), around: noteRegistrations(noted) });
+  const [first, second] = w.offers, { verifier } = await w.port.ready(), check = (more = {}) => verifier.verify({ ...w.request, fresh: true, ...more });
+  assert.equal((await check()).transactable, true);
+  assert.deepEqual(noted, [], 'without a purchase factory a checked Listing is registered nowhere');
+
+  await w.factory.get();
+  const display = createDisplayListingVerifier(w.purchaseConfig, w.network);
+  t.after(() => display.close());
+  assert.equal((await (await display.ready()).verifier.verify({ ...w.request, fresh: true })).transactable, true);
+  assert.equal((await check({ fresh: false })).transactable, true);
+  assert.deepEqual(noted, [], 'neither the checker of shown Listings nor a check that may be old registers one');
+  assert.equal((await check()).transactable, true);
+  assert.deepEqual(noted.splice(0), [pinOf(first)], 'the control: a fresh check registers the exact Listing once');
+
+  // Two Listings at once. The one that is asked first ends last.
+  const gate = Promise.withResolvers(), reached = Promise.withResolvers();
+  atNode = url => { if (url.endsWith('/storage-program/' + first.locator)) { reached.resolve(); return gate.promise; } };
+  const slow = check();
+  await reached.promise;
+  assert.equal((await check({ listingId: second.listing.listingId })).contentHash, contentHash(second.listing));
+  gate.resolve();
+  assert.equal((await slow).contentHash, contentHash(first.listing));
+  atNode = null;
+  assert.deepEqual(noted.splice(0), [pinOf(second), pinOf(first)], 'each check registers its own Listing');
+
+  // A Listing that cannot be bought: its bytes on the chain are not the ones that the Directory shows.
+  const { listing } = first;
+  first.listing = { ...listing, offering: { ...listing.offering, title: 'Another title' } };
+  const verdict = await settle(check());
+  assert.notEqual(verdict.value?.transactable, true, inspect(verdict));
+  first.listing = listing;
+  assert.deepEqual(noted, []);
+
+  // The factory closes while a check waits for the node.
+  const last = Promise.withResolvers(), asked = Promise.withResolvers();
+  atNode = url => { if (url.endsWith('/storage-program/' + first.locator)) { asked.resolve(); return last.promise; } };
+  const pending = settle(check());
+  await asked.promise;
+  const closing = w.factory.close();
+  last.resolve();
+  await Promise.all([pending, closing]);
+  assert.deepEqual(noted, [], 'a check that ends after the factory closed registers nothing');
+});
+
+test('the new purchase check calls the same wrapped verifier instance the protocol factory was given, on every check', async t => {
+  const noted = [], w = await createFactoryWorld(t, { around: noteRegistrations(noted) });
+  await buyOnce(w);
+  const { verifier } = await w.port.ready(), { createProtocolPurchases, createPurchaseService } = doubles.factories;
+  assert.ok(typeof verifier.verify === 'function' && parts.made.createBuyerAdapter.given[0].verifier === verifier, 'the adapter');
+  assert.ok(createProtocolPurchases.options.listingVerifier === verifier, 'the protocol');
+  assert.ok(createPurchaseService.options.verifier === verifier, 'the purchase service');
+  assert.deepEqual(createProtocolPurchases.options.service, { kind: 'fixed-text' });
+  assert.ok(noted.length > 0);
+  for (const pin of noted) assert.deepEqual(pin, pinOf(w.offers[0]));
 });
