@@ -120,7 +120,7 @@ const CHECKS = {
 };
 
 /**
- * Create the guard. Every port is required; a missing one throws TypeError. Two of them are checks that throw to refuse
+ * Create the guard. Every port but `walletRecords` is required; a missing one throws TypeError. Two of them are checks that throw to refuse
  * and must return undefined: `consumeApprovedSelection(selection, approved)` uses up one page selection, and
  * `assertPayeeAllowed(payee)` applies the user's list. A refused method throws a coded error and grants nothing:
  * - recordApproval1/2(owner, binding) resolve {revision} once the approval is durable and read back. The feeCeilingOs of Approval 2
@@ -138,8 +138,12 @@ const CHECKS = {
  *   may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be the current one. The buyer approves
  *   each preview first.
  * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once the write is marked `issued`. A step
- *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back.
- * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
+ *   tries it once, after the permit and right before the wallet request. Later the write is only read back.
+ * - withdrawPreparedWrite(owner, {purchaseId, approval, kind, operationId, refusal}) takes back this step's claim of a payment that was
+ *   certainly not signed and resolves {revision}, also while stopped or past the deadline. `refusal` is the code the payment failed with. Without
+ *   the optional port `walletRecords(work)` (wallet-journal.mjs), and in every doubt, it refuses and the claim stays.
+ * - finalCheck({phase, ahead}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise. Each pass
+ *   counts as a request that may have reached the key, except with `ahead: true`, a look before the wallet is asked.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
  *   requireOpenApproval({purchaseId, approval}, owner) reads under exactly that live owner, also before a step, and compares the approval
  *   with the saved purchase too.
@@ -464,15 +468,17 @@ export function createApprovalGuard(ports) {
   }
 
   const paid = createPaidWrites({journal, binding, currentStep: () => current, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent, makeRoom,
-    approvedOperation, agreementMessage, challengeApproved, refuse, demand, same, matches});
+    approvedOperation, agreementMessage, challengeApproved, refuse, demand, same, matches, walletRecords: ports.walletRecords});
 
-  function finalCheck({phase}) {
+  function finalCheck({phase, ahead}) {
     const open = checkStep(current);
     demand(TRANSACTION_PHASES.includes(phase), UNKNOWN);
     // A renewal opens one message and no transaction. Without a registered stage it may only read.
     if (current.approval === 'R') checkCovered(current, STAGES);
     paid.checkClaimed(current, open);
     checkClocks(current);
+    // The caller may act from here on.
+    if (ahead !== true) current.paid.passed.push(phase);
   }
   const requireOpenApproval = (scope, ...given) => {
     checkOpen();
@@ -533,6 +539,7 @@ export function createApprovalGuard(ports) {
     recordApproval1: noted((owner, input) => recordApproval(owner, 1, input)), recordApproval2: noted((owner, input) => recordApproval(owner, 2, input)),
     recordReapproval: noted(recordReapproval), beginStep: noted(beginStep), expect: noted(expect), closeBinding: noted(closeBinding),
     resumeFull: noted(resumeFull), recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
+    withdrawPreparedWrite: paid.withdraw,
     approve: noted(approve, inStep), finalCheck: noted(finalCheck, inStep),
     requireOpenApproval: noted(requireOpenApproval, ofInput), retained: noted(retained, ofInput), reapproval,
     lastRefusal: purchaseId => refusals.get(purchaseId) ?? null,

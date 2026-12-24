@@ -4,7 +4,7 @@
 import { canonicalize, OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs, purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { osToDem } from '../dist/amount.js';
 import { approvalBinding, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { endingOf } from './outcomes.mjs';
+import { endingOf, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
@@ -88,6 +88,9 @@ export function createPayDriver({
   void resumeStartStage; void outcomeOf;
   const asked = new Set();
   const requireOwner = owner => { demand(journal.isLive(owner), 'purchase_lane_owner_required'); };
+  const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT];
+  /** Whether the guard took this claim back on its proof that nothing was signed. Without the proof, or if anything fails here, the claim stays. */
+  const claimWithdrawn = (owner, claim) => guard.withdrawPreparedWrite(owner, claim).then(() => true, () => false);
   const requireLive = (owner, purchaseId, deadlineAt, isStopped) => {
     requireOwner(owner);
     if (isStopped?.()) refuse('writes_stopped');
@@ -136,20 +139,22 @@ export function createPayDriver({
 
   async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory) {
     requireOwner(owner);
-    if (journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT]?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
+    if (paySlot(owner, purchaseId)?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
     const staleMsg = reason === 'paid_approval_stale' ? STALE_TEXT : undefined, capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
+    // No claim stands here, so nothing was signed, also when the purchase itself could not be ended.
+    const ended = (view, text) => withCause(view, reason, text ?? view.message ?? UNSIGNED_PAYMENT_TEXT);
     try { await guard.closeBinding(owner, { purchaseId, approval: 2, reason }); } catch (closeErr) {
-      return { view: withCause(mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: closeErr }), reason, staleMsg ? `${STALE_TEXT} ${UNRESOLVED_TEXT}` : capMsg) };
+      return { view: ended(mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: closeErr }), staleMsg ? `${STALE_TEXT} ${UNRESOLVED_TEXT}` : capMsg) };
     }
     requireOwner(owner);
     const { after, mark, cancelRes, cancelErr } = await cancelAndReread(purchaseId, operationId, markHistory);
     if (STILL_CAN_LAND.includes(after.status)) return { view: mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr }) };
     if (after.status === 'cancelled' || after.status === 'expired') {
       await markPaymentFailed(owner, purchaseId);
-      return { confirmedCancellation: true, view: withCause(mapPurchaseView(after, { historyMark: mark }), reason, capMsg ?? staleMsg) };
+      return { confirmedCancellation: true, view: ended(mapPurchaseView(after, { historyMark: mark }), capMsg ?? staleMsg) };
     }
     const clientResult = cancelErr ?? (cancelRes?.cancelled === false && after.status === 'payment_uncertain' ? new OperationError('payment_uncertain', 'payment_uncertain') : new OperationError(reason, reason));
-    return { view: withCause(mapPurchaseView(after, { historyMark: mark, clientResult }), reason, staleMsg ? `${STALE_TEXT} ${UNRESOLVED_TEXT}` : undefined) };
+    return { view: ended(mapPurchaseView(after, { historyMark: mark, clientResult }), staleMsg ? `${STALE_TEXT} ${UNRESOLVED_TEXT}` : undefined) };
   }
 
   async function bindPaymentStage(owner, purchaseId, operationId) {
@@ -276,12 +281,13 @@ export function createPayDriver({
 
           const request = deepFreeze({ method: 'sendTransaction', params: [pass1.payload] });
           const chargedOs = await savedPurchases.getCharge(purchaseId, { owner });
-          let permit, approvedPreview;
           // `yes` is what the buyer last approved, `kept` the text of the saved preview.
-          for (let yes = null, kept = null, tries = 0, changes = 0; !permit;) {
+          let permit, approvedPreview, laneRes, yes = null, kept = null, tries = 0, changes = 0;
+          /** Take a permit for the payment the buyer approved, and ask where needed. Resolves nothing, or the view when the payment ends here. */
+          const takePermit = async () => { for (permit = null; !permit;) {
             try {
               const live = requireLive(owner, purchaseId, capped, isStopped);
-              if (yes && (operationIsOver(live) || journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT]?.writeState !== 'approved')) return mapPurchaseView(live);
+              if (yes && (operationIsOver(live) || paySlot(owner, purchaseId)?.writeState !== 'approved')) return mapPurchaseView(live);
               const preview = await wallet.preparePaidWrite(request, { feeCeilingOs: limitOs }), current = readers.operation(purchaseId), details = preview?.content?.content;
               demand(details?.amountOs === current.terms.price.amountOs && details?.to === current.terms.seller.payee, 'approval_material_invalid');
               const isApproved = yes !== null && current.termsHash === yes.termsHash && onlyHeightMoved(yes.content, preview.content);
@@ -314,36 +320,36 @@ export function createPayDriver({
                 if (authErr?.code !== 'paid_approval_stale') throw authErr;
               }
             } catch (error) { return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory); }
-          }
+          } };
 
-          let sendAnswer = null, sendError = null, claimDone = false, preSendView = null;
-          await wallet.runStep(async () => {
+          let sendAnswer, sendError, claimDone, preSendView, failure;
+          const claimAndSend = () => wallet.runStep(async () => {
             requireLive(owner, purchaseId, capped, isStopped);
             try { await guard.claimPreparedWrite(owner, { purchaseId, ...PAY_WRITE, operationId }); claimDone = true; } catch (error) {
               if (error?.code === 'purchase_journal_active_holder_invalid') { await gates.freeFor(purchaseId, { paying: true }); throw error; }
-              if (error?.code === 'approval_write_issued' || error?.code === 'purchase_journal_commit_uncertain') {
-                claimDone = true; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: error }); return;
+              if (['approval_write_issued', 'purchase_journal_commit_uncertain'].includes(error?.code) || paySlot(owner, purchaseId)?.writeState === 'issued') {
+                claimDone = true; failure = error; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: error }); return;
               }
               throw error;
             }
             const op = readers.operation(purchaseId), { terms: t } = op, details = approvedPreview.content.content;
             if (details.from !== t.buyer.wallet || details.network !== t.network || details.networkBinding?.chainIdentity !== t.domain.chainIdentity) {
-              preSendView = mapPurchaseView(op, { historyMark: markHistory(), clientResult: new OperationError('wallet_lane_mismatch', 'wallet_lane_mismatch') }); return;
+              failure = new OperationError('wallet_lane_mismatch', 'wallet_lane_mismatch'); preSendView = mapPurchaseView(op, { historyMark: markHistory(), clientResult: failure }); return;
             }
             const laneMark = markHistory();
-            let laneRes;
             try {
               requireLive(owner, purchaseId, capped, isStopped);
-              laneRes = await service.nativePaymentLane({ operationId, token, key: JSON.stringify([t.network, t.domain.chainIdentity, t.buyer.wallet]) });
-            } catch (error) { preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: laneMark, clientResult: error }); return; }
+              // The client answers this once per purchase, so a further claim under the same lock uses the first answer.
+              laneRes ??= await service.nativePaymentLane({ operationId, token, key: JSON.stringify([t.network, t.domain.chainIdentity, t.buyer.wallet]) });
+            } catch (error) { failure = error; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: laneMark, clientResult: error }); return; }
             const anchor = op.state?.protocol?.agreement?.anchorReceipt, rec = laneRes?.record;
             if (!(rec?.stage === 'broadcast-accepted' && rec.hash === anchor?.transactionRef?.value && Number.isSafeInteger(rec.nonce) && rec.nonce > 0 && String(rec.nonce) === String(anchor?.nonce))) {
-              preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: laneMark, clientResult: new OperationError('wallet_fenced', 'wallet_fenced') }); return;
+              failure = new OperationError('wallet_fenced', 'wallet_fenced'); preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: laneMark, clientResult: failure }); return;
             }
             const sendMark = markHistory();
             try {
               requireLive(owner, purchaseId, capped, isStopped);
-              if (guard.finalCheck({ phase: 'sign' }) !== undefined) refuse('purchase_composition_invalid');
+              if (guard.finalCheck({ phase: 'sign', ahead: true }) !== undefined) refuse('purchase_composition_invalid');
               sendAnswer = await wallet.request(request, { paidApproval: permit });
             } catch (error) {
               sendError = error;
@@ -352,6 +358,17 @@ export function createPayDriver({
               }
             }
           });
+          for (let isOpen = true; isOpen;) {
+            const ended = await takePermit();
+            if (ended) return ended;
+            sendAnswer = sendError = preSendView = failure = null;
+            claimDone = false;
+            await claimAndSend();
+            // The wallet pass is over here, so nothing of this request can reach the key any more.
+            const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {}), refusal = codeOf(refused);
+            isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
+            if (isOpen && refusal !== 'paid_approval_mismatch') return boundDecisionRefused(owner, purchaseId, operationId, refusal, markHistory);
+          }
           if (preSendView) return { paymentClaimed: claimDone, view: preSendView };
           return { paymentClaimed: true, view: await reportAndRecheck({ owner, purchaseId, operationId, token, sendAnswer, sendError, deadlineAt: capped, isStopped, markHistory }) };
         },
@@ -363,5 +380,7 @@ export function createPayDriver({
       throw error;
     }
   }
-  return Object.freeze({ pay });
+  /** End a purchase whose payment went to the wallet step and has no claim, as this step ends one. The client cancels it only on its own proof. */
+  const endUnclaimed = (owner, purchaseId) => boundDecisionRefused(owner, purchaseId, purchaseId, 'unresolved_payment', () => historyLength(readers, purchaseId));
+  return Object.freeze({ pay, endUnclaimed });
 }

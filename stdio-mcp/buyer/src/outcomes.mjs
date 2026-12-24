@@ -74,6 +74,8 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
 const PAYMENT_TRACES = ['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'payment_uncertain'];
 const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. `
   + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
+/** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
+export const UNSIGNED_PAYMENT_TEXT = 'The payment was not signed or sent.';
 /** The five fixed ending texts for one purchase ID. */
 export const endingTexts = id => Object.freeze([
   ORDER_ENDED(id),

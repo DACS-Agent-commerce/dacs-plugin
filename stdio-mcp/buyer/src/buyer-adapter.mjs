@@ -624,6 +624,16 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
   const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf });
 
+  /** The client starts no purchase while an earlier payment is handed out. End that purchase if no claim of its payment stands. Otherwise throw the refusal. */
+  async function endEarlier(refusal) {
+    const purchaseId = refusal?.details?.operationId;
+    if (refusal?.code !== 'unresolved_payment' || !isPurchaseId(purchaseId)) throw refusal;
+    await journal.withLock(async owner => {
+      if ((await payDriver.endUnclaimed(owner, purchaseId)).confirmedCancellation !== true) throw refusal;
+      await reconciliation.run(owner, { purchaseId });
+    });
+  }
+
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. */
   async function requirePurchasable(request) {
     let isHeld = false;
@@ -699,7 +709,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         await gates.cost().catch(error => { throw beforeApproval(error); });
       }
       // The key was free a moment ago, so a conflict now is another process with the same request: read what it saved, once.
-      const { operation: { id }, created } = await prepare().catch(error => { if (isKnown || error?.code !== 'idempotency_conflict') throw error; return prepare(); });
+      const { operation: { id }, created } = await prepare().catch(async error => { if (isKnown) throw error; if (error?.code !== 'idempotency_conflict') await endEarlier(error); return prepare(); });
       const operation = readers.operation(id);
       if (!created) {
         if (operation.status === 'agreement_pending') gates.payee(operation);

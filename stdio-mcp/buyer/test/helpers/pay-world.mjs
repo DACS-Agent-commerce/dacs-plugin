@@ -33,6 +33,7 @@ const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = awa
 const { createReconciliation, createSettlementEvidence } = await import('../../src/reconcile.mjs');
 const { createReservationLane } = await import('../../src/reservation-lane.mjs');
 const { createWalletFor } = await import('../../src/wallet-for.mjs');
+const { createWalletRecords } = await import('../../src/wallet-journal.mjs');
 const { party } = await import('../buyer/purchase-world.mjs');
 const { createListingVerifierDouble } = await import('./listing-verifier.mjs');
 const { createStartSeller, signedListing } = await import('./start-seller.mjs');
@@ -344,6 +345,7 @@ export async function createPayWorld(t, {
     journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }),
     clock, monotonic: elapsed, binding, currentLocal,
     readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed,
+    walletRecords: createWalletRecords({ durableJournal, walletIdentity: { ...record, address } }),
   });
   const guard = traced('guard', rawGuard);
 
@@ -413,7 +415,7 @@ export async function createPayWorld(t, {
     clock, guards, node, rig, seller, listings, journal, ledger, lane, guard, rawGuard, service, rawService, protocol, readers, savedPurchases,
     reconciliation, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridgeWallets,
     anchorPermit, options, buyer, payDriver, payDriverPorts, verifierState, openedSessionLimits,
-    requestOf, names, close, durableJournal, accountId: built.accountId,
+    requestOf, names, close, durableJournal, laneKey, accountId: built.accountId,
     advance, stop: reason => { stopReason = reason; }, closePages: () => real.close(),
     on: (name, handler) => handler ? handlers.set(name, handler) : handlers.delete(name),
     count: name => events.filter(event => event.name === name).length,

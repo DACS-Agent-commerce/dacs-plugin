@@ -84,8 +84,12 @@ test('33w-4: ordered payment flow, digest swap refusal, and lane/guard verificat
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     world.on('service.nativePaymentLane', async run => ({ record: { ...(await run()).record, hash: '0'.repeat(64) } }));
     const res = await world.pay(anchored);
-    assert.equal(res.value.outcome.code, 'wallet_fenced');
+    assert.equal(res.value.outcome.cause, 'wallet_fenced');
     assert.equal(world.node.broadcasts, 0);
+    assert.equal(world.argsOf('wallet.request').filter(([request]) => request.method === 'sendTransaction').length, 0);
+    // No request entered the wallet, so the claim is taken back and the purchase ends like one that was never claimed.
+    const saved = await world.saved(anchored.id);
+    assert.deepEqual([saved.entry.payment, saved.active, world.readers.operation(anchored.id).status], ['failed', null, 'cancelled']);
   });
 });
 
@@ -237,24 +241,32 @@ test('33w-6: a network fee that changes with three pages ends the purchase', asy
   });
 });
 
-test('33w-7: height change after claim refuses paid_approval_mismatch before signing with zero refreshes or pages', async t => {
+test('33w-7: a height change after the claim refuses paid_approval_mismatch before signing, and the claim is taken back before a fresh permit', async t => {
   const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+  const seen = [];
   world.on('guard.claimPreparedWrite', async (run, owner, input) => {
     const out = await run();
-    if (input.kind === 'payment') world.node.height++;
+    if (input.kind === 'payment' && world.count('guard.claimPreparedWrite') === 1) world.node.height++;
     return out;
+  });
+  world.on('guard.withdrawPreparedWrite', async (run, owner, input) => {
+    seen.push(input.refusal, world.rig.counts().signatures, world.node.confirms);
+    return run();
+  });
+  world.on('guard.refreshPreparedWrite', async run => {
+    const { active, entries } = await world.journal.read();
+    seen.push(active, entries[anchored.id].payment);
+    return run();
   });
   const res = await world.pay(anchored);
   assert.equal(res.code, null, res.message);
-  assert.notEqual(res.value.status, 'settled_verified');
+  assert.deepEqual(seen, ['paid_approval_mismatch', 0, 0, null, 'approved']);
   assert.equal(payPages(world).length, 1);
-  assert.equal(world.count('wallet.preparePaidWrite'), 1);
-  assert.equal(world.count('guard.refreshPreparedWrite'), 0);
-  assert.equal(world.node.broadcasts, 0);
-  const saved = await world.saved(anchored.id);
-  assert.equal(saved.entry.payment, 'issued');
-  assert.equal(saved.active, anchored.id);
-  assert.equal(saved.slots['2:payment'].writeState, 'issued');
+  assert.equal(world.count('wallet.preparePaidWrite'), 2);
+  assert.equal(world.count('guard.refreshPreparedWrite'), 1);
+  assert.equal(world.node.broadcasts, 1);
+  assert.equal(res.value.status, 'settled_verified');
+  assert.equal((await world.saved(anchored.id)).entry.payment, 'done');
 });
 
 test('33w-8 & 33w-9: successful payment saves hash; lost reply recovers via one protocolRecheck; seller failure keeps paid state', async t => {
@@ -314,6 +326,7 @@ test('33w-10: stop, expiry and lost coverage at sign, confirmTx and broadcastTx 
       w.on('lane.coverage', (run, req) => { if (req.stage === 'payment') throw coded('purchase_reservation_invalid'); return run(); });
     },
   };
+  const CAUSES_AT_SIGN = { stop: 'writes_stopped', expiry: 'unavailable', 'lost coverage': 'purchase_reservation_invalid' };
   for (const phase of ['sign', 'confirmTx', 'broadcastTx']) {
     for (const [causeName, trigger] of Object.entries(causes)) {
       await t.test(`${causeName} at ${phase}`, async t => {
@@ -330,10 +343,16 @@ test('33w-10: stop, expiry and lost coverage at sign, confirmTx and broadcastTx 
         assert.equal(res.code, null, res.message);
         assert.equal(triggered, true, `finalCheck reached phase=${phase}`);
         assert.notEqual(res.value.status, 'settled_verified');
-        assert.ok(['unknown', 'held'].includes(res.value.outcome.class), `got ${res.value.outcome.class}`);
-        if (phase === 'sign') assert.equal(world.node.confirms, 0);
         assert.equal(world.node.broadcasts, 0);
         const saved = await world.saved(anchored.id);
+        if (phase === 'sign') {
+          // Nothing reached the key: the claim is taken back, and the purchase ends as before a claim. A stop leaves it open.
+          assert.deepEqual([world.rig.counts().signatures, world.node.confirms], [0, 0]);
+          assert.equal(res.value.outcome.cause, CAUSES_AT_SIGN[causeName]);
+          assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.active], [causeName === 'stop' ? 'approved' : 'failed', 'approved', null]);
+          return;
+        }
+        assert.ok(['unknown', 'held'].includes(res.value.outcome.class), `got ${res.value.outcome.class}`);
         assert.equal(saved.entry.payment, 'issued');
         assert.deepEqual(saved.held, ['anchor', 'payment']);
       });
