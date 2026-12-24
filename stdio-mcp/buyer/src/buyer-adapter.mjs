@@ -557,14 +557,14 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
   function unopenedStart(purchaseId, error, historyMark) {
     const { outcome } = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: error });
     const isUnsent = typeof error?.code === 'string' && !isStopped() && outcome.class !== 'held' && outcome.code !== 'writes_stopped';
-    return { isUnsent, clientResult: error, historyMark, refusal: Object.freeze({ class: 'refused', code: codeOf(error), retry: 'explicit-new', transportInvoked: false }), next: 'none' };
+    return { isUnsent, clientResult: error, historyMark, refusal: Object.freeze({ class: 'refused', code: codeOf(error), retry: 'explicit-new', transportInvoked: false }) };
   }
 
   async function start(operation) {
     const { id: purchaseId, terms: { price: { amountOs } } } = operation, scope = { purchaseId, operationId: purchaseId };
     demand(isAmount(amountOs), MISMATCH);
     let ending = null, unopened = null;
-    const { isUnsent, clientResult, historyMark, refusal, next } = await runStepFrame({ ...scope, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt: approvalDeadlineMs(operation), approval: 1,
+    const { isUnsent, clientResult, historyMark, refusal } = await runStepFrame({ ...scope, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt: approvalDeadlineMs(operation), approval: 1,
       record: recordFor(purchaseId, BigInt(amountOs)), work: startWork({ ...scope, approval: 1, stage: 'agreementBeginRequest' }),
       unopened: (error, mark) => unopened = unopenedStart(purchaseId, error, mark),
       async afterCleanup({ owner, result }) { if (result.isUnsent) ending = await endUnsentStart(owner, scope); },
@@ -572,9 +572,9 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     }).catch(error => unopened ?? Promise.reject(error));
     const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
     // The frame reserved both stages before its work, and only an ending frees them.
-    if (!ending) return view.outcome.class === 'progress' ? view : withKept({ ...view, ...(next && { next }) });
+    if (!ending) return view.outcome.class === 'progress' ? view : withKept(view);
     const kept = ending.reservation && !['released', 'none'].includes(ending.reservation);
-    if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...(kept ? withKept(view) : view), ...(next && { next }), diagnostics: ending });
+    if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...(kept ? withKept(view) : view), diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
     return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending), diagnostics: ending });
   }
