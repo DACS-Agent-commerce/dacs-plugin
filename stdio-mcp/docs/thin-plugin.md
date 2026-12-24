@@ -216,11 +216,21 @@ because of local copies in `src/dacs/` with no missing tool registrations. A
 green step means the checker works as tested, not that this package passes it.
 CI does not run `npm run check:thin-plugin`.
 
+The `import-check.yml` workflow runs on every pull request and push. Its one job
+prepares `http-mcp/` and `stdio-mcp/` from the commit, runs
+`npm run test:thin-plugin` in the prepared `stdio-mcp/`, and checks with a small
+probe that the checker tells a forbidden import from an allowed one. Then it
+runs the checker over both plugins and compares the findings with the list in
+`scripts/ci/import-check-known-findings.json`. It exits `0` when every finding is
+in that list, `1` for a new finding or a higher count, and `2` when a step did
+not finish. On `main`, and in a pull request to it, a listed finding that is gone
+or has a lower count also gives `1`. A green job means no finding outside the
+list, not that this package passes the checker.
+
 The command matrix in the root `README.md` has a `Checker regression suite` row
-for a separate job in `import-check.yml`. That row is pending and the job does
-not exist yet. `thin-plugin-workflow.yml` is an
-example of its steps. It is not installed and checks nothing. That job would not
-make the checker pass either.
+for the tests in that job. The row is still marked pending.
+`thin-plugin-workflow.yml` is an example of its steps. It is not installed and
+checks nothing.
 
 ## Current result
 
