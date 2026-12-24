@@ -168,13 +168,13 @@ function approvalReader(world, { admission: { binding } }) {
 
 /**
  * The parts that make the installed protocol's service available: Listing eligibility, a fee reader and a declared seller transport
- * to `endpoint`, whose session reads the buyer's approval with `world.load`.
+ * to `endpoint`, whose session reads the buyer's approval with `world.load`, or with the reader that `approvalFor(operation)` returns.
  */
-export function serviceParts(world, held, endpoint = UNREACHABLE_SELLER) {
+export function serviceParts(world, held, endpoint = UNREACHABLE_SELLER, approvalFor = null) {
   const unused = name => () => { throw new Error(`Agreement submission does not use ${name}`); };
   const approval = approvalReader(world, held);
   return { listingVerifier: { verify: unused('the Listing verifier') }, service: { kind: 'fixed-text' }, chain: { getTransactionFees: async () => 1n },
-    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint, approval }),
+    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: operation => ({ endpoint, approval: approvalFor?.(operation) ?? approval }),
       sessionPolicyFor: unused('a session policy'), endpointProofFor: unused('an endpoint proof'), effectBoundary: { signerFor: unused('a session signer') } }) };
 }
 

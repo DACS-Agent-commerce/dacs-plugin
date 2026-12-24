@@ -31,7 +31,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { EARLIER_VERSION_TEXT, WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { EARLIER_VERSION_TEXT, WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNFETCHED_REQUEST_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -498,8 +498,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const operation = purchases.portalOperation(req.params.id, req.body?.token);
     const note = transaction(db, () => {
       withdrawApproval(operation.id, operation.accountId);
-      // Both sentences are about an Agreement that is not recorded yet.
-      return operation.state?.protocol?.agreement ? '' : [createDelivery?.signedCreate?.(operation.id)?.mayBeSigned && WITHDRAWN_SIGNED_CREATE_TEXT,
+      // The sentences are about an Agreement that is not recorded yet, and a request no wallet fetched is not signed.
+      if (operation.state?.protocol?.agreement) return '';
+      if (createDelivery?.forOperation?.(operation.id)?.state === 'issued') return WITHDRAWN_UNFETCHED_REQUEST_TEXT;
+      return [createDelivery?.signedCreate?.(operation.id)?.mayBeSigned && !createDelivery.onlyBound?.(operation.id) && WITHDRAWN_SIGNED_CREATE_TEXT,
         createDelivery?.wasFetched?.(operation.id) && WITHDRAWN_FETCHED_REQUEST_TEXT].filter(Boolean).join(' ');
     });
     return { withdrawn: true, ...(note ? { note } : {}) };

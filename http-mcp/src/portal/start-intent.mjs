@@ -85,9 +85,10 @@ function readBody(action, body) {
  * `revoke(operationId)` forgets a cancelled purchase's Start, so a request still running for it ends refused. A Start also needs
  * the parts of a server with SDK purchases on and refuses not_configured without one: `chain`'s nonce reader, `readPurchase` and
  * `admittedBindingFor` of the same composition as `purchases`, and the installed `paidWriteFeeCeilingOs`.
+ * `endWithdrawn(id)` ends a withdrawn purchase that no wallet fetched and resolves whether it is over; a new Start asks it first.
  */
 export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, readPurchase = null, admittedBindingFor = null, paidWriteFeeCeilingOs = null,
-  now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
+  endWithdrawn = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
   const records = new Map();
   // Evicting a Start must never make its old id available again in this process.
   const reservedTaken = new Set();
@@ -304,6 +305,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (missing) throw notConfigured(missing);
       if (!over && stepsSaved(saved(operation)) && !arrivals.has(id)) throw new OperationError('intent_refused', 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.');
       const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
+      if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
@@ -381,8 +383,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       step.need(['accepted', 'signed'].includes(plan?.kind));
       step.signs(plan.kind === 'accepted');
       step.guard();
-      // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked.
-      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), () => kept);
+      // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
+      // waited for another call of the purchase, so the Start, the purchase and the pause are read again.
+      const { row, plan: reached } = await askClient(kept.row.id, () => { step.read(); step.guard(); return step.call('agreementSubmit', step.given); }, step.read);
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

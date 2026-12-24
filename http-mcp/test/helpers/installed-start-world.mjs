@@ -24,7 +24,7 @@ import { canonicalWithPreserved } from '../../src/portal/agreement-create-lane.m
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
-import { shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
+import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
 import { createStopFileCheckSync } from '../../src/stop-file.mjs';
 import { createStopGuard } from '../../src/stop-guard.mjs';
 import { createLogger } from '../../src/util/log.mjs';
@@ -53,13 +53,14 @@ function completeRow({ opened: { db }, purchase, seller }) {
 
 /**
  * Opens the world with one purchase whose Agreement waits for the buyer's signature, and serves it on loopback. `submits` and
- * `rechecks` list the client's calls, `requests` counts what the client handed to the delivery store, `agreements` the Agreement
+ * `rechecks` list the client's calls, `ended` why the server ended the purchase, `requests` counts what the client handed to the delivery store, `agreements` the Agreement
  * messages that the wallet signed, `signAnswers` what the server answered the page's sign steps. `afterSave` runs once, right after
  * the delivery is saved and before the client has its answer. `beforeSellerAnswer` runs once, before the seller's next answer.
+ * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step.
  */
 export async function installedStart(t) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
-  const w = { submits: [], rechecks: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, loseSignAnswer: false, logs: [] };
+  const w = { submits: [], rechecks: [], ended: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
   const wallet = () => delivery.walletFactoryFor(world.purchase.id)();
   async function sellerAnswered() {
@@ -67,7 +68,7 @@ export async function installedStart(t) {
     w.beforeSellerAnswer = null;
     await then?.();
   }
-  world = await openInstalledPurchases(t, { accountId: ACCOUNT, signedVet: true, sellerAnswered, walletFactory(options) {
+  world = await openInstalledPurchases(t, { accountId: ACCOUNT, signedVet: true, savedApproval: true, walletAgreement: { readAgreementDelivery: args => delivery.releaseRecord(args) }, sellerAnswered, walletFactory(options) {
     ({ anchorJournal } = options);
     return { getPublicAccount: () => wallet().getPublicAccount(), getWriteProfile: () => wallet().getWriteProfile(), async request(input, given) {
       w.requests += 1;
@@ -84,11 +85,19 @@ export async function installedStart(t) {
   const purchases = Object.freeze({ ...service, portalEvidence: operation => service.portalEvidence(operation.id, purchase.token),
     agreementSubmit(args) { w.submits.push(args); return service.agreementSubmit(args); },
     protocolRecheck(args) { w.rechecks.push(args); return service.protocolRecheck(args); } });
-  const starts = createStartIntents({ purchases, accounts, now: clock.now, paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
+  // As in the server: ends a purchase whose request no wallet fetched, and then the client frees its wallet.
+  const end = args => endAgreement({ ...args, db, ops, delivery, now: clock.now });
+  async function endPurchase({ accountId, operationId, why }) {
+    const ended = end({ accountId, operationId, why });
+    if (ended.state === 'ended') w.ended.push(why);
+    return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId))
+      ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
+  }
+  const starts = createStartIntents({ purchases, accounts, now: clock.now, endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();
-  delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), now: clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false } });
+  delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), now: clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase } });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
   const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts,
@@ -131,6 +140,9 @@ export async function installedStart(t) {
     clickStart: () => runStart({ id: purchase.id, token: purchase.token, address: buyer.address, gate, origin, sdk: true, sellerTextLine, now: clock.now, wait: async () => {}, stage5: async ({ view }) => view,
       api: async () => { throw new Error('the page asks nothing else'); },
       async boundedJson(path, options) {
+        const then = path.endsWith('/intent/sign') ? w.beforeSign : null;
+        if (then) w.beforeSign = null;
+        await then?.(JSON.parse(options.body).agreementSignature);
         const reply = await boundedJson(`${origin}${path}`, options);
         if (path.endsWith('/intent/sign')) w.signAnswers.push(reply);
         if (!w.loseSignAnswer || !path.endsWith('/intent/sign')) return reply;
