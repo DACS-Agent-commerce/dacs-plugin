@@ -102,6 +102,14 @@ async function countWalletSignatures(t, onMessageSigned) {
  * Every member of `dacsProtocol` is built by `createPurchaseFactory` itself.
  * `password({dir, stateDir})` returns the settings that say where the keystore's password is. With `isDefaultKeystore` the keystore lies where
  * the server looks for it when `DEMOS_KEYSTORE` is unset.
+ * - purchaseConfig is merged into the test input of the server and so into the settings of the direct factory, and env into the environment of both.
+ *   savedLimitDem is the daily limit saved in the state folder, and startAt the first time of the clock and of the Listing.
+ * - directory(url) and chain(message, data, init) may answer one request in place of the world, with a `Response`. A read of a stored program by its
+ *   address has the message `storage-program`, and the two parts of a send are `confirmTx` and `broadcastTx`.
+ * - With `connector: 'real'` the client keeps its own seller connector. The file has imported seller-connector-hook.mjs first, and the test ends
+ *   with none of its faults.
+ * `moveClock(ms)` may only run while no page, approval or wallet pass is open, because the approval guard compares two clocks. `start(changes)`
+ * makes another factory over the same files with a copy of the settings: close the one before it first.
  */
 export async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
@@ -112,6 +120,13 @@ export async function createFactoryWorld(t, {
   onMessageSigned = null,
   wrapStopWithClient = null,
   nodeMode = 'answer',
+  purchaseConfig: moreConfig = {},
+  env: moreEnv = {},
+  savedLimitDem = 1_000n,
+  startAt = START,
+  directory = () => undefined,
+  chain = () => undefined,
+  connector = 'double',
 } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-')));
   chmodSync(dir, 0o700);
@@ -122,11 +137,11 @@ export async function createFactoryWorld(t, {
   const began = performance.now();
   let offset = 0;
   // Clock moves at real pace with performance.now() so the approval guard's two-clock check stays aligned.
-  const clock = { now: () => Math.floor(START + (performance.now() - began) + offset) };
+  const clock = { now: () => Math.floor(startAt + (performance.now() - began) + offset) };
   t.mock.method(Date, 'now', clock.now);
-  new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
+  new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(savedLimitDem * DEM);
 
-  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: START });
+  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: startAt });
   const locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
   const listingAnchor = { kind: 'storage-program', locator };
   const listings = new Map([[LISTING_ID, listing]]);
@@ -150,15 +165,20 @@ export async function createFactoryWorld(t, {
   };
   let statusReads = 0;
 
+  const at = (response, url) => Object.defineProperty(response, 'url', { value: String(url) });
   async function nodeFetch(input, init) {
     const url = new URL(input?.url ?? input);
     const progLocator = url.pathname.split('/storage-program/')[1];
     if (progLocator) {
+      const other = await chain('storage-program', { storageAddress: progLocator }, init);
+      if (other) return at(other, url);
       if (progLocator === locator) return reply(url, { success: true, storageAddress: locator, owner: SELLER.address, data: listing });
       const prog = blocks.map(programOf).find(({ storageAddress }) => storageAddress === progLocator);
       return reply(url, prog ?? { success: false }, prog ? 200 : 404);
     }
     const { method, params: [{ message, extra, data }] } = JSON.parse(init.body);
+    const other = await chain(method === 'execute' ? extra : message, data, init);
+    if (other) return at(other, url);
     if (method === 'execute') {
       if (extra === 'confirmTx') node.confirms++;
       if (extra === 'broadcastTx') {
@@ -241,11 +261,12 @@ export async function createFactoryWorld(t, {
   }
 
   async function directoryFetch(input) {
-    const url = new URL(input?.url ?? input);
+    const url = new URL(input?.url ?? input), other = await directory(url);
+    if (other) return at(other, url);
     if (url.pathname === `/api/dacs/sellers/${encodeURIComponent(SELLER.claim)}`) {
       const summary = listingRow(listing, {
         anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
+        catalogObservedAt: startAt - 3_600_000,
         offering: { title: listing.offering.title },
         pricing: { kind: 'fixed' },
       });
@@ -257,7 +278,7 @@ export async function createFactoryWorld(t, {
     if (url.pathname === '/api/dacs/listings') {
       const summary = listingRow(listing, {
         anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
+        catalogObservedAt: startAt - 3_600_000,
         offering: { title: listing.offering.title },
         pricing: { kind: 'fixed' },
       });
@@ -306,16 +327,20 @@ export async function createFactoryWorld(t, {
     ...password({ dir, stateDir }),
     DEMOS_RPC_URL: RPC_URL,
     DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
+    ...moreEnv,
   };
   const runtimeDeps = {
     fetchImpl: nodeFetch,
     now: clock.now,
-    purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN },
+    purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN, ...moreConfig },
   };
   const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
-  /** The tools of the real server over the same files, node and Directory. */
-  const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps,
-    fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } }));
+  /** The tools of the real server over the same files, node and Directory. `more` is merged into its test input. Its `close()` ends the server. */
+  const serverTools = async (more = {}) => {
+    const server = await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps, purchaseConfig: { ...runtimeDeps.purchaseConfig, ...more },
+      fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } });
+    return Object.assign(await connectTools(t, server), { close: () => server.close() });
+  };
 
   const stopFn = wrapStopWithClient
     ? (page, signal) => wrapStopWithClient(stopWithClient(page, signal), page, signal)
@@ -333,7 +358,7 @@ export async function createFactoryWorld(t, {
         }
       : stopWithClient;
 
-  const factory = createPurchaseFactory(purchaseConfig, {
+  const seams = {
     fetchImpl: nodeFetch,
     directoryFetchImpl: directoryFetch,
     chainFetchImpl: nodeFetch,
@@ -343,8 +368,14 @@ export async function createFactoryWorld(t, {
     disconnect,
     stopWithClient: stopFn,
     exit: () => assert.fail('unexpected exit'),
-  });
+  };
+  const factory = createPurchaseFactory(purchaseConfig, seams);
   t.after(() => factory.close());
+  const start = (changes = {}, moreSeams = {}) => {
+    const next = createPurchaseFactory({ ...purchaseConfig, ...changes }, { ...seams, ...moreSeams });
+    t.after(() => next.close());
+    return next;
+  };
 
   const port = listingPortFor(purchaseConfig, { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock });
   const { binding, owner: transportOwner } = await port.ready();
@@ -375,13 +406,17 @@ export async function createFactoryWorld(t, {
       doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
     },
   });
-  doubles.sellers.set(SELLER_ORIGIN, seller);
+  const network = connector === 'real' ? await import('./seller-connector-hook.mjs') : null, sellers = network?.sellers ?? doubles.sellers;
+  if (network) for (const list of [network.requests, network.faults]) list.length = 0;
+  sellers.set(SELLER_ORIGIN, seller);
   t.after(() => {
-    doubles.sellers.delete(SELLER_ORIGIN);
+    sellers.clear();
     doubles.agreements.clear();
+    assert.deepEqual(network?.faults ?? [], []);
   });
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools,
+    listing, listingAnchor, start, moveClock(ms) { offset += ms; } };
 }

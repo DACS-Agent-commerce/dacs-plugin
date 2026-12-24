@@ -1,11 +1,18 @@
 import {test} from 'node:test';
 import indexedRow from './fixtures/indexed-row.json' with { type: 'json' };
 import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 import {canonicalize, contentHash, encodeAddressSegment} from '@kynesyslabs/dacs/canonical';
 import {privateKeyFromSeed, signedBytes} from '@kynesyslabs/dacs/crypto';
 import {identityBundleHash} from '@kynesyslabs/dacs/identity';
 import {validateListingArtifact, isVerifiedListingAdmission} from '@kynesyslabs/dacs';
 import {createDirectoryClient} from '../../src/directory.mjs';
+import {sellerData} from '../../src/seller-output.mjs';
 import {
   createListingVerifier, purchaseGate, projectListing, verifyComponent, addressForClaim, reasonForValidation,
 } from '../../src/listing.mjs';
@@ -416,5 +423,41 @@ test('a Directory error whose message is not a known code, or that carries upstr
     assert.equal(result.directoryCause, 'directory_cause_unknown');
     assert.equal(result.checks[0].detail, result.directoryCause);
     assert.doesNotMatch(JSON.stringify(result), /upstream text|foreign|directory_timeout|directoryStatus/);
+  }
+});
+
+const HELD_CLIENT = 'Purchase actions are held: no coordinated Standard release and authenticated session/participant profile tuple is admitted.';
+/** Show one Listing in a process of its own, on a fresh folder that holds nothing but a keystore. */
+async function shownInChild(t, options) {
+  const dir = mkdtempSync(join(tmpdir(), 'listing-shown-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, 'buyer.keystore'), JSON.stringify({version: 1, address: '0x' + 'b'.repeat(64)}));
+  const child = fileURLToPath(new URL('../helpers/listing-display-child.mjs', import.meta.url));
+  const {stdout} = await promisify(execFile)(process.execPath, [child, JSON.stringify({dir, ...options})],
+    {env: {...process.env, NODE_ENV: 'test'}, signal: t.signal, timeout: 60_000, maxBuffer: 16 * 1024 * 1024});
+  return JSON.parse(stdout);
+}
+test('a Listing shown while purchases are held is never purchasable and builds no purchase resources', async t => {
+  const faults = ['seller', 'getStorageProgram', 'detail', 'program'].flatMap(what => ['stalled', 'oversized'].map(kind => ({what, kind})));
+  const [held, admitted] = await Promise.all([shownInChild(t, {isHeld: true, faults: []}), shownInChild(t, {isHeld: false, faults})]);
+  // The reader's own row is purchasable. What is shown is not, and says why in the client's own words.
+  const {answer, rows, requests} = held.shown, {structuredContent: shown, content} = answer;
+  assert.deepEqual(rows.map(({verified, purchasable}) => [verified, purchasable]), [[true, true]]);
+  assert.deepEqual([shown.purchasable, shown.fundedPurchaseAvailable, shown.reason, shown.purchaseReason], [false, false, sellerData(HELD_CLIENT), sellerData(HELD_CLIENT)]);
+  assert.deepEqual([content.length, JSON.parse(content[0].text), answer.isError ?? false], [1, shown, false]);
+  assert.deepEqual([...new Set(requests.map(({origin: asked}) => asked))].sort(), ['https://directory.invalid', 'https://rpc.invalid'], 'the seller is not asked');
+  for (const {files, factories, gets} of [held, admitted]) assert.deepEqual([files, factories, gets], [['buyer.keystore'], 0, 0]);
+
+  // Each read of the reader and of the second check is bounded in time and in size: one answer, a cancelled request and none of its bytes.
+  const usual = admitted.shown.requests.length, MOST_BYTES = 10_000_000;
+  assert.equal(admitted.shown.answer.structuredContent.purchaseReason, 'funded_purchase_unavailable');
+  assert.deepEqual(admitted.broken.map(({fault}) => fault), faults);
+  for (const {fault: {what, kind}, answer: {structuredContent: given, isError = false}, read, isMarkerShown, requests: asked} of admitted.broken) {
+    const name = what + ' ' + kind;
+    assert.deepEqual([read.cancelled, isMarkerShown, asked.length <= usual], [true, false, true], name);
+    assert.ok(read.sent > 0 && read.sent <= MOST_BYTES, `${name}: ${read.sent} bytes were sent`);
+    for (const {origin: from, limitMs} of asked) assert.ok(limitMs > 0 && limitMs <= (from === 'https://directory.invalid' ? 8_000 : 10_000), `${name}: ${limitMs} ms`);
+    if (what === 'detail') assert.deepEqual([given, isError], [{code: 'buyer_operation_refused'}, true], name);
+    else assert.deepEqual([given.purchasable, given.reason, isError], [false, what === 'seller' ? 'directory_unavailable' : 'listing_read_unavailable', false], name);
   }
 });

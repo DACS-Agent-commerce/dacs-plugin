@@ -104,6 +104,7 @@ const readerTitles = [
   'invalid observation collections cannot borrow the selected observation',
   'the Directory client reports bounded causes for header and body timeouts, connection failures, HTTP errors, malformed and oversized replies without purchase effects',
   'a Directory error whose message is not a known code, or that carries upstream text, reaches the result only as directoryCause directory_cause_unknown',
+  'a Listing shown while purchases are held is never purchasable and builds no purchase resources',
 ];
 
 /** Imports a test file with a recorder in place of node:test and returns the titles it registers. */
@@ -129,7 +130,7 @@ async function registeredTitles(name) {
   return calls.map(([title]) => title);
 }
 
-// The cases about showing a Listing. They stand beside the 87 above and replace none.
+// The cases about showing a Listing. They stand beside the 88 above and replace none.
 const displayTitles = [
   'a held installed verifier gives false availability and purchasability, an admitted result with the activation substituted gives both true in keystore mode, and a Directory field turns neither on',
   'a missing or failed coordinate check, or a changed listing id, version, seller or content in the verified listing, refuses listing_mismatch before preparation or approval',
@@ -142,11 +143,12 @@ const displayTitles = [
 test('every Listing case runs in the buyer test glob', async () => {
   const included = globSync(manifest.scripts['test:buyer'].split(' ').at(-1), {cwd: stdio});
   const listings = globSync('buyer/test/**/listing*.test.mjs', {cwd: stdio});
-  assert.deepEqual(listings.filter(path => !included.includes(path)), []);
+  // The test on the oldest Node has a run of its own.
+  assert.deepEqual(listings.filter(path => !included.includes(path)), ['buyer/test/floor/listing-reader-floor.test.mjs']);
   for (const name of ['listing.test.mjs', 'listing-reader.test.mjs']) assert.ok(included.includes(join('buyer/test/buyer', name)), name);
 
-  assert.deepEqual([serverTitles.length, readerTitles.length], [47, 40]);
-  assert.equal(new Set([...serverTitles, ...readerTitles]).size, 87);
+  assert.deepEqual([serverTitles.length, readerTitles.length], [47, 41]);
+  assert.equal(new Set([...serverTitles, ...readerTitles]).size, 88);
   assert.deepEqual(await registeredTitles('listing.test.mjs'), [...serverTitles, supportTitle, ...displayTitles]);
   assert.deepEqual(await registeredTitles('listing-reader.test.mjs'), readerTitles);
 });
