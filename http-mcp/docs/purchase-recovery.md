@@ -1,10 +1,12 @@
 # Purchase readback after restart
 
-With SDK purchases on, the app reserves Start and Agreement CREATE delivery ids
-before the first action on an existing purchase. Preparing a purchase creates
-the operation without signing or sending. It does not reserve those ids.
+With SDK purchases on, preparing a purchase saves the operation and its recovery
+row in one transaction, or neither. The row reserves the Start and Agreement
+CREATE delivery ids. Preparing signs and sends nothing. Preparing again with the
+same key answers the saved purchase and writes no row.
 
-The app keeps one recovery row per admitted purchase in its database.
+The app keeps one recovery row per purchase in its database. Only `prepare`
+writes one; every later action reads it and refuses without it.
 It binds the account, wallet, wallet link challenge and startup binding.
 The binding covers the profile, approved record digest, endpoint and transport
 authority. Reconnecting to the same endpoint can change the connection id.
@@ -35,10 +37,8 @@ link while no payment was handed out. The buyer's No, or the end of its time,
 also ends an open held purchase when no wallet fetched its Agreement request.
 The buyer can also withdraw the approval of a held purchase, which only saves
 the withdrawal. From the chat (`cancel_wallet_handoff`), behind the purchase hold,
-a buyer can cancel a held purchase when its saved state, read under the purchase's
-own write lock, proves that nothing was signed, claimed, issued or sent (no
-Agreement, hold, payment or delivery); this also marks any approval withdrawn and
-marks the recovery row terminal. None of these signs or sends anything. There is no operator
+a buyer can cancel a held purchase whose saved state is exactly what `prepare`
+leaves (see the next section). None of these signs or sends anything. There is no operator
 release.
 While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
 actions after `prepare`, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
@@ -56,6 +56,46 @@ Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
 `recovery_generation_changed`, `recovery_ids_changed` or `recovery_binding_changed`.
 A journal failure gives `recovery_readback_failed`. A stale revision gives
 `recovery_conflict`. Before gate installation, actions refuse with `recovery_gate_missing`.
+
+## Cancel after a restart
+
+The cancel reads the saved state in the transaction that cancels. It passes only when
+
+- the hold cause is `recovery_readback_only`, and the recovery row is there, `recovered`, with the
+  same account, wallet, wallet link and startup binding;
+- the purchase is `agreement_pending` at the stage `identity`, its saved state has only the members
+  `prepare` saves, no write attempt, and its only event is `created`;
+- no approval, claimed challenge or challenge that names the purchase, Agreement CREATE delivery,
+  payment coordinates, wallet report, relay capability or signed relay grant is saved for it;
+- its job id is known, and the wallet journal is readable and holds no record that names the job id
+  or the purchase.
+
+Anything else refuses with `recovery_held`, says why and writes nothing: a later step, an input that is
+missing or unreadable, a challenge whose binding cannot be read. A signed identity or session, a claimed
+challenge and an approved purchase therefore refuse. The buyer approves only after the Agreement is on
+the chain, so an approved purchase is never cancelled this way.
+
+The journal is a database of its own. The cancel reads it, and cancels, under the purchase's Agreement
+lock of the journal (`plugin/agreement/<purchase id>`). The client holds that lock for a whole Agreement
+submission and reads the purchase again once it has it. So a plan is written before the cancel reads the
+journal, which then sees it, or never, because the submission finds the purchase cancelled. A lock that
+stays taken refuses.
+
+The cancel also marks the approval withdrawn and the recovery row `terminal`. Only its own answer says
+that nothing was signed. After another restart the cancelled purchase is held again; repeating the
+cancel lifts that hold when the saved record is the one this cancel writes, and refuses otherwise.
+
+## Purchases without a recovery row
+
+A purchase without a row was prepared by a version that did not write one with it. No row is added
+later. Startup holds it with the cause `recovery_row_missing`, and every action on it refuses with
+`recovery_held`, with or without a restart. The refusal, `get_purchase_status`, `verify_deal`, a repeated
+`prepare_purchase` and the purchase page say that it was started with an earlier version, that it is
+held and cannot go on or be cancelled there, and that the server does not know whether something was
+signed or paid. The warnings that a wallet may have the request and that a purchase is on hold after a
+restart stay beside it, and a purchase whose payment is known keeps its own text. The buyer's No on the
+purchase page keeps its own rules and texts, and can still end such a purchase when no wallet fetched its
+Agreement request.
 
 ## A payment that may be out
 
