@@ -170,8 +170,9 @@ const SAVED_PURCHASE = `SELECT id, account_id AS accountId, kind, idempotency_ke
   FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'`;
 /** Open the saved purchases of one keystore to read them, without the wallet lock and without the handoff secret. The handle cannot write, and
  * nothing is created. Resolves `{operation(accountId, purchaseId), history(purchaseId), close()}`, or null when neither the journal nor the
- * directory has a store. Refuses runtime_unsupported first, then purchase_store_option_invalid with the `option`, then with the journal's own
- * refusal, then like openPurchaseStore for a file and a journal that do not belong together, and purchase_store_unavailable for a failed read. */
+ * directory has a store. The caller ends a non-null handle with `close()`. Refuses runtime_unsupported first, then
+ * purchase_store_option_invalid with the `option`, then with the journal's own refusal, then like openPurchaseStore for a file and a journal
+ * that do not belong together, and purchase_store_unavailable for a failed read. */
 export async function openSavedPurchases({journal, keystoreRealPath} = {}) {
   assertPurchaseRuntime();
   requireOptions({journal: typeof journal?.read === 'function', keystoreRealPath: isText(keystoreRealPath) && isAbsolute(keystoreRealPath)});
