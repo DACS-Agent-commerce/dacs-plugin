@@ -43,6 +43,25 @@ test('a seller refusal at begin accept or a declined anchor page ends Start with
       assert.deepEqual([run.operation.status, anchorPages(run.world).length, sentOf(run.effects), run.saved.approval1.closed], ['cancelled', 0, NOTHING, true]);
       assert.deepEqual(endsOf(run.world), ENDS);
       assert.equal(run.world.history(run.id).filter(type => type === 'protocol_wallet_anchor_not_issued').length, 1);
+      assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
+      assert.match(run.view.message, /still counts toward today's daily limit/i);
+    },
+    async 'yes on the CREATE page at the last moment when the client saves expiry before the claim'(t) {
+      const run = await runStart(t, {
+        before(world) {
+          const left = () => Date.parse(world.newest().expiresAt) - world.clock.now();
+          world.on('bridgeWallet.preparePaidWrite', run => { world.advance(left() - 60_000); return run(); });
+          world.on('guard.recordPreparedWrite', async run => {
+            const res = await run();
+            world.advance(60_001);
+            return res;
+          });
+        },
+        onAnchor: () => 'approve',
+      });
+      assert.deepEqual([run.operation.status, sentOf(run.effects), run.saved.approval1.closed], ['expired', NOTHING, true]);
+      assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
+      assert.match(run.view.message, /still counts toward today's daily limit/i);
     },
   });
 });

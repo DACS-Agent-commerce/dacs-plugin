@@ -86,6 +86,9 @@ export async function statusBuyer({wallet, store, keystorePath, now, unexpected}
     clock,
     assertPayeeAllowed: unexpected('assertPayeeAllowed'),
     ledger: forbidCalls('ledger', wallet.ledger),
+    anchorPermit: port('anchorPermit', ['withStep']),
+    savedPurchases: port('savedPurchases', ['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']),
+    binding: Object.freeze({}),
   });
 }
 

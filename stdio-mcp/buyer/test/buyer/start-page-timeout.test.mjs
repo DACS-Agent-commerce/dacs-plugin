@@ -12,6 +12,8 @@ test('an anchor page that ends because the client left or the page closed change
     assertHeld(run, { code: 'buyer_operation_refused', writeState: null });
     assert.deepEqual([run.view.outcome.class, run.operation.status, PAID(run.world), sentOf(run.effects)], ['unknown', 'agreement_pending', ['bridgeWallet.preparePaidWrite'], NOTHING]);
     assert.match(run.view.message, /not sent/);
+    assert.doesNotMatch(run.view.message, /You can go on with this purchase/i);
+    assert.match(run.view.message, /still counts toward today's daily limit/i);
   });
 });
 
