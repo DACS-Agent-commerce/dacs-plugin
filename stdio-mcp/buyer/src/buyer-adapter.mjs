@@ -310,7 +310,7 @@ const PLAN_KEPT = ['paid-write-permit-required', 'paid-write-callback-required',
 const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
 const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
-const PAGE_CLOSED = 'The page closed before you answered. The order record was not sent. Nothing was paid. You can go on with this purchase.';
+const PAGE_CLOSED = "The page closed before you answered. The order record was not sent. Nothing was paid. The reserved amount still counts toward today's daily limit. Resuming this purchase is not available yet.";
 const KEPT_TODAY = " The reserved amount still counts toward today's daily limit.";
 const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
@@ -500,7 +500,8 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
       async afterCleanup({ owner, result }) { if (result.isUnsent) ending = await endUnsentStart(owner, scope); } });
     const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
     if (!ending) return view;
-    if (!ending.ended || !clientResult) return Object.freeze({ ...view, diagnostics: ending });
+    const kept = ending.reservation && !['released', 'none'].includes(ending.reservation);
+    if (!ending.ended || !clientResult) return Object.freeze({ ...view, ...(kept && { message: view.message ? view.message + KEPT_TODAY : KEPT_TODAY.trim() }), diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
     return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending), diagnostics: ending });
   };
