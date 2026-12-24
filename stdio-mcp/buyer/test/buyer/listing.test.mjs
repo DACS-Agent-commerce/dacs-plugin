@@ -147,9 +147,10 @@ test('a Directory simulation header cannot make a Listing purchasable; the local
     assert.equal(directory.evidenceMode,'simulated-fixture');assert.equal(result.verified,true);assert.equal(result.purchaseProfileSupported,true);
     assert.equal(result.purchasable,false);assert.equal(result.purchaseReason,'funded_purchase_unavailable');assert.equal(result.fundedPurchaseAvailable,false);
   }
-  // Composed server: the keystore wallet's own mode reaches the verifier.
+  // Composed server: the keystore wallet mode reaches the verifier without opening wallet actions at start.
   const s=await connect(t,listing,{headers,simulated:false});
-  assert.equal(s.runtime.actions.mode,'keystore-purchase-only');
+  assert.equal(s.runtime.actions,undefined);
+  assert.equal(s.runtime.purchaseConfig.walletMode,'keystore');
   const r=(await s.call('dacs_get_listing',coordinates)).structuredContent;
   assert.deepEqual(s.reads,[LOCATOR]);assert.equal(r.evidenceMode,'simulated-fixture');
   assert.equal(r.verified,true);assert.equal(r.purchasable,false);assert.equal(r.purchaseReason,'funded_purchase_unavailable');

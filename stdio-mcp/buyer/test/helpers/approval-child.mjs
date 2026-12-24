@@ -44,6 +44,7 @@ export function localReplies({ mismatch, requests = [], now = Date.now } = {}) {
 
 /** Copy an admitted runtime and record each paid action. The actions are the wallet's own, or simulated ones when `isSimulated`. */
 export function recordedRuntime(runtime, record, isSimulated) {
+  if (!isSimulated && !runtime.actions) return runtime;
   const actions = isSimulated ? createOfflineWallet() : runtime.actions;
   const observed = Object.fromEntries(['start', 'purchase'].map(name => [name, (...args) => { record(name); return actions[name](...args); }]));
   return { ...runtime, actions: { ...actions, ...observed } };
