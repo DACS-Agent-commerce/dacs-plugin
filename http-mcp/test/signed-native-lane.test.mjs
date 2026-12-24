@@ -37,8 +37,18 @@ async function claimed(t, admission) {
   return { s, post, answer: await post('claim', await signedClaim(post, s.w)) };
 }
 
-// A world with the payment approved and its handoff saved.
-const paying = async t => { const s = await signedWorld(t); approvePayment(s.w); return s; };
+// A world ready to hand out a payment: prepareHandoff commits the handoff (Transaction 1) when called, as the client does.
+const paying = async t => {
+  const s = await signedWorld(t);
+  return Object.assign(s, {
+    async handoff(options) {
+      const post = await routes(t, s, options);
+      const original = s.w.purchases.prepareHandoff;
+      s.w.purchases.prepareHandoff = async (...args) => { approvePayment(s.w); return original(...args); };
+      return post;
+    },
+  });
+};
 
 // The installed client's purchase service with its native payment lane, over the world's own database. The world's purchase gets the
 // terms of a native Agreement payment and the store's own handoff `token`.
@@ -64,7 +74,7 @@ async function installedService(t, s) {
 }
 
 test('an approve answer with a payload carries one capability and one grant in one transaction', async t => {
-  const s = await paying(t), answer = await (await routes(t, s))('handoff', { token: 'purchase' });
+  const s = await paying(t), answer = await (await s.handoff())('handoff', { token: 'purchase' });
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   const relay = one(s, 'SELECT * FROM relay_capabilities'), grants = s.w.db.prepare('SELECT * FROM signed_relay_grants').all();
   assert.deepEqual(grants.map(grant => [grant.capability_hash, grant.operation_id, grant.kind, grant.issuer, grant.wallet, grant.approved_hash]),
@@ -74,12 +84,12 @@ test('an approve answer with a payload carries one capability and one grant in o
 
 test('a failed grant after the capability mint rolls the capability back', async t => {
   const s = await paying(t), admission = { ...s.w.admission, grantPayment(input) { s.w.admission.grantPayment(input); throw new RelayAccessError(); } };
-  const answer = await (await routes(t, s, { admission }))('handoff', { token: 'purchase' });
+  const answer = await (await s.handoff({ admission }))('handoff', { token: 'purchase' });
   assert.deepEqual([answer, count(s, 'relay_capabilities'), count(s, 'signed_relay_grants')], [denied, 0, 0]);
 });
 
 test('a second approve of the same payment mints nothing and a signed lane answers a conflict with no payload', async t => {
-  const s = await paying(t), post = await routes(t, s), { service, ops, token } = await installedService(t, s);
+  const s = await paying(t), post = await s.handoff(), { service, ops, token } = await installedService(t, s);
   s.w.purchases.portalOperation = (id, value) => ops.getByHandoff(id, value);
   assert.equal((await post('handoff', { token })).status, 200);
   // The payment is handed over and saved, so the second approve runs the installed client's own handoff.
@@ -95,7 +105,7 @@ test('a second approve of the same payment mints nothing and a signed lane answe
   assert.throws(() => s.w.admission.grantPayment({ operationId: 'purchase', relay }),
     error => error instanceof RelayAccessError && Object.hasOwn(error, 'causeCode') && error.causeCode === 'signed_relay_recovery_unavailable');
   for (const error of [Object.assign(new RelayAccessError(), { causeCode: 'signed_relay_refused' }), new RelayAccessError()]) {
-    const refusing = await routes(t, s, { admission: { ...s.w.admission, grantPayment() { throw error; } } });
+    const refusing = await routes(t, s, { admission: { ...s.w.admission, preparePaymentGrant: () => ({}), grantPayment() { throw error; } } });
     assert.deepEqual([await refusing('handoff', { token: 'purchase' }), count(s, 'relay_capabilities')], [denied, 2]);
   }
 });
@@ -157,7 +167,7 @@ test('a crash after the signature answer and before the lease is recorded leaves
 });
 
 test('two capabilities for one payment lane let only the first signed phase win', async t => {
-  const s = await paying(t), answer = await (await routes(t, s))('handoff', { token: 'purchase' }), second = issue(s.w, 'pay');
+  const s = await paying(t), answer = await (await s.handoff())('handoff', { token: 'purchase' }), second = issue(s.w, 'pay');
   const binds = await Promise.all([lane(s, answer.body.relayAccess).bind(), lane(s, second).bind()]);
   assert.deepEqual([binds[0].status, binds[1], transport.calls], [200, denied, ['bind']]);
   assert.equal(count(s, 'signed_relay_grants', "lane_stage='signed'"), 1);

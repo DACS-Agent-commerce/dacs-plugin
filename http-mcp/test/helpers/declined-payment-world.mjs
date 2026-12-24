@@ -93,12 +93,13 @@ export async function declinedPaymentWorld(t, { beside = null } = {}) {
     const nonceFence = nonceOf(node, address), expectedNonce = nonceFence + 1;
     const payload = buildNativeTransferPayload({ from: address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: h.config.demAmountEncoding });
     const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address, accountId, binding: { operation: id } }), signature = wallet.signHex(message);
+    const proof = portal().signedAdmission.preparePaymentGrant({ operationId: id });
     const relay = transaction(db, () => {
       challenges.verifyAndConsume({ challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { operation: id }, signature, consumedBy: id });
       db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, address, termsHash, signature, new Date().toISOString());
       const { payloadHash } = coordinates.save({ operationId: id, kind: 'dem-transfer', network: terms.network, from: address, nonceFence, expectedNonce, target: payee, amountOs, payload });
       ops.transition(id, 'agreement_pending', 'payment_handoff', { data: { nonceFence, expectedNonce, payloadHash } });
-      return granted(id, (admission, input) => admission.grantPayment(input));
+      return granted(id, (admission, input) => admission.grantPayment({ ...input, proof }));
     });
     return { payload, relay };
   }

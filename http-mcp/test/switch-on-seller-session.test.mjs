@@ -368,9 +368,10 @@ test('the real protocol factory receives every held session input and the matchi
     assert.equal(options.buyerAccess.assertWallet(buyer.wallet), undefined);
     assert.throws(() => options.buyerAccess.assertWallet(buyers[1 - index].wallet), { code: 'buyer_access_closed' });
 
-    assert.deepEqual(Reflect.ownKeys(dacsProtocol).sort(), [...NATIVE, 'signedLane', 'walletAgreement']);
+    assert.deepEqual(Reflect.ownKeys(dacsProtocol).sort(), ['closePayment', ...NATIVE, 'signedLane', 'walletAgreement']);
     assert.equal(dacsProtocol.signedLane({ operationId: prepared.id, kind: 'native' }), 'unsigned');
     assert.throws(() => dacsProtocol.signedLane({ operationId: prepared.id, kind: 'pay' }), { name: 'TypeError', message: 'signed_lane_kind_unknown' });
+    assert.equal(dacsProtocol.closePayment, captured.protocols[0].dacsProtocol.closePayment, 'every session gets the one closing action');
     const { walletAgreement } = dacsProtocol, { sourceCapability } = captured.sources[index];
     assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
     assert.deepEqual([walletAgreement.journal === clientJournal, walletAgreement.sourceCapability === sourceCapability, walletAgreement.rpcUrl, walletAgreement.network],

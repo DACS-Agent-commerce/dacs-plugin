@@ -33,8 +33,8 @@ function scratchDir(t, prefix) {
   return directory;
 }
 
-// The eight inputs a buyer session's protocol is built with.
-const PROTOCOL_MEMBERS = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'signedLane', 'walletAgreement'];
+// The eight inputs a buyer session's protocol is built with, and the composition's one payment close.
+const PROTOCOL_MEMBERS = ['closePayment', 'demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'signedLane', 'walletAgreement'];
 // The lane reader among them answers about a payment and throws for any other kind.
 function assertLaneReader({ signedLane }, operationId) {
   assert.equal(signedLane({ operationId, kind: 'native' }), 'unsigned');
