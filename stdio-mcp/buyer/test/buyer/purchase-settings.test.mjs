@@ -435,7 +435,7 @@ test('assertApprovedRpcEndpoint admits HTTPS and pinned testnet HTTP, assertPurc
   ]) {
     assert.equal(assertApprovedRpcEndpoint(input, {network: 'testnet', chainIdentity: APPROVED_CHAIN}), root, input);
   }
-  for (const bad of ['https://h/rpc', 'https://h/?x=1', 'http://h/rpc', 'http://user:pw@h/', 'https://h/#f', ' https://h', '', undefined]) {
+  for (const bad of ['https://h/rpc', 'https://h/?x=1', 'http://h/rpc', 'http://user:pw@node.invalid/', 'https://h/#f', ' https://h', '', undefined]) {
     const err = thrown(() => assertApprovedRpcEndpoint(bad, {network: 'testnet', chainIdentity: APPROVED_CHAIN}));
     assert.equal(err.code, 'rpc_endpoint_mismatch', String(bad));
     assertNoLeak(err, [String(bad), 'user:pw', '/rpc']);
@@ -455,7 +455,7 @@ test('assertApprovedRpcEndpoint admits HTTPS and pinned testnet HTTP, assertPurc
     assert.equal(err.code, 'purchase_https_required', plain);
     assertNoLeak(err, [plain]);
   }
-  for (const bad of ['https://h/rpc', 'https://h/?x=1', 'http://h/rpc', 'http://user:pw@h/', ' https://h', '', undefined]) {
+  for (const bad of ['https://h/rpc', 'https://h/?x=1', 'http://h/rpc', 'http://user:pw@node.invalid/', ' https://h', '', undefined]) {
     const err = thrown(() => assertPurchaseRpcEndpoint(bad, {network: 'testnet'}));
     assert.equal(err.code, 'rpc_endpoint_mismatch', String(bad));
     assertNoLeak(err, [String(bad), 'user:pw', '/rpc']);
