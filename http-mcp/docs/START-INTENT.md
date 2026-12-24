@@ -120,11 +120,18 @@ steps the server saved and never signs a message again that the wallet has a
 record of. If the server still asks for such a step, with the same message and
 under the same approval, and the wallet has no answer saved for it, the clicked
 Start sends the kept signature once more: at most one in each Start, before the
-message's own deadline, and while the wallet's lane has room for it. The server
-takes a copy of a signature it saved meanwhile as the same step. A payment, an
-Agreement CREATE and its claim are never sent again this way. In every other case
-the page says that the server did not have the signature when this Start began,
-and the buyer ends this purchase and prepares a new one. Any 5xx answer after a
+message's own deadline, and while the wallet's lane has room for it. One message
+goes out at most twice in all. The wallet counts the sends in its own records of
+that purchase, under its lock, so the limit holds after a reload and over all
+tabs; a send that was held back does not count. The server takes a copy of a
+signature it saved meanwhile as the same step, also when it saved it while the
+`sign` step waited. A payment, an Agreement CREATE and its claim are never sent
+again this way. A Start that may not send the kept signature says that the server
+did not have it when this Start began, and after two sends also that it went out
+twice. Nothing was paid, the wallet can sign for other purchases, and the buyer
+ends this purchase and prepares a new one. Wallet records that cannot be read or
+do not match this Start are an unknown outcome, and so is a send that another tab
+made first. Any 5xx answer after a
 signature is an unknown outcome, not a refusal. A stopped CREATE is different: the broker
 has already handed it to the wallet, and the broker records any wallet
 refusal at that point as final. The wallet reports it with the reason it
@@ -184,7 +191,7 @@ ended purchase is refused, and the saved purchase shows where it stands.
 A purchase that met the stop file stays paused after the file is removed. Only
 the buyer's click on Start lifts the pause, once that Start is accepted. A Start
 that the page sends by itself and the five later routes answer
-`writes_suspended`, also with a fresh signature; the saved steps stay, and the
+`writes_suspended`, also with a fresh or a kept signature; the saved steps stay, and the
 clicked Start goes on from them. A replaced or late request that meets the stop
 file is refused with `writes_stopped` and saves the pause too. While the purchase
 client holds a suspension of its own, a Start answers `seller_suspended`: the
