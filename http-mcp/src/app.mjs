@@ -66,6 +66,7 @@ import { createStopGuard } from './stop-guard.mjs';
 import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createRelayAccess } from './wallet/relay-access.mjs';
+import { createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
 import { createLegacyPublicationService } from './legacy-publications.mjs';
@@ -92,7 +93,7 @@ function openClientJournal({ config, db }) {
 
 function passiveEvidencePorts({ db, starts, ops, journal, recorderNamespace, now }) {
   const gates = { purchasesOn: () => false, stopped: () => true, bindingCause: () => 'sdk_purchases_off' };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates, now });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: createSignedLaneReader({ db }), now });
   const readPurchase = (id, token) => {
     const operation = ops.getByHandoff(id, token);
     return operation?.kind === 'purchase' && operation.id === id ? operation : null;

@@ -15,11 +15,11 @@ const { createFakeClock, createFakeLocks } = await import('./helpers/wallet-fenc
 const { authority, transport } = await import('./helpers/portal-tp1.mjs');
 const { agreement, checkAuthentication } = await import('./helpers/tp1-transaction-wallet.mjs');
 const { memoryAnchorJournal, digest } = await import('./helpers/dacs-storage-anchor-wallet-fixture.mjs');
-const { canonicalize } = await import('@kynesyslabs/dacs');
 const { signedWorld, approvePayment, issue, readCreate } = await import('./helpers/signed-relay-world.mjs');
 const { nodeTook } = await import('./helpers/node-broadcast-answer.mjs');
 const { mountEvidence } = await import('./helpers/create-evidence-world.mjs');
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
+const { canonicalWithPreserved } = await import('../src/portal/agreement-create-lane.mjs');
 const { BINDING_PATH, PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
 const { createSdkWalletSession } = await import('../public/portal/embedded-wallet/sdk-provider.mjs');
 const { Demos, validateMnemonic } = await import('../public/portal/embedded-wallet/demos-runtime.mjs');
@@ -133,7 +133,7 @@ async function purchase(t) {
     const server = await mountEvidence(t, { ...w, journal: memoryAnchorJournal(), now: w.clock.now, readPurchase: (id, token) => ({ ...w.purchases.portalOperation(id, token), kind: 'purchase' }) });
     const post = async (body) => {
       const response = await networkFetch(server + '/portal/api/purchase/purchase/agreement-create/journal', { method: 'POST',
-        headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: p.journalCapability }, body: canonicalize({ token: 'purchase', lane: record.lane, ...body }) });
+        headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: p.journalCapability }, body: canonicalWithPreserved({ token: 'purchase', lane: record.lane, ...body }, body.record?.signedTransaction?.content) });
       const answer = await response.json();
       assert.equal(response.status, 200, JSON.stringify(answer));
       return answer;

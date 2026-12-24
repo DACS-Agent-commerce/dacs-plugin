@@ -133,6 +133,25 @@ test('create-recovery branches before buildIntent and gate.open, makes zero stag
   assert.equal(w2.signed.length, 0);
 });
 
+test('a newly signed and a resumed Start wait for stage5 while the Start is open and return its answer itself', async () => {
+  for (const resumeKind of ['begin', 'signed']) {
+    const answer = Object.freeze({ kind: 'stage-answer' });
+    let openDuringStage = null;
+    const w = makeStagedWorld(await makeStagedFixture({ resumeKind }), {
+      stage5: async (args) => {
+        w.stage5Calls.push(args);
+        await flush();
+        openDuringStage = args.gate.active;
+        return answer;
+      },
+    });
+    assert.strictEqual(await runStart(w.runArgs()), answer, resumeKind);
+    assert.equal(openDuringStage, true, resumeKind);
+    assert.equal(w.gate.active, false, resumeKind);
+    assert.deepEqual(w.stage5Calls.map((args) => args.recovery), [undefined], resumeKind);
+  }
+});
+
 test('Start calls gate.beginStart before any digest or stage 2 request and opens the gate with that exact fence', async () => {
   const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
   const w = makeStagedWorld(fx);
