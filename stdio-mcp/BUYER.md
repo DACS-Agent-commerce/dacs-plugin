@@ -134,6 +134,15 @@ their link there.
 | `DEMOS_KEYSTORE` | Keystore path; defaults to `<DEMOS_STATE_DIR>/wallet.keystore.json`. `DEMOS_MNEMONIC_FILE` is refused |
 | `DEMOS_NETWORK` / `DEMOS_ALLOW_MAINNET` | Testnet only in keystore mode; `DEMOS_NETWORK=mainnet` or truthy `DEMOS_ALLOW_MAINNET` refuses startup (prints no error code) |
 
+## Repeat purchases and the seller receipt
+
+These rules apply to the purchase flow once funded purchases open.
+
+- **Repeat calls of the same Listing.** Calling `dacs_buy` again for the same `listingId`, `version` and `seller` returns the first purchase and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat answers `purchase_in_progress` and starts nothing new. After a restart, a repeat still returns that first `purchaseId` with its status read back and does not continue the purchase.
+- **Starting a second purchase.** Only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again after a declined or expired first approval, after a Start that ended before it was saved for payment, or after a purchase whose bootstrap definitely failed.
+- **Reading versus continuing.** `dacs_purchase_status` only reads one saved purchase by `purchaseId`; it asks for no approval and sends nothing. Continuing an existing purchase is not built in this version (`resume` refuses with `resume_unbuilt`, and `dacs_buy` does not accept `purchaseId`).
+- **The seller receipt before Pay.** Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-daily-limit seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay itself is not built in the buyer adapter yet (a Start ends once the order is recorded).
+
 ## Tools
 
 | Tool | What it does |

@@ -162,3 +162,67 @@ test('buyer guide SDK and wallet library versions match package.json', () => {
   assert.ok(stdioDeps['@kynesyslabs/demosdk'], 'package.json is missing @kynesyslabs/demosdk');
   assert.equal(demosdkPin[1], stdioDeps['@kynesyslabs/demosdk'], `${GUIDE} disagrees with package.json on @kynesyslabs/demosdk`);
 });
+
+/** Extract the body of one level-two section from Markdown, or null when absent. */
+function sectionBody(markdown: string, heading: string): string | null {
+  const sections = markdown.split(/^## /m).slice(1);
+  for (const part of sections) {
+    const end = part.indexOf('\n');
+    const title = end < 0 ? part : part.slice(0, end);
+    if (title === heading) return end < 0 ? '' : part.slice(end + 1).trim();
+  }
+  return null;
+}
+
+const REPEAT_HEADING = 'Repeat purchases and the seller receipt';
+
+test('buyer guide places Repeat purchases and the seller receipt directly after Start the server', () => {
+  const found = headings(read(GUIDE));
+  const startIndex = found.indexOf('Start the server');
+  const repeatIndex = found.indexOf(REPEAT_HEADING);
+  const toolsIndex = found.indexOf('Tools');
+  assert.ok(startIndex > 0, `${GUIDE} is missing "Start the server"`);
+  assert.ok(repeatIndex > 0, `${GUIDE} is missing "${REPEAT_HEADING}"`);
+  assert.equal(repeatIndex, startIndex + 1, `"${REPEAT_HEADING}" must appear directly after "Start the server"`);
+  assert.ok(toolsIndex > repeatIndex, `"${REPEAT_HEADING}" must precede "Tools"`);
+});
+
+test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, and read-only status', () => {
+  const rawSection = sectionBody(read(GUIDE), REPEAT_HEADING);
+  assert.ok(rawSection, `${GUIDE} is missing "${REPEAT_HEADING}"`);
+  const section = rawSection.replace(/\s+/g, ' ');
+  assert.match(section, /returns the first purchase and its `purchaseId` without creating a second purchase/i);
+  assert.match(section, /`purchase_in_progress`/);
+  assert.match(section, /after a restart,.*first `purchaseId`.*status read back.*does not continue/i);
+  assert.match(section, /only explicit `new_purchase: true` starts another purchase/i);
+  assert.match(section, /declined or expired first approval/i);
+  assert.match(section, /Start that ended before it was saved for payment/i);
+  assert.match(section, /bootstrap definitely failed/i);
+  assert.match(section, /`dacs_purchase_status` only reads/i);
+
+  const adapter = read('buyer/src/buyer-adapter.mjs');
+  if (/async resume\(\)\s*\{\s*refuse\('resume_unbuilt'\);\s*\}/.test(adapter)) {
+    assert.match(section, /`resume_unbuilt`/);
+    assert.match(section, /`dacs_buy` does not accept `purchaseId`/);
+  }
+});
+
+test('buyer guide states the seller receipt range rule, single Start reservation, and no obsolete claims or second spending cap', () => {
+  const guide = read(GUIDE);
+  const rawSection = sectionBody(guide, REPEAT_HEADING);
+  assert.ok(rawSection, `${GUIDE} is missing "${REPEAT_HEADING}"`);
+  const section = rawSection.replace(/\s+/g, ' ');
+
+  assert.match(section, /Start makes the single reservation/i);
+  assert.match(section, /Pay makes no reservation call/i);
+  assert.match(section, /missing,\s*malformed,\s*differently bound,\s*too small/i);
+  assert.match(section, /below the price plus the payment's network fee/i);
+  assert.match(section, /too large \(above the price plus both fee ceilings\)/i);
+  assert.match(section, /over-daily-limit/i);
+  assert.match(section, /stops Pay before Approval 2, any payment payload or any wallet signature/i);
+  assert.match(section, /reservation Start made stays held under the existing rules/i);
+  assert.match(section, /anchor fee already spent stays spent/i);
+
+  assert.doesNotMatch(guide, /\bbuyerMandateCapOs\b/);
+  assert.doesNotMatch(guide, /\bsimulated-only\b|\b3 DEM\b.*\bprototype\b|\bprototype\b.*\b3 DEM\b/i);
+});
