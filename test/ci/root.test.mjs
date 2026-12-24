@@ -14,7 +14,7 @@ const ROOT = 'Root gate, lib and CI tests';
 const HTTP = 'http-mcp, browser files included';
 const STDIO = 'stdio typecheck and unit tests';
 const PENDING_RESULTS = [
-  'Checker regression suite: unverifiable (pending-P54c2c)', 'W-6 import check, both plugins: unverifiable (pending-P54c2c)',
+  'Checker regression suite: unverifiable (pending-P50)', 'W-6 import check, both plugins: unverifiable (pending-P50)',
   'Buyer execution suite: unverifiable (pending-P54c2d)', 'Buyer runtime refusal on the floor: unverifiable (pending-P49e)',
 ];
 const STDIO_FLOOR_NOT_RUN = `${STDIO}: unverifiable (runtime-20.19.0-not-run)`;
