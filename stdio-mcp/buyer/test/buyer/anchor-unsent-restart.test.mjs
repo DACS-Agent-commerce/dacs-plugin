@@ -45,6 +45,24 @@ test('a process that stops at any save of the release is followed by a start tha
   });
 });
 
+test('a stop that comes while a start is running leaves a claimed or an unsent order record as it is, and the next start releases it', async t => {
+  for (const [name, killAt, writeState] of [['claimed', { name: CLAIM, when: 'after' }, 'claimed'], ['unsent', { name: SAVE, call: 1, when: 'after' }, 'unsent']]) await t.test(name, async t => {
+    const home = newHome(t), { signal, log } = await startChild(t, { home, ...REAL, fault: 'connection', killAt }).ended, startAt = START + HOUR / 60;
+    assert.equal(signal, 'SIGKILL', log);
+    await unlockKilled(home);
+    const world = await createStartWorld(t, { home, startAt, ...REAL, skipReconcileRun: true }), { id } = world.newest(), before = [readFileSync(world.journalFile, 'utf8'), world.history(id)];
+    // The start asked before this point, and nobody had stopped it then.
+    world.on('lane.reconcileAtOpen', run => { world.stop('kill'); return run(); });
+    await world.journal.withLock(owner => world.reconciliation.run(owner));
+    assert.deepEqual([[readFileSync(world.journalFile, 'utf8'), world.history(id)], ['saves.updateApprovals', 'service.cancel', 'service.retireUnsentAgreementPlan'].map(world.count)], [before, [0, 0, 0]]);
+    assert.deepEqual(await standing(world, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
+    await world.close();
+    const next = await createStartWorld(t, { home, startAt, ...REAL });
+    assert.deepEqual([await standing(next, id), sentOf(next.effects())], [released(), NOTHING]);
+    await next.close();
+  });
+});
+
 test('a process that stops before the claim leaves an unclaimed order record, which the start neither ends nor holds', async t => {
   const { world, id } = await restart(t, { name: CLAIM, when: 'before' });
   assertSentNothing(world);

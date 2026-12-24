@@ -258,7 +258,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
   // Without `realReconciliation` nothing is read back or held at the start. The end of a step still releases through the real one.
   const walletRecords = realHistoryPort ? createWalletRecords({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : async () => [];
-  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, walletRecords });
+  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, walletRecords, stopped: () => stopReason !== null });
   const gate = realReconciliation ? reconciliation : { ...reconciliation, requireReconciled() {}, heldStep: () => null };
   if (realReconciliation && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
   const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,

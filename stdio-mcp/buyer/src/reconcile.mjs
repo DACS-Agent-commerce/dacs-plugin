@@ -224,10 +224,11 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  *   its wallet is free. It saves that order record as `unsent`, ends the purchase, lets the client give up its plan and closes Approval 1 last.
  *   A repeat goes on after the last saved step, and a full run repeats it. Both amounts stay charged. Without proof it resolves false and
  *   changes nothing. It needs `service` and `accountId`, the client's purchases of this wallet, and `walletRecords`, the reader of all
- *   dispatch records of the wallet. A claim from before this process is released only if they show no started request.
+ *   dispatch records of the wallet. A claim from before this process is released only if they show no started request. `stopped()` is asked
+ *   before the first save, and any answer but false leaves the order record as it is.
  * - readAgreementDelivery(request) is what that client asks before it gives up a plan. It names a request only while `release` ends it.
  */
-export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, walletRecords} = {}) {
+export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, walletRecords, stopped} = {}) {
   requirePorts({journal, ledger, lane, readers});
   const parts = evidenceParts.get(settlementEvidence);
   if (parts?.journal !== journal || parts.ledger !== ledger) throw invalidPorts();
@@ -281,6 +282,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const isClaimed = saved().writeState === 'claimed', isDecided = !isClaimed || (completed && !claimedEarlier.has(purchaseId));
     const {nonce} = JSON.parse(saved().originalRequest).params[0].transaction.content;
     if (!await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({readChecked}) => isUnrequested(operation, await readChecked(), isDecided, nonce))) return false;
+    if (stopped?.() !== false) return false;
     // The save reads the journal again. From here on no signed bytes of this order record can be sent, whatever stops next.
     if (isClaimed) await save(section => endClaim(section, {purchaseId, slot: ANCHOR_SLOT, writeState: 'unsent'}));
     // When the time is over, the client saves the expiry and then refuses the cancel. Its own refusal below decides.
