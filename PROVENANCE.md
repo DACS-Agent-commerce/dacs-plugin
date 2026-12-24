@@ -439,7 +439,7 @@ Files: 1149 (verbatim 366, edited 242, changed here 127, added 414).
 | `http-mcp/src/wallet/demos-transaction-signature.mjs` | `864fcf8266d32bad8b99be94ed733a42f3ef17ac` | added: verifies a transaction signature in the form the node's network answer selects; used by ops health |
 | `http-mcp/src/wallet/write-batch.mjs` | `e810076db644040fda924b3e140506891b5e5bd6` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/README.md` | `1c563f44954939b8052877aad255ebfcbd9e00f9` | verbatim |
-| `http-mcp/test/admitted-create-replay.test.mjs` | `bc16caded308ca3091fd80f6d535e260bf5825f1` | added: test of the enabled app's mounted Agreement CREATE journal with the largest wallet record |
+| `http-mcp/test/admitted-create-replay.test.mjs` | `bd47e8c99915033844487bf2b3d0bf1f4d062011` | added: test of the enabled app's mounted Agreement CREATE journal with the largest wallet record; then changed here: tests of the mounted journal route with the largest wallet record, and of each paid action's way through the enabled app |
 | `http-mcp/test/agreement-context-durable-vet.test.mjs` | `41b048e43808782c712a751f02e5fc664bf209f2` | edited: comments and test names: internal review and process references removed; no behaviour change; a commit id in a comment replaced by neutral wording |
 | `http-mcp/test/agreement-context-integration.browser.test.mjs` | `3a468ace3618a1ca43a51b04250d8bd1fa8cc366` | changed here after a verbatim import: a wallet link opens with its separate code |
 | `http-mcp/test/agreement-context-integration.test.mjs` | `be14cacf3f77d24f755197b936c407653444b1d4` | verbatim |
