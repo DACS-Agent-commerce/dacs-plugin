@@ -70,7 +70,7 @@ import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
-import { PUBLIC_READ, SIMULATED, SIMULATION_HEADER, createDemosChainReader } from './chain-reader.mjs';
+import { SIMULATED, SIMULATION_HEADER, createDemosChainReader } from './chain-reader.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
@@ -259,14 +259,17 @@ function ownerFor(handle, config, fetchImpl) {
 }
 
 /**
- * Returns one buyer session's chain reader over its own `sourceCapability`, which compares an included payment with the
- * signed copy in the wallet journal. Throws tp1_local_binding_changed when the source's pins are not the node, network and
- * chain of the process reader `chain`. Every read refuses not_found once the session `key` is not current.
+ * Returns one buyer session's chain reader: the reads of the process reader `chain`, and for a transfer and its body those of
+ * the session's own `sourceCapability`, which compares an included payment with the signed copy in the wallet journal. Only these
+ * wait for the node connection, which any wallet's signature holds until its broadcast or for up to 30 seconds. Throws
+ * tp1_local_binding_changed when the source's pins are not the node, network and chain of the process reader `chain`. Every read
+ * refuses not_found once the session `key` is not current.
  */
 function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs }) {
   const { endpoint, network, chainIdentity } = sourceCapability.pins;
   if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, chain.network, chain.pinnedIdentity])) throw bindingChanged();
-  const chainReads = { ...sourceCapability.chainReader(), get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : PUBLIC_READ; } };
+  const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
+  const chainReads = { ...chain, observeTransfer, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } };
   return createDemosChainReader({ rpcUrl: endpoint, network, timeoutMs, fetchImpl: owner.fetchImpl, chainReads, assertCurrent() { if (!key.current()) throw notFound(); } });
 }
 
