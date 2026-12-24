@@ -506,6 +506,26 @@ test('saved wallet signatures cannot be supplied again', async (t) => {
   }
 });
 
+test('a copy of the saved signature, as hex or base64url, is the same step and asks the seller nothing again', async (t) => {
+  const rows = [['begin', 'claim', 'buyerProofSignature', ({ sessionBegin }) => sessionBegin.body.buyerProof], ['delegation', 'challenge', 'delegationSignature', ({ sessionDelegation }) => sessionDelegation],
+    ['presentation', 'answer', 'signature', ({ buyerBundle }) => buyerBundle.presentation.signatures[0]], ['sign', 'signatures', 'agreementSignature', ({ signatures }) => signatures]];
+  for (const [stage, last, field, holder] of rows) for (const encoding of ['hex', 'base64url']) {
+    const world = await stagedWorld(t), signature = Buffer.alloc(64, 7);
+    // The open step still asks for the signature; an older request saves it meanwhile.
+    await world.openStage(stage);
+    world.saveThrough(last);
+    const protocol = world.protocol(), held = holder(protocol);
+    held[stage === 'sign' ? 'agreement' : 'signature'] = signature.toString('base64url');
+    world.write({ protocol });
+    const other = await world.stage(stage, { [field]: Buffer.alloc(64, 8).toString(encoding) });
+    assert.deepEqual(refused(other), REFUSED, `${stage}: another signature`);
+    const answer = await world.stage(stage, { [field]: signature.toString(encoding) });
+    assert.equal(answer.status, 200, `${stage}: ${answer.text}`);
+    assert.deepEqual(world.sends, [], `${stage}: the seller is not asked again`);
+    assert.ok(world.calls.every(({ args }) => args[field] === undefined), `${stage}: the client step gets no second signature`);
+  }
+});
+
 test('a restart cannot authorize a different seller key', async (t) => {
   const world = await stagedWorld(t, { stored: true });
   await world.start();

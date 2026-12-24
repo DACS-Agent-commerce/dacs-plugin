@@ -2,8 +2,11 @@
 // the SDK for a signature and names the server's Start record, so no reload
 // or other tab can request the same step under the same approval again. A new
 // Start is a new record and a new approval. Check the server disposition and
-// wallet history before signing. Sign only on an empty lane. Never send a
-// retained wallet message again.
+// wallet history before signing. Sign only on an empty lane. A new Start may send
+// the kept signature of its begin, delegation, identity or Agreement message once
+// more, when the server still asks for exactly that message under the same
+// approval and the wallet has no answer saved for it (gate.mjs readLane); that send
+// needs a claim too. No other retained wallet message is ever sent again.
 // IndexedDB transactions serialize competing claims on the same object store.
 // No secrets, signatures or recovery phrases are stored here.
 import { IntentMismatch } from './intent.mjs';

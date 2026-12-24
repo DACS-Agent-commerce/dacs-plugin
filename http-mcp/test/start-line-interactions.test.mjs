@@ -46,6 +46,12 @@ const { makeStagedFixture, UUID_V4 } = await import('./helpers/start-staged-tp1-
 const { now } = await import('./helpers/tp1-create-content.mjs');
 const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { flush } = await import('./helpers/portal-auto-dom.mjs');
+const { createSdkWalletSession } = await import('../public/portal/embedded-wallet/sdk-provider.mjs');
+const { createDurableRecordStore } = await import('../public/portal/embedded-wallet/effect-records.mjs');
+const { createSignatureJournal } = await import('../public/portal-intent/signature-journal.mjs');
+const { createFakeIndexedDb } = await import('./helpers/indexeddb-double.mjs');
+const { authority, transport } = await import('./helpers/portal-tp1.mjs');
+const { createFakeClock, createFakeLocks } = await import('./helpers/wallet-fence-doubles.mjs');
 
 test.after(() => { hook.deregister(); delete globalThis.__startLineBegins; });
 
@@ -53,9 +59,9 @@ const later = () => { let resolve; const promise = new Promise((done) => { resol
 const hexOf = (bytes) => Buffer.from(bytes).toString('hex');
 const emptyHistory = (lane) => ({ success: true, data: { lane, identity: null, hash: null, records: [] } });
 
-async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard = false } = {}) {
+async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard = false, buyerAddress = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dacs-start-line-'));
-  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true, buyerAddress });
   const wallet = fx.input.wallet;
   const accountId = fx.input.view.terms.buyer.accountId;
   const clock = { at: now };
@@ -66,6 +72,8 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
     delivery: null, beginCalls: 0, submitCalls: 0, stopped: stopBeforeBegin,
     // before[step] runs ahead of that client step's first save; endRefusal is thrown in place of ending the purchase.
     before: {}, endRefusal: null,
+    // asked: each step the client asked the seller for. nonce: the wallet nonce the next Start reads.
+    asked: [], nonce: fx.input.start.wallet.plannedNonce - 1,
     origin: null, starts: null, stopGuard: null, id: null, token: null, onStep: null,
   };
   let db, ops, server;
@@ -89,6 +97,8 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
   const proofPayload = JSON.parse(fx.proofMessage.slice('dacs-session-begin:v1:'.length));
   const claimDid = `did:demos:agent:${fx.delegation.payload.sessionPublicKey}`;
 
+  // As the client, which saves these three signatures as base64url whatever form they came in.
+  const kept = (signature) => (/^[0-9a-f]{128}$/.test(signature) ? Buffer.from(signature, 'hex').toString('base64url') : signature);
   const steps = {
     async agreementBeginRequest() {
       w.beginCalls += 1;
@@ -104,7 +114,8 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       await w.onStep?.('agreementBeginAccept:entry');
       const p = proto();
       if (p.sellerSuspension) throw new OperationError('invalid_state', 'the purchase no longer authorizes this seller request');
-      if (!p.sessionBegin.body) write({ protocol: { sessionBegin: { ...p.sessionBegin, body: { requestId: UUID_V4, scope: fx.scope, challengeScope, buyerProof: { payload: proofPayload, signature: buyerProofSignature } } } } });
+      if (!p.sessionBegin.body) write({ protocol: { sessionBegin: { ...p.sessionBegin, body: { requestId: UUID_V4, scope: fx.scope, challengeScope, buyerProof: { payload: proofPayload, signature: kept(buyerProofSignature) } } } } });
+      if (!proto().sessionBegin.claim) w.asked.push('begin');
       if (!proto().sessionBegin.claim) write({ protocol: { sessionBegin: { ...proto().sessionBegin, claim: claimDid } } });
       return { operation: row(), claim: proto().sessionBegin.claim };
     },
@@ -114,12 +125,14 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       return { operation: row(), delegation: { payload: p.sessionDelegation.payload, message: p.delegationMessage } };
     },
     async agreementDelegation({ delegationSignature }) {
-      if (!proto().sessionDelegation?.signature) write({ protocol: { sessionDelegation: { ...proto().sessionDelegation, signature: delegationSignature } } });
+      if (!proto().sessionDelegation?.signature) write({ protocol: { sessionDelegation: { ...proto().sessionDelegation, signature: kept(delegationSignature) } } });
+      if (!proto().identity) w.asked.push('delegation');
       if (!proto().identity) write({ protocol: { challenge: fx.challenge, challengeScope, identity: { bundle: fx.bundle, message: fx.identityMessage } } });
       return { operation: row(), message: proto().identity.message };
     },
     async agreementIdentityAccept({ presentationSignature }) {
-      if (!proto().buyerBundle) write({ protocol: { buyerBundle: { ...fx.bundle, presentation: { kind: 'per-claim', signatures: [{ ref: fx.scope.buyer, signature: presentationSignature }] } }, contextChallenge: { answer: { sessionNonce: fx.challenge.sessionNonce, expiresAt: fx.challenge.expiresAt } } } });
+      if (!proto().buyerBundle) w.asked.push('identity');
+      if (!proto().buyerBundle) write({ protocol: { buyerBundle: { ...fx.bundle, presentation: { kind: 'per-claim', signatures: [{ ref: fx.scope.buyer, signature: kept(presentationSignature) }] } }, contextChallenge: { answer: { sessionNonce: fx.challenge.sessionNonce, expiresAt: fx.challenge.expiresAt } } } });
       return { operation: row() };
     },
     async agreementContextAccept() {
@@ -133,6 +146,7 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
     async agreementSubmit({ agreementSignature }) {
       w.submitCalls += 1;
       await w.onStep?.('agreementSubmit:entry');
+      if (!proto().signatures) w.asked.push('agreement');
       if (!proto().signatures) write({ protocol: { signatures: { agreement: agreementSignature } } });
       w.delivery ??= { id: fx.delivery.id, state: 'issued' };
       await w.onStep?.('agreementSubmit:end');
@@ -171,7 +185,7 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
     const readPurchase = (id, token) => { const op = ops.getByHandoff(id, token); if (op) proven.add(op); return op; };
     w.starts = createStartIntents({
       purchases, accounts, now: () => clock.at, paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
-      chain: { getAddressNonce: async () => fx.input.start.wallet.plannedNonce - 1 },
+      chain: { getAddressNonce: async () => w.nonce },
       readPurchase,
       admittedBindingFor: async (op) => (proven.has(op) ? Object.freeze({ state: 'admitted', wallet }) : null),
     });
@@ -567,8 +581,9 @@ for (const [step, action, signatures] of SIGNED_STEPS) {
     assert.doesNotMatch(first.log(), RETRY_OR_UNSIGNED);
     assert.equal(first.end()?.disabled, false, 'the page offers to end the purchase');
 
-    // The server saved nothing of the step, so the next Start asks for it again.
+    // The server saved nothing of the step, so the next Start asks for it again. The lane has no room for another send and its outcome.
     delete w.before[action];
+    for (const { records } of history.values()) while (records.length < 63) records.push({ ...records.at(-1), seq: records.length + 1 });
     await first.click('dacs-sign-agreement');
     assert.ok(first.log().includes(NOT_KEPT), first.log());
     first.close();
@@ -831,4 +846,224 @@ test('7: after a stop inside a client step the Start page names the button that 
   await b.run();
   assert.deepEqual([w.delivery?.state, w.suspendRows().length], ['issued', 0]);
   assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 1);
+});
+
+// The four signed messages of a Start: its route, the member that carries the signature, the client step and the wallet's purpose.
+const KEPT_STEPS = [['begin', 'begin', 'buyerProofSignature', 'agreementBeginAccept', 'delegation'], ['delegation', 'delegation', 'delegationSignature', 'agreementDelegation', 'delegation'],
+  ['identity', 'presentation', 'signature', 'agreementIdentityAccept', 'identity-presentation'], ['agreement', 'sign', 'agreementSignature', 'agreementSubmit', 'agreement']]
+  .map(([step, route, field, action, purpose], index) => ({ step, route, field, action, purpose, index }));
+const FIRST_SEND = ['signed', 'dispatch-started', 'dispatch-unknown'], SENT_AGAIN = [...FIRST_SEND, 'dispatch-started', 'dispatch-acknowledged'];
+const lost = () => { throw new TypeError('TEST lost'); };
+async function until(done, what) {
+  // The purchase's clock stands still here, so the limit is on real time.
+  for (const started = performance.now(); !done(); await new Promise(setImmediate)) assert.ok(performance.now() - started < 10_000, `${what} never came`);
+}
+
+/**
+ * One buyer's real wallet over the mounted routes. Its key, records and locks outlive the pages that `page` opens on them; `restart` ends
+ * every open page. `signed` holds each message the key signed, and `afterSign` runs after each. A page's `net(route, send)` carries its requests.
+ */
+async function keptWorld(t, options = {}) {
+  const origin = 'https://portal.example', before = globalThis.location, profile = transport(origin);
+  globalThis.window ??= globalThis;
+  globalThis.document ??= { baseURI: `${origin}/portal/assets/embedded-wallet/`, currentScript: null };
+  globalThis.location = new URL(`${origin}/`);
+  const { Demos, validateMnemonic } = await import('../public/portal/embedded-wallet/demos-runtime.mjs');
+  const k = { signed: [], sent: [], idb: createFakeIndexedDb(), locks: createFakeLocks(), clock: createFakeClock(), afterSign: null };
+  const send = globalThis.fetch, sessions = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === '/portal/api/stop-state') return Response.json({ stopped: existsSync(k.w.killPath) });
+    return String(url) === profile.authorityUrl ? Response.json(authority()) : send(url, init);
+  });
+  class Observed extends Demos {
+    async signMessage(message, ...rest) {
+      const answer = await super.signMessage(message, ...rest);
+      k.signed.push(message);
+      k.afterSign?.();
+      return answer;
+    }
+  }
+  const open = (approve) => {
+    const session = createSdkWalletSession({ DemosCtor: Observed, validateMnemonic, approve, transactionTransport: profile, indexedDB: k.idb, locks: k.locks, clock: k.clock });
+    sessions.push(session);
+    return session;
+  };
+  t.after(() => { for (const session of sessions) session.lock(); globalThis.location = before; });
+  const first = open(() => false), { address } = await first.create(), phrase = first.exportMnemonicForUser();
+  first.lock();
+  k.w = await makeLiveRestartWorld(t, { ...options, buyerAddress: address });
+  k.restart = () => { k.idb = k.idb.restart(); k.locks = createFakeLocks(); };
+  k.page = async ({ dialog = () => true, net = (_route, go) => go() } = {}) => {
+    const { w } = k, b = { dialogs: [], posts: [], net };
+    b.gate = createIntentGate({ approve: async (request) => { b.dialogs.push(request); return dialog(b.dialogs.length); }, checkDelegation: checkSellerSessionDelegation, sameWireProfile,
+      tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => w.clock.at, claimSignature: createSignatureJournal({ indexedDB: k.idb }) });
+    b.session = open(b.gate.approve);
+    assert.equal((await b.session.importMnemonic(phrase)).address, address);
+    b.gate.attach(b.session);
+    const fetchImpl = (url, init) => {
+      const post = { route: String(url).split('/').at(-1), body: JSON.parse(init.body) };
+      b.posts.push(post);
+      return b.net(post.route, () => fetch(url, { ...init, signal: undefined }));
+    };
+    b.run = () => runStart({ id: w.id, token: w.token, address, gate: b.gate, api: async () => { throw new Error('unexpected passive api call'); }, origin, sdk: true,
+      boundedJson: (url, init) => boundedJson(`${w.origin}${url}`, { ...init, fetchImpl }), sellerTextLine, stage5: async ({ view }) => view, now: () => w.clock.at, wait: async () => {} });
+    b.sent = ({ route, field }) => b.posts.filter((post) => post.route === route && post.body[field] !== undefined).map(({ body }) => body[field]);
+    return b;
+  };
+  k.lane = ({ index, purpose }) => JSON.stringify(['msg', k.w.id, purpose, sha256Hex(k.signed[index])]);
+  k.kinds = (at) => k.idb.committedRecords(k.lane(at)).map(({ kind }) => kind);
+  /** The purchase reached its signed Agreement with one signature for each message and one question to the seller for each step. */
+  k.finished = (view) => {
+    assert.equal(view.id, k.w.id);
+    assert.deepEqual([k.signed.length, new Set(k.signed).size, k.w.delivery?.state], [4, 4, 'issued']);
+    assert.deepEqual(k.w.asked, KEPT_STEPS.map(({ step }) => step));
+  };
+  return k;
+}
+
+for (const at of KEPT_STEPS) {
+  const { step, route, action, index } = at;
+  const refuseOnce = (w) => { w.before[action] = () => { delete w.before[action]; throw new OperationError('write-fee-cap', 'over the limit'); }; };
+
+  for (const [name, stop] of [['refused', (k) => refuseOnce(k.w)], ['lost', (k, page) => { page.net = (path, go) => (path === route ? lost() : go()); }]]) {
+    for (const reload of [false, true]) {
+      test(`kept ${step} signature: ${name} before the save, the next Start${reload ? ' after a reload' : ''} sends the same one and the purchase goes on`, async (t) => {
+        const k = await keptWorld(t), first = await k.page();
+        stop(k, first);
+        await assert.rejects(first.run());
+        assert.deepEqual([k.signed.length, k.kinds(at), k.w.asked.includes(step)], [index + 1, FIRST_SEND, false]);
+        if (reload) k.restart();
+        const next = await k.page();
+        k.finished(await next.run());
+        assert.deepEqual([next.sent(at), first.sent(at).length, k.kinds(at)], [first.sent(at), 1, SENT_AGAIN]);
+      });
+    }
+  }
+
+  test(`kept ${step} signature: saved with the answer lost, the next Start asks for none and the wallet sends none`, async (t) => {
+    const k = await keptWorld(t), first = await k.page({ net: async (path, go) => { const answer = await go(); return path === route ? lost() : answer; } });
+    await assert.rejects(first.run(), { outcomeUnknown: true });
+    const next = await k.page();
+    k.finished(await next.run());
+    assert.deepEqual([first.sent(at).length, next.sent(at), k.kinds(at)], [1, [], FIRST_SEND]);
+  });
+
+  test(`kept ${step} signature: a page that ends between signing and the answer leaves one signature, which the next page sends`, async (t) => {
+    for (const [kind, kinds] of [['signed', ['signed']], ['dispatch-started', ['signed', 'dispatch-started']]]) {
+      const k = await keptWorld(t), first = await k.page();
+      k.idb.cutAt(([record]) => record?.kind === kind && k.signed.length === index + 1, 'after');
+      first.run().catch(() => {});
+      await until(() => k.idb.dead, kind);
+      k.restart();
+      assert.deepEqual([k.kinds(at), first.sent(at)], [kinds, []]);
+      const next = await k.page();
+      k.finished(await next.run());
+      assert.deepEqual([next.sent(at).length, k.kinds(at)], [1, [...kinds, 'dispatch-started', 'dispatch-acknowledged']]);
+      t.mock.restoreAll();
+    }
+  });
+
+  test(`kept ${step} signature: nothing is sent while the stop file is there, and the same one goes out once it is gone`, async (t) => {
+    const k = await keptWorld(t, { withStopGuard: true }), first = await k.page();
+    k.afterSign = () => { if (k.signed.length === index + 1) k.w.installKill(); };
+    await assert.rejects(first.run());
+    await assert.rejects(first.run(), { code: 'writes_stopped' });
+    assert.deepEqual([k.signed.length, first.sent(at), k.w.asked.includes(step)], [index + 1, [], false]);
+    k.w.removeKill();
+    const next = await k.page();
+    k.finished(await next.run());
+    assert.equal(next.sent(at).length, 1);
+  });
+
+  test(`kept ${step} signature: a second tab waits for the first tab's send, then sends the same signature once`, async (t) => {
+    const k = await keptWorld(t), open = later(), first = await k.page({ net: async (path, go) => { if (path === route) await open.promise; return go(); } }), second = await k.page();
+    const older = assert.rejects(first.run());
+    await until(() => first.sent(at).length === 1, 'the first send');
+    const newer = second.run();
+    await until(() => second.dialogs.length === 1, 'the second tab\'s approval');
+    for (let turn = 0; turn < 50; turn++) await flush();
+    assert.deepEqual(second.sent(at), [], 'the wallet sends one at a time');
+    open.resolve();
+    await older;
+    k.finished(await newer);
+    assert.deepEqual([second.sent(at), k.kinds(at)], [first.sent(at), SENT_AGAIN]);
+  });
+
+  test(`kept ${step} signature: a first request that lands after the second one changes nothing`, async (t) => {
+    let land;
+    const k = await keptWorld(t), first = await k.page({ net: (path, go) => { if (path !== route) return go(); land = go; return lost(); } });
+    await assert.rejects(first.run(), { outcomeUnknown: true });
+    k.finished(await (await k.page()).run());
+    const row = JSON.stringify(k.w.row()), answer = await land();
+    assert.deepEqual([answer.status, (await answer.json()).error, JSON.stringify(k.w.row())], [409, 'intent_refused', row]);
+    assert.deepEqual([k.w.asked.length, k.signed.length], [4, 4]);
+  });
+}
+
+// The later identity request waits for its own delegation answer, so these three are the steps an older request can still save meanwhile.
+for (const at of KEPT_STEPS.filter(({ step }) => step !== 'identity')) {
+  test(`kept ${at.step} signature: a copy of the one the server saved meanwhile is the same step, and the seller is asked once`, async (t) => {
+    const k = await keptWorld(t), reached = later(), go = later(), done = later();
+    k.w.before[at.action] = async () => { delete k.w.before[at.action]; reached.resolve(); await go.promise; };
+    const first = await k.page({ net: (path, send) => { if (path !== at.route) return send(); send().then(done.resolve); return reached.promise.then(lost); } });
+    await assert.rejects(first.run(), { outcomeUnknown: true });
+    assert.equal(k.w.asked.includes(at.step), false);
+    const next = await k.page({ dialog: async (count) => { if (count === 1) { go.resolve(); assert.equal((await done.promise).status, 409); } return true; } });
+    k.finished(await next.run());
+    assert.deepEqual([next.sent(at), k.kinds(at)], [first.sent(at), SENT_AGAIN]);
+  });
+}
+
+test('kept signature: each Start sends it once, and a Start the server refuses again leaves it for the next one', async (t) => {
+  const k = await keptWorld(t), at = KEPT_STEPS[1], page = await k.page();
+  k.w.before[at.action] = () => { throw new OperationError('write-fee-cap', 'over the limit'); };
+  for (let start = 1; start <= 3; start++) {
+    const refusal = await page.run().then(() => null, (error) => error);
+    assert.equal(refusal?.code, 'write-fee-cap');
+    assert.ok(refusal.message.endsWith(` ${start === 1 ? WAY_OUT : 'Your wallet sent the signature it already had, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.'}`), refusal.message);
+    assert.deepEqual([page.sent(at).length, new Set(page.sent(at)).size, k.signed.length], [start, 1, 2]);
+  }
+  delete k.w.before[at.action];
+  k.finished(await page.run());
+  assert.equal(page.sent(at).length, 4);
+});
+
+test('kept signature: it goes out while its lane has room for the send and its outcome, and not after', async (t) => {
+  for (const [records, sends] of [[62, 1], [63, 0]]) {
+    const k = await keptWorld(t), at = KEPT_STEPS[0], page = await k.page({ net: (path, go) => (path === 'begin' ? lost() : go()) });
+    await assert.rejects(page.run());
+    const store = createDurableRecordStore({ indexedDB: k.idb, locks: k.locks }), lane = k.lane(at), { operationId, pinVersion, approvalRevision } = k.idb.committedRecords(lane)[0];
+    for (let revision = 3; revision < records; revision++) await store.append(lane, revision, { operationId, lane, pinVersion, approvalRevision, passId: 'TEST', kind: 'signed-held', stage: 'dispatch' });
+    const next = await k.page();
+    if (sends) k.finished(await next.run());
+    else await assert.rejects(next.run(), { message: NOT_KEPT });
+    assert.deepEqual([next.sent(at).length, k.kinds(at).length], [sends, sends ? 64 : 63]);
+    t.mock.restoreAll();
+  }
+});
+
+test('kept signature: another approval revision or an ended deadline sends nothing', async (t) => {
+  const k = await keptWorld(t), at = KEPT_STEPS[1], page = await k.page({ net: (path, go) => (path === at.route ? lost() : go()) });
+  await assert.rejects(page.run());
+  // Another wallet nonce is another approval of the same delegation message.
+  k.w.nonce += 1;
+  const other = await k.page();
+  await assert.rejects(other.run(), { field: 'step', outcomeUnknown: true });
+  assert.deepEqual([other.sent(at), k.signed.length, k.kinds(at)], [[], 2, FIRST_SEND]);
+  t.mock.restoreAll();
+
+  const late = await keptWorld(t), begin = KEPT_STEPS[0], first = await late.page({ net: (path, go) => (path === 'begin' ? lost() : go()) });
+  await assert.rejects(first.run());
+  const next = await late.page({ dialog: () => { late.w.clock.at += 31 * 60_000; return true; } });
+  await assert.rejects(next.run(), { name: 'IntentMismatch', outcomeUnknown: true });
+  assert.deepEqual([next.dialogs.length, next.sent(begin), late.signed.length, late.kinds(begin)], [1, [], 1, FIRST_SEND]);
+});
+
+test('kept signature: the step 1 dialog of a second send says that nothing new is signed', async (t) => {
+  const k = await keptWorld(t), page = await k.page({ net: (path, go) => (path === 'begin' ? lost() : go()) }), says = /Your wallet already signed this proof\. It sends that signature once more and signs nothing new\./;
+  await assert.rejects(page.run());
+  page.net = (_path, go) => go();
+  await page.run();
+  assert.doesNotMatch(page.dialogs[0].message, says);
+  assert.match(page.dialogs[1].message, says);
 });

@@ -961,6 +961,25 @@ test('K0-F8 raw head workflow, kind, stage, identity and tuple agree with the in
   assert.equal(allowed, 16, 'nine states include short prefixes and omitted withheld stage');
 });
 
+test('a request that continues a sent message adds exactly two states of the dispatch workflow, for the same identity and bytes', async () => {
+  const kinds = ['signed', 'signed-held', undefined, ...['dispatch', 'confirm', 'broadcast'].flatMap((s) => ['withheld', 'started', 'unknown', 'acknowledged'].map((end) => `${s}-${end}`))], added = [];
+  for (const workflow of ['dispatch', 'confirm-broadcast', undefined]) for (const kind of kinds) for (const stage of [undefined, 'dispatch', 'confirm', 'broadcast']) {
+    for (const tuple of [['dispatch'], ['confirm'], ['broadcast'], ['confirm', 'broadcast']]) for (const change of [{}, { approvalRevision: 'changed' }, { bytes: new Uint8Array([1]) }]) {
+      const allowed = async (again) => {
+        const w = createWorld({ records: craftedRecords(storedSigned({ workflow, ...change }), { kind, stage }) }), request = resumeRequest(w, tuple);
+        const { error } = await w.settled(w.runPass({ ...request, retained: { ...request.retained, ...again } }));
+        assert.equal(w.counts.signer, 0);
+        assert.equal(w.counts.transport, error ? 0 : tuple.length);
+        return !error;
+      };
+      const plain = await allowed({});
+      for (const again of ['true', 1]) assert.equal(await allowed({ again }), plain);
+      if (await allowed({ again: true }) !== plain) added.push([workflow, kind, stage, tuple, change]);
+    }
+  }
+  assert.deepEqual(added, [['dispatch', 'dispatch-started', 'dispatch', ['dispatch'], {}], ['dispatch', 'dispatch-unknown', 'dispatch', ['dispatch'], {}]]);
+});
+
 test('cold2 F1 request identities are primitive nonempty strings before every adapter in both modes', async (t) => {
   for (const key of [...Object.keys(IDENTITY), 'lane']) for (const value of [undefined, null, {}, 1, '', new String('revision')]) {
     for (const mode of ['sign', 'resume']) await t.test(`${key} ${String(value)} ${mode}`, async () => {

@@ -117,9 +117,14 @@ After an interruption before the Agreement CREATE reaches the wallet, the
 buyer starts again: the new Start is a new record and a new approval. Off
 testnet it may sign the same messages again. On testnet it goes on from the
 steps the server saved and never signs a message again that the wallet has a
-record of. If the server still asks for such a step, it did not keep that
-signature: the page says so, and the buyer ends this purchase and prepares a new
-one. A stopped CREATE is different: the broker
+record of. If the server still asks for such a step, with the same message and
+under the same approval, and the wallet has no answer saved for it, the clicked
+Start sends the kept signature once more: at most one in each Start, before the
+message's own deadline, and while the wallet's lane has room for it. The server
+takes a copy of a signature it saved meanwhile as the same step. A payment, an
+Agreement CREATE and its claim are never sent again this way. In every other case
+the page says that the server did not keep the signature, and the buyer ends this
+purchase and prepares a new one. A stopped CREATE is different: the broker
 has already handed it to the wallet, and the broker records any wallet
 refusal at that point as final. The wallet reports it with the reason it
 stopped (`superseded`, `expiry` or `wallet`; "Nothing was sent"), and the

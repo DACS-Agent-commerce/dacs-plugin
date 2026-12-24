@@ -77,3 +77,36 @@ test('a retained approval signature is submitted once, and only under a current 
   assert.equal((await w.resume(approve())).error.code, 'eb_resume_not_allowed');
   assert.equal(w.sent.length, 1);
 });
+
+test('a message sent without a saved answer goes out once more only when asked for, only for the messages of a Start, and is signed once', async (t) => {
+  for (const purpose of ['delegation', 'identity-presentation', 'agreement', 'approval', 'create-claim', 'completion']) {
+    for (const cut of [false, true]) {
+      const w = await messages(t, purpose), kinds = () => w.rows().map(({ kind }) => kind), again = ['delegation', 'identity-presentation', 'agreement'].includes(purpose);
+      if (cut) {
+        w.indexedDB.cutAt(([record]) => record?.kind === 'dispatch-started', 'after');
+        void w.sign();
+        for (let turn = 0; !w.indexedDB.dead && turn < 2_000; turn++) await settle();
+        await w.reload();
+      } else assert.equal((await w.sign({ submit: async () => { throw new Error('lost'); } })).error.code, 'outcome_unknown');
+      const before = ['signed', 'dispatch-started', ...(cut ? [] : ['dispatch-unknown'])], bytes = Buffer.from(w.rows()[0].bytes).toString('hex');
+      assert.deepEqual(kinds(), before, purpose);
+      for (const given of [undefined, false, 1, 'true']) assert.equal((await w.resume({ again: given })).error.code, 'eb_resume_not_allowed', purpose);
+      const answer = await w.resume({ again: true });
+      assert.deepEqual([answer.success, answer.error?.code], again ? [true, undefined] : [false, 'eb_resume_not_allowed'], purpose);
+      assert.deepEqual([w.sent, kinds()], again ? [[bytes], [...before, 'dispatch-started', 'dispatch-acknowledged']] : [[], before], purpose);
+      // An answered message is never sent again, whatever is asked.
+      if (again) assert.equal((await w.resume({ again: true })).error.code, 'eb_resume_not_allowed');
+      assert.deepEqual([w.sent.length, w.signatures.length], [again ? 1 : 0, 1], purpose);
+      t.mock.restoreAll();
+    }
+  }
+});
+
+test('another approval or purchase does not send a kept message, and no payment or Agreement CREATE lane is sent again', async (t) => {
+  const w = await messages(t, 'delegation');
+  await w.sign({ submit: async () => { throw new Error('lost'); } });
+  const rows = w.rows();
+  for (const change of [{ approvalRevision: 'other' }, { operationId: 'other' }, { purpose: 'agreement' }]) assert.equal((await w.resume({ again: true, ...change })).error.code, 'eb_resume_not_allowed');
+  for (const lane of [['pay', 'purchase', 1], ['create', 'purchase']]) assert.equal((await w.resume({ again: true }, JSON.stringify(lane))).error.code, 'signed_relay_recovery_unavailable');
+  assert.deepEqual([w.sent, w.signatures.length, w.rows()], [[], 1, rows]);
+});
