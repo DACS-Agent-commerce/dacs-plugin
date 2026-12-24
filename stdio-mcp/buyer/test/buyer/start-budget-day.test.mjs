@@ -135,17 +135,17 @@ async function buyAnswered(sub, action) {
 /** Buy once with a late first page, and check the answer. `atPage` is the ledger right before that page. */
 async function buyLate(sub, [, status, late], options) {
   const { world, buy } = await openRegistered(sub, options);
-  let atPage;
-  world.on('page.prepare', run => { atPage = { id: world.newest().id, ...ledgerOf(world) }; return late(world, run); });
+  let id, atPage;
+  world.on('page.prepare', run => { ({ id } = world.newest()); atPage = ledgerOf(world); return late(world, run); });
   const view = await buy(false);
   world.on('page.prepare', null);
-  assert.deepEqual([view.purchaseId, view.status, view.outcome.class, view.outcome.code, view.outcome.retry], [atPage.id, status, 'refused', 'approval_expired', 'explicit-new']);
+  assert.deepEqual([view.purchaseId, view.status, view.outcome.class, view.outcome.code, view.outcome.retry], [id, status, 'refused', 'approval_expired', 'explicit-new']);
   return { world, buy, view, atPage };
 }
 
 test('a first page whose time is over before it can be answered reserves nothing, and a repeat leaves the spending ledger as it is', async t => {
   for (const way of LATE_FIRST_PAGES) await t.test(way[0], async sub => {
-    const { world, buy, view: { purchaseId }, atPage: { id, ...atPage } } = await buyLate(sub, way), shown = world.pages.length;
+    const { world, buy, view: { purchaseId }, atPage } = await buyLate(sub, way), shown = world.pages.length;
     const assertUntouched = async () => {
       assert.deepEqual([ledgerOf(world), atPage.rows, atPage.today], [atPage, [], 0n]);
       const { reservations, debits, approval1, slots, entry, record } = await world.saved(purchaseId);
