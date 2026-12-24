@@ -4,14 +4,13 @@
 import { canonicalize, OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs, purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { osToDem } from '../dist/amount.js';
 import { approvalBinding, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { endingOf, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
 /** How many pages may show a changed payment, and how many permits are asked for on one yes: the first and the four fresh previews the journal has room for. */
 const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
-const STALE_TEXT = 'The network fee changed three times before the payment was sent.', UNRESOLVED_TEXT = 'Payment is unresolved. The wallet remains blocked.';
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
 const demand = (condition, code, message, details) => { if (!condition) refuse(code, message, details); };
@@ -131,8 +130,8 @@ export function createPayDriver({
     if (STILL_CAN_LAND.includes(after.status)) return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr });
     if (PROVEN_ENDINGS.includes(after.status)) {
       await markPaymentFailed(owner, purchaseId);
-      const view = mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ? undefined : cancelRes });
-      return endingOf(after, readers.history(purchaseId)) ? withCause(view, reason) : view;
+      const view = mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ? undefined : cancelRes }), ending = endingOf(after, readers.history(purchaseId));
+      return ending ? withCause(view, reason, `${ending.text} ${KEPT_AMOUNT_TEXT}`) : view;
     }
     return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ?? new OperationError(reason, reason) });
   }
@@ -140,11 +139,11 @@ export function createPayDriver({
   async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory) {
     requireOwner(owner);
     if (paySlot(owner, purchaseId)?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
-    const staleMsg = reason === 'paid_approval_stale' ? STALE_TEXT : undefined, capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
+    const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT] : [], capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
     // No claim stands here, so nothing was signed, also when the purchase itself could not be ended.
     const ended = (view, text) => withCause(view, reason, text ?? view.message ?? UNSIGNED_PAYMENT_TEXT);
     try { await guard.closeBinding(owner, { purchaseId, approval: 2, reason }); } catch (closeErr) {
-      return { view: ended(mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: closeErr }), staleMsg ? `${STALE_TEXT} ${UNRESOLVED_TEXT}` : capMsg) };
+      return { view: ended(mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: closeErr }), openMsg ?? capMsg) };
     }
     requireOwner(owner);
     const { after, mark, cancelRes, cancelErr } = await cancelAndReread(purchaseId, operationId, markHistory);
@@ -154,7 +153,7 @@ export function createPayDriver({
       return { confirmedCancellation: true, view: ended(mapPurchaseView(after, { historyMark: mark }), capMsg ?? staleMsg) };
     }
     const clientResult = cancelErr ?? (cancelRes?.cancelled === false && after.status === 'payment_uncertain' ? new OperationError('payment_uncertain', 'payment_uncertain') : new OperationError(reason, reason));
-    return { view: ended(mapPurchaseView(after, { historyMark: mark, clientResult }), staleMsg ? `${STALE_TEXT} ${UNRESOLVED_TEXT}` : undefined) };
+    return { view: ended(mapPurchaseView(after, { historyMark: mark, clientResult }), openMsg) };
   }
 
   async function bindPaymentStage(owner, purchaseId, operationId) {
@@ -282,7 +281,7 @@ export function createPayDriver({
           const request = deepFreeze({ method: 'sendTransaction', params: [pass1.payload] });
           const chargedOs = await savedPurchases.getCharge(purchaseId, { owner });
           // `yes` is what the buyer last approved, `kept` the text of the saved preview.
-          let permit, approvedPreview, laneRes, yes = null, kept = null, tries = 0, changes = 0;
+          let permit, laneRes, yes = null, kept = null, tries = 0, changes = 0;
           /** Take a permit for the payment the buyer approved, and ask where needed. Resolves nothing, or the view when the payment ends here. */
           const takePermit = async () => { for (permit = null; !permit;) {
             try {
@@ -298,6 +297,9 @@ export function createPayDriver({
                   demand(sameWrite, 'approval_write_spent');
                   demand(++changes < MAX_PAYMENT_PAGES, 'paid_approval_stale');
                 }
+                // A preview that needs no page differs from this one only in its height.
+                const { buyer, network, domain } = current.terms;
+                demand(details.from === buyer.wallet && details.network === network && details.networkBinding?.chainIdentity === domain.chainIdentity, 'wallet_lane_mismatch');
                 const baseCard = paymentWriteCard({ purchaseId, operationId, content: preview.content, feeCeilingOs: limitOs, chargedOs });
                 const card = yes ? renewedApprovalCard(yes.card, baseCard) : baseCard;
                 const answer = await page.showDecisionPage({ card, expiresAt: capped });
@@ -316,7 +318,7 @@ export function createPayDriver({
               }
               requireLive(owner, purchaseId, capped, isStopped);
               tries++;
-              try { permit = await wallet.authorizePaidWrite(preview.prepared, preview.content); approvedPreview = preview; } catch (authErr) {
+              try { permit = await wallet.authorizePaidWrite(preview.prepared, preview.content); } catch (authErr) {
                 if (authErr?.code !== 'paid_approval_stale') throw authErr;
               }
             } catch (error) { return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory); }
@@ -332,10 +334,7 @@ export function createPayDriver({
               }
               throw error;
             }
-            const op = readers.operation(purchaseId), { terms: t } = op, details = approvedPreview.content.content;
-            if (details.from !== t.buyer.wallet || details.network !== t.network || details.networkBinding?.chainIdentity !== t.domain.chainIdentity) {
-              failure = new OperationError('wallet_lane_mismatch', 'wallet_lane_mismatch'); preSendView = mapPurchaseView(op, { historyMark: markHistory(), clientResult: failure }); return;
-            }
+            const op = readers.operation(purchaseId), { terms: t } = op;
             const laneMark = markHistory();
             try {
               requireLive(owner, purchaseId, capped, isStopped);

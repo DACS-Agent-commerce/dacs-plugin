@@ -53,13 +53,19 @@ test('33w-13: plain decline/expiry before recordApproval2 skips closeBinding and
           return 'approve';
         },
       });
-      const closesBefore = world.count('guard.closeBinding');
+      const closesBefore = world.count('guard.closeBinding'), left = world.ledger.remainingToday();
       const res = await world.pay(anchored);
       assert.equal(res.code, null, res.message);
       assert.equal(res.value.status, 'order_recorded_never_paid');
+      // The amount stays on the daily limit of its day, also after a clean-up run, and the answer says until when.
+      assert.match(res.value.message, / The amount reserved for this payment counts toward your daily limit until midnight UTC\.$/);
+      await world.journal.withLock(owner => world.reconciliation.run(owner));
+      assert.deepEqual([(await world.saved(anchored.id)).held, world.ledger.remainingToday()], [['anchor', 'payment'], left]);
       assert.equal(world.count('guard.closeBinding'), closesBefore);
       assert.equal((await world.saved(anchored.id)).entry.payment, 'failed');
       assert.equal(world.node.broadcasts, 0);
+      world.advance(24 * 60 * 60 * 1000);
+      assert.equal(world.ledger.remainingToday() > left, true, 'the next day the amount no longer counts');
     });
   }
 });

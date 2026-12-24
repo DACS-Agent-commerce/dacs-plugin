@@ -230,15 +230,44 @@ test('33w-6: a network fee that changes with three pages ends the purchase', asy
     assert.deepEqual(saved.held, ['anchor']);
   });
 
-  await t.test('33w-6 unproved cancel keeps paid_approval_stale cause and unresolved text', async t => {
+  await t.test('33w-6 unproved cancel keeps paid_approval_stale cause, says that the purchase is open, and the next purchase ends it', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t), feeRises);
     world.on('service.cancel', () => { throw coded('cancel_lost'); });
     const res = await world.pay(anchored);
     assert.equal(res.value.outcome.code, 'cancel_lost');
     assert.equal(res.value.outcome.cause, 'paid_approval_stale');
-    assert.match(res.value.message, /Payment is unresolved\. The wallet remains blocked\./);
-    assert.deepEqual((await world.saved(anchored.id)).held, ['anchor', 'payment']);
+    assert.equal(res.value.message, 'The network fee changed three times before the payment was sent. The payment was not signed or sent. This purchase is still open. Your next purchase ends it first if it can.');
+    const { held, active } = await world.saved(anchored.id);
+    assert.deepEqual([held, active], [['anchor', 'payment'], null]);
+    world.on('service.cancel', null);
+    const next = await world.startAnchored('second-report', { newPurchase: true });
+    assert.notEqual(next.id, anchored.id);
+    assert.equal(typeof next.operation.state.protocol.agreement.anchorReceipt.transactionRef.value, 'string', 'the order of the next purchase is recorded');
+    assert.deepEqual([world.readers.operation(anchored.id).status, (await world.saved(anchored.id)).held], ['cancelled', ['anchor']]);
   });
+});
+
+test('33w-6b: a preview for another wallet, network or chain opens no page and is never claimed', async t => {
+  const changes = {
+    wallet: content => { content.from = '0x' + 'd'.repeat(64); },
+    network: content => { content.network = 'other'; },
+    'chain identity': content => { content.networkBinding.chainIdentity = 'f'.repeat(64); },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    await t.test(name, async t => {
+      const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+      world.on('wallet.preparePaidWrite', async run => {
+        const real = await run(), content = structuredClone(real.content);
+        change(content.content);
+        return { ...real, content };
+      });
+      const res = await world.pay(anchored);
+      assert.equal(res.value.outcome.cause, 'wallet_lane_mismatch');
+      assert.deepEqual([payPages(world).length, world.count('wallet.authorizePaidWrite'), world.count('guard.claimPreparedWrite'), world.node.broadcasts], [0, 0, 0, 0]);
+      const saved = await world.saved(anchored.id);
+      assert.deepEqual([saved.entry.payment, saved.active, saved.held], ['failed', null, ['anchor']]);
+    });
+  }
 });
 
 test('33w-7: a height change after the claim refuses paid_approval_mismatch before signing, and the claim is taken back before a fresh permit', async t => {

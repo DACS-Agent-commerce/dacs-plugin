@@ -155,12 +155,13 @@ passes verification returns `verified` with the value `true` (wrapped, see
 `dacs_buy` takes `listingId`, `version`, `seller`, and an optional boolean
 `new_purchase` (left out, it is `false`; a repeated call returns the first purchase
 of that Listing, and `new_purchase: true` starts another purchase of it on
-purpose). It is built around two separate local approvals, **Start** and **Pay**,
-though Start and Pay are not built yet (after the first approval the buyer stops
-with `start_stage_unbuilt`, and resume refuses with `resume_unbuilt`). Funded
-purchases are closed, so keystore mode checks the input (`buy_input_invalid`) and
-refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either
-approval.
+purpose). It is built around two separate local approvals, **Start** and **Pay**.
+After Start it agrees the order with the seller and records it on the network, and
+after Pay it sends the payment. Each of these two writes also has a page of its own
+with its exact content. Going on with a purchase later is not built yet (`resume`
+refuses with `resume_unbuilt`). Funded purchases are closed, so keystore mode checks
+the input (`buy_input_invalid`) and refuses `dacs_buy` with
+`funded_purchase_unavailable` before asking for either approval.
 
 When an approval runs:
 
