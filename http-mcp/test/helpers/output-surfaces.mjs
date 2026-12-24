@@ -147,7 +147,7 @@ const bundleFields = prefix => expand(prefix, 'name bundleVersion presentedBy pr
 const plannedFields = prefix => [...bundleFields(prefix + 'identity.bundle.'), prefix + 'challengeScope.generatedAt', ...expand(prefix + 'context.vetRefs.buyer.', anchored), ...expand(prefix + 'context.vetRefs.seller.', anchored),
   ...expand(prefix + 'agreement.draft.', 'title jobId generatedAt terms.price parties[].role parties[].primaryClaim'), ...expand(prefix + 'agreement.draft.parties[].vetRecordRef.', anchored)];
 const extras = {
-  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
+  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn note', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
   approve: 'payload payload.message paymentFeeCeilingOs relayAccess.capability relayAccess.expiresAt refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
@@ -178,10 +178,20 @@ function row(id, kind, paths, drive, route) {
     status: 'live', limit: 4096, drive };
 }
 // The fixture's purchase is past its approval, so it waits for that approval again while its withdrawal is asked for.
-async function withdrawal({ db, operation, request }, path) {
+async function withdrawal(world, path) {
+  const { db, operation, request, fixture, discovered } = world;
   const { status } = db.prepare('SELECT status FROM operations WHERE id = ?').get(operation.id), save = db.prepare('UPDATE operations SET status = ?, withdrawn_at = NULL WHERE id = ?');
-  save.run('awaiting_approval', operation.id);
-  try { return await request(path); } finally { save.run(status, operation.id); }
+  try {
+    fixture.signedCreate = true;
+    save.run('awaiting_approval', operation.id);
+    const withNote = await request(path);
+    assert.equal(withNote.note, 'The order record may still be written and cost its storage and network fees; no payment follows.');
+    classify(discovered, 'portal:POST ' + path, withNote, 'answer');
+    reach(world, 'portal:POST ' + path, fixture.answer);
+    fixture.signedCreate = false;
+    save.run('awaiting_approval', operation.id);
+    return await request(path);
+  } finally { fixture.signedCreate = false; save.run(status, operation.id); }
 }
 function route(method, path, type) {
   const spec = { method, path, class: type }, ask = path === purchase + 'withdraw-approval' ? withdrawal : (world) => world.request(path);
@@ -409,7 +419,7 @@ function branches(path) {
   if (path === authorize + 'view') return all([branch(keys), branch([...keys].filter(key => key !== 'clientNote'))]);
   if (!path.startsWith(purchase)) return all([branch(keys)]);
   const action = path.slice(purchase.length);
-  if (standalone.includes(action)) return all([fromClient.includes(action) ? '200-sdk' : branch(keys)]);
+  if (standalone.includes(action)) return all(action === 'withdraw-approval' ? ['200-withdrawn', '200-note,withdrawn'] : [fromClient.includes(action) ? '200-sdk' : branch(keys)]);
   const sellers = [[], ['sellerName'], ['sellerName', 'sellerIdentity']];
   if (START_ROUTES.includes(action)) return all(combine([[...keys].filter(key => !words(optional).includes(key))], sellers).map(answer => branch(answer)));
   let answers = [words(purchaseKeys)];
@@ -694,7 +704,7 @@ async function compose(env, mounted) {
   const identity = { status: 'observed', label: 'fixture', otherAssociations: 0, unrecognizedEntries: 0,
     evidence: { mode: 'simulated-fixture', network: null, rpcOrigin: null, observedAt: 'fixture', note: 'fixture', readLimits: IDENTITY_READ_LIMITS },
     identities: { github: [{ value: text, url: HOSTILE.link, signals }], x: [], domains: [] } };
-  const unused = { planRunning: false, identity, handoff: null, ending: null, router: null }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
+  const unused = { planRunning: false, identity, handoff: null, ending: null, router: null, signedCreate: false }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
   const sellerIdentities = { read: () => fixture.identity, cached: () => fixture.identity, search: rows => rows.map(item => ({ ...item, sellerIdentity: identity })) };
   const report = { kind: 'dacs-chatgpt-plugin/fixture-test-report', title: text, body: [text] };
   const protocol = { ...operation.state.protocol, layers: { service: 'test-report-delivered-and-verified' } };
@@ -727,6 +737,7 @@ async function compose(env, mounted) {
       next();
     });
     const build = more => createPortalRouter({ ...options, purchases, identityActions, sellerIdentities,
+      createDelivery: { ...(options.createDelivery ?? { forOperation: () => null }), signedCreate: () => ({ provenSigned: fixture.signedCreate, mayBeSigned: fixture.signedCreate }) },
       startIntents: options.startIntents && createStartIntents({ ...options, purchases }), ...more });
     const built = [build()];
     // The same router with other switches; relayAccess is present when a server has the payment relay.
