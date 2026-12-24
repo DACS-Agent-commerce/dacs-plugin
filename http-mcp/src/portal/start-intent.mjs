@@ -71,8 +71,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     const operation = purchases.portalOperation(operationId, token);
     const record = typeof recordId === 'string' ? records.get(recordId) : undefined;
     // arrive() drops a purchase's previous record, so a replaced one is unknown.
-    if (!record) throw refused('this purchase start is unknown or was replaced');
-    if (record.operationId !== operation.id || record.accountId !== operation.accountId) throw refused('this purchase start belongs to another purchase or account');
+    // A Start of another purchase or account answers as an unknown one.
+    if (!record || record.operationId !== operation.id || record.accountId !== operation.accountId) throw refused('this purchase start is unknown or was replaced');
     if (!linked(operation, record.wallet)) throw refused('the wallet is no longer linked to this purchase account');
     if (record.termsHash !== operation.termsHash) throw refused('the purchase terms changed');
     if (record.expiresAt <= now()) throw refused('this purchase start expired');

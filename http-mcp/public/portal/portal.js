@@ -88,10 +88,13 @@ function discoverProvider() {
   });
 }
 
+// The server's wallet relay serves only the browser whose sign-in owns the purchase.
+const OTHER_BROWSER = 'Open this purchase in the browser where you signed in. This browser cannot use your wallet for it.';
 // The wallet's structured code (e.g. payment_cancelled) goes with its error.
 function envelopeError(res) {
   if (res && typeof res === 'object' && res.success === false) {
-    throw Object.assign(new Error(res.error?.message || 'wallet rejected the request'),{code:res.error?.code});
+    const code = res.error?.code;
+    throw Object.assign(new Error(code === 'relay_access_denied' ? OTHER_BROWSER : res.error?.message || 'wallet rejected the request'),{code});
   }
 }
 
@@ -535,7 +538,8 @@ async function linkFlow() {
   // The fragment is stripped from the address bar on first load, so keep the
   // link for this tab to render its true state after a reload.
   let body = null;
-  if (fragment.get('n')) {
+  const opened = Boolean(fragment.get('n'));
+  if (opened) {
     body = { accountId: fragment.get('a'), expires: Number(fragment.get('e')), nonce: fragment.get('n'), token: fragment.get('t') };
     sessionStorage.setItem('dacs:link', JSON.stringify(body));
   } else {
@@ -547,21 +551,41 @@ async function linkFlow() {
   }
   const ended = (title, text) => flow(el('h2', {}, sim(title)), el('p', {}, text));
   if (!body) return ended('Wallet link unavailable', 'This page was opened without a complete link. Ask ChatGPT for a new wallet link (start_wallet_link).');
-  const state = await api('/portal/api/link/view', body);
-  if (state.state === 'used') return ended('Wallet link already used', 'This one-time link has already linked a wallet. Ask ChatGPT for a new link to add another wallet.');
-  if (state.state === 'expired') return ended('Wallet link expired', `This link expired at ${new Date(state.expiresAt).toLocaleString()}. Ask ChatGPT for a new link.`);
-  if (state.state !== 'valid') return ended('Wallet link invalid', 'This link is not valid. Ask ChatGPT for a new wallet link.');
+  const show = (state) => {
+    if (state.state === 'used') return ended('Wallet link already used', 'This one-time link has already linked a wallet. Ask ChatGPT for a new link to add another wallet.');
+    if (state.state === 'expired') return ended('Wallet link expired', `This link expired at ${new Date(state.expiresAt).toLocaleString()}. Ask ChatGPT for a new link.`);
+    return flow(
+      el('h2', {}, sim('Link a wallet to your account')),
+      details([['Account', state.accountId], ['Wallets on this account', state.accountWallets], ['Link expires', new Date(state.expiresAt).toLocaleString()]]),
+      el('p', { class: 'muted' }, 'Only continue if you started this from your own ChatGPT conversation. This link works once.'),
+      action(simLabel('Sign and link'), async () => {
+        needWallet();
+        const challenge = await api('/portal/api/link/challenge', { ...body, address });
+        const signature = await walletSign(challenge.message);
+        const done = await api('/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature });
+        log(done.alreadyLinked ? 'This wallet was already linked.' : `Linked ${done.address}.`, 'ok');
+        ended('Wallet linked', 'This one-time link is now used. You can return to ChatGPT.');
+      }),
+    );
+  };
+  // Without a code the server answers only a browser that gave this link's code before; null asks for the code.
+  const viewLink = (proof) => api('/portal/api/link/view', { ...body, ...proof }).catch((error) => {
+    if (error.code !== 'not_found') throw error;
+    return null;
+  });
+  const known = opened ? null : await viewLink();
+  if (known) return show(known);
+  // The code goes only into this one request: never into the address, the tab's storage or a log.
+  const code = el('input', { id: 'link-code', type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
   flow(
     el('h2', {}, sim('Link a wallet to your account')),
-    details([['Account', state.accountId], ['Wallets on this account', state.accountWallets], ['Link expires', new Date(state.expiresAt).toLocaleString()]]),
-    el('p', { class: 'muted' }, 'Only continue if you started this from your own ChatGPT conversation. This link works once.'),
-    action(simLabel('Sign and link'), async () => {
-      needWallet();
-      const challenge = await api('/portal/api/link/challenge', { ...body, address });
-      const signature = await walletSign(challenge.message);
-      const done = await api('/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature });
-      log(done.alreadyLinked ? 'This wallet was already linked.' : `Linked ${done.address}.`, 'ok');
-      ended('Wallet linked', 'This one-time link is now used. You can return to ChatGPT.');
+    el('p', {}, 'Enter the link code that ChatGPT showed with this link.'),
+    el('label', { for: 'link-code' }, 'Link code'),
+    code,
+    action('Continue', async () => {
+      const state = await viewLink({ proofCode: code.value.trim().toLowerCase() });
+      if (!state) throw new Error('This link and code do not match. Check the code, or ask ChatGPT for a new link.');
+      show(state);
     }),
   );
 }

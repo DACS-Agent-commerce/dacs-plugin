@@ -72,7 +72,7 @@ A user signs in by signing a fresh, one-use wallet challenge. The challenge is b
 | `get_listing` | noauth | read-only, open-world |
 | `get_profile` (`openai/profile`) | `dacs.account.read` | read-only |
 | `get_account_status` | `dacs.account.read` | read-only |
-| `start_wallet_link` | `dacs.purchases.write` or `dacs.agents.write` | read-only (returns a signed one-use portal link, valid 10 minutes) |
+| `start_wallet_link` | `dacs.purchases.write` or `dacs.agents.write` | read-only (returns a signed one-use portal link and a separate one-use link code, both valid 10 minutes) |
 | `prepare_purchase` | `dacs.purchases.write` | write, idempotent, open-world; does not approve or pay |
 | `get_purchase_status` | `dacs.account.read` | read-only |
 | `verify_deal` | `dacs.purchases.write` | read-only, idempotent. A supplied hash must match the saved hash. |
