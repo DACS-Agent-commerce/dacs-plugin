@@ -253,7 +253,7 @@ test('package.json: the scripts CI runs are the typecheck, unit tests, thin-plug
   assert.deepEqual([scripts.typecheck, scripts.test, scripts['test:thin-plugin'], scripts.build], [
     'tsc -p tsconfig.json --noEmit',
     'tsx --test test/unit/*.test.ts',
-    'node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs',
+    'node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs test/local-dependency-paths.test.mjs',
     'tsc -p tsconfig.json',
   ]);
   // The whole folder, so that a new floor test runs in the buyer workflow without another change.
