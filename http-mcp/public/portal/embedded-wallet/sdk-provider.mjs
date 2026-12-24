@@ -1781,11 +1781,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signedTransaction.hash, signedTransaction,
       approved: { ...structuredClone(plan), storageFeeOs: plan.storageFeeOs.toString(), debit: approvedDebitRecord },
     });
+    // Both sizes belong to the bound journal. With the constructor's journal only the limit on signed bytes applies.
     const checkEnvelope = (signedCandidate) => {
+      if (!usingBound) return true;
       if (utf8Length(JSON.stringify(signedCandidate)) + AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES > AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES) {
         return 'agreement_too_large';
       }
-      if (!usingBound) return true;
       // The accepted form is the longest record this wallet puts.
       const bytes = utf8Length(canonicalValue({ ...issuedRecord(signedCandidate), stage: 'broadcast-accepted' }));
       return bytes + AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES <= AGREEMENT_CREATE_JOURNAL_MAX_BYTES || 'journal_envelope_too_large';

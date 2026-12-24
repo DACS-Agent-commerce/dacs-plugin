@@ -303,9 +303,10 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   });
   // Passive pre-parse check for DEVNET_NATIVE_RPC_PATH: larger limit applies only to a live Agreement CREATE grant
   // owned by this request's account and wallet. Uses up, admits and saves nothing; full checks run after parsing.
+  // While writes are stopped it reads no account and answers false.
   async function allowsLargeCreateRpc(req, res) {
     if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function'
-      || purchasePathHeld() || req.get('origin') !== config.publicOrigin) return false;
+      || purchasePathHeld() || isStopped() || req.get('origin') !== config.publicOrigin) return false;
     const identity = req.get('identity');
     if (typeof identity !== 'string' || !/^ed25519:/i.test(identity)) return false;
     try {

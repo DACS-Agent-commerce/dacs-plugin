@@ -853,16 +853,17 @@ test('largest allowed Agreement passes mounted relay check and broadcast, and on
   })).json;
   const served = await ask('challenge', { start: overStart.id });
   const claimSig = await overDemos.signMessage(served.message, { algorithm: 'ed25519', raw: false });
-  const { relayAccess: relayCap } = await ask('claim', { challengeId: served.challengeId, signature: claimSig.data, feeCeilingOs: served.delivery.feeCeilingOs });
+  const { relayAccess: relayCap, journalCapability: overJournalCap } = await ask('claim', { challengeId: served.challengeId, signature: claimSig.data, feeCeilingOs: served.delivery.feeCeilingOs });
 
   const overSession = createSdkWalletSession({
     DemosCtor: CountingDemos, validateMnemonic, approve: async () => true,
     transactionTransport: tp1Transport(publicOrigin),
-    anchorJournal: { get: async () => undefined, put: async () => {}, withWalletLock: async (_k, w) => w() },
     indexedDB: createFakeIndexedDb(), locks: createFakeLocks(), clock: createFakeClock(),
   });
   t.after(() => overSession.lock());
   await overSession.importMnemonic(overMnemonic);
+  const overJournal = createAgreementCreateJournal({ purchaseId: overOp.id, token: overToken, journalCapability: overJournalCap, boundedJson });
+  overJournal.useLane(overSession.bindCreateJournal(overJournal, overOp.id).lane);
   overSession.setRelayAccess(relayCap.capability);
 
   const beforeSigns = innerSigns.length;
