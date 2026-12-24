@@ -54,7 +54,7 @@ test('the begin step of a purchase Start', async (t) => {
     const { id } = operation, token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
     // `named` replaces the account or wallet the call names; the purchase and its approval link stay this buyer's own.
     const begin = (action, more, named) => invokeBuyerBegin(h.app.services.purchases, { accountId, wallet, ...named, action, args: { operationId: id, token, ...more } });
-    return { accountId, wallet, id,
+    return { accountId, wallet, id, token,
       request: (named) => begin('agreementBeginRequest', { address: wallet }, named),
       accept: (buyerProofSignature, named) => begin('agreementBeginAccept', buyerProofSignature === undefined ? {} : { buyerProofSignature }, named),
       sign(message) { sign = buyer.signBuyerMessage; return seller.buyerApprovalProof(message); },
@@ -203,7 +203,7 @@ test('the begin step of a purchase Start', async (t) => {
     const { purchases } = h.app.services, own = await order(), saved = await everything();
     for (const name of SESSION_BEGIN_ACTIONS) {
       assert.equal(name in purchases, false, name);
-      const { status } = await fetch(`${h.origin}/portal/api/purchase/${own.id}/intent/${name}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const { status } = await fetch(`${h.origin}/portal/api/purchase/${own.id}/intent/${name}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: own.token, address: own.wallet }) });
       assert.equal(status, 404, name);
     }
     assert.deepEqual(await everything(), saved);

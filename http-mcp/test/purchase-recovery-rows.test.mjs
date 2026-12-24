@@ -164,6 +164,7 @@ test("exactly the purchase actions after prepare and the two begin steps can be 
   });
   assert.deepEqual(accepted, [...effects, 'agreementBeginRequest', 'agreementBeginAccept']);
   assert.deepEqual(SESSION_BEGIN_ACTIONS, ['agreementBeginRequest', 'agreementBeginAccept']);
+  assert.equal(Object.isFrozen(SESSION_BEGIN_ACTIONS), true);
   assert.deepEqual(SESSION_BEGIN_ACTIONS.filter(name => PURCHASE_SERVICE_ACTIVE.includes(name) || PURCHASE_SERVICE_PASSIVE.includes(name) || name in h.app.services.purchases), []);
 });
 
