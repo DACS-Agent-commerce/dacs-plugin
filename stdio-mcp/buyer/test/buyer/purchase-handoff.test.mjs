@@ -362,13 +362,13 @@ test('the list of what a handoff value opens names every member of the service',
   assert.equal(PURCHASE_SERVICE_MEMBERS.length, 27);
   assert.deepEqual(Object.keys(world.service).sort(), [...PURCHASE_SERVICE_MEMBERS].sort());
   assert.deepEqual(namesIn('TOKEN_ACTIONS').filter(name => !PURCHASE_SERVICE_MEMBERS.includes(name)), []);
-  // No member of the protocol factory takes the value, and only one of them is called outside the client.
+  // No member of the protocol factory takes the value, and only the two passive readers are called outside the client.
   // `chainReadback` is an object of readers and no function.
   assert.equal(typeof world.protocol.chainReadback, 'object');
   assert.deepEqual(Object.keys(world.protocol).filter(name => typeof world.protocol[name] === 'function').sort(), PROTOCOL_MEMBERS.filter(name => name !== 'chainReadback').sort());
   const src = new URL('../../src/', import.meta.url), called = readdirSync(src).filter(name => name.endsWith('.mjs'))
     .flatMap(name => [...readFileSync(new URL(name, src), 'utf8').matchAll(/\bprotocol\??\.(\w+)\s*\(/g)].map(([, member]) => member));
-  assert.deepEqual(called.filter(name => PROTOCOL_MEMBERS.includes(name) && name !== 'supportsMode'), []);
+  assert.deepEqual([...new Set(called.filter(name => PROTOCOL_MEMBERS.includes(name)))].sort(), ['readIssued', 'supportsMode']);
 
   // A client with one more member: nobody has read what the value would open there, so no purchase stays open after its day.
   t.after(() => { doubles.change = (name, made) => made; });
