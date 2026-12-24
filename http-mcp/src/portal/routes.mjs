@@ -118,7 +118,7 @@ export function linkToken(secret, accountId, expires, nonce) {
 // shownPurchase({ accountId, operationId, status }): with SDK purchases on, how a purchase read as `status` is shown.
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
   nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
-  stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null,
+  stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null, restartCheck = null,
   startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null }) {
   const router = express.Router();
   const purchasePoll=createPurchasePoll(),signTimes=new Map();
@@ -407,7 +407,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const readOnly = Boolean(stopGuard?.rawStopped());
     if (readOnly) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
     else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
-    const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',()=>purchases.verifyDeal({accountId:operation.accountId,operationId:operation.id,...(readOnly?{}:{txHash:req.body?.txHash,attachOnly:true})})),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
+    const recheckWork = async () => {
+      const held = !readOnly && restartCheck ? await restartCheck.recheck(operation) : null;
+      if (held) return { operation: purchases.portalOperation(operation.id, req.body?.token), verification: { outcome: held.outcome } };
+      return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, ...(readOnly ? {} : { txHash: req.body?.txHash, attachOnly: true }) });
+    };
+    const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',recheckWork),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
     // Both routes can join the same poll. Check this caller before showing even a retained result.
     purchases.portalOperation(operation.id, req.body?.token);
     return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000}});
@@ -521,7 +526,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         const work = () => purchases.reportWalletResult({ operationId: req.params.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode });
         result = await (operation && stopGuard ? observeSdkSuspension(operation.id, req.body?.token, 'report', work) : work()).catch(reportNotTaken);
       } catch (error) {
-        if (operation && stopGuard && SDK_STOP_CODES.has(error?.code)) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);
+        const restartHeld = (error?.code === 'recovery_held' && error.details?.cause === 'recovery_readback_only')
+          || (error?.code === 'purchase_path_held' && restartCheck?.isHeld(req.params.id));
+        if ((operation && stopGuard && SDK_STOP_CODES.has(error?.code)) || restartHeld) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);
         else throw error;
       }
     }
@@ -573,7 +580,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       resume = stopGuard?.beginResume({ operationId: operation.id, route: 'protocol/recheck' });
     } else if (givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId requires resume: true');
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
-    const check = () => {
+    const check = async () => {
+      const held = restartCheck ? await restartCheck.recheck(operation) : null;
+      if (held) return { operation: purchases.portalOperation(operation.id, token(req)), verification: { outcome: held.outcome } };
       if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
       return purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) });
     };
@@ -583,7 +592,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       resuming = true;
       try {
         const result = await check();
-        took = result.verification?.outcome !== 'readback_only';
+        took = result.verification?.outcome !== 'readback_only' && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
       } finally { resuming = false; if (took) resume?.taken(); else resume?.kept(); }
     };

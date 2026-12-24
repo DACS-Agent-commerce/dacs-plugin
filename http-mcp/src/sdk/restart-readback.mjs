@@ -10,6 +10,8 @@ import { createRecoveryRows } from './purchase-recovery.mjs';
 
 /** For one start: how many purchases are read, the pause before each, and the time after which no further one is begun. */
 export const RESTART_BOUNDS = Object.freeze({ purchases: 20, pauseMs: 1_000, totalMs: 60_000 });
+/** Per-purchase limits for the page's read-only recheck after a restart: max attempts and growing pause. */
+export const RECHECK_BOUNDS = Object.freeze({ limit: 8, basePauseMs: 2_000, maxPauseMs: 60_000 });
 /** The event that says a delivery was started after a restart; a purchase gets it at most once. */
 export const DELIVERY_STARTED = 'restart_delivery_started';
 const DRAIN_MS = 5_000;
@@ -38,6 +40,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
     ORDER BY o.updated_at DESC, o.id`);
   const deliveries = [];
+  const inFlight = new Map(), activeDeliveries = new Map(), recheckState = new Map();
   let source = null;
 
   // Forgets a refused opening so the next purchase opens again.
@@ -80,7 +83,15 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     return true;
   });
 
-  async function check({ operationId, accountId, wallet }, signal) {
+  function check(purchase, signal) {
+    const running = inFlight.get(purchase.operationId);
+    if (running) return running;
+    const work = runCheck(purchase, signal).finally(() => { if (inFlight.get(purchase.operationId) === work) inFlight.delete(purchase.operationId); });
+    inFlight.set(purchase.operationId, work);
+    return work;
+  }
+
+  async function runCheck({ operationId, accountId, wallet }, signal) {
     const { reportedTxHash, verifiedAt } = coordinates.get(operationId);
     const signed = verifiedAt ? null : await journal.get(nativeWalletLaneKey({ network: chain.network, chainIdentity: chain.pinnedIdentity }, wallet));
     const txHash = reportedTxHash ?? signed?.hash;
@@ -100,12 +111,59 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     const start = release(operationId);
     if (start === null) return 'hold_changed';
     held.delete(operationId);
-    if (start) deliveries.push(deliver({ operationId, accountId }));
+    recheckState.delete(operationId);
+    if (start) {
+      const delivery = Promise.resolve().then(() => deliver({ operationId, accountId }))
+        .finally(() => { if (activeDeliveries.get(operationId) === delivery) activeDeliveries.delete(operationId); });
+      activeDeliveries.set(operationId, delivery);
+      deliveries.push(delivery);
+    }
     return 'verified';
   }
-  return { check, due: () => paymentOut.all(...PAYMENT_OUT).filter(({ operationId }) => held.get(operationId) === 'recovery_readback_only'),
-    close: async () => { const current = source; source = null; await (await current?.catch(() => null))?.close(); },
-    drain: () => Promise.race([Promise.allSettled(deliveries), sleep(DRAIN_MS, undefined, { ref: false })]) };
+
+  const isHeld = (operationId) => held.get(operationId) === 'recovery_readback_only';
+
+  // Read-only page recheck for a held purchase whose payment may be out: bounded per purchase with a growing pause.
+  async function recheck(operation, { signal = new AbortController().signal, bounds = RECHECK_BOUNDS } = {}) {
+    if (!operation) return null;
+    if (activeDeliveries.has(operation.id)) {
+      await activeDeliveries.get(operation.id);
+      return { outcome: 'verified', retryAfterMs: null };
+    }
+    if (!isHeld(operation.id) || !PAYMENT_OUT.includes(operation.status) || !coordinates.get(operation.id)) return null;
+    const running = inFlight.get(operation.id);
+    if (running) {
+      const outcome = await running;
+      if (outcome === 'verified' && activeDeliveries.has(operation.id)) await activeDeliveries.get(operation.id);
+      return { outcome, retryAfterMs: null };
+    }
+    const state = recheckState.get(operation.id) ?? { attempts: 0, nextAt: 0 };
+    const at = now();
+    if (state.attempts >= bounds.limit) return { outcome: 'recheck_limit', retryAfterMs: null };
+    if (at < state.nextAt) return { outcome: 'recheck_paused', retryAfterMs: state.nextAt - at };
+    state.attempts += 1;
+    const pauseMs = Math.min(bounds.maxPauseMs, bounds.basePauseMs * (2 ** (state.attempts - 1)));
+    state.nextAt = at + pauseMs;
+    recheckState.set(operation.id, state);
+    const outcome = await check({ operationId: operation.id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }, signal);
+    if (outcome === 'verified') {
+      if (activeDeliveries.has(operation.id)) await activeDeliveries.get(operation.id);
+      return { outcome, retryAfterMs: null };
+    }
+    state.nextAt = now() + pauseMs;
+    return { outcome, retryAfterMs: state.attempts >= bounds.limit ? null : pauseMs };
+  }
+
+  async function close() {
+    if (inFlight.size > 0) await Promise.allSettled([...inFlight.values()]);
+    if (inFlight.size > 0 || !source) return;
+    const current = source;
+    source = null;
+    await (await current.catch(() => null))?.close();
+  }
+
+  return { check, recheck, isHeld, due: () => paymentOut.all(...PAYMENT_OUT).filter(({ operationId }) => held.get(operationId) === 'recovery_readback_only'),
+    close, drain: () => Promise.race([Promise.allSettled(deliveries), sleep(DRAIN_MS, undefined, { ref: false })]) };
 }
 
 /** Runs `check` over `due()` within `bounds`, in the background. Returns `stop()`, which ends it and resolves once it has ended. */

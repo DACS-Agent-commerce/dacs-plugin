@@ -330,7 +330,7 @@ function findHash(value, depth = 0) {
 }
 
 const UNKNOWN_OUTCOME = {
-  payment: (hash, order) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}. This page shows the payment once the server finds it on the chain.`,
+  payment: (hash, order) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}. The check goes on.`,
 };
 
 // The pinned wallet answers these before it signs anything.
@@ -793,7 +793,7 @@ async function purchaseFlow(id) {
       paymentNotes.clear(id);
       log('The wallet record shows that this payment never left the wallet.');
     } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-    else log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}. This page shows the payment once the server finds it on the chain.`, 'warn');
+    else log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}. The check goes on.`, 'warn');
     render(await api(`/portal/api/purchase/${id}/view`, { token }));
   }
   // Shown in place of every payment action while a payment may have been sent.

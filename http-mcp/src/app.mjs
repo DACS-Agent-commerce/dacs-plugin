@@ -149,7 +149,7 @@ export async function createApp(options) {
 // The composition's relay views read the journal, so they close before it.
 async function closeApp(cleanup, { startupFailed = false } = {}) {
   for (const release of [
-    cleanup.stopRestartReadback, cleanup.stopWatching, cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
+    cleanup.stopRestartReadback, cleanup.stopWatching, cleanup.stopPurge, cleanup.drainPolls, cleanup.closeRestartSource, cleanup.closeSteps, cleanup.closeMcp,
     cleanup.closeSdk, cleanup.closeJournal, cleanup.closeDatabase, cleanup.releaseOwner,
   ]) {
     if (!release) continue;
@@ -352,7 +352,7 @@ async function assembleApp(options, cleanup) {
     app.use(createTp1AuthorityRouter({ config, readAuthority, limiter: createRateLimiter({ limit: TP1_AUTHORITY_READS_PER_MINUTE, windowMs: 60_000, now }), logger,
       maxAgeMs: TP1_AUTHORITY_MAX_AGE_MS, now }));
   }
-  let routeInputs, tp1Relay = null;
+  let routeInputs, tp1Relay = null, restartCheck = null;
   {
     if (!sdk && db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
       clientJournalOpens++;
@@ -362,6 +362,13 @@ async function assembleApp(options, cleanup) {
     const { delivery, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
+    if (sdk?.restartParts) {
+      const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
+        .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
+      restartCheck = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
+        paused: (id) => stopGuard.stoppedNow() || stopGuard.isSuspended(id) });
+      cleanup.closeRestartSource = () => restartCheck.close();
+    }
     let native, signedAdmission = null;
     if (sdk) {
       tp1Relay = await sdk.createTp1Relay({ journal });
@@ -377,7 +384,7 @@ async function assembleApp(options, cleanup) {
     routeInputs = Object.freeze({
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
-        stopSync, stopGuard, purchaseReportRecorder,
+        stopSync, stopGuard, purchaseReportRecorder, restartCheck,
         authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
@@ -434,12 +441,7 @@ async function assembleApp(options, cleanup) {
   purgeTimer.unref();
 
   // In the background: the server answers while the payments that may be out are read back.
-  if (sdk?.restartParts) {
-    const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
-      .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
-    cleanup.stopRestartReadback = startRestartReadback({ ...createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-      paused: (id) => stopGuard.stoppedNow() || stopGuard.isSuspended(id) }), logger, now });
-  }
+  if (restartCheck) cleanup.stopRestartReadback = startRestartReadback({ ...restartCheck, logger, now });
 
   const close = () => closeApp(cleanup);
   const switchOn = sdk ? Object.freeze({ ...sdk, routeInputs, tp1Relay }) : null;

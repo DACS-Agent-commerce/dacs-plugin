@@ -61,6 +61,12 @@ After startup the server reads the held purchases whose payment was handed out, 
 the status, the transaction and the block. The client compares them with the signed copy in the
 wallet journal and decides on a copy of the purchase first.
 
+- A hash reported on the purchase page after a restart is saved as reported and unproven only
+  (`purchase_wallet_reports`). It never moves the purchase by itself; a second, different hash is
+  kept beside the first, never in place of it. Only the readback moves the purchase.
+- The purchase page's recheck runs the same read-only check for a held purchase whose payment may
+  be out, with a per-purchase limit and a growing pause (`RECHECK_BOUNDS`). It never signs, sends,
+  frees the wallet or ends the purchase. Two concurrent clicks share one check.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
   constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no

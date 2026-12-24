@@ -214,7 +214,11 @@ Directory search, accounts, identity reads and identity actions work as usual.
   buyer session is built, the node is read or anything is written. So do the
   challenge, claim and pass routes of a saved Agreement CREATE. The payment
   lane read and the page's recheck are not held, because they only read: under
-  the hold the recheck reads the saved purchase without a buyer session. The
+  the hold the recheck reads the saved purchase without a buyer session, and
+  for a held purchase whose payment may be out after a restart it runs the
+  same read-only check with a per-purchase limit and growing pause without
+  starting a delivery. A wallet report after a restart is recorded as reported
+  and unproven only. The
   hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
 - Behind the hold, a purchase action that can reach a seller passes one gate in
   its buyer session. A step of a new order (the approval challenge, the
