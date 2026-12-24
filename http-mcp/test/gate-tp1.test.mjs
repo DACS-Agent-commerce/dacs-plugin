@@ -2,7 +2,7 @@
 // `signed` holds what the wallet signed after the gate's consent, so an empty list means zero signer calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, identityBundleHash, sha256Hex } from '@kynesyslabs/dacs';
+import { compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, identityBundleHash, sha256Hex, signedBytes } from '@kynesyslabs/dacs';
 import { PAID_WRITE_FEE_CEILING_OS as ceiling } from '@kynesyslabs/dacs-client';
 import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../public/portal/seller-session-delegation.mjs';
 import { createIntentGate, START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
@@ -45,8 +45,10 @@ const okSubmit = async (sig) => sig;
 async function started(stage = 'open', { record, deadlineSec, ...options } = {}) {
   const verifiedListing = structuredClone(c0.input.verifiedListing);
   if (deadlineSec) {
-    verifiedListing.listing.terms.deadlineSecAfterCommit = deadlineSec;
-    verifiedListing.pin.contentHash = contentHash(verifiedListing.listing);
+    const { listing, pin } = verifiedListing;
+    listing.terms.deadlineSecAfterCommit = deadlineSec;
+    pin.contentHash = contentHash(listing);
+    listing.signature.value = party(2).signBytes(signedBytes('dacs-listing:v1:', pin.contentHash)).toString('base64url');
   }
   const input = purchase(sameWireProfile, { verifiedListing });
   if (record) input.start.intent.id = record;
