@@ -93,7 +93,9 @@ test('a crash after any step of ending an unsent Start is finished by the next r
     const w = await createStartWorld(t, { home: capHome, startAt: START + 25 * HOUR + 1000, realReconciliation: true, realHistoryPort: true });
     const cid = w.newest().id;
     const ended = await createStartResume(lastStartResumeParts())({ purchaseId: cid, operationId: cid, stage: 'cleanup' });
-    assert.deepEqual([ended.status, (await w.saved(cid)).approval1.closed, ended.diagnostics?.plan], ['expired', true, 'retired']);
+    const capSaved = await w.saved(cid);
+    assert.deepEqual([ended.status, capSaved.approval1.closed, ended.diagnostics?.plan], ['expired', true, 'retired']);
+    assert.deepEqual([capSaved.held, capSaved.debits.map(d => d.settlements.length)], [[], [1, 1]]);
   });
 
   // Crash directly after saved cancel (anchor revoked by restart reconciliation, payment freed by cleanup on same proof).
@@ -131,15 +133,20 @@ test('a crash after any step of ending an unsent Start is finished by the next r
     assert.deepEqual((await afterRestart.saved(cid)).held, []);
     await afterRestart.close();
 
-    // Missing proof keeps payment held even when anchor was already freed as revoked.
+    // Missing proof keeps payment held even when anchor was already freed as revoked. The record of its own intent frees it, once.
     const badHome = copyDir(t, cancelHome);
     const badWorld = await createStartWorld(t, { home: badHome, startAt: cDeadline + 1000, realReconciliation: true });
-    badWorld.ops.record(cid, 'protocol_wallet_anchor_intent', { logicalAddress: 'addr', agreementHash: 'hash' });
-    badWorld.ops.record(cid, 'protocol_wallet_anchor_not_issued', { logicalAddress: 'addr', agreementHash: 'hash', reason: 'other' });
-    const held = await createStartResume(lastStartResumeParts())({ purchaseId: cid, operationId: cid, stage: 'cleanup' });
+    const cleanBad = createStartResume(lastStartResumeParts()), anchorEvent = { logicalAddress: 'addr', agreementHash: 'hash' };
+    badWorld.ops.record(cid, 'protocol_wallet_anchor_intent', anchorEvent);
+    const held = await cleanBad({ purchaseId: cid, operationId: cid, stage: 'cleanup' });
     const heldSaved = await badWorld.saved(cid);
-    assert.deepEqual([held.status, heldSaved.held, held.diagnostics?.reservation, badWorld.count('lane.releaseUnsentStart')], ['cancelled', ['payment'], 'purchase_release_unproven', 1]);
+    assert.deepEqual([held.status, heldSaved.held, held.diagnostics?.reservation], ['cancelled', ['payment'], 'purchase_release_unproven']);
     assert.equal(heldSaved.debits.find(d => d.stage === 'payment').settlements.length, 0);
+    badWorld.ops.record(cid, 'protocol_wallet_anchor_not_issued', { ...anchorEvent, reason: 'other' });
+    const proven = await cleanBad({ purchaseId: cid, operationId: cid, stage: 'cleanup' });
+    const provenSaved = await badWorld.saved(cid);
+    assert.deepEqual([proven.status, provenSaved.held, proven.diagnostics?.reservation, badWorld.count('lane.releaseUnsentStart')], ['cancelled', [], 'released', 1]);
+    assert.deepEqual(provenSaved.debits.map(d => d.settlements.length), [1, 1]);
     await badWorld.close();
 
     // A stop just before or just after the ledger takes the payment release, beside the finished revocation of the order record.

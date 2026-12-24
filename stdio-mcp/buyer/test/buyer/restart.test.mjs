@@ -1,12 +1,12 @@
 // A purchase start whose process stops, or that meets a second one on the same wallet. The stopped starts run in a child that is killed at one
 // exact point; what follows runs in a new process over the same files. A CREATE whose answer is unknown is never sent again.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
-import { createStartWorld, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
+import { CEILING_OS, createStartWorld, DEM, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 
 const NEW = { newPurchase: true }, OTHER = 'another-report';
@@ -36,6 +36,22 @@ async function assertBlocked(world, id) {
   assert.deepEqual([world.pages.length, world.count('lane.reserveForPurchase'), sentOf(world.effects()), world.newest().id], [before, reserved, sent, id]);
 }
 
+/**
+ * The wallet's own budget check refuses the payment of the newest purchase and writes nothing. Its store answers with the record that a finished
+ * Start saves, so the entry that the journal does not have decides alone.
+ */
+async function assertNoBudgetForPay(world) {
+  const { createKeystoreWalletActions } = await import('../../src/wallet-seam.mjs'), { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client');
+  const { id, termsHash, terms: { price, seller: { payee } } } = world.newest(), keystorePath = world.journalFile.replace(/\.purchases\.json$/, '');
+  const record = { state: 'started', agreementAnchor: 'done', payment: 'approved', termsHash, amountOs: price.amountOs, feeCeilingOs: CEILING_OS, payee, reservation: id };
+  const store = { savePurchase: async () => assert.fail('savePurchase'), listPurchases: async () => assert.fail('listPurchases'), getPurchase: async () => record };
+  const wallet = await createKeystoreWalletActions({ stateDir: join(world.home, 'state'), config: { network: 'testnet', keystorePath, dailyCapOs: 10_000n * DEM, writesEnabled: true },
+    admitTestnet: async () => true, now: () => new Date(world.clock.now()), purchaseStore: store });
+  const files = () => [world.journalFile, join(`${keystorePath}.purchase-budget`, 'spend-ledger.json')].map(file => readFileSync(file, 'utf8')), before = files();
+  await assert.rejects(wallet.checkBudget({ price: { amount: price.amount }, payee }, CEILING_OS, BigInt(CREATE_STORAGE_RESERVE_OS), id), { code: 'purchase_reservation_invalid', field: 'record' });
+  assert.deepEqual([files(), sentOf(world.effects())], [before, NOTHING]);
+}
+
 test('a process that stops between the signature of the CREATE and its answer never sends it again, and only the readback decides', async t => {
   const STOPS = {
     'after the claim, before the signature': { killAt: { name: 'guard.claimPreparedWrite', when: 'after' }, taken: 0 },
@@ -58,6 +74,7 @@ test('a process that stops between the signature of the CREATE and its answer ne
     assertNothingNew(world);
     const after = await world.saved(id);
     assert.deepEqual([after.revision, after.writeState, world.node.included.length, world.node.broadcasts], [saved.revision, 'issued', taken, 0]);
+    await assertNoBudgetForPay(world);
   });
 });
 

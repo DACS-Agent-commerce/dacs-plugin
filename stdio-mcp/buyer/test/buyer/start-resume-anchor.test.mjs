@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import '../helpers/start-resume-parts.mjs';
-import { anchorPages, coded, finished, NOTHING, ONE_CREATE, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, BOTH, coded, finished, NOTHING, ONE_CREATE, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { createStartWorld, HOUR, settle, START } from '../helpers/start-world.mjs';
@@ -69,6 +69,9 @@ test('a used anchor slot needs the full retained request for live continuation a
   assert.deepEqual([atDeadline.status, (await world.saved(id)).approval1.closed], ['expired', true]);
   assert.deepEqual([world.count('service.cancel'), world.count('service.retireUnsentAgreementPlan'), world.count('guard.closeBinding'), world.count('lane.releaseUnsentStart')], [1, 1, 1, 1]);
   assert.deepEqual([world.count('adapter.walletFor'), world.seller.requests.length, world.pages.length], [walletBefore, sellerBefore, pagesBefore]);
+  // Each stage is freed once.
+  const freed = await world.saved(id);
+  assert.deepEqual([atDeadline.diagnostics.reservation, freed.held, freed.debits.map(({ settlements }) => settlements.length)], ['released', [], [1, 1]]);
 
   await t.test('at deadline with issued slot makes zero end calls', async t => {
     const w = await createStartWorld(t, { realReconciliation: true });
@@ -101,6 +104,16 @@ test('a used anchor slot needs the full retained request for live continuation a
     const retained = await reopened.guard.retained({ purchaseId: cid, approval: 1, kind: 'anchor-create' });
     assert.deepEqual([retained.operationId, retained.writeState, retained.originalRequest.method], [cid, 'approved', 'sendTransaction']);
     assert.deepEqual([reopened.count('bridgeWallet.preparePaidWrite'), reopened.count('bridgeWallet.authorizePaidWrite'), sentOf(reopened.effects())], [0, 0, NOTHING]);
+
+    // Past the deadline another process ends it and frees each stage once. A third one finds nothing left to free.
+    assert.deepEqual((await reopened.saved(cid)).held, BOTH);
+    const startAt = Date.parse(reopened.newest().expiresAt) + 1000;
+    await reopened.close();
+    for (const after of [0, 1000]) {
+      const { result, log: endLog } = await startChild(t, { home: crashHome, startAt: startAt + after, realReconciliation: true, realHistoryPort: true, resume: { stage: 'cleanup' } }).ended;
+      assert.ok(result, endLog);
+      assert.deepEqual([result.status, result.diagnostics.reservation, result.saved.held, result.saved.debits.map(({ settlements }) => settlements.length), result.counts.walletFor, sentOf(result.effects)], ['expired', 'released', [], [1, 1], 0, NOTHING]);
+    }
   });
 });
 
@@ -178,7 +191,7 @@ test('after the client left the anchor page the same process asks again for the 
     const done = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementSubmit', approval: 1 });
     assert.deepEqual([world.count('guard.recordApproval1'), (await world.saved(id)).reservations.length, anchorPages(world).length], [1, 2, 2]);
     if (secondAnswer === 'approve') assert.deepEqual([done.status, sentOf(world.effects()), world.node.included.length], ['awaiting_approval', ONE_CREATE, 1]);
-    else assert.deepEqual([done.status, sentOf(world.effects()), (await world.saved(id)).approval1.closed, done.diagnostics], ['cancelled', NOTHING, true, { ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }]);
+    else assert.deepEqual([done.status, sentOf(world.effects()), (await world.saved(id)).approval1.closed, (await world.saved(id)).held, done.diagnostics], ['cancelled', NOTHING, true, [], { ended: true, plan: 'retired', reservation: 'released' }]);
   });
 
   await t.test('control: after restart cleanup before deadline opens no page and changes nothing', async t => {

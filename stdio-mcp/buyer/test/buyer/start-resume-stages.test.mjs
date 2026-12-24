@@ -171,7 +171,7 @@ test('a resumed step ends only after a declined or expired page or a signed sell
       const id = first.id;
       const ended = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementSubmit', approval: 1 });
       const saved = await world.saved(id);
-      assert.deepEqual([ended.status, saved.approval1.closed, ended.diagnostics], ['cancelled', true, { ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }]);
+      assert.deepEqual([ended.status, saved.approval1.closed, saved.held, ended.diagnostics], ['cancelled', true, [], { ended: true, plan: 'retired', reservation: 'released' }]);
     });
 
     await t.test('signed seller refusal on resumed first request', async t => {
