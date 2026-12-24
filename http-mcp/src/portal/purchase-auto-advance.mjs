@@ -106,7 +106,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       if(disposed)return null;
       if(refused(error))refuse(error);
       else if(!recoverable(error)){stopped=true;clear();end();notice(error.message,'bad');}
-      else{recovering=!stopped;delay=Math.min(delay*2,8000);checking(error);}
+      else{recovering||=!stopped;delay=Math.min(delay*2,8000);checking(error);}
       return null;
     }).finally(()=>{inflight=null;schedule();});
     return inflight;
@@ -128,6 +128,8 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       checking(error);schedule();return true;
     },
     get recovering(){return recovering;},
+    // Buttons stay locked until a read succeeds. Once the automatic checks have ended, Re-check is the only way to such a read, so it alone works.
+    blocks(button){return recovering&&!(stopped&&button.matches('[id="dacs-recheck"]'));},
     markWrite(){return claim('payment');},
     claim,asked,signatureAsked,live,
     get disposed(){return disposed;},

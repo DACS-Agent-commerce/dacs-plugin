@@ -280,6 +280,10 @@ test('after a dropped Agreement step and a refused check only Re-check DACS step
     await h.start();assert.deepEqual(buttons(h),['dacs-sign-agreement','dacs-recheck','dacs-decline']);
     await button(h,'dacs-sign-agreement').fire('click');await flush();
     await nextCheck(h);
+    // While the page still checks by itself, no button works.
+    const checking=h.requests.length;
+    for(const id of [...others,'dacs-recheck']){assert.equal(button(h,id).disabled,true,`${id} waits for the next check`);await button(h,id).fire('click');await flush();}
+    assert.deepEqual(routes(h,checking),[]);assert.equal(h.clock.timers.size,1);
     answer=()=>({ok:false,status:409,data:{error:'payment_recovery_uncertain',message:'TEST refused'}});
     await nextCheck(h);assert.ok(h.document.getElementById('log').text.includes('TEST refused'));
     await onlyRecheck('after the refusal');
@@ -293,6 +297,22 @@ test('after a dropped Agreement step and a refused check only Re-check DACS step
     await button(h,'dacs-recheck').fire('click');await flush();
     assert.deepEqual(routes(h,again),['auto/recheck']);assert.deepEqual(h.wallet,[]);
     for(const id of [...others,'dacs-recheck'])assert.notEqual(button(h,id).disabled,true,`${id} works on the purchase just read`);
+  }finally{h.destroy();}
+});
+
+test('once the automatic checks have ended and the purchase was read, a dropped check locks no button',async()=>{
+  const view={...HELD,canDecline:true},all=['dacs-sign-agreement','dacs-recheck','dacs-decline'];
+  const h=portalHarness(view,async()=>({ok:false,status:409,data:{error:'payment_recovery_uncertain',message:'TEST refused'}})),scripted=h.context.fetch;
+  let down=false;h.context.fetch=(path,options)=>down?(h.requests.push({path}),Promise.reject(new Error('TEST connection down'))):scripted(path,options);
+  try{
+    await h.start();
+    for(down of [false,true]){
+      const before=h.requests.length;
+      await button(h,'dacs-recheck').fire('click');await flush();
+      assert.deepEqual(routes(h,before),['auto/recheck','view']);assert.equal(h.clock.timers.size,0);assert.deepEqual(buttons(h),all);
+      for(const id of all)assert.notEqual(button(h,id).disabled,true,`${id} stays usable`);
+    }
+    assert.ok(h.document.getElementById('log').text.includes('TEST connection down'));assert.deepEqual(h.wallet,[]);
   }finally{h.destroy();}
 });
 

@@ -16,13 +16,13 @@ export function autoAdvancePortalSource(source){
   replace("const response = await fetch(path,", "let response;\n  try { response = await fetch(path,");
   replace("credentials: 'same-origin' });", "credentials: 'same-origin', signal: AbortSignal.timeout(10000) }); } catch(error) { throw Object.assign(error,{indeterminate:true}); }");
   replace("{ txHash: hash === 'unknown' ? null : hash }", "{ txHash: hash === 'unknown' ? null : hash, code:'outcome_unknown' }");
-  replace("if (busy) return;", "if (busy||purchaseAuto?.recovering||purchaseAuto?.disposed) return;");
+  replace("if (busy) return;", "if (busy||purchaseAuto?.blocks(button)||purchaseAuto?.disposed) return;");
   // After pagehide no wallet call is made. Each step's first request is
   // claimed right before the call, and a claim refuses after teardown; every
   // signature, including the later ones of a step, also checks here. A
   // signature that returns after teardown is dropped: nothing is submitted.
   replace("  const res = await provider.request({ method: 'sign', params: [message], ...(embedded && effect && { effect }) });", "  purchaseAuto?.live();\n$&\n  purchaseAuto?.live();");
-  replace("for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = false;", "for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = purchaseAuto?.recovering===true;");
+  replace("for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = false;", "for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = purchaseAuto?.blocks(b)===true;");
   // An action that waited for a read during teardown does not start.
   replace("    const all = [...document.querySelectorAll(LOCKABLE)];", "    await purchaseAuto?.pause();\n    if(purchaseAuto?.disposed)return;\n    const all = [...document.querySelectorAll(LOCKABLE)];");
   replace("      await fn();\n    } catch (error) {\n      log(error.message, 'bad');", "      await fn();\n    } catch (error) {\n      if(!purchaseAuto?.recover(error)||error.outcomeUnknown)log(error.message, 'bad');");
@@ -78,6 +78,6 @@ export function autoAdvancePortalSource(source){
   edit("    } catch (error) {\n      const reported =", "    } catch (error) {\n      if(!walletAsked&&error.code==='page_closed')throw error;\n      purchaseAuto.rememberHash(error.txHash);\n      if(!error.code)error.indeterminate=true;\n      const reported =");
   // Closed buyer access shows main's refusal text with only a manual Re-check.
   // A read refused because the purchase is paused shows the saved state, with its click.
-  edit("\n  render(await api(`/portal/api/purchase/${id}/view`, { token }));\n}", "\n  purchaseIdle=createPurchaseWalletIdle({wallet:()=>embedded});\n  if(embedded?.getPublicState().locked===false)purchaseIdle.unlocked();\n  purchaseAuto=createPurchaseAutoAdvance({read:(txHash)=>api(`/portal/api/purchase/${id}/auto/recheck`,{token,...(txHash?{txHash}:{})}).catch(error=>{endProof(error);if(error.code!=='writes_suspended')throw error;return api(`/portal/api/purchase/${id}/view`,{token});}),render,notice:log,end:()=>purchaseIdle.end(),refusal:error=>flow(el('p',{class:'bad'},error.message),recheckAction()),storage:sessionStorage,key:`dacs:auto:${id}`});\n  window.addEventListener('pagehide',()=>{purchaseAuto.destroy();purchaseIdle.destroy();},{once:true});\n  try { render(await api(`/portal/api/purchase/${id}/view`,{token})); }\n  catch(error){if(!purchaseAuto.recover(error))throw error;}\n}");
+  edit("\n  render(await api(`/portal/api/purchase/${id}/view`, { token }));\n}", "\n  purchaseIdle=createPurchaseWalletIdle({wallet:()=>embedded});\n  if(embedded?.getPublicState().locked===false)purchaseIdle.unlocked();\n  purchaseAuto=createPurchaseAutoAdvance({read:(txHash)=>api(`/portal/api/purchase/${id}/auto/recheck`,{token,...(txHash?{txHash}:{})}).catch(error=>{endProof(error);if(error.code!=='writes_suspended')throw error;return api(`/portal/api/purchase/${id}/view`,{token});}),render,notice:log,end:()=>{purchaseIdle.end();for(const b of document.querySelectorAll(LOCKABLE))b.disabled=busy||purchaseAuto.blocks(b);},refusal:error=>flow(el('p',{class:'bad'},error.message),recheckAction()),storage:sessionStorage,key:`dacs:auto:${id}`});\n  window.addEventListener('pagehide',()=>{purchaseAuto.destroy();purchaseIdle.destroy();},{once:true});\n  try { render(await api(`/portal/api/purchase/${id}/view`,{token})); }\n  catch(error){if(!purchaseAuto.recover(error))throw error;}\n}");
   return source.replace('AUTO_PURCHASE_FLOW',purchase);
 }
