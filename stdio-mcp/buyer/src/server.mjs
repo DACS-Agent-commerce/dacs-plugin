@@ -96,8 +96,7 @@ function createServer({ directoryClient, getListing, projectListing }, buy, stat
   register('dacs_buy', server, buyInput, buy, {
     description: 'Rehearse a purchase with separate local approvals for Start and Pay. '
       + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the first purchase of that Listing. '
-      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
-      + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.',
+      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   });
   register('dacs_purchase_status', server, z.object({ purchaseId: z.string().min(1) }).strict('Unexpected status field'), status, {

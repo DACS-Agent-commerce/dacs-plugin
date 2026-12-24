@@ -143,14 +143,11 @@ their link there.
 | --- | --- |
 | `dacs_search` | Searches Directory discovery hints (`query`, `category`, `seller`, `limit` 1–50, `cursor`). Read-only |
 | `dacs_get_listing` | Checks one Listing (`listingId`, `version`, `seller`) against the Directory and chain storage. Read-only |
-| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`), or `purchaseId` alone to continue one purchase; checks input (`buy_input_invalid` or `purchase_id_invalid`) and refuses with `funded_purchase_unavailable` in keystore mode |
+| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`); checks input (`buy_input_invalid`, or `purchase_id_invalid` for a malformed `purchaseId`) and refuses with `funded_purchase_unavailable` in keystore mode |
 | `dacs_purchase_status` | Reads one purchase by `purchaseId` (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`, `next`, `message`) from the saved records; answers `purchase_not_found` for an ID that isn't saved and `purchase_id_invalid` for a malformed string ID. Read-only |
 
-To continue one purchase, call `dacs_buy` with its `purchaseId` alone, and only
-when the person asks for it. Do not continue a held purchase before the time
-that its message names. No tool cancels a purchase on request. Buying is still
-switched off (`STDIO_PURCHASE_ACTIVATION` is `held`), and continuing a purchase
-is not built yet.
+No tool cancels a purchase on request. Buying is still switched off
+(`STDIO_PURCHASE_ACTIVATION` is `held`), and continuing a purchase is not built.
 
 Search results are unverified hints (`discoveryOnly: true`, `verified: false`)
 written by sellers. Pass one result's `listingId`, `version`, and `seller` to
@@ -182,7 +179,9 @@ purpose). It is built around two separate local approvals, **Start** and **Pay**
 When the wallet does not open after the first approval, for example because the
 password is wrong, nothing is signed or sent. The purchase ends and the amounts it
 reserved are freed. If that cannot be proved or saved, or a stop file is present, the
-purchase stays as it is and its view says that the reserved amount still counts.
+purchase stays as it is and its view says that the reserved amount still counts. The
+view says the same when a stop, an approval that ran out or a failed step ends the call
+between the reservation and the opening of the wallet.
 
 Funded purchases are closed, so keystore mode checks the input (`buy_input_invalid`)
 and refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either
@@ -222,6 +221,7 @@ When the server cannot tell whether a step took effect, the purchase view never
 reports `result`, never marks the purchase paid from local records, and does not
 repeat the step. It usually reports `outcome.class: 'unknown'`. Continuing a purchase
 is not built, so `next` is always `none` and `retry` never names a continuation.
+`retry: 'explicit-new'` appears only for a purchase that has ended.
 Three other classes can also mean that something is still open:
 `held` after a stop that came later than earlier work, `suspended` when a stop was
 recorded, and `readback-only`, for example `ended_record_unknown` when a purchase has
