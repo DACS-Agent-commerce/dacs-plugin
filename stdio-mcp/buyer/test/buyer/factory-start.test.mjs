@@ -998,8 +998,8 @@ test('only a pinned operator list admits a seller on testnet', async t => {
   assert.deepEqual([w.sigs, w.seller.requests, w.links], [{ messages: 0, logins: 0, transactions: 0 }, [], []], 'no answer signed, asked the seller or opened a page');
 });
 
-/** Everything the files of a world hold, as one text. */
-const filesOf = ({ dir }) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(file => file.isFile()).map(file => readFileSync(join(file.parentPath, file.name), 'latin1')).join('\n');
+/** Everything the files of a world hold, as one text. `keep(name)` may leave files out. */
+const filesOf = ({ dir }, keep = () => true) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(file => file.isFile() && keep(file.name)).map(file => readFileSync(join(file.parentPath, file.name), 'latin1')).join('\n');
 
 test('a payee outside the allowed list is refused and both checks are the same function', async t => {
   // Every other test of this file buys without a list.
@@ -1208,4 +1208,28 @@ test('closing the factory cancels the active approval before returning', async t
   assert.ok(answer.code, 'the purchase is refused');
   assert.notEqual(ended.late, 200, 'the old link accepts no yes');
   assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.budgetLedger().keyedAll()], [{ messages: 0, logins: 0, transactions: 0 }, 0, 0, [], []], 'nothing was signed, sent or reserved');
+});
+
+test('no buyer-held seller key, seed or handle is written anywhere after a scripted purchase and close', async t => {
+  const w = await createFactoryWorld(t), { Demos } = await import('@kynesyslabs/demosdk/websdk'), proto = Object.getPrototypeOf(new Demos().crypto), { sign: signWithKey } = proto;
+  let walletKey;
+  t.mock.method(proto, 'sign', async function kept(...args) { walletKey ??= Buffer.from((await this.getIdentity('ed25519')).privateKey); return Reflect.apply(signWithKey, this, args); });
+  const { jobId } = await buyOnce(w), session = w.seller.sessionSecrets(jobId), entropy = Buffer.alloc(32, 5);
+  assert.equal(walletKey.subarray(-32).toString('hex'), w.address.slice(2), 'the key of the wallet that signed');
+  const secrets = { "the session's key": session.seed, "the seller's key": SELLER.seed, "the wallet's key": walletKey.subarray(0, 32), "the wallet's entropy": entropy,
+    "the wallet's phrase": Buffer.from(entropyToMnemonic(entropy, wordlist)), 'the password': Buffer.from(PASSPHRASE) };
+  const formsOf = bytes => ['latin1', 'hex', 'base64', 'base64url'].map(form => bytes.toString(form).replace(/=+$/, ''));
+  const found = (text, wanted) => Object.keys(wanted).filter(name => formsOf(wanted[name]).some(form => text.includes(form)));
+  // Each secret is found in each form, so an empty answer means something.
+  for (const [name, bytes] of Object.entries(secrets)) for (const form of formsOf(bytes)) assert.ok(found(`before ${form} after`, secrets).includes(name), name);
+
+  const named = { 'the session': session.publicKey, 'the wallet': Buffer.from(w.address.slice(2), 'hex') }, capability = { 'the capability': Buffer.from(session.capability) };
+  const read = () => ({ all: filesOf(w), others: filesOf(w, name => !name.includes('.purchases.sqlite')) }), open = read();
+  await w.factory.close();
+  for (const [when, { all, others }] of Object.entries({ open, closed: read() })) {
+    assert.deepEqual(found(all, named), Object.keys(named), `${when}: the files name the public keys of the session and of the wallet`);
+    assert.deepEqual(found(all, secrets), [], `${when}: and hold none of the secrets`);
+    // The client keeps the session's capability in the row of its purchase, because the purchase may go on after a restart.
+    assert.deepEqual([found(all, capability), found(others, capability)], [['the capability'], []], `${when}: the capability is in the purchase store alone`);
+  }
 });
