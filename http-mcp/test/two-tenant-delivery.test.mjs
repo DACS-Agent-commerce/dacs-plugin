@@ -161,7 +161,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const issueForStage = async (patch) => {
       rmSync(killPath, { force: true });
       saveProto(patch);
-      const opened = await act(h, p.id, 'intent/start', { token: p.token, address: a.address });
+      const opened = await post(h, `/portal/api/purchase/${p.id}/intent/start`, { token: p.token, address: a.address, buyerClick: true }, { origin: h.config.publicOrigin });
       assert.equal(opened.status, 200, JSON.stringify(opened.body));
       h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(p.id);
       writeFileSync(killPath, '');
@@ -176,6 +176,10 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const signSaved = { ...ctxSaved, contextAcceptance: { requestId: 'ctx-1', resolved: { disposition: 'present' } }, planned: { plan: fx.plan, draft: fx.draft } };
 
     await t.test('intent/start (fresh and resumed)', async () => {
+      // A first Start of this run, which ends at the unverified Listing; saved steps go on only for a purchase that started in this run.
+      const first = await act(h, p.id, 'intent/start', { token: p.token, address: a.address });
+      assert.deepEqual([first.status, h.app.services.switchOn.starts.current(p.id)], [409, null], JSON.stringify(first.body));
+      h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(p.id);
       writeFileSync(killPath, '');
       const fresh = await act(h, p.id, 'intent/start', { token: p.token, address: a.address });
       assert.deepEqual([fresh.status, fresh.body.error], [409, 'writes_stopped'], 'intent/start fresh under KILL');

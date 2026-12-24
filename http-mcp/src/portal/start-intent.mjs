@@ -195,9 +195,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const fresh = () => stillOpen(recordChecks(first.operationId, token, first.id).operation);
       let binding = null, nonce = null;
       try { binding = await admittedBindingFor(operation); } catch { /* A failed selection admits nobody. */ }
-      if (!binding) { guard(first.operationId, 'start', automatic); throw notConfigured('an admitted buyer session'); }
       const checked = fresh();
       guard(first.operationId, 'start', automatic);
+      if (!binding) throw notConfigured('an admitted buyer session');
       if (!stepsSaved(saved(checked))) {
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet }))
           .catch((error) => { fresh(); guard(first.operationId, 'start', automatic); throw error; });
