@@ -70,8 +70,9 @@ is missing is in the client:
 ## A purchase whose wallet was linked again
 
 A purchase keeps the wallet link it was prepared under. After a new link of the same wallet every
-action on it refuses with `recovery_generation_changed`, the Agreement CREATE routes included, and
-its status and evidence stay readable. The server has no route that unlinks a wallet. What is missing:
+action on it refuses with `recovery_generation_changed`, the Agreement CREATE routes included. Only
+the release of an ended purchase's unsent Agreement passes (`purchase-recovery.md`), and status and
+evidence stay readable. The server has no route that unlinks a wallet. What is missing:
 
 - **Cancelling a purchase that never reached the wallet.** It ends with its approval window; an
   approved one keeps the account's and the wallet's one open purchase.
