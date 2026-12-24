@@ -40,7 +40,7 @@ function signOfPayment(entries, { wallet, lane, nonce }) {
     if (key.startsWith('devnet/native-')) {
       const tx = value?.signedTransaction, payer = tx?.content?.from;
       if (typeof payer !== 'string' || !PAYER.test(payer)) return UNREADABLE;
-      if (payer === wallet &&(reaches(tx) || !RESOLVED.includes(value.stage))) return SIGNED;
+      if (payer === wallet && (reaches(tx) || !RESOLVED.includes(value.stage))) return SIGNED;
     } else if (key.startsWith(`eb/${encodeURIComponent(lane)}/`) && value?.state === 'signed') {
       let tx;
       try { tx = JSON.parse(Buffer.from(value.bytes, 'base64').toString('utf8')); } catch { return UNREADABLE; }

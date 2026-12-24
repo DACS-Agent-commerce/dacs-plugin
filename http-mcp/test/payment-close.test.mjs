@@ -422,6 +422,18 @@ test('W8 incomplete records', async t => {
   assert.throws(() => openDatabase(path), { code: 'purchase_state_schema_mismatch' }, 'a store without one of the guards is not opened');
 });
 
+test('a store whose rule for a native cancellation has another text is not opened and stays as it is', async t => {
+  const { open } = await eligible(t), path = open.file(), other = new DatabaseSync(path);
+  const { sql } = other.prepare("SELECT sql FROM sqlite_master WHERE name='native_payment_cancel_proven'").get(), rule = 'g.confirmed_hash = c.reported_tx_hash';
+  assert.equal(sql.split(rule).length, 2);
+  other.exec('DROP TRIGGER native_payment_cancel_proven');
+  other.exec(sql.replace(rule, "(SELECT type FROM operation_events WHERE operation_id = OLD.id ORDER BY seq DESC LIMIT 1) = 'TEST'"));
+  other.close();
+  const bytes = readFileSync(path);
+  assert.throws(() => openDatabase(path), (error) => error.code === 'purchase_state_schema_mismatch' && error.message.includes('native_payment_cancel_proven') && /Nothing in the file was changed/.test(error.message));
+  assert.deepEqual(readFileSync(path), bytes);
+});
+
 // Further admissions of the pay grant after its first bind, `offsets` in milliseconds from the time of that bind.
 const furtherBinds = (offsets) => ({ run, one }) => {
   const { capability_hash: key, signed_at: at } = one("SELECT * FROM signed_relay_grants WHERE kind='pay'");
@@ -632,7 +644,7 @@ test('the store lets a native payment end as cancelled only with its proof', asy
   shut.ops.record(id, 'note', {});
   refusedFrom(shut, 'a mark that is not the latest event');
   mark(shut, 'payment_failure_checked');
-  refusedFrom(shut, 'the other proof\'s mark');
+  refusedFrom(shut, 'an event that no proof asks for');
   mark(shut);
   passes(shut, 'a closed payment with the mark as its latest event');
   for (const sql of ["UPDATE write_coordinates SET reported_tx_hash='h'", "UPDATE write_coordinates SET observation='{}'", 'DELETE FROM write_coordinates']) {
@@ -647,19 +659,25 @@ test('the store lets a native payment end as cancelled only with its proof', asy
   back.run("INSERT INTO relay_capabilities VALUES (?,'a','purchase','w','bind','2099','now')", back.grant(id).capability_hash);
   refusedFrom(back, 'a closed payment whose capability is there');
 
-  // A payment that failed on chain has a proof of its own.
+  // A payment that failed on chain has a proof of its own: the reported transaction is the one that its grant confirmed.
   const failure = (hash = HASH, status = 'failed') => `UPDATE write_coordinates SET reported_tx_hash='${HASH}', observation='${JSON.stringify({ txHash: hash, txStatus: status })}'`;
-  for (const [note, sql, type] of [['another hash', failure(OTHER_HASH), 'payment_failure_checked'], ['another state', failure(HASH, 'confirmed'), 'payment_failure_checked'], ['no mark', failure(), 'note'],
-    ['a late hash alone', `UPDATE write_coordinates SET reported_tx_hash='${HASH}'`, 'payment_failure_checked'], ['an unreadable observation', `UPDATE write_coordinates SET reported_tx_hash='${HASH}', observation='{'`, 'payment_failure_checked']]) {
+  const confirmed = (hash = HASH, kind = 'pay') => `UPDATE signed_relay_grants SET confirmed_hash='${hash}', confirmed_canonical_hash='${hash}' WHERE kind='${kind}'`;
+  const changed = (...statements) => {
     const copy = open();
-    copy.db.exec(sql);
-    mark(copy, type);
-    refusedFrom(copy, `a failed payment with ${note}`);
+    for (const sql of statements) assert.equal(copy.run(sql).changes, 1, sql);
+    return copy;
+  };
+  for (const [note, ...statements] of [['another hash', confirmed(), failure(OTHER_HASH)], ['another state', confirmed(), failure(HASH, 'confirmed')], ['no state', confirmed(), failure(HASH, null)],
+    ['a late hash alone', confirmed(), `UPDATE write_coordinates SET reported_tx_hash='${HASH}'`], ['an unreadable observation', confirmed(), `UPDATE write_coordinates SET reported_tx_hash='${HASH}', observation='{'`],
+    ['no confirmed hash', failure()], ['an empty confirmed hash', confirmed(''), failure()], ['another confirmed hash', confirmed(OTHER_HASH), failure()],
+    ['the confirmed hash of its Agreement request alone', confirmed(HASH, 'create'), failure()], ['a verified settlement', confirmed(), failure(), "UPDATE write_coordinates SET verified_at='now'"]]) {
+    refusedFrom(changed(...statements), `a failed payment with ${note}`);
   }
-  const failed = open();
-  failed.db.exec(failure());
-  mark(failed, 'payment_failure_checked');
-  passes(failed, 'a payment whose failure was checked');
+  const named = changed(failure());
+  mark(named, 'payment_failure_checked');
+  refusedFrom(named, 'a failed payment with an event in place of its confirmed hash');
+  refusedFrom(changed(confirmed()), 'a confirmed payment that nobody reported');
+  passes(changed(confirmed(), failure()), 'a failed payment whose grant confirmed the reported transaction');
 
   // Purchases without a native payment, and other endings, are as before.
   const plain = fresh();

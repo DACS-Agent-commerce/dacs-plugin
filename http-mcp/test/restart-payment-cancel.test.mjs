@@ -120,6 +120,24 @@ test('a server process killed between the close of a payment and the free: the w
   await assertFreed(w, order, { ...before, relayed: before.relayed + 1 });
 });
 
+test('a payment that failed on the chain stays held after a restart, whether its hash was reported before or not', LIMIT, async (t) => {
+  for (const reported of [true, false]) await t.test(reported ? 'reported and read back as failed' : 'not reported', async (t) => {
+    const w = await declinedPaymentWorld(t), order = await w.handedOut('failed'), { hash } = await w.pay(order);
+    w.node.failed.add(hash);
+    if (reported) {
+      await w.reportHash(order, hash);
+      assert.equal((await w.recheck(order)).status, 'payment_uncertain');
+      assert.equal(w.coordinates(order).observation.txStatus, 'failed');
+    }
+    await w.restart();
+    const before = w.seen(), status = w.status(order);
+    for (const time of ['first', 'second']) assert.equal((await heldCancel(w, order)).error, 'recovery_held', `the ${time} cancel`);
+    assert.deepEqual([w.status(order), typesOf(w, order).includes('cancelled')], [status, false]);
+    await assert.rejects(w.prepare('while-held'), unresolved(order));
+    assert.deepEqual(w.seen(), before);
+  });
+});
+
 // One bound payment as a restart finds it, and a copy of its store for each case. `cancel(copy, inputs)` is the cancel over that copy.
 async function recoveredPayment(t, { bound = true } = {}) {
   const w = await stoppedPayment(t), { id, buyer, clock, payload, transfer } = w, { rows, one } = w.parts();
