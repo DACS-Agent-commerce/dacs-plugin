@@ -321,11 +321,18 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         && signed.signature.type === 'ed25519' && verifyDemosSignature({ address: row.wallet, message: hash, signature: signed.signature.data })));
     } catch { return true; }
   }
-  /** Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet. No wallet fetches the request before `ask()` is over. */
+  /**
+   * Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet. The calls for one
+   * purchase run in the order they came, and each decides from what the one before it saved, whether that one failed or not. No
+   * wallet fetches the request before the last of them is over.
+   */
   async function askClient({ operationId, journal, ask, readBack }) {
-    const call = { operationId };
+    const earlier = [...asking].findLast(other => other.operationId === operationId), call = { operationId, ...Promise.withResolvers() };
     asking.add(call);
-    try { return await (awaitsFetch(operationId) || await fetchedUnproven(operationId, journal) ? readBack() : ask()); } finally { asking.delete(call); }
+    try {
+      await earlier?.promise;
+      return await (awaitsFetch(operationId) || await fetchedUnproven(operationId, journal) ? readBack() : ask());
+    } finally { asking.delete(call); call.resolve(); }
   }
   /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
   function provenUnfetched(operationId) {

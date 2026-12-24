@@ -13,7 +13,7 @@ const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
 const UNKNOWN = 'agreement-anchor: outcome_unknown', UNSEEN = 'agreement-anchor: indeterminate';
-const asked = w => w.submits.length + w.rechecks.length;
+const asked = w => w.submits.length + w.rechecks.length, turn = () => new Promise(resolve => setImmediate(resolve));
 const requestOf = claim => JSON.parse(Buffer.from(claim.request, 'base64'));
 const laneOf = (w, { network, transaction }) => walletLane({ network, chainIdentity: transaction.content.chainIdentity, address: w.buyer.address });
 const laneKey = (w, claim) => `sr2/wallet/${laneOf(w, requestOf(claim))}`;
@@ -57,9 +57,15 @@ for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['re-check', w =
   });
 }
 
+/** A saved request that a wallet may fetch while the seller steps are paused, so that every call is the purchase client's to answer. */
+async function clientDecides(w) {
+  await challenged(w);
+  await STATES['a challenge of an older Start'].suspend(w);
+}
+
 test('the wallet gets the request once the last call to the purchase client is over', async t => {
   const w = await installedStart(t), calls = [Promise.withResolvers(), Promise.withResolvers()], { id: operationId } = w.purchase;
-  await challenged(w);
+  await clientDecides(w);
   const running = calls.map(({ promise }) => w.delivery.askClient({ operationId, journal: w.opened.journal, ask: () => promise, readBack: () => assert.fail('the client is asked') }));
   assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'both run');
   calls[0].resolve('first');
@@ -68,6 +74,58 @@ test('the wallet gets the request once the last call to the purchase client is o
   calls[1].reject(new Error('TEST the second failed'));
   await assert.rejects(running[1], { message: 'TEST the second failed' });
   assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
+});
+
+test('calls for one purchase reach the purchase client one after the other, also after a failed one', async t => {
+  const w = await installedStart(t), { id: operationId } = w.purchase, calls = [1, 2, 3].map(() => Promise.withResolvers()), order = [];
+  await clientDecides(w);
+  const ask = (index, id = operationId) => w.delivery.askClient({ operationId: id, journal: w.opened.journal, ask: () => { order.push(index); return calls[index]?.promise ?? 'asked'; }, readBack: () => 'read' });
+  const running = [0, 1, 2].map(index => ask(index));
+  await turn();
+  assert.deepEqual(order, [0]);
+  assert.equal(await ask('other', w.second.id), 'asked', 'a call for another purchase does not wait');
+  calls[0].reject(new Error('TEST the first failed'));
+  await assert.rejects(running[0], { message: 'TEST the first failed' });
+  await turn();
+  assert.deepEqual(order, [0, 'other', 1], 'the third waits for the second');
+  assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'no fetch between two calls');
+  calls[1].resolve('second');
+  assert.equal(await running[1], 'second');
+  assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'the third still runs');
+  calls[2].resolve('third');
+  assert.equal(await running[2], 'third');
+  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
+});
+
+for (const [name, during, refusal] of [
+  ['a pause', async w => { w.stopFile.create(); assert.equal((await w.post('protocol/recheck')).error, 'writes_stopped'); w.stopFile.remove(); }, ['writes_suspended', null]],
+  ['a newer Start', async w => assert.equal((await w.post('intent/start', { address: w.buyer.address, buyerClick: true })).http, 200), ['intent_refused', 'this purchase start is unknown or was replaced. Start again to go on from the saved steps.']],
+]) test(`a sign step meets ${name} that came while it waited for another call`, async t => {
+  const w = await installedStart(t), { id: operationId } = w.purchase, held = Promise.withResolvers(), arrived = Promise.withResolvers(), { askClient } = w.delivery;
+  await challenged(w);
+  const before = await facts(w), calls = asked(w), running = askClient({ operationId, journal: w.opened.journal, ask: () => held.promise, readBack: () => 'read' });
+  try {
+    w.delivery.askClient = args => { arrived.resolve(); return askClient(args); };
+    const answer = w.post('intent/sign', { intent: w.record().id });
+    await Promise.race([arrived.promise, answer]);
+    await during(w);
+    held.resolve('first');
+    const { error, message } = await answer;
+    assert.deepEqual([await running, error, refusal[1] && message], ['first', ...refusal]);
+    assert.deepEqual([asked(w), await facts(w)], [calls, before], 'the client was not asked');
+  } finally { held.resolve(); }
+});
+
+test('a waiting call reads what the call before it left', async t => {
+  const w = await installedStart(t), { id: operationId } = w.purchase, first = Promise.withResolvers(), ask = (ask, readBack) => w.delivery.askClient({ operationId, journal: w.opened.journal, ask, readBack });
+  await w.clickStart();
+  const { protocol } = w.purchase.read().state, save = members => w.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ protocol: { ...protocol, ...members } }), operationId);
+  save({ walletAnchorClaimed: false });
+  const running = ask(() => first.promise, () => 'read'), waiting = ask(() => 'asked', () => 'read');
+  await turn();
+  save({});
+  first.resolve('first');
+  assert.deepEqual([await running, await waiting], ['first', 'read']);
 });
 
 test('a step-by-step sign reads a saved request back, waiting or fetched, and leaves the pause', async t => {

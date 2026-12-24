@@ -363,8 +363,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       step.need(['accepted', 'signed'].includes(plan?.kind));
       step.signs(plan.kind === 'accepted');
       step.guard();
-      // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked.
-      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), () => kept);
+      // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
+      // waited for another call of the purchase, so the Start, the purchase and the pause are read again.
+      const { row, plan: reached } = await askClient(kept.row.id, () => { step.read(); step.guard(); return step.call('agreementSubmit', step.given); }, step.read);
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

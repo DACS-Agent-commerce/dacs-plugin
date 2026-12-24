@@ -156,7 +156,9 @@ steps” asks the purchase client when the wallet's signed CREATE is stored here
 in the form that client takes, and answers the saved purchase otherwise: whether
 the wallet signed is then not known, so the purchase stays open until its time is
 over and the wallet stays held. While the purchase client works on a purchase,
-no wallet gets its request, and the claim is refused with `claim_conflict`. The
+no wallet gets its request, and the claim is refused with `claim_conflict`. A
+re-check or a sign step asked meanwhile for the same purchase waits for it, and
+is then answered from what it saved, or asks the purchase client itself. The
 step-by-step `agreement/sign` follows the same rules. A held purchase gets the
 refusal of its hold.
 

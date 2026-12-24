@@ -56,10 +56,11 @@ function completeRow({ opened: { db }, purchase, seller }) {
  * `rechecks` list the client's calls, `requests` counts what the client handed to the delivery store, `agreements` the Agreement
  * messages that the wallet signed, `signAnswers` what the server answered the page's sign steps. `afterSave` runs once, right after
  * the delivery is saved and before the client has its answer. `beforeSellerAnswer` runs once, before the seller's next answer.
+ * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step.
  */
 export async function installedStart(t) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
-  const w = { submits: [], rechecks: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, loseSignAnswer: false, logs: [] };
+  const w = { submits: [], rechecks: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
   const wallet = () => delivery.walletFactoryFor(world.purchase.id)();
   async function sellerAnswered() {
@@ -131,6 +132,9 @@ export async function installedStart(t) {
     clickStart: () => runStart({ id: purchase.id, token: purchase.token, address: buyer.address, gate, origin, sdk: true, sellerTextLine, now: clock.now, wait: async () => {}, stage5: async ({ view }) => view,
       api: async () => { throw new Error('the page asks nothing else'); },
       async boundedJson(path, options) {
+        const then = path.endsWith('/intent/sign') ? w.beforeSign : null;
+        if (then) w.beforeSign = null;
+        await then?.(JSON.parse(options.body).agreementSignature);
         const reply = await boundedJson(`${origin}${path}`, options);
         if (path.endsWith('/intent/sign')) w.signAnswers.push(reply);
         if (!w.loseSignAnswer || !path.endsWith('/intent/sign')) return reply;
