@@ -625,7 +625,10 @@ test('Agreement terms.deadline: no wallet call after deadline in Start (pre-call
         return 'approve';
       },
     });
+    const steps = [];
+    world.on('guard.beginStep', (run, owner, step) => { steps.push([step.approval, step.deadlineAt < world.clock.now()]); return run(); });
     const res = await world.buy();
+    assert.deepEqual(steps, [[1, true]], 'the step of the Start ends at the Agreement deadline');
     assert.ok(res.code !== null || res.value?.outcome?.class !== 'progress', 'Start must refuse after Agreement deadline');
     assert.equal(world.effects().messages, 0, 'zero wallet sign calls after Agreement deadline');
     assert.equal(world.node.broadcasts, 0, 'zero broadcasts after Agreement deadline');

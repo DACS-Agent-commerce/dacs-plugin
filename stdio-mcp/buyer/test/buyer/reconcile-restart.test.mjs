@@ -338,6 +338,19 @@ test('an unsent Start whose order record a restart revoked gets its payment back
   }
 });
 
+test('the payment of an unsent Start stays reserved while the ledger still counts its revoked order record', async t => {
+  const {w, id, release} = await unsent(t, {bindAnchor: true});
+  await w.start();
+  await w.run();
+  const {keyedAll} = w.ledger, before = w.bytes(), isAnchor = row => row.purchaseId === id && row.stage === 'anchor';
+  w.ledger.keyedAll = () => keyedAll.call(w.ledger).map(row => isAnchor(row) ? {...row, released: false} : row);
+  await assert.rejects(release(), {code: 'purchase_release_unproven'});
+  assert.deepEqual([w.charged(id, 'payment'), w.bytes()], [full.payment, before]);
+  w.ledger.keyedAll = keyedAll;
+  await release();
+  assert.equal(w.charged(id, 'payment'), 0n);
+});
+
 test('a release of an unsent Start that is killed on its way through the ledger holds its purchase until the repeat', async t => {
   // Killed after both rows are saved and before the ledger takes either, then between the two settlements of the ledger.
   for (const [cut, left] of [['intents', [full.anchor, full.payment]], ['anchor', [0n, full.payment]]]) {
