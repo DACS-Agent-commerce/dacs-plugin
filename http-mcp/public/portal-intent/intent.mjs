@@ -87,8 +87,8 @@ export const WRITES = Object.freeze({
 });
 
 export class IntentMismatch extends Error {
-  constructor(field, reason) {
-    super(`Nothing was signed: ${reason}`);
+  constructor(field, reason, { prefix = 'Nothing was signed: ' } = {}) {
+    super(`${prefix}${reason}`);
     this.name = 'IntentMismatch';
     this.code = 'intent_mismatch';
     this.field = field;
@@ -447,7 +447,7 @@ export function describeIntent(intent) {
     : `Fee ceiling: ${perWrite} DEM per write, ${total} DEM in total.`;
   const lines = [
     tp1
-      ? `Step 2 of 2: Confirm this purchase start (purchase ${intent.purchase}). After your session request proof (step 1 of 2), this allows the wallet to sign the session delegation, identity presentation, DACS Agreement and Agreement record claim below; it does not send payment.`
+      ? `Step 2 of 2: Confirm this purchase start (purchase ${intent.purchase}). Once the session request proof (step 1 of 2) is in place, this allows the wallet to sign the session delegation, identity presentation, DACS Agreement and Agreement record claim below; it does not send payment.`
       : `Start this purchase with one approval (purchase ${intent.purchase}).`,
     '',
     `Listing: ${intent.listing.listingId}, version ${intent.listing.version}`,

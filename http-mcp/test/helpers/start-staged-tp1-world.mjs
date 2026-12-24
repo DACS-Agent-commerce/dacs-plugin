@@ -133,7 +133,7 @@ export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin
 }
 
 /** Creates a recording gate + real boundedJson transport + fake clock for offline runStart tests. */
-export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHistory, stage5, announce = null } = {}) {
+export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHistory, onWorld, stage5, recheck = null, announce = null } = {}) {
   const wallet = fixture.input.wallet;
   const w = {
     time: now,
@@ -174,6 +174,7 @@ export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHisto
       const hash = await portal.sha256Hex(message);
       const lane = JSON.stringify(['msg', effect.operationId, effect.purpose, hash]);
       const world = createWorld({ operationId: effect.operationId, lane });
+      onWorld?.(world, effect);
       world.checks.approval = () => effect.approval();
       const sigBytes = new Uint8Array(64).fill(0x21 + w.signed.length);
       const innerSign = async () => { w.signed.push({ purpose: effect.purpose, message }); return sigBytes; };
@@ -220,6 +221,7 @@ export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHisto
     boundedJson: w.boundedJson,
     sellerTextLine,
     stage5: w.stage5,
+    recheck,
     log: (text, cls) => w.logs.push({ text, cls }),
     now: () => w.time,
     wait: async (ms) => { w.waits.push(ms); w.time += ms; },
@@ -228,7 +230,7 @@ export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHisto
 }
 
 /** Creates a staged Start world backed by the real createSdkWalletSession and real Demos runtime (no sign stand-in). */
-export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKind = 'begin', dialog = () => true, onStage, stage5 } = {}) {
+export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKind = 'begin', dialog = () => true, onStage, stage5, recheck = null } = {}) {
   globalThis.window ??= globalThis;
   globalThis.document ??= { baseURI: `${ORIGIN}/portal/assets/embedded-wallet/`, currentScript: null };
   const prevLocation = globalThis.location;
@@ -317,6 +319,7 @@ export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKi
     boundedJson: w.boundedJson,
     sellerTextLine,
     stage5: w.stage5,
+    recheck,
     log: (text, cls) => w.logs.push({ text, cls }),
     now: () => w.time,
     wait: async (ms) => { w.waits.push(ms); w.time += ms; },

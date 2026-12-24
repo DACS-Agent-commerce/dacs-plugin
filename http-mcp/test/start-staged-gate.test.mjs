@@ -313,11 +313,13 @@ test('retained, unknown, mismatched or unreadable message lanes refuse before cl
     const w = await openTestnet({ onHistory: () => answer });
     w.dialogs.length = 0;
     w.sessionCalls.length = 0;
-    await assert.rejects(
-      w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async () => { submits += 1; } }),
-      mismatch('step'),
-      label,
-    );
+    const laneErr = await w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async () => { submits += 1; } }).then(() => null, (e) => e);
+    assert.ok(laneErr && laneErr.name === 'IntentMismatch' && laneErr.field === 'step', label);
+    assert.equal(laneErr.outcomeUnknown, true, `${label}: outcomeUnknown`);
+    assert.match(laneErr.message, /outcome unknown/i, `${label}: says outcome unknown`);
+    assert.ok(laneErr.message.includes(intent.purchase), `${label}: includes order number`);
+    assert.match(laneErr.message, /check purchase .* status before starting again/i, `${label}: advises status check`);
+    assert.doesNotMatch(laneErr.message, /nothing was (signed|sent|paid)/i, `${label}: never claims nothing was signed/sent/paid`);
     assert.deepEqual(w.sessionCalls.map((c) => c.method), ['readEffectHistory'], `${label}: no session call after read`);
     assert.equal(w.claims.length, 0, `${label}: zero claims`);
     assert.equal(w.dialogs.length, 0, `${label}: zero dialogs`);
@@ -491,6 +493,20 @@ test('beginProof checks every scope/message field, requires approval of exact by
     assert.equal(w.dialogs.length, 0, JSON.stringify(badListingId));
     assert.equal(w.signed.length, 0, JSON.stringify(badListingId));
     assert.equal(submits, 0, JSON.stringify(badListingId));
+  }
+
+  // Tampered termsHash at step 1 refuses before any dialog or step 1 proof signature.
+  {
+    const badInput = { ...input, view: structuredClone(input.view), start: structuredClone(input.start) };
+    badInput.view.termsHash = badInput.view.termsHash.replace(/^./, (c) => (c === '0' ? '1' : '0'));
+    const fx = await makeBeginFixture(badInput);
+    const w = boundaryGate();
+    const fence = w.gate.beginStart(w.wallet);
+    let submits = 0;
+    await assert.rejects(w.gate.beginProof(badInput.view, { start: fx.start, fence, submit: async () => { submits += 1; } }), mismatch('terms'), 'mismatched termsHash at step 1');
+    assert.equal(w.dialogs.length, 0, 'mismatched termsHash: zero dialogs');
+    assert.equal(w.signed.length, 0, 'mismatched termsHash: zero signatures');
+    assert.equal(submits, 0, 'mismatched termsHash: zero submits');
   }
 
   // Cancel, replace, peerStarted or lock during proof dialog -> zero signatures/submits.
@@ -770,4 +786,135 @@ test('real createSdkWalletSession signs all four Start messages made by the real
   }
   assert.equal(w.dialogs.length, dialogsBefore);
   assert.equal(w.signed.length, signedBefore);
+});
+
+test('a Start dropped after sign starts but before wallet consent shows no normal wallet dialog', async () => {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
+  const intent = await portal.buildIntent(input);
+  const delegationMsg = portal.delegationMessage(intent, input.start.delegation.payload, { now, check: checkSellerSessionDelegation }).message;
+  const dialogs = [];
+  const gate = createIntentGate({
+    approve: async (req) => { dialogs.push(req); return true; },
+    checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => now,
+  });
+  const beforeApprove = later();
+  const continueSign = later();
+  let approveReturned = null;
+  gate.attach({
+    isLocked: () => false,
+    getPublicAccount: () => ({ address: input.wallet }),
+    request: async ({ method, params }) => {
+      if (method === 'readEffectHistory') return emptyHistory(params[0].lane);
+      if (method === 'sign') {
+        beforeApprove.resolve();
+        await continueSign.promise;
+        approveReturned = await gate.approve({ method: 'sign', address: input.wallet, message: params[0] });
+        return { success: false, error: { code: 'user_rejected' } };
+      }
+      return { success: false, error: { code: 'unexpected' } };
+    },
+  });
+  const fence = gate.beginStart(input.wallet);
+  await gate.open(intent, { start: fence });
+  dialogs.length = 0;
+  let submits = 0;
+  const pending = gate.signDelegation(input.start.delegation.payload, { message: delegationMsg, submit: async () => { submits += 1; } });
+  await beforeApprove.promise;
+  // Second tab announces after session.request('sign') started, before gate.approve runs.
+  gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: input.wallet });
+  continueSign.resolve();
+  await assert.rejects(pending, mismatch('superseded'));
+  assert.equal(approveReturned, false, 'dropped Start sign request is refused');
+  assert.equal(dialogs.length, 0, 'normal wallet dialog is never shown for dropped Start');
+  assert.equal(submits, 0);
+});
+
+test('gate never says "Nothing was signed" or "the wallet did not sign" after signing started or when records cannot be confirmed empty', async () => {
+  // Post-send persist failure (eb_persist_failed) on real effect-boundary records -> outcome unknown with order number.
+  {
+    const w = await openTestnet({
+      onWorld: (world) => {
+        const origAppend = world.records.append;
+        world.records.append = async (lane, rev, rec) => {
+          if (rec.kind === 'dispatch-acknowledged') throw new Error('disk full');
+          return origAppend(lane, rev, rec);
+        };
+      },
+    });
+    let submits = 0;
+    const err = await w.gate.signDelegation(w.input.start.delegation.payload, {
+      message: w.delegationMsg,
+      submit: async () => { submits += 1; return { ok: true }; },
+    }).then(() => null, (e) => e);
+    assert.ok(err && err.name === 'IntentMismatch' && err.field === 'wallet');
+    assert.equal(err.outcomeUnknown, true);
+    assert.equal(w.signed.length, 1);
+    assert.equal(submits, 1);
+    assert.match(err.message, /outcome unknown/i);
+    assert.ok(err.message.includes(w.intent.purchase));
+    assert.match(err.message, /check purchase .* status before starting again/i);
+    assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)|the wallet did not sign/i);
+  }
+
+  // Wallet locked or second tab while submit is in flight (answer.success === true) -> outcome unknown with order number.
+  for (const [label, drop, expectedField] of [
+    ['second tab during submit', (w) => w.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: w.wallet }), 'superseded'],
+    ['wallet locked during submit', (w) => { w.locked = true; }, 'wallet'],
+    ['finish during submit', (w) => w.gate.finish(w.fence), 'superseded'],
+  ]) {
+    const w = await openTestnet();
+    let submits = 0;
+    const err = await w.gate.signDelegation(w.input.start.delegation.payload, {
+      message: w.delegationMsg,
+      submit: async () => { submits += 1; drop(w); return { ok: true }; },
+    }).then(() => null, (e) => e);
+    assert.ok(err && err.name === 'IntentMismatch' && err.field === expectedField, label);
+    assert.equal(err.outcomeUnknown, true, label);
+    assert.equal(w.signed.length, 1, label);
+    assert.equal(submits, 1, label);
+    assert.match(err.message, /outcome unknown/i, label);
+    assert.ok(err.message.includes(w.intent.purchase), label);
+    assert.match(err.message, /check purchase .* status before starting again/i, label);
+    assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)|the wallet did not sign/i, label);
+  }
+
+  // Journal failure on TP-1 -> outcome unknown with order number, never "Nothing was signed".
+  {
+    const w = await openTestnet({
+      claimSignature: async () => { throw new Error('ConstraintError'); },
+    });
+    const err = await w.gate.signDelegation(w.input.start.delegation.payload, {
+      message: w.delegationMsg,
+      submit: async () => ({ ok: true }),
+    }).then(() => null, (e) => e);
+    assert.ok(err && err.name === 'IntentMismatch' && err.field === 'journal');
+    assert.equal(err.outcomeUnknown, true);
+    assert.equal(w.signed.length, 0);
+    assert.match(err.message, /outcome unknown/i);
+    assert.ok(err.message.includes(w.intent.purchase));
+    assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)|the wallet did not sign/i);
+  }
+
+  // Contrast: a wallet refusal before consent with confirmed empty wallet records keeps the "Nothing was signed" prefix.
+  {
+    const w = await openTestnet();
+    const origReq = w.gate;
+    assert.ok(origReq);
+    w.gate.attach({
+      isLocked: () => false,
+      getPublicAccount: () => ({ address: w.wallet }),
+      request: async ({ method, params }) => {
+        if (method === 'readEffectHistory') return emptyHistory(params[0].lane);
+        if (method === 'sign') return { success: false, error: { code: 'tp1_authority_failed' } };
+        return { success: false, error: { code: 'unexpected' } };
+      },
+    });
+    const err = await w.gate.signDelegation(w.input.start.delegation.payload, {
+      message: w.delegationMsg,
+      submit: async () => ({ ok: true }),
+    }).then(() => null, (e) => e);
+    assert.ok(err && err.name === 'IntentMismatch' && err.field === 'wallet');
+    assert.equal(err.outcomeUnknown, undefined);
+    assert.match(err.message, /^Nothing was signed: the wallet did not sign \(tp1_authority_failed\)$/);
+  }
 });

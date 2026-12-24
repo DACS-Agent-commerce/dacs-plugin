@@ -3,6 +3,7 @@
 // server decline reporting, consent checks and second-tab isolation.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
@@ -45,6 +46,7 @@ test('saved begin body omits proof approval and proof signature, then completes 
   assert.equal(view.status, 'awaiting_approval');
   assert.equal(w.dialogs.length, 1, 'only step 2 dialog is shown');
   assert.match(w.dialogs[0].message, /Step 2 of 2:/);
+  assert.doesNotMatch(w.dialogs[0].message, /After your session request proof/);
   assert.deepEqual(Object.keys(w.posts[1].body).sort(), ['intent', 'token']);
   assert.deepEqual(w.signed.map((s) => s.purpose), ['delegation', 'identity-presentation', 'agreement']);
 });
@@ -90,7 +92,10 @@ test('decline rule 2: "Nothing was sent" appears only for a No at step 1 with co
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.ok(err);
     assert.equal(err.notSent, false);
-    assert.doesNotMatch(err.message, /Nothing was sent/);
+    assert.equal(err.outcomeUnknown, true);
+    assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)/i);
+    assert.match(err.message, /outcome unknown/i);
+    assert.ok(err.message.includes(fx.input.view.id));
     assert.match(err.message, /could not be confirmed empty|may have been sent|check the purchase status/i);
   }
   // Case C: step 1 declined, wallet records non-empty -> does NOT say "Nothing was sent", notSent: false.
@@ -106,7 +111,10 @@ test('decline rule 2: "Nothing was sent" appears only for a No at step 1 with co
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.ok(err);
     assert.equal(err.notSent, false);
-    assert.doesNotMatch(err.message, /Nothing was sent/);
+    assert.equal(err.outcomeUnknown, true);
+    assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)/i);
+    assert.match(err.message, /outcome unknown/i);
+    assert.ok(err.message.includes(fx.input.view.id));
     assert.match(err.message, /could not be confirmed empty|may have been sent|check the purchase status/i);
   }
   // Case D: step 1 approved, step 2 declined -> exact step 2 text, notSent: false, never "Nothing was sent".
@@ -143,7 +151,8 @@ test('decline rule 2: "Nothing was sent" appears only for a No at step 1 with co
 
 test('decline rule 3: status text never claims the buyer declined, only that the step was not approved', async () => {
   for (const [label, opts, dialog, pattern] of [
-    ['step 1', { resumeKind: 'begin', needsProof: true }, () => 'rejected', /not approved in time/i],
+    ['step 1 reject', { resumeKind: 'begin', needsProof: true }, () => 'rejected', /step 1 was not approved/i],
+    ['step 1 timeout', { resumeKind: 'begin', needsProof: true }, () => false, /not approved in time/i],
     ['step 2 (saved begin)', { resumeKind: 'begin', needsProof: false }, () => 'rejected', /^Step 2 was not approved\./],
     ['step 1 approved then step 2', { resumeKind: 'begin', needsProof: true }, (_req, n) => (n === 1 ? true : 'rejected'), /^Step 2 was not approved\./],
   ]) {
@@ -358,4 +367,152 @@ test('full six-stage Start runs end to end through the real createSdkWalletSessi
   assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.delegation.message, signature: w.posts[2].body.delegationSignature }), true);
   assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.identityMessage, signature: w.posts[3].body.signature }), true);
   assert.equal(verifyDemosSignature({ address: w.wallet, message: `dacs-payee-bound-agreement:v1:${fx.plan.agreementHash}`, signature: w.posts[5].body.agreementSignature }), true);
+});
+
+test('wallet locked, second tab, lost live state or persist failure after signing reports unknown outcome with order number and never signs or sends twice', async () => {
+  for (const [stageName, resumeKind, expectedSigned] of [
+    ['begin', 'begin', 1],
+    ['delegation', 'begin', 2],
+    ['presentation', 'reuse-delegation', 1],
+    ['sign', 'accepted', 1],
+  ]) {
+    for (const [label, mode] of [
+      ['wallet locked during POST', 'lock'],
+      ['second tab during POST', 'peer'],
+      ['lost live state (finish) during POST', 'finish'],
+      ['record persist failed after send', 'persist'],
+    ]) {
+      const fx = await makeStagedFixture({ resumeKind, needsProof: true });
+      const w = makeStagedWorld(fx, {
+        onStage: async (stage) => {
+          if (stage === stageName) {
+            if (mode === 'lock') w.locked = true;
+            if (mode === 'peer') w.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: w.wallet });
+            if (mode === 'finish') w.gate.finish();
+          }
+          return fx.answers[stage];
+        },
+        onWorld: mode === 'persist' ? (world) => {
+          if (w.signed.length === expectedSigned - 1) {
+            const origAppend = world.records.append;
+            world.records.append = async (lane, rev, rec) => {
+              if (rec.kind === 'dispatch-acknowledged') throw new Error('persist failed');
+              return origAppend(lane, rev, rec);
+            };
+          }
+        } : undefined,
+      });
+      const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+      assert.ok(err, `${stageName}/${label}`);
+      assert.equal(err.outcomeUnknown, true, `${stageName}/${label}`);
+      assert.match(err.message, /outcome unknown/i, `${stageName}/${label}`);
+      assert.ok(err.message.includes(fx.input.view.id), `${stageName}/${label}: includes order number`);
+      assert.match(err.message, /check purchase .* status before starting again/i, `${stageName}/${label}`);
+      assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)|the wallet did not sign/i, `${stageName}/${label}`);
+      assert.equal(w.signed.length, expectedSigned, `${stageName}/${label}: no second signature`);
+      assert.equal(w.posts.filter((p) => p.stage === stageName).length, 1, `${stageName}/${label}: no second send`);
+      assert.equal(w.stage5Calls.length, 0, `${stageName}/${label}: no stage5`);
+    }
+  }
+
+  // Resumes that already had an earlier signature also report unknown outcome (never "Nothing was signed") on live-state loss.
+  for (const [label, opts, failStage] of [
+    ['saved begin (needsProof: false)', { resumeKind: 'begin', needsProof: false }, 'begin'],
+    ['reuse-delegation', { resumeKind: 'reuse-delegation' }, 'delegation'],
+    ['pending-context', { resumeKind: 'pending-context' }, 'context'],
+    ['signed resume', { resumeKind: 'signed' }, 'sign'],
+  ]) {
+    const fx = await makeStagedFixture(opts);
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === failStage) w.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: w.wallet });
+        return fx.answers[stage];
+      },
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err && err.name === 'IntentMismatch' && err.field === 'superseded', label);
+    assert.equal(err.outcomeUnknown, true, label);
+    assert.match(err.message, /outcome unknown/i, label);
+    assert.ok(err.message.includes(fx.input.view.id), label);
+    assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)|the wallet did not sign/i, label);
+    assert.equal(w.signed.length, 0, label);
+  }
+});
+
+test('mounted hooked page click: unreadable signed answers, known refusals, and post-sign lock/second-tab/persist faults render plain text on the page', async () => {
+  const clickStart = async (runFn) => {
+    const h = portalHarness(
+      { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+      async () => ({ ok: true, data: {} }),
+      { page: 'hooked', pageSdk: true },
+    );
+    h.context.spy = { covers: () => true, run: runFn };
+    vm.runInContext('startIntent = spy', h.context);
+    await h.start();
+    const btn = h.document.getElementById('flow').querySelector('button[id="dacs-sign-agreement"]');
+    assert.ok(btn, 'Start button mounted on page');
+    await btn.fire('click');
+    await flush();
+    const text = h.document.getElementById('log').text;
+    h.destroy?.();
+    return text;
+  };
+
+  // Unreadable answers on clicked page: proxy 502 HTML, 500 uppercase code, and 202 on sign all display lost-connection unknown outcome with order number.
+  for (const [label, reply] of [
+    ['proxy 502 HTML', { status: 502, raw: '<html>502 Bad Gateway</html>' }],
+    ['500 uppercase error', { status: 500, json: { error: 'INTERNAL_ERROR', message: 'boom' } }],
+    ['202 on sign', { status: 202, json: { error: 'plan_in_progress', message: 'wait' } }],
+  ]) {
+    const fx = await makeStagedFixture({ resumeKind: 'accepted' });
+    const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === 'sign' ? reply : fx.answers[stage]) });
+    const logText = await clickStart(() => runStart(w.runArgs()));
+    assert.match(logText, /Connection lost after signing \(sign\): outcome unknown, nothing is signed again/i, label);
+    assert.ok(logText.includes(fx.input.view.id), `${label}: order number on page`);
+    assert.match(logText, /check purchase .* status before starting again/i, label);
+    assert.doesNotMatch(logText, /nothing was (signed|sent|paid)|\bbounded_(malformed|shape)\b/i, label);
+    assert.equal(w.signed.length, 1, `${label}: single signature`);
+    assert.equal(w.posts.filter((p) => p.stage === 'sign').length, 1, `${label}: single send`);
+  }
+
+  // Known refusal on clicked page stays that refusal (409 write-fee-cap).
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'accepted' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'sign' ? { status: 409, json: { error: 'write-fee-cap', message: 'fee exceeds 18 DEM' } } : fx.answers[stage]),
+    });
+    const logText = await clickStart(() => runStart(w.runArgs()));
+    assert.ok(logText.includes('fee exceeds 18 DEM'), 'known refusal text shown on page');
+    assert.doesNotMatch(logText, /Connection lost after signing/i);
+  }
+
+  // Post-sign faults on clicked page: wallet locked, second tab, and post-send persist failure on Agreement POST.
+  for (const [label, mode] of [
+    ['wallet locked', 'lock'],
+    ['second tab', 'peer'],
+    ['post-send persist failure', 'persist'],
+  ]) {
+    const fx = await makeStagedFixture({ resumeKind: 'accepted' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'sign' && mode === 'lock') w.locked = true;
+        if (stage === 'sign' && mode === 'peer') w.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: w.wallet });
+        return fx.answers[stage];
+      },
+      onWorld: mode === 'persist' ? (world) => {
+        const origAppend = world.records.append;
+        world.records.append = async (lane, rev, rec) => {
+          if (rec.kind === 'dispatch-acknowledged') throw new Error('persist failed');
+          return origAppend(lane, rev, rec);
+        };
+      } : undefined,
+    });
+    const logText = await clickStart(() => runStart(w.runArgs()));
+    assert.match(logText, /outcome unknown/i, label);
+    assert.ok(logText.includes(fx.input.view.id), `${label}: order number on page`);
+    assert.match(logText, /check purchase .* status before starting again/i, label);
+    assert.doesNotMatch(logText, /nothing was (signed|sent|paid)|the wallet did not sign/i, label);
+    assert.equal(w.signed.length, 1, `${label}: single signature`);
+    assert.equal(w.posts.filter((p) => p.stage === 'sign').length, 1, `${label}: single send`);
+  }
 });

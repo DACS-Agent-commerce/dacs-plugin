@@ -93,12 +93,13 @@ function decodeError(status, json, sellerTextLine) {
   return Object.assign(new Error(clean), { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
 }
 
-async function refusalForNotApproved(gate, purchaseId, purpose, message) {
+async function refusalForNotApproved(gate, purchaseId, purpose, message, byBuyer = false) {
   const empty = typeof gate.walletRecordsEmpty === 'function' ? await gate.walletRecordsEmpty(purchaseId, purpose, message) : false;
+  const why = byBuyer ? 'step 1 was not approved' : 'the purchase was not approved in time';
   const text = empty
-    ? 'Nothing was sent: the purchase was not approved in time and will run out on the server.'
-    : 'Wallet records could not be confirmed empty for this purchase; do not assume nothing was sent. Check the purchase status before starting again. The purchase was not approved in time.';
-  return Object.assign(new Error(text), { code: 'not_approved_in_time', notSent: empty });
+    ? `Nothing was sent: ${why} and the purchase will run out on the server.`
+    : `Outcome unknown for purchase ${purchaseId}: wallet records could not be confirmed empty for this purchase. Check purchase ${purchaseId} status before starting again (${why}).`;
+  return Object.assign(new Error(text), { code: 'not_approved_in_time', notSent: empty, ...(!empty ? { outcomeUnknown: true } : {}) });
 }
 
 function refusalForStep2NotApproved(purchaseId) {
@@ -120,8 +121,14 @@ export async function runStart({
   const acceptStartFor = (json, info) => acceptStart(json, info) && (isErrorStatus(info?.status) || json.id === id);
   const acceptSignFor = (json, info) => acceptSign(json, info) && (isErrorStatus(info?.status) || json.id === id);
 
+  const isSignedSend = (body) => Boolean(body && (body.buyerProofSignature !== undefined || body.delegationSignature !== undefined || body.signature !== undefined || body.agreementSignature !== undefined));
+  const signedUnknown = (stage, error) => {
+    const msg = `Connection lost after signing (${stage}): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
+    log(msg, 'warn');
+    return Object.assign(new Error(msg), { code: error?.code ?? 'bounded_shape', cause: error, ...(error?.status !== undefined ? { status: error.status } : {}), outcomeUnknown: true });
+  };
   async function postRaw(stage, body, accept, deadlineMs) {
-    const signedSend = Boolean(body && (body.buyerProofSignature !== undefined || body.delegationSignature !== undefined || body.signature !== undefined || body.agreementSignature !== undefined));
+    const signedSend = isSignedSend(body);
     let reply;
     try {
       reply = await boundedJson(`${base}/${stage}`, {
@@ -129,28 +136,36 @@ export async function runStart({
         maxBytes: MAX_BYTES, deadlineMs, accept, credentials: 'same-origin',
       });
     } catch (error) {
-      if (error?.code === 'bounded_timeout' && (stage === 'presentation' || stage === 'context')) log('Stage 3 outcome unknown, checking; nothing is signed again.', 'warn');
-      if (signedSend && (error?.code === 'bounded_network' || error?.code === 'bounded_timeout')) {
-        const msg = `Connection lost after signing (${stage}): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
+      if (signedSend) throw signedUnknown(stage, error);
+      if (error?.code === 'bounded_timeout') {
+        const msg = (stage === 'presentation' || stage === 'context')
+          ? `Stage 3 timed out: outcome unknown; nothing is signed again. Check purchase ${id} status before starting again.`
+          : `Request timed out (${stage}): outcome unknown. Check purchase ${id} status before starting again.`;
         log(msg, 'warn');
-        throw Object.assign(new Error(msg), { code: error.code, cause: error, outcomeUnknown: true });
+        throw Object.assign(new Error(msg), { code: 'bounded_timeout', cause: error, outcomeUnknown: true });
       }
       throw error;
     }
-    if (!reply || !Number.isInteger(reply.status) || !accept(reply.json, { status: reply.status })) throw Object.assign(new Error('unexpected stage response shape'), { code: 'bounded_shape', status: reply?.status });
+    if (!reply || !Number.isInteger(reply.status) || !accept(reply.json, { status: reply.status })) {
+      const err = Object.assign(new Error('unexpected stage response shape'), { code: 'bounded_shape', status: reply?.status });
+      throw signedSend ? signedUnknown(stage, err) : err;
+    }
     if (isErrorStatus(reply.status)) throw decodeError(reply.status, reply.json, sellerTextLine);
     return reply;
   }
   async function postOk(stage, body, accept, deadlineMs) {
     const reply = await postRaw(stage, body, accept, deadlineMs);
-    if (reply.status !== 200) throw Object.assign(new Error(`unexpected stage status ${reply.status}`), { code: 'bounded_shape', status: reply.status });
-    return reply.json;
+    if (reply.status === 200) return reply.json;
+    const err = Object.assign(new Error(`unexpected stage status ${reply.status}`), { code: 'bounded_shape', status: reply.status });
+    throw isSignedSend(body) ? signedUnknown(stage, err) : err;
   }
+  let signatureStarted = false;
   // Preserves typed HTTP refusals (such as 409 write-fee-cap or session_gone_reapprove) thrown inside a signed submit callback.
   async function withStageSubmit(run, post) {
     let stageError = null;
     try {
       return await run(async (sig) => {
+        if (sig !== undefined) signatureStarted = true;
         try { return await post(sig); } catch (error) { stageError = error; throw error; }
       });
     } catch (error) {
@@ -169,9 +184,11 @@ export async function runStart({
       err.bootstrapCode = sellerTextLine(resume.code);
       throw err;
     }
-    if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : started;
+    if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : (recheck ? await recheck() : started);
     if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
     if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
+    signatureStarted = resume?.kind === 'reuse-delegation' || resume?.kind === 'pending' || resume?.kind === 'accepted' || resume?.kind === 'signed'
+      || (resume?.kind === 'begin' && resume.needsProof === false);
 
     let startData = started.start;
     if (resume?.kind === 'begin') {
@@ -185,7 +202,7 @@ export async function runStart({
         startData = { ...started.start, delegation: beginAnswer.delegation, resume: null };
       } catch (error) {
         if (error?.name === 'IntentMismatch' && error.field === 'rejected') {
-          throw resume.needsProof === true ? await refusalForNotApproved(gate, started.id, 'delegation', resume.message) : refusalForStep2NotApproved(started.id);
+          throw resume.needsProof === true ? await refusalForNotApproved(gate, started.id, 'delegation', resume.message, error.byBuyer === true) : refusalForStep2NotApproved(started.id);
         }
         throw error;
       }
@@ -310,6 +327,11 @@ export async function runStart({
     if (presRes.submitted.status === 202) await pollPresentation(delAnswer.challengeScope.generatedAt);
     else if (presRes.submitted.json.challengeScope.generatedAt !== delAnswer.challengeScope.generatedAt) throw new IntentMismatch('agreement', 'the presentation challenge time changed');
     return await runContextAndSign(delAnswer.identity.bundle, delAnswer.challengeScope.generatedAt);
+  } catch (error) {
+    if (signatureStarted && error?.name === 'IntentMismatch' && !error.outcomeUnknown) {
+      throw Object.assign(new IntentMismatch(error.field, `Outcome unknown for purchase ${id}: ${error.message.replace(/^Nothing was signed:\s*/i, '')}. Nothing is signed again. Check purchase ${id} status before starting again.`, { prefix: '' }), { outcomeUnknown: true });
+    }
+    throw error;
   } finally {
     gate.finish(fence);
   }

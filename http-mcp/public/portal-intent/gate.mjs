@@ -78,6 +78,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   let used = new Set();
   let permit = null; // { step, message, address, expiresAt? } for the one non-TP-1 signature in flight
   let messageToken = null; // active per-invocation token for one TP-1 message or begin proof pass
+  const pendingSigns = new Set(); // in-flight TP-1 sign tokens, kept until session.request settles
   let holder = null; // the token of the Start that owns this gate (beginStart)
   // Testnet only: the checked seller challenge with its identity message, whether that
   // presentation was attempted, the retained challenge time and the checked Agreement draft.
@@ -124,6 +125,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   function alive(mine) {
     if (mine !== generation) throw new IntentMismatch('superseded', 'a newer purchase start, a lock or another tab replaced this one; start again');
   }
+  const unknownMismatch = (field, id, reason) => Object.assign(new IntentMismatch(field, `Outcome unknown for purchase ${id}: ${reason}. Nothing is signed again. Check purchase ${id} status before starting again.`, { prefix: '' }), { outcomeUnknown: true });
   // Throws unless `start` is the Start that owns this gate now.
   function owned(start) {
     if (!start || start !== holder) alive(null);
@@ -165,14 +167,15 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
 
   async function readEmptyLane(lane, operationId, rev, hash) {
     const answer = await session.request({ method: 'readEffectHistory', params: [{ lane }] });
-    if (answer?.success !== true || !plain(answer.data)) throw new IntentMismatch('step', 'wallet signature history could not be read; read back the purchase status before continuing');
+    if (answer?.success !== true || !plain(answer.data)) throw unknownMismatch('step', operationId, 'wallet signature history could not be read');
     const h = answer.data;
     if (exactKeys(h, ['hash', 'identity', 'lane', 'records']) && h.lane === lane && h.identity === null && h.hash === null && Array.isArray(h.records) && h.records.length === 0) return;
     if (h.lane === lane && h.identity?.operationId === operationId && h.identity?.approvalRevision === rev && h.hash === hash && Array.isArray(h.records) && h.records.length > 0) {
-      throw new IntentMismatch('step', 'this message already has a wallet record; read back the purchase status instead of signing or sending again');
+      throw unknownMismatch('step', operationId, 'this message already has a wallet record');
     }
-    throw new IntentMismatch('step', 'the wallet signature history does not match this purchase request; read back the purchase status');
+    throw unknownMismatch('step', operationId, 'the wallet signature history does not match this purchase request');
   }
+  const laneEmpty = (tok) => Boolean(session && !session.isLocked()) && readEmptyLane(tok.lane, tok.operationId, tok.revision, tok.hash).then(() => true, () => false);
 
   // The session's approval seam. Pass-through unless a Start is active.
   async function gatedApprove(request) {
@@ -205,6 +208,10 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       }
     }
     if (!intent) {
+      if ([...pendingSigns].some((t) => t.revoked && request?.method === 'sign' && request.message === t.message && request.address === t.wallet)) {
+        refusal = new IntentMismatch('step', 'no fresh wallet signature permit is armed for this request');
+        return false;
+      }
       if (opening !== null) {
         refusal = new IntentMismatch('step', 'no wallet signature is armed while opening a purchase start');
         return false;
@@ -262,6 +269,20 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     return { isLive, guardedSubmit };
   }
 
+  const claimOrUnknown = async (arg, step, id) => {
+    if (claimSignature) try { await claimSignature(arg, step); } catch { throw unknownMismatch('journal', id, `the ${step} signature was already requested under this approval, or durable storage failed`); }
+  };
+  async function finishSignedPass(tok, answer, checkLive) {
+    const id = tok.operationId, emptyAfter = async () => !tok.dispatched && answer?.error?.code !== 'eb_persist_failed' && await laneEmpty(tok);
+    try { checkLive(); } catch (error) {
+      if (tok.consented || !(await emptyAfter())) throw unknownMismatch(error?.field ?? 'superseded', id, 'a signature may already have been made or sent before this start ended');
+      throw error;
+    }
+    if (answer?.success === true && typeof answer.data?.signature === 'string') return answer;
+    if (!tok.consented && await emptyAfter()) throw refusal ?? new IntentMismatch('wallet', `the wallet did not sign (${answer?.error?.code ?? 'no answer'})`);
+    throw unknownMismatch(refusal?.field ?? 'wallet', id, `the wallet signing outcome could not be confirmed (${answer?.error?.code ?? 'no answer'})`);
+  }
+
   // expiresAt: the last moment for this signature in epoch milliseconds, checked when the wallet asks for consent.
   async function signDerived(step, message, mine, expiresAt, { purpose, submit } = {}) {
     alive(mine);
@@ -296,19 +317,17 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       tok.lane = JSON.stringify(['msg', checked.purchase, purpose, hash]);
       await readEmptyLane(tok.lane, checked.purchase, revision, hash);
       assertTokenReady(tok);
-      if (claimSignature) await claimSignature(checked, step);
+      await claimOrUnknown(checked, step, checked.purchase);
       assertTokenReady(tok);
       const { isLive, guardedSubmit } = makeLiveAndSubmit(tok, submit);
       const effect = effectFor(checked, purpose, { revision, submit: guardedSubmit, live: isLive });
       tok.armed = true;
+      pendingSigns.add(tok);
       const answer = await session.request({ method: 'sign', params: [message], effect });
-      alive(mine);
-      if (answer?.success === true && typeof answer.data?.signature === 'string') {
-        return { signature: answer.data.signature, type: answer.data.type ?? 'ed25519', address: answer.data.address ?? checked.wallet, submitted: answer.data.submitted };
-      }
-      if (refusal) throw refusal;
-      throw new IntentMismatch('wallet', `the wallet did not sign (${answer?.error?.code ?? 'no answer'})`);
+      const done = await finishSignedPass(tok, answer, () => { alive(mine); current(); });
+      return { signature: done.data.signature, type: done.data.type ?? 'ed25519', address: done.data.address ?? checked.wallet, submitted: done.data.submitted };
     } finally {
+      pendingSigns.delete(tok);
       if (tok.consented && generation === mine) used.add(step);
       tok.revoked = true;
       if (messageToken === tok) messageToken = null;
@@ -632,20 +651,22 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         ].join('\n');
         announce?.({ type: START_ANNOUNCEMENT, wallet });
         const ok = await approve({ method: BEGIN_PROOF_APPROVAL_METHOD, address: wallet, purpose: 'Step 1 of 2: Approve this session request proof only. This authorizes only the session begin request and does not authorize delegation, the Agreement or payment.', message: dialogText });
-        assertTokenReady(tok);
+        try { assertTokenReady(tok); } catch (error) {
+          if (!(await laneEmpty(tok))) throw unknownMismatch(error?.field ?? 'superseded', checked.purchase, 'this start ended while waiting for step 1 approval');
+          throw error;
+        }
         if (ok !== true) throw Object.assign(new IntentMismatch('rejected', 'you did not approve the session request proof'), { byBuyer: ok === 'rejected' });
-        if (claimSignature) await claimSignature({ record: checked.record, wallet }, 'begin');
+        await claimOrUnknown({ record: checked.record, wallet }, 'begin', checked.purchase);
         assertTokenReady(tok);
         const { isLive, guardedSubmit } = makeLiveAndSubmit(tok, submit);
         const effect = effectFor({ purchase: checked.purchase }, 'delegation', { revision: rev, submit: guardedSubmit, live: isLive });
         tok.armed = true;
+        pendingSigns.add(tok);
         const answer = await session.request({ method: 'sign', params: [checked.message], effect });
-        owned(fence);
-        alive(mine);
-        if (answer?.success === true && typeof answer.data?.signature === 'string') return answer.data.submitted;
-        if (refusal) throw refusal;
-        throw new IntentMismatch('wallet', `the wallet did not sign (${answer?.error?.code ?? 'no answer'})`);
+        const done = await finishSignedPass(tok, answer, () => { owned(fence); alive(mine); if (!session || session.isLocked() || session.getPublicAccount()?.address !== wallet) throw new IntentMismatch('wallet', 'the wallet was locked or replaced; start again'); });
+        return done.data.submitted;
       } finally {
+        pendingSigns.delete(tok);
         if (tok.consented && generation === mine) used.add('begin');
         tok.revoked = true;
         if (messageToken === tok) messageToken = null;

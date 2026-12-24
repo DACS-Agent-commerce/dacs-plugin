@@ -349,6 +349,19 @@ test('the session begin proof the SDK and gate build signs its exact bytes after
     ['uppercase scopeHash', `${prefix}${canonicalize({ ...body, scopeHash: body.scopeHash.toUpperCase() })}`],
     ['uppercase requestId', `${prefix}${canonicalize({ ...body, requestId: requestId.toUpperCase() })}`],
     ['wrong buyer', `${prefix}${canonicalize({ ...body, buyer: `did:demos:agent:${PAYEE.slice(2)}` })}`],
+    ['seller equal to buyer', `${prefix}${canonicalize({ ...body, seller: buyer })}`],
+    ['malformed seller', `${prefix}${canonicalize({ ...body, seller: 'did:demos:agent:not-hex' })}`],
+    ['uppercase seller', `${prefix}${canonicalize({ ...body, seller: SELLER.toUpperCase() })}`],
+    ['malformed jobId', `${prefix}${canonicalize({ ...body, jobId: 'not-a-ulid' })}`],
+    ['malformed listingId dots', `${prefix}${canonicalize({ ...body, listingPin: { ...listingPin, listingId: '..' } })}`],
+    ['malformed listingId newline', `${prefix}${canonicalize({ ...body, listingPin: { ...listingPin, listingId: 'bad\nid' } })}`],
+    ['listingPin version zero', `${prefix}${canonicalize({ ...body, listingPin: { ...listingPin, version: 0 } })}`],
+    ['listingPin version negative', `${prefix}${canonicalize({ ...body, listingPin: { ...listingPin, version: -1 } })}`],
+    ['listingPin version float', `${prefix}${canonicalize({ ...body, listingPin: { ...listingPin, version: 1.5 } })}`],
+    ['malformed listing contentHash', `${prefix}${canonicalize({ ...body, listingPin: { ...listingPin, contentHash: HASH.toUpperCase() } })}`],
+    ['negative expiresAt', `${prefix}${canonicalize({ ...body, expiresAt: -1 })}`],
+    ['float expiresAt', `${prefix}${canonicalize({ ...body, expiresAt: 1.5 })}`],
+    ['string expiresAt', `${prefix}${canonicalize({ ...body, expiresAt: String(body.expiresAt) })}`],
   ];
   for (const [label, other] of nearMisses) refusal(await wallet.request({ method: 'sign', params: [other] }), label);
   assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);

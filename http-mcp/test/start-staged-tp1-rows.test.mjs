@@ -80,6 +80,16 @@ test('create-recovery branches before buildIntent and gate.open, makes zero stag
   assert.deepEqual(w.posts.map((p) => p.stage), ['start']);
   assert.equal(w.stage5Calls.length, 1);
   assert.equal(w.stage5Calls[0].recovery, true);
+
+  // Without stage5, create-recovery falls back to recheck() rather than returning the stale Start view.
+  let rechecks = 0;
+  const refreshed = { ...fx.baseView, status: 'awaiting_approval', delivery: fx.delivery };
+  const w2 = makeStagedWorld(fx, { recheck: async () => { rechecks += 1; return refreshed; } });
+  const result = await runStart({ ...w2.runArgs(), stage5: null });
+  assert.equal(rechecks, 1);
+  assert.deepEqual(result, refreshed);
+  assert.equal(w2.dialogs.length, 0);
+  assert.equal(w2.signed.length, 0);
 });
 
 test('Start calls gate.beginStart before any digest or stage 2 request and opens the gate with that exact fence', async () => {
@@ -162,7 +172,7 @@ test('stage 3 polls presentation 202 and context plan_in_progress unsigned at >=
     assert.equal(w.signed.length, 0);
   }
 
-  // Stage-3 bounded_timeout logs "unknown, checking" and grants no signature.
+  // Stage-3 bounded_timeout logs unknown outcome (not "checking", not bare code) and grants no signature.
   {
     const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
     const w = makeStagedWorld(fx, {
@@ -171,35 +181,70 @@ test('stage 3 polls presentation 202 and context plan_in_progress unsigned at >=
         return fx.answers[stage];
       },
     });
-    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_timeout' });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.equal(err.code, 'bounded_timeout');
+    assert.equal(err.outcomeUnknown, true);
+    assert.notEqual(err.message, 'bounded_timeout');
+    assert.ok(err.message.includes(fx.input.view.id));
+    assert.doesNotMatch(err.message, /checking/i);
     assert.equal(w.signed.length, 0);
-    assert.ok(w.logs.some((l) => /unknown, checking/i.test(l.text)));
+    assert.ok(w.logs.some((l) => /Stage 3 timed out: outcome unknown; nothing is signed again/i.test(l.text)));
+    assert.ok(w.logs.every((l) => !/unknown, checking/i.test(l.text)));
   }
 
-  // Lost connection (bounded_network / bounded_timeout) after every signed send reports unknown outcome and signs nothing again.
+  // Unsigned start timeout also reports readable unknown outcome instead of bare bounded_timeout.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'start') throw new BoundedHttpError('bounded_timeout', { invoked: true });
+        return fx.answers[stage];
+      },
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err && err.code === 'bounded_timeout' && err.outcomeUnknown === true);
+    assert.notEqual(err.message, 'bounded_timeout');
+    assert.ok(err.message.includes(fx.input.view.id));
+    assert.equal(w.signed.length, 0);
+  }
+
+  // Lost connection or any unreadable answer (proxy 502 HTML, uppercase 500 error code, 202, unknown status, wrong form, >64 KiB)
+  // after every signed send reports lost-connection unknown outcome with order number and signs nothing again.
   for (const [stageName, resumeKind, expectedSigned] of [
     ['begin', 'begin', 1],
     ['delegation', 'begin', 2],
     ['presentation', 'reuse-delegation', 1],
     ['sign', 'accepted', 1],
   ]) {
-    for (const code of ['bounded_network', 'bounded_timeout']) {
+    const unreadableCases = [
+      ['bounded_network', () => { throw new BoundedHttpError('bounded_network', { invoked: true }); }, 'bounded_network'],
+      ['bounded_timeout', () => { throw new BoundedHttpError('bounded_timeout', { invoked: true }); }, 'bounded_timeout'],
+      ['proxy 502 HTML', () => ({ status: 502, raw: '<html><body>502 Bad Gateway</body></html>' }), 'bounded_malformed'],
+      ['500 uppercase code', () => ({ status: 500, json: { error: 'INTERNAL_ERROR', message: 'boom' } }), 'bounded_shape'],
+      ['unknown status 201', () => ({ status: 201, json: { ok: true } }), 'bounded_shape'],
+      ['wrong shape 200', () => ({ status: 200, json: { unexpected: true } }), 'bounded_shape'],
+      ['oversize >64KiB', () => ({ status: 200, raw: 'x'.repeat(65_537) }), 'bounded_too_large'],
+      ...(stageName !== 'presentation' ? [['202 on non-poll stage', () => ({ status: 202, json: { error: 'plan_in_progress', message: 'wait' } }), 'bounded_shape']] : []),
+      ...(stageName === 'sign' ? [['200 missing delivery', (f) => ({ status: 200, json: { ...structuredClone(f.answers.sign.json), delivery: null } }), 'bounded_shape']] : []),
+    ];
+    for (const [label, respond, expectedCode] of unreadableCases) {
       const fx = await makeStagedFixture({ resumeKind, needsProof: true });
       const w = makeStagedWorld(fx, {
-        onStage: async (stage) => {
-          if (stage === stageName) throw new BoundedHttpError(code, { invoked: true });
-          return fx.answers[stage];
-        },
+        onStage: async (stage) => (stage === stageName ? respond(fx) : fx.answers[stage]),
       });
       const err = await runStart(w.runArgs()).then(() => null, (e) => e);
-      assert.ok(err, `${stageName}/${code}`);
-      assert.equal(err.code, code, `${stageName}/${code}`);
-      assert.equal(err.outcomeUnknown, true, `${stageName}/${code}`);
-      assert.notEqual(err.message, code, `${stageName}/${code}: not bare code`);
-      assert.match(err.message, /outcome unknown/i, `${stageName}/${code}`);
-      assert.match(err.message, /nothing is signed again/i, `${stageName}/${code}`);
-      assert.equal(w.signed.length, expectedSigned, `${stageName}/${code}: nothing signed again`);
-      assert.ok(w.logs.some((l) => /outcome unknown.*nothing is signed again/i.test(l.text)), `${stageName}/${code}: logged`);
+      assert.ok(err, `${stageName}/${label}`);
+      assert.equal(err.code, expectedCode, `${stageName}/${label}`);
+      assert.equal(err.outcomeUnknown, true, `${stageName}/${label}`);
+      assert.notEqual(err.message, expectedCode, `${stageName}/${label}: not bare code`);
+      assert.match(err.message, /Connection lost after signing .*outcome unknown, nothing is signed again/i, `${stageName}/${label}`);
+      assert.ok(err.message.includes(fx.input.view.id), `${stageName}/${label}: includes order number`);
+      assert.match(err.message, /check purchase .* status before starting again/i, `${stageName}/${label}: advises status check`);
+      assert.doesNotMatch(err.message, /nothing was (signed|sent|paid)/i, `${stageName}/${label}`);
+      assert.equal(w.signed.length, expectedSigned, `${stageName}/${label}: nothing signed again`);
+      assert.equal(w.posts.filter((p) => p.stage === stageName).length, 1, `${stageName}/${label}: no second send`);
+      assert.ok(w.logs.some((l) => /outcome unknown.*nothing is signed again/i.test(l.text)), `${stageName}/${label}: logged`);
     }
   }
 });
