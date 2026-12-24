@@ -403,6 +403,8 @@ function confirmationMatches(validity, plan, debit, address, postFork) {
 }
 
 const purposes = new Set(['identity-presentation', 'delegation', 'agreement', 'approval', 'create-claim', 'completion']);
+// The messages of a purchase Start: with `effect.again` a kept one may also follow a send that has no saved answer.
+const startPurposes = new Set(['identity-presentation', 'delegation', 'agreement']);
 const nonempty = (text) => typeof text === 'string' && text.length > 0;
 function messageEffect(effect, pinVersion) {
   if (!effect) throw new EmbeddedWalletError('tp1_effect_context_required', 'This signature needs an approved operation.');
@@ -1155,7 +1157,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const spec = messageEffect(effect, transport.pinVersion), { address, boundary } = live;
     if (purpose !== spec.purpose) throw refuse('eb_resume_not_allowed');
     await approved({ method: 'sign', address, message: 'Submit the retained signature for message hash ' + hash });
-    return { submitted: submitted(await boundary.resume({ lane, ...spec }), lane) };
+    return { submitted: submitted(await boundary.resume({ lane, ...spec, again: effect.again === true && startPurposes.has(purpose) }), lane) };
   }
 
   // A portal hostname can itself start with the reserved "dacs-" prefix.

@@ -11,10 +11,17 @@
 //   report        sinks {violation(row), unverifiable(row), waiver(row), edge(row)}
 //   modules       Map of file => scan result, shared across calls (memo and cycle guard)
 // A local import is scanned through the same context, so one scan reaches its local graph.
+//
+// A finding about a place in the code names it exactly in `detail`: by the imported or defined name, or by the
+// code itself (see codeText). Each place gives one row per rule, also when two places share a line.
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 
 const builtInCalls = ['registerTool', 'register'];
+const unnamed = '<anonymous>';
 const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u;
+const maxCodeLength = 160;
+const sha256 = text => createHash('sha256').update(text).digest('hex');
 
 /**
  * The calls that register a tool, as a Map of callee name => {at, strict}; `at` is the argument that holds the
@@ -43,6 +50,21 @@ export function createModuleScanner(context) {
   if (!ts || typeof resolve !== 'function' || typeof rel !== 'function' || !(modules instanceof Map) || !Array.isArray(config?.primitives) || !positions
     || !['violation', 'unverifiable', 'waiver', 'edge'].every(k => typeof report?.[k] === 'function')) throw new Error('invalid scanner context');
   const flag = (sink, rule, file, line = 0, detail = '') => report[sink]({rule, file: rel(file), line, detail});
+  // The code of n on one line: its tokens as written, without comments, and one space wherever the source has a
+  // gap. Code over the length limit is cut, a line break inside a literal is shown as a space, and both then end
+  // with the SHA-256 of the whole, so two different pieces of code never read the same.
+  const codeText = (n, ast) => {
+    let whole = '';
+    const collect = x => {
+      const parts = x.getChildren(ast).filter(c => !ts.isJSDoc(c));
+      if (parts.length) { for (const part of parts) collect(part); return; }
+      const token = x.getText(ast);
+      if (token) whole += (whole && x.getFullStart() < x.getStart(ast) ? ' ' : '') + token;
+    };
+    collect(n);
+    const line = whole.replace(/[\r\n\u2028\u2029]+/g, ' ');
+    return line === whole && line.length <= maxCodeLength ? line : `${line.slice(0, maxCodeLength)}… sha256:${sha256(whole)}`;
+  };
   // Parentheses and type-only wrappers (as, !, <T>, satisfies) never change the value.
   const wrapper = x => ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isTypeAssertionExpression(x) || ts.isSatisfiesExpression(x);
   const unparen = x => { while (x && wrapper(x)) x = x.expression; return x; };
@@ -119,6 +141,17 @@ export function createModuleScanner(context) {
     const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     if (ast.parseDiagnostics.length) flag('unverifiable', 'parse-error', file);
     const lineOf = n => ast.getLineAndCharacterOfPosition(n.getStart(ast)).line + 1;
+    // A name on its own says too little, so its finding shows the expression that uses it.
+    const placeOf = n => { if (!ts.isIdentifier(n)) return n; const p = n.parent; return ts.isPropertyAccessExpression(p) && p.name === n ? outerOf(p).parent : p; };
+    const codeOf = n => codeText(placeOf(n), ast);
+    // Reports a rule at the place n, once: a place that is reached twice gives one row, two places on one line give two.
+    const flagged = new Set();
+    const flagAt = (sink, rule, n, detail = codeOf(n)) => {
+      const place = `${rule}:${n.getStart(ast)}:${n.end}:${detail}`;
+      if (flagged.has(place)) return;
+      flagged.add(place);
+      flag(sink, rule, file, lineOf(n), detail);
+    };
     const commentWaivers = [], comments = new Map();
     const collectComments = n => {
       for (const range of [...(ts.getLeadingCommentRanges(text, n.getFullStart()) ?? []), ...(ts.getTrailingCommentRanges(text, n.end) ?? [])]) comments.set(range.pos, range);
@@ -178,7 +211,7 @@ export function createModuleScanner(context) {
       const r = resolve(spec.text, file, mode);
       if (r?.kind !== 'local') return null;
       const dep = scan(r.file);
-      if (!dep.settled && (dep.readbackWaivers || dep.forwardsLocal)) flag('unverifiable', 'cyclic-waived-import', file, lineOf(at), spec.text);
+      if (!dep.settled && (dep.readbackWaivers || dep.forwardsLocal)) flagAt('unverifiable', 'cyclic-waived-import', at, spec.text);
       return dep.waivedReadback?.size ? dep.waivedReadback : null;
     };
     // A namespace of a waived dependency is followed through h.x, h['x'] and a plain destructuring
@@ -252,7 +285,7 @@ export function createModuleScanner(context) {
         // ({getTxByHash: f} = x): the variable it writes is the alias; any other target cannot be followed.
         if (ts.isPropertyAssignment(n) && readbackPatternProperty(n)) {
           const b = targetBinding(n);
-          if (b) aliasOf.set(b, patternKey(n)); else flag('unverifiable', 'readback-alias-target', file, lineOf(n), patternKey(n));
+          if (b) aliasOf.set(b, patternKey(n)); else flagAt('unverifiable', 'readback-alias-target', n);
         }
         // const {show} = h, where h is the namespace of a waived dependency.
         if (ts.isVariableDeclaration(n) && n.initializer && ts.isIdentifier(unparen(n.initializer)) && plainPattern(n.name)) {
@@ -274,13 +307,13 @@ export function createModuleScanner(context) {
         if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) && ts.isStringLiteralLike(n.moduleReference.expression)) {
           const w = depWaivers(n.moduleReference.expression, n, 'require');
           if (w) namespaceOf.set(n.name, w);
-          if (w && exported(n)) flag('unverifiable', 'untracked-waived-import', file, lineOf(n), n.moduleReference.expression.text);
+          if (w && exported(n)) flagAt('unverifiable', 'untracked-waived-import', n, n.moduleReference.expression.text);
         }
         if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteralLike(n.moduleSpecifier)) {
           const w = depWaivers(n.moduleSpecifier, n);
           if (w && !n.exportClause) for (const [k, v] of w) { if (k !== 'default') result.waivedReadback.set(k, v); }
           if (w && n.exportClause && ts.isNamedExports(n.exportClause)) for (const e of n.exportClause.elements) { const ref = w.get((e.propertyName ?? e.name).text); if (ref) result.waivedReadback.set(e.name.text, ref); }
-          if (w && n.exportClause && ts.isNamespaceExport(n.exportClause)) flag('unverifiable', 'untracked-waived-import', file, lineOf(n), n.moduleSpecifier.text);
+          if (w && n.exportClause && ts.isNamespaceExport(n.exportClause)) flagAt('unverifiable', 'untracked-waived-import', n, n.moduleSpecifier.text);
         }
       }
       collectAliases(ast);
@@ -309,10 +342,49 @@ export function createModuleScanner(context) {
       // A type-only export carries no runtime value, so it neither forwards a readback binding nor lets a namespace escape.
       for (const s of ast.statements) {
         if (ts.isVariableStatement(s) && exported(s)) for (const d of s.declarationList.declarations) for (const id of bindingNames(d.name)) if (aliasOf.has(id)) result.waivedReadback.set(id.text, aliasOf.get(id));
-        if (ts.isExportDeclaration(s) && !s.isTypeOnly && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause)) for (const e of s.exportClause.elements.filter(x => !x.isTypeOnly)) { const b = resolveBinding(e.propertyName ?? e.name); if (b && aliasOf.has(b)) result.waivedReadback.set(e.name.text, aliasOf.get(b)); if (b && namespaceOf.has(b)) flag('unverifiable', 'namespace-escape', file, lineOf(e), b.text); }
+        if (ts.isExportDeclaration(s) && !s.isTypeOnly && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause)) for (const e of s.exportClause.elements.filter(x => !x.isTypeOnly)) { const b = resolveBinding(e.propertyName ?? e.name); if (b && aliasOf.has(b)) result.waivedReadback.set(e.name.text, aliasOf.get(b)); if (b && namespaceOf.has(b)) flagAt('unverifiable', 'namespace-escape', e, codeText(e, ast)); }
         if (ts.isExportAssignment(s) && !s.isExportEquals && ts.isIdentifier(s.expression)) { const b = resolveBinding(s.expression); if (b && aliasOf.has(b)) result.waivedReadback.set('default', aliasOf.get(b)); }
       }
     }
+    // Narrow exemption for canonical-json structural matches: a function whose every JSON.stringify
+    // call is a single-argument direct operand of === or !== where one side is exactly
+    // JSON.stringify(Object.keys(<one expression>).sort()) is comparing key lists, not serializing.
+    const isSortedObjectKeysStringify = n => {
+      if (!ts.isCallExpression(n) || n.questionDotToken || n.arguments.length !== 1 || ts.isSpreadElement(n.arguments[0])) return false;
+      const callee = n.expression;
+      if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken || !ts.isIdentifier(callee.expression) || callee.expression.text !== 'JSON' || callee.name.text !== 'stringify') return false;
+      const sortCall = n.arguments[0];
+      if (!ts.isCallExpression(sortCall) || sortCall.questionDotToken || sortCall.arguments.length !== 0) return false;
+      const sortCallee = sortCall.expression;
+      if (!ts.isPropertyAccessExpression(sortCallee) || sortCallee.questionDotToken || sortCallee.name.text !== 'sort') return false;
+      const keysCall = sortCallee.expression;
+      if (!ts.isCallExpression(keysCall) || keysCall.questionDotToken || keysCall.arguments.length !== 1 || ts.isSpreadElement(keysCall.arguments[0])) return false;
+      const keysCallee = keysCall.expression;
+      return ts.isPropertyAccessExpression(keysCallee) && !keysCallee.questionDotToken
+        && ts.isIdentifier(keysCallee.expression) && keysCallee.expression.text === 'Object' && keysCallee.name.text === 'keys';
+    };
+    const isKeyListComparisonOnly = root => {
+      let sawStringify = false, allKeyComparisons = true;
+      const check = n => {
+        if (!allKeyComparisons) return;
+        if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+          const text = n.expression.getText(ast);
+          if (text === 'JSON.stringify' || text.endsWith('.JSON.stringify')) {
+            sawStringify = true;
+            const p = n.parent;
+            const strictEq = p && ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || p.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) && (p.left === n || p.right === n);
+            const singleArg = ts.isCallExpression(n) && !n.questionDotToken && n.arguments.length === 1 && !ts.isSpreadElement(n.arguments[0]);
+            if (!strictEq || !singleArg || (!isSortedObjectKeysStringify(p.left) && !isSortedObjectKeysStringify(p.right))) {
+              allKeyComparisons = false;
+              return;
+            }
+          }
+        }
+        ts.forEachChild(n, check);
+      };
+      check(root);
+      return sawStringify && allKeyComparisons;
+    };
     const primitive = (node, name, rules = config.primitives) => {
       if (!name || !node) return;
       // Declaration-only signatures (.d.ts, declare, overloads) carry no implementation.
@@ -321,17 +393,18 @@ export function createModuleScanner(context) {
       if (fnLike) checkedTargets.add(target);
       for (const rule of rules) {
         const named = rule.names?.includes(name);
-        const structural = fnLike && (rule.calls?.length || rule.references?.length) && matches(rule, body);
+        const structural = fnLike && (rule.calls?.length || rule.references?.length) && matches(rule, body)
+          && !(rule.id === 'canonical-json' && isKeyListComparisonOnly(target));
         if (!named && !structural) continue;
         const w = commentWaivers.find(w => w.primitive === rule.id && [line - 1, line].includes(w.line));
         if (w && w.reason.length >= 8) { w.used = true; report.waiver({file: rel(file), line, primitive: rule.id, reason: w.reason}); }
-        else flag('violation', 'local-protocol-primitive', file, line, `${rule.id}:${name}`);
+        else flagAt('violation', 'local-protocol-primitive', node, `${rule.id}:${name}${name === unnamed ? ` ${codeText(node, ast)}` : ''}`);
       }
     };
     const addImport = (node, expression, mode = 'import', typeOnly = false) => {
-      if (!expression || !ts.isStringLiteralLike(expression) || ts.isTemplateExpression(expression)) { flag('unverifiable', 'nonliteral-import', file, lineOf(node)); return; }
+      if (!expression || !ts.isStringLiteralLike(expression) || ts.isTemplateExpression(expression)) { flagAt('unverifiable', 'nonliteral-import', node); return; }
       const spec = expression.text, resolution = resolve(spec, file, mode);
-      if (!resolution) { flag('unverifiable', 'unresolved-import', file, lineOf(node), spec.startsWith('/') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(spec) ? '<non-local-specifier>' : spec); return; }
+      if (!resolution) { flagAt('unverifiable', 'unresolved-import', node, spec.startsWith('/') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(spec) ? `<non-local-specifier> sha256:${sha256(spec)}` : spec); return; }
       result.imports.push({...resolution, line: lineOf(node), typeOnly});
       report.edge({from: rel(file), to: resolution.file ? rel(resolution.file) : resolution.spec, kind: resolution.kind, typeOnly});
       if (resolution.kind === 'local') scan(resolution.file);
@@ -343,7 +416,7 @@ export function createModuleScanner(context) {
     const requireFactory = x => { x = unparen(x); return (ts.isIdentifier(x) && requireFactories.has(x.text)) || (ts.isPropertyAccessExpression(x) && x.name.text === 'createRequire'); };
     const walk = n => {
       if (refNames.size && refOf(n)) refNodes.push(n);
-      if (namespaceOf.size && ts.isIdentifier(n) && !isDeclName(n) && !inType(n)) { const b = resolveBinding(n); if (b && namespaceOf.has(b) && !namespaceFollowed(n)) flag('unverifiable', 'namespace-escape', file, lineOf(n), n.text); }
+      if (namespaceOf.size && ts.isIdentifier(n) && !isDeclName(n) && !inType(n)) { const b = resolveBinding(n); if (b && namespaceOf.has(b) && !namespaceFollowed(n)) flagAt('unverifiable', 'namespace-escape', n); }
       if (ts.isImportDeclaration(n)) addImport(n, n.moduleSpecifier, 'import', !!n.importClause && (n.importClause.isTypeOnly || (!n.importClause.name && ts.isNamedImports(n.importClause.namedBindings ?? {}) && n.importClause.namedBindings.elements.length > 0 && n.importClause.namedBindings.elements.every(e => e.isTypeOnly))));
       if (ts.isExportDeclaration(n)) {
         const r = n.moduleSpecifier && addImport(n, n.moduleSpecifier, 'import', n.isTypeOnly || (ts.isNamedExports(n.exportClause ?? {}) && n.exportClause.elements.length > 0 && n.exportClause.elements.every(e => e.isTypeOnly)));
@@ -356,30 +429,31 @@ export function createModuleScanner(context) {
         if (n.expression.kind === ts.SyntaxKind.ImportKeyword || n.expression.getText(ast) === 'require' || n.expression.getText(ast).endsWith('.require')) {
           const mode = n.expression.kind === ts.SyntaxKind.ImportKeyword ? 'import' : 'require', r = addImport(n, n.arguments[0], mode);
           // The value a dynamic import or require() returns is not followed, so a waived dependency is unverifiable there.
-          if (refNames.size && r?.kind === 'local' && depWaivers(n.arguments[0], n, mode)) flag('unverifiable', 'untracked-waived-import', file, lineOf(n), n.arguments[0].text);
+          if (refNames.size && r?.kind === 'local' && depWaivers(n.arguments[0], n, mode)) flagAt('unverifiable', 'untracked-waived-import', n, n.arguments[0].text);
         }
         const calleeName = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText(ast), position = positions.get(calleeName);
         if (position) {
           // Behind a spread argument the written position is not the one the callee receives.
           const toolName = n.arguments.slice(0, position.at).some(ts.isSpreadElement) ? undefined : n.arguments[position.at];
           if (toolName && ts.isStringLiteralLike(toolName)) result.registrations.push(toolName.text);
-          else if (position.strict) flag('unverifiable', 'nonliteral-registration-name', file, lineOf(n), calleeName);
+          else if (position.strict) flagAt('unverifiable', 'nonliteral-registration-name', n, `${calleeName}(${n.arguments.slice(0, position.at + 1).map(a => codeText(a, ast)).join(', ')})`);
         }
-        if (['require.resolve', 'import.meta.resolve'].includes(n.expression.getText(ast))) flag('unverifiable', 'reflective-loader', file, lineOf(n));
+        if (['require.resolve', 'import.meta.resolve'].includes(n.expression.getText(ast))) flagAt('unverifiable', 'reflective-loader', n);
         // A call through a non-literal key (x[k](), x['a' + 'b']()) can reach a readback member unseen.
         const callee = unparen(n.expression);
-        if (refNames.size && ts.isElementAccessExpression(callee) && computedKey(callee)) flag('unverifiable', 'computed-member-call', file, lineOf(n));
-        if ((ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '') === 'getBuiltinModule') flag('unverifiable', 'reflective-loader', file, lineOf(n));
-        if (ts.isCallExpression(callee) && requireFactory(callee.expression)) flag('unverifiable', 'aliased-require', file, lineOf(n));
+        if (refNames.size && ts.isElementAccessExpression(callee) && computedKey(callee)) flagAt('unverifiable', 'computed-member-call', n);
+        if ((ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '') === 'getBuiltinModule') flagAt('unverifiable', 'reflective-loader', n);
+        if (ts.isCallExpression(callee) && requireFactory(callee.expression)) flagAt('unverifiable', 'aliased-require', n);
       }
-      if (reflectiveRead(n)) flag('unverifiable', 'reflective-loader', file, lineOf(n));
-      else if (refNames.size && computedCallableRead(n)) flag('unverifiable', 'computed-member-read', file, lineOf(n));
-      if (ts.isIdentifier(n) && n.text === 'require' && !(ts.isCallExpression(n.parent) && n.parent.expression === n) && !(ts.isPropertyAccessExpression(n.parent) && (n.parent.name === n || (n.parent.expression === n && !['call', 'apply', 'bind'].includes(n.parent.name.text)))) && !(ts.isVariableDeclaration(n.parent) && n.parent.name === n) && !ts.isImportEqualsDeclaration(n.parent)) flag('unverifiable', 'aliased-require', file, lineOf(n));
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(n.left)) { if (ts.isStringLiteralLike(n.left.argumentExpression)) primitive(n, n.left.argumentExpression.text); else if (computedDefinitionRisk(n) || functionValued(n.right)) flag('unverifiable', 'computed-export', file, lineOf(n)); }
-      if (ts.isComputedPropertyName(n) && !ts.isStringLiteralLike(unparen(n.expression))) flag('unverifiable', 'computed-member', file, lineOf(n));
+      if (reflectiveRead(n)) flagAt('unverifiable', 'reflective-loader', n);
+      else if (refNames.size && computedCallableRead(n)) flagAt('unverifiable', 'computed-member-read', n);
+      if (ts.isIdentifier(n) && n.text === 'require' && !(ts.isCallExpression(n.parent) && n.parent.expression === n) && !(ts.isPropertyAccessExpression(n.parent) && (n.parent.name === n || (n.parent.expression === n && !['call', 'apply', 'bind'].includes(n.parent.name.text)))) && !(ts.isVariableDeclaration(n.parent) && n.parent.name === n) && !ts.isImportEqualsDeclaration(n.parent)) flagAt('unverifiable', 'aliased-require', n);
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(n.left)) { if (ts.isStringLiteralLike(n.left.argumentExpression)) primitive(n, n.left.argumentExpression.text); else if (computedDefinitionRisk(n) || functionValued(n.right)) flagAt('unverifiable', 'computed-export', n); }
+      // The key alone does not tell two members apart, so the finding shows the member with its value.
+      if (ts.isComputedPropertyName(n) && !ts.isStringLiteralLike(unparen(n.expression))) flagAt('unverifiable', 'computed-member', n, codeText(n.parent, ast));
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left)) primitive(n, n.left.name.text);
       if (ts.isBindingElement(n) && n.initializer && ts.isIdentifier(n.name)) primitive(n, n.name.text);
-      if (ts.isVariableDeclaration(n) && (n.initializer?.getText(ast) === 'require' || (ts.isCallExpression(unparen(n.initializer) ?? {}) && requireFactory(unparen(n.initializer).expression) && n.name.getText(ast) !== 'require'))) flag('unverifiable', 'aliased-require', file, lineOf(n));
+      if (ts.isVariableDeclaration(n) && (n.initializer?.getText(ast) === 'require' || (ts.isCallExpression(unparen(n.initializer) ?? {}) && requireFactory(unparen(n.initializer).expression) && n.name.getText(ast) !== 'require'))) flagAt('unverifiable', 'aliased-require', n);
       if (ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isClassDeclaration(n) || ts.isVariableDeclaration(n) || (ts.isPropertyAssignment(n) && ts.isFunctionLike(unparen(n.initializer)))) primitive(n, n.name && (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) ? n.name.text : ts.isComputedPropertyName(n.name ?? {}) && ts.isStringLiteralLike(unparen(n.name.expression)) ? unparen(n.name.expression).text : null);
       ts.forEachChild(n, walk);
     }; walk(ast);
@@ -396,14 +470,14 @@ export function createModuleScanner(context) {
       let fn = null, covered = false;
       for (let a = n.parent; a; a = a.parent) if (ts.isFunctionLike(a)) { fn ??= a; if (checkedTargets.has(a)) { covered = true; break; } }
       if (covered) continue;
-      if (fn) { primitive(fn, '<anonymous>', refRules); continue; }
+      if (fn) { primitive(fn, unnamed, refRules); continue; }
       // An alias definition, or a default re-export that its importers inherit as readback, is not a use.
       // Only a statement of the module itself is an alias definition its exports can forward: a hoisted var in a
       // block, or a declaration in a namespace, is not found by the binding lookup, and export = forwards nothing.
       const aliasDef = (((ts.isVariableDeclaration(n.parent) && n.parent.initializer && unparen(n.parent.initializer) === n && aliasOf.has(n.parent.name)) || (ts.isBindingElement(n) && aliasOf.has(n.name))) && inModuleStatement(n))
         || (ts.isPropertyAssignment(n) && (!targetBinding(n) || inModuleStatement(targetBinding(n))))
         || (ts.isIdentifier(n) && ts.isExportAssignment(n.parent) && !n.parent.isExportEquals && n.parent.expression === n);
-      if (!aliasDef) flag('unverifiable', 'readback-reference-escape', file, lineOf(n), refOf(n));
+      if (!aliasDef) flagAt('unverifiable', 'readback-reference-escape', n, `${refOf(n)}: ${codeOf(n)}`);
     }
     for (const w of commentWaivers) if (!w.used || w.reason.length < 8) flag('violation', 'invalid-or-unused-waiver', file, w.line, w.primitive);
     result.settled = true;

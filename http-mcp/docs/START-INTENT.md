@@ -117,9 +117,25 @@ After an interruption before the Agreement CREATE reaches the wallet, the
 buyer starts again: the new Start is a new record and a new approval. Off
 testnet it may sign the same messages again. On testnet it goes on from the
 steps the server saved and never signs a message again that the wallet has a
-record of. If the server still asks for such a step, it did not keep that
-signature: the page says so, and the buyer ends this purchase and prepares a new
-one. A stopped CREATE is different: the broker
+record of. If the server still asks for such a step, with the same message and
+under the same approval, and the wallet has no answer saved for it, the clicked
+Start sends the kept signature once more: at most one in each Start, before the
+message's own deadline, and while the wallet's lane has room for it. One message
+goes out at most twice in all. The wallet counts the sends in its own records of
+that purchase, under its lock, so the limit holds after a reload and over all
+tabs; a send that was held back does not count. The server takes a copy of a
+signature it saved meanwhile as the same step, also when it saved it while the
+`sign` step waited. A payment, an Agreement CREATE and its claim are never sent
+again this way. A Start that may not send the kept signature says that the server
+did not have it when this Start began, and after two sends also that it may have
+gone out twice. When the server refuses a send, the page says that this Start does
+not send the signature again, and after its last send that no further Start in this
+browser signs or sends it.
+Nothing was paid, the wallet can sign for other purchases, and the buyer
+ends this purchase and prepares a new one. Wallet records that cannot be read or
+do not match this Start are an unknown outcome, and so is a send that another tab
+made first. Any 5xx answer after a
+signature is an unknown outcome, not a refusal. A stopped CREATE is different: the broker
 has already handed it to the wallet, and the broker records any wallet
 refusal at that point as final. The wallet reports it with the reason it
 stopped (`superseded`, `expiry` or `wallet`; "Nothing was sent"), and the
@@ -136,7 +152,12 @@ its Start to the signed Agreement: `start`, `begin`, `delegation`,
 `intent_unsupported`. `start` answers what the wallet checks and the first step
 that is still open; the others need the current Start record with that step open,
 take at most one wallet signature and answer from the saved purchase. One request
-runs per purchase at a time, and the server sends none again by itself. A signed
+runs per purchase at a time, and the server sends none again by itself. While a
+`begin`, `delegation` or `sign` request of the purchase still runs, a new `start`
+is refused with the advice to try again shortly: the wallet is asked for nothing,
+the older Start and a pause stay, and the next `start` after that request goes on.
+A purchase that is over, because it ended or a wallet fetched its CREATE request,
+is not refused this way: `start` answers how it ended or its recovery. A signed
 `presentation` answers within eight seconds, with 202 while the seller's answer
 is still awaited. A Start whose answer was lost is not repeated: a new Start reads
 the saved steps and goes on from the last one. The records live in memory, so
@@ -178,7 +199,7 @@ ended purchase is refused, and the saved purchase shows where it stands.
 A purchase that met the stop file stays paused after the file is removed. Only
 the buyer's click on Start lifts the pause, once that Start is accepted. A Start
 that the page sends by itself and the five later routes answer
-`writes_suspended`, also with a fresh signature; the saved steps stay, and the
+`writes_suspended`, also with a fresh or a kept signature; the saved steps stay, and the
 clicked Start goes on from them. A replaced or late request that meets the stop
 file is refused with `writes_stopped` and saves the pause too. While the purchase
 client holds a suspension of its own, a Start answers `seller_suspended`: the

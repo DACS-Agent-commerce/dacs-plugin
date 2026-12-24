@@ -7,9 +7,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { context, finalReport, importScenarios, validEvidence, validState } from '../ci/import-check-evidence.test.mjs';
 import * as output from '../../scripts/public-gate/redact.mjs';
+import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-double.mjs';
 import {
   REPO_ROOT, ROOT_COMMIT, cleanScannerArgs, completeArgs, createRepo, expectedScanIdentity, expectedWordingListSha256, makeTempDir, runCheckReport, runGate, writeList,
 } from '../lib/gate-fixtures.mjs';
+import { approvalRecord, BUYER_ROOTS, CLIENT, CORE, DEMOSDK, lockSdkPackage, makeBuyerCheckout, NODE, setApprovedPackages, VERIFIER } from '../lib/workflow-fixtures.mjs';
 
 const PRIVATE_VALUE = ['onyx', 'meridian'].join('-');
 const AWKWARD_PATH = `has space/${PRIVATE_VALUE}\nline.txt`;
@@ -17,7 +19,7 @@ const DIAGNOSTIC_DIRS = ['scripts/public-gate', 'scripts/ci'];
 const EMITTER_FILE = path.join('scripts', 'public-gate', 'redact.mjs');
 const OUTPUT_SINK = /\bconsole\.|process\.std(?:out|err)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync)\b/;
 // Exact-byte export and materialization writers are data writes, not diagnostics; later cards list theirs here.
-const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs')];
+const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')];
 // The eval parser child answers its parent on stdout with line numbers and fixed cause names only; its error text goes through the emitter.
 const PARENT_PIPE_WRITERS = [path.join('scripts', 'public-gate', 'rules-eval-child.mjs')];
 
@@ -52,6 +54,7 @@ function gitFailingWith(stderr) {
 const INSTALLER = path.join(REPO_ROOT, 'scripts', 'ci', 'install-gitleaks.mjs');
 const SDK_INPUT = path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-input.mjs');
 const EVAL_CHILD = path.join(REPO_ROOT, 'scripts', 'public-gate', 'rules-eval-child.mjs');
+const BUYER_VERIFIER = path.join(REPO_ROOT, 'scripts', 'ci', 'verify-buyer-archives.mjs');
 const REGISTERED_CAUSE_SOURCES = ['scripts/lib/fetch-bounded.mjs', 'scripts/lib/run-bounded.mjs', 'scripts/ci/install-gitleaks.mjs'];
 const HELPER_CAUSE = /'((?:download|subprocess|install)-[a-z-]+|unsupported-platform)'/g;
 
@@ -72,10 +75,56 @@ const scenarios = {
   'test-all.stdout': () => {
     const checkout = sdkInputCheckout();
     cpSync(path.join(REPO_ROOT, 'scripts'), path.join(checkout, 'scripts'), { recursive: true });
+    mkdirSync(path.join(checkout, 'http-mcp', 'scripts'), { recursive: true });
+    cpSync(path.join(REPO_ROOT, 'http-mcp', 'scripts', 'candidate-archives.mjs'), path.join(checkout, 'http-mcp', 'scripts', 'candidate-archives.mjs'));
     const result = spawnSync(process.execPath, [path.join(checkout, 'scripts', 'ci', 'test-all.mjs')], { cwd: checkout, encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.match(result.stdout, /^test-all: stdio typecheck and unit tests: fail \(sdk-input-refused\)$/m);
     leaksNothing(result.stdout, result.stderr);
+  },
+  'verify-buyer-archives.stdout': () => {
+    const bundle = makeBuyerArchiveBundle([
+      { name: CORE, version: '0.1.0-alpha.2' }, { name: CLIENT, version: '0.1.0-alpha.2' },
+      { name: NODE, version: '0.1.0-alpha.2' }, { name: DEMOSDK, version: '4.0.35' },
+    ]);
+    const checkout = makeBuyerCheckout(({ editJson }) => {
+      for (const root of BUYER_ROOTS) for (const item of bundle) lockSdkPackage(editJson, root, item);
+      lockSdkPackage(editJson, 'http-mcp', bundle.find((item) => item.name === CORE));
+    });
+    setApprovedPackages(checkout, bundle.filter((item) => item.name !== DEMOSDK));
+    const record = approvalRecord(checkout);
+    const plan = {};
+    for (const line of record.packages) plan[line.locator] = { kind: 'file', file: bundle.find((item) => item.name === line.name).file };
+    const demo = readJson(path.join(checkout, 'stdio-mcp', 'package-lock.json')).packages[`node_modules/${DEMOSDK}`];
+    plan[demo.resolved] = { kind: 'file', file: bundle.find((item) => item.name === DEMOSDK).file };
+    const fetchDouble = createFetchPlan(plan);
+    const outDir = makeTempDir('verify-stdout');
+    const recordFile = path.join(outDir, 'approval.json');
+    const candidateDir = path.join(outDir, 'candidate');
+    writeFileSync(recordFile, JSON.stringify(record));
+    mkdirSync(candidateDir);
+    const result = spawnSync(process.execPath, [path.join(checkout, VERIFIER), '--approval-record', recordFile, '--repo', checkout, '--candidate-dir', candidateDir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...fetchDouble.env, SECRET_ENV: PRIVATE_VALUE },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const receipt = JSON.parse(result.stdout);
+    assert.deepEqual(Object.keys(receipt).sort(), ['archives', 'candidateDir', 'revision']);
+    assert.equal(receipt.archives.length, 4);
+    leaksNothing(result.stdout, result.stderr);
+  },
+  'verify-buyer-archives.stderr': () => {
+    const record = writeJsonFile({ schemaVersion: 2, revision: PRIVATE_VALUE, ownerLines: [PRIVATE_VALUE, PRIVATE_VALUE], packages: [{ name: PRIVATE_VALUE, locator: PRIVATE_VALUE }], [PRIVATE_VALUE]: 1 });
+    const run = (...flags) => spawnSync(process.execPath, [BUYER_VERIFIER, '--approval-record', record, '--repo', REPO_ROOT, ...flags], { encoding: 'utf8' });
+    for (const [flags, line] of [
+      [['--candidate-dir', path.dirname(record)], 'approval record: the owner lines are not the two approved ones'], [['--candidate-dir', record], '--candidate-dir is not an existing folder'],
+      [['--candidate-dir', PRIVATE_VALUE], '--candidate-dir is not an absolute path'], [[`--${PRIVATE_VALUE}`, 'x'], 'the arguments are not --approval-record, --repo and --candidate-dir, each once with a value'],
+    ]) {
+      const result = run(...flags);
+      assert.deepEqual([result.stdout, result.stderr], ['', `${line}\n`]);
+      leaksNothing(result.stderr);
+    }
   },
   'sdk-input.stdout': () => {
     const result = spawnSync(process.execPath, [SDK_INPUT, '--repo', sdkInputCheckout(), '--prepare', 'stdio'], { encoding: 'utf8' });
@@ -178,11 +227,12 @@ test('at this PR: gate `--scope` and the gate\'s own routes; later owners add th
     assert.deepEqual(sinks, []);
   });
 
-  await t.test('the exact-byte exception covers only the preparation writer, so the import-check wrapper stays under the diagnostic-sink scan', () => {
-    const preparation = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'preparation.mjs'), 'utf8');
-    assert.ok(EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'preparation.mjs')));
+  await t.test('the exact-byte exception covers only the preparation and test-all writers, so the import-check wrapper stays under the diagnostic-sink scan', () => {
+    for (const file of [path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')]) {
+      assert.ok(EXACT_BYTE_WRITERS.includes(file));
+      assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, file), 'utf8'), /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
+    }
     assert.ok(!EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'import-check.mjs')));
-    assert.doesNotMatch(preparation, /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
   });
 
   await t.test('a huge or malformed argument gives one bounded cause line and no echo', () => {

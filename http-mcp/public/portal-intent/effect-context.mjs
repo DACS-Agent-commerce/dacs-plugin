@@ -14,8 +14,8 @@ export async function beginProofRevision({ purchase, termsHash, wallet, message 
   return `begin:${await sha256Hex(canonicalJson({ purchase, termsHash, wallet, message }))}`;
 }
 
-/** Builds a synchronous wallet message-effect descriptor bound to one resolved revision and liveness check. */
-export function effectFor(intent, purpose, { revision, submit, live }) {
+/** Builds a synchronous wallet message-effect descriptor bound to one resolved revision and liveness check. `again`: the kept signature is sent once more. */
+export function effectFor(intent, purpose, { revision, submit, live, again = false }) {
   if (typeof revision !== 'string' || !revision || revision.length > 128) throw new TypeError('effectFor needs a resolved approval revision string');
   if (typeof submit !== 'function' || typeof live !== 'function') throw new TypeError('effectFor needs callable submit and live functions');
   return Object.freeze({
@@ -24,5 +24,6 @@ export function effectFor(intent, purpose, { revision, submit, live }) {
     purpose,
     approval() { try { return live() === true ? true : 'approval_consumed'; } catch { return 'approval_consumed'; } },
     submit,
+    ...(again && { again: true }),
   });
 }
