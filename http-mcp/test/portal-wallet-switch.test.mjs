@@ -282,6 +282,27 @@ for (const auto of [false, true]) {
     if (auto) h.destroy();
   });
 
+  test(`${entry} page: a kept payment offers its own button, one Re-check button beside it while a pause is saved, and Re-check alone once it is dropped`, async () => {
+    const second = embeddedWallet(), ext = extensionWallet(), right = embeddedWallet();
+    const h = openNative({ auto });
+    await h.start();
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    assert.deepEqual([h.buttons(), h.text().includes(PAUSED)], [[SEND_LABEL], false]);
+
+    h.state.pause = { id: 'TEST-pause' };
+    setWallet(h, { provider: second.provider });
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    assert.deepEqual([h.buttons(), h.text().includes(PAUSED)], [[SEND_LABEL, RECHECK_LABEL], true]);
+
+    // The purchase the click reads has another status, so the kept payment is dropped and its outcome is unknown.
+    Object.assign(h.state, { pause: null, status: 'payment_uncertain' });
+    setWallet(h, { provider: right.provider });
+    await h.click(SEND_LABEL);
+    assert.deepEqual([h.buttons(), h.text().includes(PAUSED), h.text().includes(CHANGED)], [[RECHECK_LABEL], false, false]);
+    assert.deepEqual([...second.calls, ...right.calls, ...ext.calls, ...h.reports()], []);
+    if (auto) h.destroy();
+  });
+
   test(`${entry} page: while a kept payment is asked for and after its /report fails, the page does not say that no wallet was asked`, async () => {
     const first = embeddedWallet(), ext = extensionWallet();
     let shown = null;

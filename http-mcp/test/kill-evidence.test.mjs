@@ -368,14 +368,12 @@ for (const [page, portalAutoAdvance] of PAGES) {
     const w = await pageWorld(t, portalAutoAdvance, page), auto = page === 'auto-advance';
     for (const status of ['payment_handoff', 'payment_uncertain', 'broadcast_reported']) for (const noted of [false, true]) {
       const label = `${status} noted=${noted}`, open = w.seed(`open-${label}`, status), paused = w.seed(`paused-${label}`, status);
-      // Without a row the default page has no click, and the automatic page keeps its Re-check, which only reads.
+      // Without a row both pages offer Re-check without paused text and without sending resume: true.
       const plain = await w.open(open, { noted });
-      assert.deepEqual(plain.labels(), auto ? [RECHECK] : [], label);
+      assert.deepEqual(plain.labels(), [RECHECK], label);
       assert.ok(!plain.text().includes('was paused while writes were stopped'), label);
-      if (auto) {
-        await plain.click(RECHECK);
-        assert.deepEqual(plain.sent.at(-1), ['auto/recheck', { token: open.token }], label);
-      }
+      await plain.click(RECHECK);
+      assert.deepEqual(plain.sent.at(-1), [auto ? 'auto/recheck' : 'protocol/recheck', { token: open.token }], label);
       w.stop();
       assert.equal((await w.post(paused, 'report', { txHash: HASH_2 })).status, 200, label);
       w.go();
@@ -389,6 +387,60 @@ for (const [page, portalAutoAdvance] of PAGES) {
     }
   });
 }
+
+test('a page that was open during the stop shows the saved pause after a refused click, and the next click resumes the purchase', async (t) => {
+  const w = await pageWorld(t, 'off', 'plain');
+  for (const status of ['agreement_pending', 'payment_handoff']) for (const refusal of ['writes_stopped', 'writes_suspended']) {
+    const label = `${status} ${refusal}`, p = w.seed(`open-${label}`, status), { sent, labels, click, h } = await w.open(p);
+    const buttons = labels();
+    w.stop();
+    if (refusal === 'writes_suspended') {
+      // Another request met the stop, and the page learns of it only after the removal.
+      assert.equal((await w.post(p, 'protocol/recheck')).body.error, 'writes_stopped', label);
+      w.go();
+    }
+    await click(RECHECK);
+    assert.deepEqual(sent.slice(-2), [['protocol/recheck', { token: p.token }], ['view', { token: p.token }]], label);
+    assert.match(h.document.getElementById('log').text, refusal === 'writes_stopped' ? /stopped/ : /paused|suspended/, label);
+    assert.deepEqual(labels(), buttons, label);
+    assert.equal(w.world.stopGuard.isSuspended(p.id), true, label);
+    if (refusal === 'writes_stopped') w.go();
+
+    w.world.calls.length = 0;
+    await click(RECHECK);
+    assert.deepEqual(sent.at(-1), ['protocol/recheck', { token: p.token, resume: true }], label);
+    assert.deepEqual(w.world.calls.map(([name]) => name), ['protocolRecheck'], label);
+    assert.equal(w.world.stopGuard.isSuspended(p.id), false, label);
+    assert.equal(h.wallet.length, 0, label);
+  }
+});
+
+for (const [page, portalAutoAdvance] of PAGES) test(`${page} page: each stop refusal of a Re-check click draws the saved pause with one button, and the next click resumes the purchase`, async (t) => {
+  const w = await pageWorld(t, portalAutoAdvance, page), first = page === 'auto-advance' ? 'auto/recheck' : 'protocol/recheck';
+  for (const code of ['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']) {
+    const p = w.seed(`click-${code}`, 'payment_uncertain');
+    let refusing = false;
+    const { h, sent, text, labels, click } = await w.open(p, { onRoute: (route) => {
+      if (!refusing || !route.endsWith('/recheck')) return undefined;
+      refusing = false;
+      w.world.stopGuard.commitObservation({ operationId: p.id, route: 'protocol/recheck', cause: 'stopped' });
+      return Promise.resolve({ ok: false, status: 409, json: async () => ({ error: code, message: `TEST ${code}` }) });
+    } });
+    assert.deepEqual([labels(), text().includes('was paused while writes were stopped')], [[RECHECK], false], code);
+    refusing = true;
+    await click(RECHECK);
+    assert.deepEqual(sent.slice(-2), [[first, { token: p.token }], ['view', { token: p.token }]], code);
+    assert.deepEqual([labels(), text().includes('was paused while writes were stopped')], [[RECHECK], true], code);
+    // The automatic page reads a saved pause as the state of the purchase, not as an error.
+    assert.equal(h.document.getElementById('log').text.includes(`TEST ${code}`), !(page === 'auto-advance' && code === 'writes_suspended'), code);
+
+    await click(RECHECK);
+    assert.deepEqual(sent.at(-1), ['protocol/recheck', { token: p.token, resume: true }], code);
+    assert.equal(w.world.stopGuard.isSuspended(p.id), false, code);
+    assert.equal(h.wallet.length, 0, code);
+    h.destroy();
+  }
+});
 
 test('an automatic check that met the stop only reads, also when the stop goes away while it waits, and a click meanwhile starts its own work', async (t) => {
   let release;

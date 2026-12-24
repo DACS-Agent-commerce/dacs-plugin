@@ -48,11 +48,14 @@ function gate() {
   return { promise, release };
 }
 
-/** What a payment would leave: seller and wallet requests, bridges, node writes, saved CREATE deliveries, relay grants and the wallet journal. */
+/**
+ * What a payment would leave: seller and wallet requests, bridges, node writes, saved CREATE deliveries, relay grants and the wallet
+ * journal. `reservations` counts the recovery rows beyond the one that is saved with each purchase.
+ */
 async function effects(world) {
   const { h, captured, counters, node } = world;
   return { sellerRequests: counters.sellerRequests, walletRequests: counters.walletRequests, bridges: captured.bridges.length, broadcasts: node.writes.length,
-    deliveries: countRows(h, 'agreement_create_deliveries'), relayGrants: countRows(h, 'relay_capabilities'), reservations: countRows(h, 'purchase_session_recovery'),
+    deliveries: countRows(h, 'agreement_create_deliveries'), relayGrants: countRows(h, 'relay_capabilities'), reservations: countRows(h, 'purchase_session_recovery') - purchaseRows(world).length,
     journal: JSON.stringify(await h.app.services.clientJournal.entries()) };
 }
 
@@ -552,6 +555,11 @@ test('a paid prepare signs and sends nothing when the recovery gate has failed',
   const signatures = t.mock.method(buyer.user.wallet, 'signHex').mock, before = await effects(world);
   world.h.app.db.exec('CREATE TRIGGER no_reservation BEFORE INSERT ON purchase_session_recovery BEGIN SELECT RAISE(ABORT, \'the recovery gate has failed\'); END');
   assert.throws(() => world.h.app.services.switchOn.reserveEffectIds({ operationId: 'pur_AAAAAAAAAAAAAAAA', accountId: buyer.accountId, wallet: buyer.wallet, effect: 'approve' }));
+  // The purchase and its recovery row are saved together, so without the row there is no purchase either.
+  await assert.rejects(prepare(world, buyer), /the recovery gate has failed/);
+  assert.deepEqual(purchaseRows(world), []);
+  assert.deepEqual([await effects(world), signatures.callCount()], [before, 0]);
+  world.h.app.db.exec('DROP TRIGGER no_reservation');
   const { created, operation } = await prepare(world, buyer);
   assert.deepEqual([created, operation.status], [true, 'agreement_pending']);
   assert.deepEqual([await effects(world), signatures.callCount()], [before, 0]);
@@ -586,11 +594,12 @@ test('a portal purchase action on a prepared purchase stays held before any list
     const page = await postJson(world.h, `/portal/api/purchase/${prepared.id}/challenge`, { token: args.token, address: wallet });
     assert.deepEqual([page.status, page.body.error], [409, HELD.code]);
     await assert.rejects(purchases.issueApprovalChallenge(args), HELD);
-    const saved = databaseRows(world.h.app.db);
+    const saved = databaseRows(world.h.app.db), row = recoveryRow(world.h, prepared.id);
+    assert.deepEqual([row.state, row.revision], ['active', 1], 'the row that prepare saved');
     for (const action of SESSION_BEGIN_ACTIONS) {
       for (const named of [accountId, 'another']) {
         await assert.rejects(composition.invokeBuyerBegin(purchases, { accountId: named, wallet, action, args }), HELD, `${action}: the hold answers before the buyer is compared`);
-        assert.deepEqual([recoveryRow(world.h, prepared.id), databaseRows(world.h.app.db)], [undefined, saved], `${action}: nothing was reserved`);
+        assert.deepEqual([recoveryRow(world.h, prepared.id), databaseRows(world.h.app.db)], [row, saved], `${action}: nothing was reserved`);
       }
     }
   }
@@ -638,11 +647,12 @@ test('Start and Pay are both refused while purchases are held, and nothing is si
   const holder = { token: tokenOf(approvalUrl), address: buyer.wallet }, signed = signatures.map((mock) => mock.callCount());
   const post = (step, body = holder) => postJson(world.h, `/portal/api/purchase/${prepared.id}/${step}`, body);
   // A complete body on each of the six Start routes stops at the hold: before the purchase is read, so before any client step or reservation.
-  const reads = t.mock.method(ops, 'getByHandoff').mock, entered = world.captured.protocols.length;
+  const reads = t.mock.method(ops, 'getByHandoff').mock, entered = world.captured.protocols.length, row = recoveryRow(world.h, prepared.id);
+  assert.deepEqual([row.state, row.revision], ['active', 1], 'the row that prepare saved');
   for (const step of START_ROUTES) {
     const answer = await post(step, startBody(step, holder));
     assert.deepEqual([answer.status, answer.body.error, membersIn(answer.body, ['start', 'agreement', 'delegation', 'identity', 'delivery'])], [409, HELD.code, []], step);
-    assert.deepEqual([reads.callCount(), switchOn.starts.current(prepared.id), recoveryRow(world.h, prepared.id)], [0, null, undefined], step);
+    assert.deepEqual([reads.callCount(), switchOn.starts.current(prepared.id), recoveryRow(world.h, prepared.id)], [0, null, row], step);
     assert.deepEqual([databaseRows(world.h.app.db), await effects(world), signatures.map((mock) => mock.callCount())], [rows, before, signed], step);
   }
   assert.equal(world.captured.protocols.length, entered);

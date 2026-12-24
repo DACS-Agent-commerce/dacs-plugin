@@ -13,7 +13,7 @@ const { openDatabase } = await import('../src/store/database.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
-const { includedAnswers, paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
+const { includedAnswers, paidPurchase, paymentNode, until } = await import('./helpers/paid-readback-world.mjs');
 const { outsideRecovery, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 
 const OTHER = createEphemeralWallet().address, HELD = 'recovery_readback_only';
@@ -54,7 +54,7 @@ for (const [name, reported] of [['whose hash was reported', true], ['whose broad
 
 test("a delivery that stops with the server, or meets a seller who is offline, is not started again by a later start; the page and the chat say paid with the delivery open, and the page's check goes on with it", async (t) => {
   let seller = 'offline';
-  const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' }, delivery: async () => {
+  const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' }, delivery: async () => {
     if (seller === 'offline') throw Object.assign(new Error('TEST seller offline'), { code: 'upstream_unavailable' });
   } });
   const { ops } = p.services(), { db } = p.w.h.app, { state } = ops.get(p.accountId, p.operationId);
@@ -81,16 +81,12 @@ test("a delivery that stops with the server, or meets a seller who is offline, i
   assert.deepEqual([p.deliveries.length, started(p)], [1, 1], 'a later start begins no second delivery');
   await told();
 
-  for (const [index, path] of ['auto/recheck', 'protocol/recheck'].entries()) {
-    assert.notEqual((await post(path)).status, 200, `${path}: the seller is still offline`);
-    assert.equal(p.deliveries.length, 2 + index, `${path} goes on with the delivery`);
-  }
+  assert.notEqual((await post('protocol/recheck')).status, 200, 'protocol/recheck: the seller is still offline');
+  assert.equal(p.deliveries.length, 2, 'protocol/recheck goes on with the delivery');
   await told();
   seller = 'online';
-  for (const [index, path] of ['auto/recheck', 'protocol/recheck'].entries()) {
-    const { status, body } = await post(path);
-    assert.deepEqual([status, body.error, body.status, p.deliveries.length], [200, undefined, 'settled_verified', 4 + index]);
-  }
+  const { status, body } = await post('protocol/recheck');
+  assert.deepEqual([status, body.error, body.status, p.deliveries.length], [200, undefined, 'settled_verified', 3]);
   nothingAsked(p);
 });
 
@@ -178,7 +174,7 @@ test('with the client package held as a whole the purchase stays held after a re
 });
 
 test('a restart under the stop file changes nothing; once the file is gone, a restart verifies the paused purchase but starts no delivery, and the click goes on with it once', async (t) => {
-  const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' } }), kill = join(p.w.h.config.dataDir, 'KILL');
+  const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } }), kill = join(p.w.h.config.dataDir, 'KILL');
   const token = p.services().ops.handoffTokenFor(p.operationId), post = (path, body = {}) => postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${path}`, { token, ...body });
   const paused = () => p.w.h.app.db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(p.operationId) !== undefined;
   writeFileSync(kill, '');
@@ -191,7 +187,7 @@ test('a restart under the stop file changes nothing; once the file is gone, a re
   await wait(300);
   assert.deepEqual(await told(), { status: 'settled_verified', verified: true, held: false });
   assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'the file is gone, the pause is not');
-  for (const path of ['auto/recheck', 'protocol/recheck']) assert.deepEqual([(await post(path)).body.error, p.deliveries.length], ['writes_suspended', 0], path);
+  assert.deepEqual([(await post('protocol/recheck')).body.error, p.deliveries.length], ['writes_suspended', 0], 'protocol/recheck');
   assert.equal((await post('protocol/recheck', { resume: true })).status, 200);
   assert.deepEqual([p.deliveries, paused()], [[p.operationId], false]);
   nothingAsked(p);
@@ -278,4 +274,56 @@ test('one start reads at most 20 purchases, one at a time and a second apart, an
   const slow = await bounded(10, 18_000);
   assert.deepEqual([slow.read.map(([, at]) => at), slow.left], [[1_000, 20_000, 39_000, 58_000], [6]]);
   assert.deepEqual((await bounded(0, 1)).pauses, []);
+});
+
+test('a loopback node that marks only the payment reads simulated is saved as simulated after a restart, while a remote node stays public-chain-read', async (t) => {
+  const LOOPBACK = 'https://127.0.0.1:9';
+  for (const [label, rpcUrl, expected] of [['loopback', LOOPBACK, 'simulated-fixture'], ['remote', undefined, 'public-chain-read']]) {
+    await t.test(label, async (t) => {
+      const node = paymentNode();
+      const local = rpcUrl && { settings: { chain: { rpcUrl, network: 'demos-testnet', timeoutMs: 10_000 } },
+        fetchImpl: (input, init) => (new URL(input).origin === rpcUrl ? node.fetch(input, init) : fetch(input, init)) };
+      const p = await paidPurchase(t, { node, ...local });
+      node.headers = { 'x-dacs-simulation': 'fixture' };
+      assert.equal(await p.restart(), 'verified');
+      assert.equal((await p.state()).chainMode, expected);
+    });
+  }
+});
+
+test('a refused opening of the readback source is forgotten and the next purchase opens it again', async (t) => {
+  const p = await paidPurchase(t), { db, services } = p.w.h.app, holds = new Map([[p.operationId, HELD]]);
+  const { restartParts } = services.switchOn;
+  let opens = 0, closed = 0;
+  const openSource = async () => {
+    opens += 1;
+    if (opens === 1) throw Object.assign(new Error('TEST open failed'), { code: 'open_failed' });
+    const opened = await restartParts.openSource();
+    return { chainReader: () => opened.chainReader(), readRpc: (...args) => opened.readRpc(...args), async close() { closed += 1; await opened.close(); } };
+  };
+  const { check, due, close } = createRestartCheck({ parts: { ...restartParts, openSource }, db, ops: services.ops, coordinates: services.coordinates,
+    journal: services.clientJournal, held: holds, deliver: async () => {}, now: Date.now });
+  const [purchase] = due();
+  assert.equal(await check(purchase, new AbortController().signal), 'chain_unavailable');
+  assert.equal(await check(purchase, new AbortController().signal), 'verified');
+  await close();
+  assert.deepEqual([opens, closed], [2, 1]);
+});
+
+test('the readback closes its source when a run ends with an error, and logs a close error too', async () => {
+  for (const [label, dueFails, closeFails] of [['run error', true, false], ['run and close error', true, true], ['close error', false, true]]) {
+    const logs = [];
+    let closed = 0;
+    const note = (event, fields) => logs.push([event, fields.cause]);
+    const stop = startRestartReadback({
+      due() { if (dueFails) throw Object.assign(new Error('TEST due failed'), { code: 'due_failed' }); return []; },
+      check: async () => 'pending',
+      async close() { closed += 1; if (closeFails) throw Object.assign(new Error('TEST close failed'), { code: 'close_failed' }); },
+      drain: async () => {}, logger: { info: note, warn: note }, now: () => 0, pause: async () => {},
+    });
+    await stop();
+    assert.equal(closed, 1, label);
+    assert.deepEqual(logs, [...(dueFails ? [['purchase_restart_readback_failed', 'due_failed']] : []),
+      ...(closeFails ? [['purchase_restart_readback_close_failed', 'close_failed']] : [])], label);
+  }
 });

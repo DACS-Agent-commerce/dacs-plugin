@@ -17,6 +17,9 @@ export const WALLET_RELEASE_STATES = Object.freeze(['free', ...Object.keys(RELEA
 // The statuses with a payment that may have been sent. The client allows a cancel at the first and the last.
 export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
 
+/** The text of a purchase from before recovery rows were written by `prepare`. The server doesn't know how far it got, so it says no more. */
+export const EARLIER_VERSION_TEXT = 'This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat. While no wallet has fetched its request, you can end it with No on its page. The server does not know whether something was signed or paid for it. Do not pay again.';
+
 /** Returns the fixed text of a purchase refusal code, or null for a code that keeps the client's message. */
 export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : null);
 
@@ -24,9 +27,9 @@ export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFU
 export const walletReleaseText = release => (release && RELEASES[release.state]?.(release.purchaseId)) ?? null;
 
 /** Returns the text of a payment that is not proven, or null when it is verified or the purchase has no open payment. */
-export function paymentStatusText({ status, outcome }) {
+export function paymentStatusText({ status, outcome, held = false }) {
   if (outcome === 'verified' || !PAYMENT_OPEN_STATUSES.includes(status)) return null;
-  return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
+  return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' || held ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
 }
 
 /** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */

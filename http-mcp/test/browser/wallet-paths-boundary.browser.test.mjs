@@ -1397,12 +1397,14 @@ test('the page distinguishes a refusal before signing from a lost confirmation a
         assert.equal(reply.error.code, 'outcome_unknown', label);
         assert.equal(reply.error.cause, label === 'confirm' ? 'confirm_unknown' : 'payment_cancelled', label);
         assert.equal(reply.data.hash, w.signed.hash, label);
-        const expected = `Payment outcome unknown: the wallet may have sent transaction ${w.signed.hash}. It was not retried. Do not start another payment. Keep your order number: purchase. This page shows the payment once the server finds it on the chain.`;
-        assert.deepEqual(reports, [{ token: 'TEST', walletError: expected, txHash: w.signed.hash }], label);
+        const unknown = `Payment outcome unknown: the wallet may have sent transaction ${w.signed.hash}. It was not retried. Do not start another payment. Keep your order number: purchase.`;
+        const expected = label === 'confirm' ? `${unknown} Use “Re-check DACS steps” to check again.` : unknown;
+        assert.deepEqual(reports, [{ token: 'TEST', walletError: unknown, txHash: w.signed.hash }], label);
         assert.ok(text.includes(expected), text);
+        assert.equal(text.includes('“Re-check DACS steps”'), label === 'confirm', text);
         assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/, label);
         assert.ok(!log.includes(STOPPED_UNCLEAR), log);
-        assert.deepEqual(buttons, [], label);
+        assert.deepEqual(buttons, label === 'confirm' ? ['Re-check DACS steps'] : [], label);
         assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:purchase')), { nonce: 1, txHash: w.signed.hash }, label);
       }
     } finally {

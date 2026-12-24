@@ -68,12 +68,12 @@ export const includedAnswers = (signed, blockNumber = PAID_BLOCK) => ({ status: 
  * `restart(after)`, which restarts the app, calls `after` and resolves the next outcome, and `secondServer(logs)`, which
  * starts another app on the same data folder. With `client.held` set to true the client answers as a package held as a whole.
  */
-export async function paidPurchase(t, { node = paymentNode(), reported = true, retained = true, signed: given, terms: changeTerms, settings, fetchImpl, nodeWalletNamespace, delivery, client = {} } = {}) {
+export async function paidPurchase(t, { node = paymentNode(), reported = true, retained = true, signed: given, terms: changeTerms, settings, configure, fetchImpl, nodeWalletNamespace, delivery, client = {} } = {}) {
   const deliveries = [];
   const recheck = async (operation) => { deliveries.push(operation.id); await delivery?.(operation); return operation; };
   const base = { ...installedClient, createPurchaseService: (options) => installedClient.createPurchaseService(client.held ? { ...options, passiveOnly: true } : options) };
   const purchaseClientNamespace = sessionProtocolClient(base, { recheck });
-  const w = await admittedSessionWorld(t, { node, settings, ...(nodeWalletNamespace ? { nodeWalletNamespace } : {}), appOptions: { purchaseClientNamespace, ...(fetchImpl ? { fetchImpl } : {}) } });
+  const w = await admittedSessionWorld(t, { node, settings, configure, ...(nodeWalletNamespace ? { nodeWalletNamespace } : {}), appOptions: { purchaseClientNamespace, ...(fetchImpl ? { fetchImpl } : {}) } });
   const buyer = await w.linkBuyer(), { prepared, journal, sourceCapability } = await w.openSession(buyer);
   const services = () => w.h.app.services, { accountId, wallet } = buyer, operationId = prepared.id;
   const terms = changeTerms?.(prepared.terms) ?? prepared.terms;

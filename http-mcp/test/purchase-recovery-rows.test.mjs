@@ -54,12 +54,14 @@ test("the gate runs exactly once before each admitted action, never for prepare 
   assert.deepEqual(calls, []);
 });
 
-test("the first admitted effect writes one row with the account, wallet, link generation, startup binding digest and reserved ids before the client is reached", async t => {
-  const { h, seed, entries, accountId, wallet } = await recoveryWorld(t);
-  const args = seed();
+test("the first admitted effect finds one row with the account, wallet, link generation, startup binding digest and reserved ids and writes none", async t => {
+  const { h, seed, reserve, entries, accountId, wallet } = await recoveryWorld(t);
+  const args = seed(), ids = reserve(args), saved = recoveryRow(h, args.operationId);
   await assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('agreement_payment_held'));
   const { row } = entries[0];
   assert.ok(row, 'the reservation must exist at client entry');
+  assert.deepEqual(row, saved);
+  assert.deepEqual({ startId: row.start_id, deliveryId: row.delivery_id }, ids);
   assert.deepEqual([row.operation_id, row.account_id, row.wallet, row.binding_generation, row.startup_binding_digest],
     [args.operationId, accountId, wallet, h.app.services.accounts.walletLinkGeneration(wallet), h.app.services.switchOn.currentBindingDigest()]);
   for (const id of [row.delivery_id, row.start_id]) assert.match(id, /^[\w-]{22}$/);
@@ -69,8 +71,9 @@ test("the first admitted effect writes one row with the account, wallet, link ge
 });
 
 test("two first effects of one purchase started together share one row and the same reserved ids", async t => {
-  const { h, seed, entries } = await recoveryWorld(t);
+  const { h, seed, reserve, entries } = await recoveryWorld(t);
   const args = seed();
+  reserve(args);
   await Promise.all([1, 2].map(() => assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('agreement_payment_held'))));
   assert.equal(entries.length, 2);
   assert.ok(entries.every(entry => entry.row), 'both calls must see the reservation at client entry');
@@ -151,8 +154,9 @@ test("a malformed reservation is refused before any row is written", async t => 
 });
 
 test("exactly the purchase actions after prepare and the two begin steps can be reserved, and no other name can", async t => {
-  const { h, seed, wallet, accountId } = await recoveryWorld(t), { switchOn } = h.app.services;
-  const fields = { operationId: seed().operationId, accountId, wallet };
+  const { h, seed, reserve, wallet, accountId } = await recoveryWorld(t), { switchOn } = h.app.services;
+  const args = seed(), fields = { operationId: args.operationId, accountId, wallet };
+  reserve(args);
   // Every name this server lists, the client's two members it does not hand on and names close to the two begin steps.
   const names = new Set([...PURCHASE_SERVICE_ACTIVE, ...PURCHASE_SERVICE_PASSIVE, ...SESSION_BEGIN_ACTIONS, 'actionsAdmitted', 'verifyDealPassive', 'agreementBegin', 'agreementbeginrequest',
     'agreementBeginAccept ', 'sessionBeginRequest', 'sessionBeginAccept', 'begin', '', null, 0]);
@@ -333,9 +337,12 @@ test("starting from a fresh buyer session (the facade may bind it through the no
   const { operation } = await prepare('new');
   assert.equal(deliveryCalls.callCount(), 0);
   assert.deepEqual([operation.status, operation.terms.protocol.profile], ['agreement_pending', AGREEMENT_PROFILE]);
-  assert.equal(recoveryRow(h, operation.id), undefined);
+  const row = recoveryRow(h, operation.id);
+  assert.deepEqual([row.account_id, row.wallet, row.binding_generation, row.startup_binding_digest, row.state, row.revision],
+    [world.accountId, world.wallet, h.app.services.accounts.walletLinkGeneration(world.wallet), sdk.currentBindingDigest(), 'active', 1]);
   // It is an Agreement purchase, so the missing gate is what refuses its next action.
   await assert.rejects(sdk.purchases.prepareHandoff({ operationId: operation.id, accountId: world.accountId }), expectCode('recovery_gate_missing'));
+  assert.deepEqual(recoveryRow(h, operation.id), row);
   assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n, 0);
   assert.deepEqual(await journal.entries(), entries);
   assert.deepEqual(effects(), before);
@@ -355,11 +362,12 @@ test("a row changed to `recovering` or `terminal` while its operation is not in 
 test("a purchase that settles or is cancelled while the app runs still passes the recovery gate for its later payment actions, and its row stays active", async t => {
   const actions = ['completionRequest', 'completionCountersign', 'protocolRecheck', 'reportWalletResult'];
   for (const action of actions) {
-    const { h, seed, entries, accountId, wallet } = await recoveryWorld(t, [...actions, 'prepareHandoff']);
+    const { h, seed, reserve, entries, accountId, wallet } = await recoveryWorld(t, [...actions, 'prepareHandoff']);
     const { ops, purchases, accounts } = h.app.services, args = seed();
+    reserve(args);
     await assert.rejects(purchases.prepareHandoff(args), expectCode('agreement_payment_held'));
     const saved = recoveryRow(h, args.operationId);
-    assert.ok(saved, 'the handoff must reserve the purchase before later payment actions');
+    assert.ok(saved, 'the purchase must have its row before later payment actions');
     assert.deepEqual([saved.state, saved.revision], ['active', 1]);
     const payment = action === 'reportWalletResult';
     // A settled purchase has its seller commitment saved, so its recheck is a recovery and not a new order step.
