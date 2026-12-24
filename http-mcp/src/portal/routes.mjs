@@ -444,10 +444,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // Says that a native payment was not sent, from saved facts only: signed admission runs and granted this handoff, the wallet's error
   // came after the handoff, no event or kept report names a hash, and the relay took no signed step for it. It is worked out on each
   // read and never saved. A fact that is missing or cannot be read leaves the member out.
-  const notSent = ({ id: operationId, accountId }) => {
+  const notSent = ({ id: operationId, accountId }, read = null) => {
     try {
       if (!signedAdmission || !signedLane) return {};
-      const { operation, coordinates, history, protocol } = purchases.status(accountId, operationId);
+      const { operation, coordinates, history, protocol } = read ?? purchases.status(accountId, operationId);
       const handoff = history.findLastIndex(({ type }) => type === 'payment_handoff'), since = history.slice(handoff + 1);
       return handoff >= 0 && protocol?.nativePayment && ['payment_handoff', 'payment_uncertain'].includes(operation.status)
         && since.some(({ type }) => type === 'wallet_error') && !coordinates?.reportedTxHash && !since.some(({ data }) => data?.txHash || data?.hashNamed)
@@ -486,7 +486,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const current = purchases.portalOperation(req.params.id, req.body?.token);
     // The saved row keeps its status until an action saves the expiry. The page is given the client's status read, which
     // shows a purchase past its approval window as expired.
-    return purchaseView(current, { ...ended, ...notSent(current) }, identity, purchases.status(current.accountId, current.id).operation.status);
+    const read = purchases.status(current.accountId, current.id);
+    return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status);
   }));
   // The buyer's No, before any wallet fetched the Agreement request. It signs nothing, so the link's token alone allows it.
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', stopMiddleware, json, api(async (req) => {
