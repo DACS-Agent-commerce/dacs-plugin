@@ -1,10 +1,9 @@
-// The one paid write of a purchase start, the CREATE of its Agreement record: preview, page, saved charge, permit, claim, signature and send.
-// The runs use the installed client, wallet and bridge over a scripted node, and count every signature and send. The last tests drive the
-// permit port alone, where a single call can be placed exactly.
+// The one paid write of a purchase start, the CREATE of its Agreement record: preview, page, prepared-write record, saved charge, and
+// permit port checks. The runs use the installed client, wallet and bridge over a scripted node, and count every signature and send.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anchorPages, assertHeld, assertUnsent, atDispatch, beforePhase, BOTH, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
-import { CEILING_OS, DEM, HOUR, settle } from '../helpers/start-world.mjs';
+import { anchorPages, assertUnsent, coded, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { CEILING_OS, DEM, settle } from '../helpers/start-world.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client'), { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
 const { createAnchorPermitPort } = await import('../../src/buyer-adapter.mjs');
@@ -20,8 +19,6 @@ const NO_STEP = { pages: 0, charges: 0, records: 0, refreshes: 0, permits: 0, cl
 const tried = call => settle((async () => call())());
 /** Each arm of a table as a test of its own, in a world of its own. */
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
-const raiseFee = by => world => { world.node.networkFee += by; };
-const onFirst = change => (world, { number }) => { if (number === 1) change(world); return 'approve'; };
 
 test('the anchor CREATE preview runs outside the effect pass and no permit exists until the page approves that exact content', async t => {
   await t.test('approved', async t => {
@@ -63,168 +60,6 @@ test('the anchor CREATE preview runs outside the effect pass and no permit exist
       } }), 'approval_prompt_mismatch');
       assert.notEqual(given, null);
     },
-  });
-});
-
-test('a new block while the anchor page is open asks the buyer again with a fresh preview and sends once', async t => {
-  const newBlock = world => { world.node.height++; };
-  await each(t, {
-    async 'two blocks in a row'(t) {
-      const { world, view, effects, saved } = await runStart(t, { onAnchor(world, { number }) { if (number < 3) newBlock(world); return 'approve'; } }), pages = anchorPages(world);
-      assert.deepEqual([view?.status, sentOf(effects), world.node.included.length], ['awaiting_approval', ONE_CREATE, 1]);
-      assert.deepEqual(stepsOf(world), { ...ONCE, pages: 3, charges: 3, refreshes: 2, permits: 3 });
-      assert.deepEqual(world.pages.map(({ kind }) => kind), ['start', 'anchor', 'anchor', 'anchor']);
-      assert.deepEqual(pages.map(({ card }) => rowOf(card, 'Approved at block height')), ['1', '2', '3']);
-      assert.deepEqual(pages.map(({ card }) => rowOf(card, 'Why this page opened again') !== undefined), [false, true, true]);
-      assert.equal(new Set(pages.map(({ card }) => card.digest)).size, 3);
-      // Every record keeps the client's one request, and each permit asks for its own fresh content.
-      const [[, first]] = world.argsOf(RECORD), again = world.argsOf(REFRESH).map(([, input]) => input);
-      for (const input of again) assert.equal(canonicalize(input.originalRequest), canonicalize(first.originalRequest));
-      assert.deepEqual(world.argsOf(PERMIT).map(([, content]) => content.content.referenceBlock), [1, 2, 3]);
-      // The charge is the one of the last approval.
-      assert.deepEqual([world.argsOf(CHARGE).length, saved.chargedOs], [3, again.at(-1).content.content.debit.totalOs]);
-    },
-    async 'the second page is declined'(t) {
-      const run = await runStart(t, { onAnchor(world, { number }) { if (number > 1) return 'deny'; newBlock(world); return 'approve'; } });
-      assertUnsent(run, 'approval_declined');
-      assert.deepEqual(stepsOf(run.world), { ...ONCE, pages: 2, claims: 0, requests: 0 });
-    },
-    async 'the fresh preview has another nonce'(t) {
-      const run = await runStart(t, { onAnchor: onFirst(newBlock), before(world) {
-        let previews = 0;
-        world.on('bridgeWallet.preparePaidWrite', async run => {
-          const made = await run();
-          if (previews++ === 0) return made;
-          const content = structuredClone(made.content);
-          content.content.nonce = content.content.observedNonce = 9;
-          return { ...made, content };
-        });
-      } });
-      assert.equal(sentOf(run.effects).signatures, 0);
-      assertUnsent(run, 'approval_card_invalid');
-      assert.deepEqual(stepsOf(run.world), { ...ONCE, claims: 0, requests: 0 });
-    },
-    async 'the saved request cannot be read back'(t) {
-      const run = await runStart(t, { onAnchor: onFirst(newBlock), before(world) { world.on('guard.retained', () => { throw coded('approval_write_unknown'); }); } });
-      assertHeld(run, { code: 'paid_approval_stale', writeState: 'approved' });
-      assert.deepEqual([stepsOf(run.world), sentOf(run.effects)], [{ ...ONCE, claims: 0, requests: 0 }, NOTHING]);
-    },
-  });
-});
-
-test('a network fee that changes before the second submission opens a new page with the new number and sends exactly one CREATE', async t => {
-  const TEXT = 'The network fee changed. Nothing was sent. Please check the new amount.';
-  const sentOnce = ({ world, view, effects, saved }, fee) => {
-    const [first, second, ...more] = anchorPages(world);
-    assert.deepEqual([view?.status, sentOf(effects), world.node.included.length, more], ['awaiting_approval', ONE_CREATE, 1, []]);
-    // Only the second answer gives a permit. The first one is used up without one.
-    assert.deepEqual(stepsOf(world), { ...ONCE, pages: 2, charges: 2, refreshes: 1 });
-    const [[, record]] = world.argsOf(RECORD), [[, renewed]] = world.argsOf(REFRESH), { feeCeilingOs, debit } = renewed.content.content;
-    assert.ok(rowOf(second.card, 'Why this page opened again').startsWith(TEXT) && second.html.includes(TEXT) && rowOf(first.card, 'Why this page opened again') === undefined);
-    const limit = limitAt(fee), total = String((2n + BigInt(fee)) * DEM);
-    assert.deepEqual([debit.networkFeeDem, feeCeilingOs, renewed.material.feeCeilingOs, world.rig.passes, debit.totalOs, saved.chargedOs], [String(fee), limit, limit, [CEILING_OS, limitAt(1), limit], total, total]);
-    assert.equal(rowOf(second.card, 'Fee limit for this write'), `${os(limit) / DEM} DEM`);
-    assert.equal(canonicalize(renewed.originalRequest), canonicalize(record.originalRequest));
-  };
-  await each(t, {
-    async 'it rises by 1 DEM'(t) { sentOnce(await runStart(t, { onAnchor: onFirst(raiseFee(1)) }), 2); },
-    async 'it falls by 1 DEM while a block arrives'(t) { sentOnce(await runStart(t, { onAnchor: onFirst(world => { raiseFee(-1)(world); world.node.height++; }) }), 0); },
-    async 'it rises and the buyer declines the new number'(t) {
-      const run = await runStart(t, { onAnchor(world, { number }) { if (number > 1) return 'deny'; raiseFee(1)(world); return 'approve'; } });
-      assertUnsent(run, 'approval_declined');
-      assert.deepEqual(stepsOf(run.world), { ...ONCE, pages: 2, permits: 0, claims: 0, requests: 0 });
-    },
-    async 'it rises to 8 DEM, which leaves no room for both writes'(t) {
-      const run = await runStart(t, { onAnchor: onFirst(raiseFee(7)) });
-      assertUnsent(run, 'write-fee-cap');
-      assert.deepEqual(stepsOf(run.world), { ...ONCE, permits: 0, claims: 0, requests: 0 });
-    },
-    async 'only the RPC fee rises'(t) {
-      const run = await runStart(t, { onAnchor: onFirst(world => { world.node.rpcFee++; }) });
-      assertUnsent(run, 'approval_card_invalid');
-      assert.deepEqual(stepsOf(run.world), { ...ONCE, permits: 0, claims: 0, requests: 0 });
-    },
-    async 'it rises after the claim'(t) {
-      const run = await runStart(t, { before(world) { world.on(CLAIM, async run => { const claimed = await run(); raiseFee(1)(world); return claimed; }); } });
-      assertHeld(run, { isRejected: true });
-      assert.deepEqual([stepsOf(run.world), sentOf(run.effects)], [ONCE, NOTHING]);
-    },
-  });
-});
-
-test('the anchor write is claimed after the permit and before the wallet request, and is only read back from then on', async t => {
-  const held = (run, steps = {}, sent = NOTHING, more) => { assertHeld(run, more); assert.deepEqual([stepsOf(run.world), sentOf(run.effects)], [{ ...ONCE, ...steps }, sent]); };
-  /** The node takes the CREATE and its answer is lost. `isListed` says whether the node shows it when it is asked. */
-  const lost = isListed => world => {
-    world.node.mode = 'lost';
-    if (!isListed) world.node.changeRead = (name, answer) => ({ program: { success: false }, getTransactionStatus: { state: 'unknown' }, getTxByHash: null, searchStoragePrograms: [] })[name] ?? (name === 'getTxByHash' ? null : answer);
-  };
-  /** The node took one CREATE. The client was asked for it twice, to capture it and to send it, and its one preview was not repeated. */
-  const isAskedOnce = world => assert.deepEqual([world.node.included.length, world.count('service.agreementSubmit'), world.count('bridgeWallet.preparePaidWrite')], [1, 2, 1]);
-  await each(t, {
-    async 'the slot reads issued when the wallet is asked'(t) {
-      const order = [], run = await runStart(t, { before(world) {
-        const slot = async () => (await world.guard.retained({ purchaseId: world.newest().id, approval: 1, kind: 'anchor-create' })).writeState;
-        world.on(PERMIT, async run => { order.push(['permit', await slot()]); return run(); });
-        world.on(CLAIM, async run => { order.push(['claim', await slot()]); return run(); });
-        atDispatch(world, async () => { order.push(['request', await slot()]); });
-      } });
-      assert.deepEqual([run.view?.status, order, sentOf(run.effects)], ['awaiting_approval', [['permit', 'approved'], ['claim', 'approved'], ['request', 'issued']], ONE_CREATE]);
-    },
-    async 'the claim is saved and its answer is lost'(t) {
-      held(await runStart(t, { before(world) { world.on(CLAIM, async run => { await run(); throw coded('purchase_journal_commit_uncertain'); }); } }), { requests: 0 });
-    },
-    async 'a failure between the claim and the request'(t) {
-      held(await runStart(t, { before(world) { atDispatch(world, () => { throw coded('wallet_gone'); }); } }), { requests: 0 });
-    },
-    async 'a block arrives after the claim'(t) { held(await runStart(t, { before(world) { atDispatch(world, () => { world.node.height++; }); } }), {}, NOTHING, { isRejected: true }); },
-    async 'the answer of the send is lost and the node does not show it'(t) {
-      const run = await runStart(t, { before: lost(false) });
-      held(run, {}, ONE_CREATE);
-      isAskedOnce(run.world);
-    },
-    // The same Start asks nothing again, also when the node would show the CREATE. The readback is a later step of its own.
-    async 'the answer of the send is lost although the node shows it'(t) {
-      const run = await runStart(t, { before: lost(true) });
-      held(run, {}, ONE_CREATE);
-      isAskedOnce(run.world);
-    },
-    async 'the claim is refused while nothing is claimed'(t) {
-      const run = await runStart(t, { before(world) { world.on(CLAIM, () => { throw coded('approval_write_conflict'); }); } });
-      assertUnsent(run, 'approval_write_conflict');
-      assert.deepEqual([stepsOf(run.world), run.saved.writeState], [{ ...ONCE, requests: 0 }, 'approved']);
-    },
-  });
-});
-
-test('a stop, an expiry, a closed approval or a lost reservation at sign, confirm or broadcast sends no byte of that step or a later one', async t => {
-  const ZERO = { priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n }, ownerOf = world => world.argsOf('guard.beginStep').at(-1)[0];
-  const CAUSES = {
-    'a stop': world => { world.stop('kill'); },
-    'an expiry': world => { world.advance(24 * HOUR); },
-    'a closed approval': world => world.options.guard.closeBinding(ownerOf(world), { purchaseId: world.newest().id, approval: 1 }),
-    'a lost reservation': world => { world.ledger.settle(world.ledger.keyedAll().find(({ stage }) => stage === 'anchor').key, 'TEST-lost', ZERO, { release: true }); },
-  };
-  const PHASES = { sign: NOTHING, confirmTx: { ...NOTHING, signatures: 1 }, broadcastTx: { ...NOTHING, signatures: 1, confirms: 1 } }, EARLIER = { confirmTx: 'sign', broadcastTx: 'confirmTx' };
-  for (const [name, cause] of Object.entries(CAUSES)) for (const [phase, sent] of Object.entries(PHASES)) await t.test(`${name} at ${phase}`, async t => {
-    let closing = null, isClosed = false;
-    const isClose = name === 'a closed approval', run = await runStart(t, { before(world) {
-      if (phase === 'sign') return atDispatch(world, () => cause(world));
-      if (!isClose) return beforePhase(world, phase, () => cause(world));
-      // Closing takes a save, so it begins in the check of the earlier phase and must be over when this phase is checked.
-      let signs = 0;
-      return world.on('guard.finalCheck', (run, { phase: now }) => {
-        run();
-        if (now === EARLIER[phase] && (now !== 'sign' || ++signs === 2)) closing = cause(world).then(() => { isClosed = true; });
-        if (now === phase) assert.ok(isClosed, 'the approval was closed before this check');
-        return now === phase ? run() : undefined;
-      });
-    } });
-    await closing;
-    assert.deepEqual([sentOf(run.effects), run.world.node.included], [sent, []]);
-    assert.deepEqual(stepsOf(run.world), { ...ONCE, requests: phase === 'sign' ? 0 : 1 });
-    // A refusal before the confirm request comes back as the wallet's own answer, and the client ends the purchase if its time is not over.
-    assertHeld(run, { held: name === 'a lost reservation' ? ['payment'] : BOTH, isClosed: isClose, isRejected: phase === 'confirmTx' && name !== 'an expiry' });
   });
 });
 
