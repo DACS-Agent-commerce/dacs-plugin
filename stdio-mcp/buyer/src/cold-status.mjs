@@ -7,7 +7,7 @@ import {createPurchaseViewMapper} from './buyer-adapter.mjs';
 import {createPurchaseJournal} from './journal.mjs';
 import {readKeystoreAddress} from './keystore-address.mjs';
 import {outcomeOf} from './outcomes.mjs';
-import {isPurchaseId} from './purchase-id.mjs';
+import {firstPurchaseKey, isPurchaseId} from './purchase-id.mjs';
 import {assertPurchaseRuntime, openSavedPurchases, PURCHASE_HANDOFF_TTL_MS} from './purchase-store.mjs';
 
 const SAVED_ONLY = 'Saved record only. Not verified.', NOT_HTTPS = 'Saved record only. Not verified, because the node address is not HTTPS.';
@@ -42,4 +42,16 @@ export function createColdStatus(config, heldStep) {
       return Object.freeze({...view, verified: false, labels: Object.freeze({...view.labels, verification: isHttps(chainRpcUrl) ? SAVED_ONLY : NOT_HTTPS})});
     } finally { saved.close(); }
   };
+}
+
+/**
+ * Resolve that view of the purchase that a `dacs_buy` request, as `purchaseInput` makes it, names or repeats, or null when none is saved. A
+ * request for a new purchase repeats none. It rejects like `status` when records cannot be read, and looks at the keystore only beside saved ones.
+ */
+export async function startedPurchase(config, heldStep, {purchaseId = null, newPurchase, ...listing}) {
+  const {keystorePath} = config, saved = newPurchase ? null : await openSavedPurchases({journal: createPurchaseJournal({keystorePath}), keystoreRealPath: realPathOf(keystorePath)});
+  if (!saved) return null;
+  let id;
+  try { id = saved.idOf(`local:${readKeystoreAddress(keystorePath)}`, purchaseId, purchaseId ? null : firstPurchaseKey(listing)); } finally { saved.close(); }
+  return id && createColdStatus(config, heldStep)(id);
 }

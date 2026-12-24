@@ -1,0 +1,2195 @@
+{
+  "schemaVersion": 2,
+  "violations": [
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal-intent/intent.mjs",
+      "detail": "agreement-hash:agreementHash",
+      "count": 1,
+      "cause": "agreement-hash: browser page module computes the Agreement hash client-side without loading the Node SDK package",
+      "removal": "Separate browser-only verification code from server-imported modules or consume a browser-bundled SDK helper"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal-intent/intent.mjs",
+      "detail": "canonical-json:canonicalJson",
+      "count": 1,
+      "cause": "canonical-json: browser page module carries a local canonical JSON serializer because browsers cannot load the Node SDK package",
+      "removal": "Separate server-imported intent helpers from the browser module or consume a browser-bundled SDK canonicalizer"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal/purchased-report.mjs",
+      "detail": "canonical-json:canon",
+      "count": 1,
+      "cause": "canonical-json: inner recursive helper inside reportCanonicalJson in browser page module",
+      "removal": "Resolved together with reportCanonicalJson by separating server-imported helpers from the browser page module"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal/purchased-report.mjs",
+      "detail": "canonical-json:reportCanonicalJson",
+      "count": 1,
+      "cause": "canonical-json: browser page module carries a local canonical JSON serializer because browsers cannot import the Node SDK package; imported by server for a display helper",
+      "removal": "Move the server display helper out of the browser page module or serve a bundled SDK helper so the server import graph carries no local canonical JSON copy"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/portal/agreement-create-lane.mjs",
+      "detail": "canonical-json:canonicalWithPreserved",
+      "count": 1,
+      "cause": "canonical-json: writes a saved browser stage and a journal request in the SDK's canonical form, except for the signed content, which keeps the key order and text that the wallet signed; the pinned SDK exports no function that gives these bytes",
+      "removal": "Ends when the pinned SDK exports a function that gives the same bytes for every case of http-mcp/test/agreement-create-lane-encoding.test.mjs: use that function and remove this writer"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/portal/agreement-create-lane.mjs",
+      "detail": "canonical-json:walk",
+      "count": 1,
+      "cause": "canonical-json: inner recursive helper inside canonicalWithPreserved",
+      "removal": "Ends together with canonicalWithPreserved"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/agreement.ts",
+      "count": 1,
+      "cause": "local-dacs-module: legacy local agreement module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/agreement.ts usages in src/server.ts with @kynesyslabs/dacs agreement helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/agreement.ts",
+      "detail": "agreement-hash:agreementHash",
+      "count": 1,
+      "cause": "agreement-hash: local agreementHash implementation in src/dacs/agreement.ts",
+      "removal": "Replace with @kynesyslabs/dacs agreement hash helpers and delete src/dacs/agreement.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/agreement.ts",
+      "detail": "artifact-crypto:agreementSigningPayload",
+      "count": 1,
+      "cause": "artifact-crypto: local agreementSigningPayload implementation in src/dacs/agreement.ts",
+      "removal": "Replace with @kynesyslabs/dacs agreement signing payload helpers and delete src/dacs/agreement.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/agreement.ts",
+      "detail": "artifact-crypto:attachSignature",
+      "count": 1,
+      "cause": "artifact-crypto: local attachSignature implementation in src/dacs/agreement.ts",
+      "removal": "Replace with @kynesyslabs/dacs signature helpers and delete src/dacs/agreement.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/jcs.ts",
+      "count": 1,
+      "cause": "local-dacs-module: legacy local canonical JSON module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/jcs.ts usages in src/server.ts with @kynesyslabs/dacs canonical helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/jcs.ts",
+      "detail": "canonical-json:canonicalBytes",
+      "count": 1,
+      "cause": "canonical-json: local canonicalBytes implementation in src/dacs/jcs.ts",
+      "removal": "Replace with @kynesyslabs/dacs canonical helpers and delete src/dacs/jcs.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/jcs.ts",
+      "detail": "canonical-json:canonicalize",
+      "count": 1,
+      "cause": "canonical-json: local canonicalize implementation in src/dacs/jcs.ts",
+      "removal": "Replace with @kynesyslabs/dacs canonicalize and delete src/dacs/jcs.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/listing.ts",
+      "count": 1,
+      "cause": "local-dacs-module: legacy local listing module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/listing.ts usages in src/server.ts with @kynesyslabs/dacs listing helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/sig.ts",
+      "count": 1,
+      "cause": "local-dacs-module: legacy local signature module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/sig.ts usages in src/server.ts with @kynesyslabs/dacs signature helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/verify.ts",
+      "count": 1,
+      "cause": "local-dacs-module: legacy local artifact verification module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/verify.ts usages in src/server.ts with @kynesyslabs/dacs verification helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/verify.ts",
+      "detail": "artifact-crypto:verifyArtifact",
+      "count": 1,
+      "cause": "artifact-crypto: local verifyArtifact implementation in src/dacs/verify.ts",
+      "removal": "Replace with @kynesyslabs/dacs verification helpers and delete src/dacs/verify.ts"
+    }
+  ],
+  "unverifiable": [
+    {
+      "plugin": "http-mcp",
+      "file": ".",
+      "kind": "entry-client-unverifiable",
+      "detail": "start_showcase:src/mcp/showcase-start.mjs",
+      "count": 1,
+      "reason": "the tool returns two choices and prepares, signs and sends nothing; the checker cannot confirm that its module reaches the client"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "({ ':': '%3A', '?': '%3F', '&': '%26', '=': '%3D', '%': '%25' })[c]",
+      "count": 1,
+      "reason": "escapes one character through a fixed table of five entries"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "RECOVERY_MESSAGES[answer.answer]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table RECOVERY_MESSAGES, after a check that the answer is one of its names"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "refs?.[role]",
+      "count": 1,
+      "reason": "identity reference of the role being checked, buyer or seller"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[i]",
+      "count": 1,
+      "reason": "member of a value that the local JSON writer encodes; that writer is a listed violation"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[k]",
+      "count": 1,
+      "reason": "member of a value that the local JSON writer encodes; that writer is a listed violation"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/embedded-wallet/tp1-pin.mjs",
+      "kind": "computed-member",
+      "detail": "[RELAY_ACCESS_HEADER]: capability",
+      "count": 1,
+      "reason": "request header under a name held in a constant; its value is a text"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/purchased-report.mjs",
+      "kind": "computed-member-read",
+      "detail": "v[k]",
+      "count": 1,
+      "reason": "member of a value that the local JSON writer encodes; that writer is a listed violation"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/purchased-report.mjs",
+      "kind": "computed-member-read",
+      "detail": "w[t - 15]",
+      "count": 2,
+      "reason": "number from the word list of the local SHA-256 calculation"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/purchased-report.mjs",
+      "kind": "computed-member-read",
+      "detail": "w[t - 2]",
+      "count": 2,
+      "reason": "number from the word list of the local SHA-256 calculation"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/purchased-report.mjs",
+      "kind": "computed-member-read",
+      "detail": "{ 'native-read-back': 'Verified: seller delivery evidence read back separately', 'pending-readback': 'Not read back yet', 'held-evidence-rejected': 'Did not ver… sha256:793a1f59486f1575d26d3333d0f4883de5da0839928d22fd2feed9dfb44f782b",
+      "count": 1,
+      "reason": "display text from a fixed table of report states"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]",
+      "count": 1,
+      "reason": "escapes one character through a fixed table of five entries"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/auth/scopes.mjs",
+      "kind": "computed-member",
+      "detail": "[SCOPES.ACCOUNT_READ]: 'See your DACS plugin profile, linked wallets, agents and operation status'",
+      "count": 1,
+      "reason": "description text under a scope name held in the constant SCOPES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/auth/scopes.mjs",
+      "kind": "computed-member",
+      "detail": "[SCOPES.AGENTS_WRITE]: 'Legacy v1 agent scope; Listing publication is unavailable in v2'",
+      "count": 1,
+      "reason": "description text under a scope name held in the constant SCOPES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/auth/scopes.mjs",
+      "kind": "computed-member",
+      "detail": "[SCOPES.IDENTITIES_WRITE]: 'Prepare adding or removing public Demos identity links (GitHub, Twitter) that your wallet must separately approve'",
+      "count": 1,
+      "reason": "description text under a scope name held in the constant SCOPES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/auth/scopes.mjs",
+      "kind": "computed-member",
+      "detail": "[SCOPES.PURCHASES_WRITE]: 'Prepare fixed-price DEM testnet purchases that your wallet must separately approve'",
+      "count": 1,
+      "reason": "description text under a scope name held in the constant SCOPES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/auth/token-verifier.mjs",
+      "kind": "computed-member-read",
+      "detail": "payload[scopeClaim]",
+      "count": 1,
+      "reason": "scope claim of a verified token, under the name that the server configuration gives"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/config.mjs",
+      "kind": "computed-member-read",
+      "detail": "env[s.env]",
+      "count": 1,
+      "reason": "environment setting named by the fixed settings table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/config.mjs",
+      "kind": "computed-member-read",
+      "detail": "s.held[value]",
+      "count": 1,
+      "reason": "refusal text of a held setting value, after a check that the table has that value"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/identities.mjs",
+      "kind": "computed-member-read",
+      "detail": "IDENTITY_STATUS_HELP[operation.status]",
+      "count": 2,
+      "reason": "text or value taken from the fixed table IDENTITY_STATUS_HELP"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/identities.mjs",
+      "kind": "computed-member-read",
+      "detail": "record.raw.response[key]",
+      "count": 1,
+      "reason": "member of a saved answer, for the names in CONTEXT_KEYS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/bounded-json.mjs",
+      "kind": "computed-member-read",
+      "detail": "item[key]",
+      "count": 2,
+      "reason": "member of a value being copied as bounded JSON; the key is an own name of that value"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/bounded-json.mjs",
+      "kind": "computed-member-read",
+      "detail": "keys[index]",
+      "count": 1,
+      "reason": "name from the list of own names of the value being copied"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/purchase-model-view.mjs",
+      "kind": "computed-member-read",
+      "detail": "v[key]",
+      "count": 1,
+      "reason": "member id, height or timestamp of a transaction reference"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member",
+      "detail": "[EACH]: rule",
+      "count": 1,
+      "reason": "mark on a display rule, under a symbol of this module"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member",
+      "detail": "[EXACT]: true",
+      "count": 1,
+      "reason": "mark on a display rule, under a symbol of this module"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member",
+      "detail": "[SELLER]: rule",
+      "count": 1,
+      "reason": "mark on a display rule, under a symbol of this module"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "ERROR_DETAILS[error]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table ERROR_DETAILS, after a check that it has the error"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "details?.[key]",
+      "count": 1,
+      "reason": "amount named in BALANCE_AMOUNTS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "funding[key]",
+      "count": 2,
+      "reason": "amount named in FUNDING_AMOUNTS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "history[i]",
+      "count": 1,
+      "reason": "history row by its position"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "item[key]",
+      "count": 2,
+      "reason": "member of a value being copied for display; the key is an own name of that value"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "item[name]",
+      "count": 1,
+      "reason": "member of a value being copied for display; the key is an own name of that value"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "keys[i]",
+      "count": 1,
+      "reason": "member of a value being copied for display; the key is an own name of that value"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "rule?.[EACH]",
+      "count": 1,
+      "reason": "display rule of the member being shown, taken from the rule tables of this module"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "rule[EACH]",
+      "count": 1,
+      "reason": "display rule of the member being shown, taken from the rule tables of this module"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "rule[SELLER]",
+      "count": 1,
+      "reason": "display rule of the member being shown, taken from the rule tables of this module"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "detail": "rule[name]",
+      "count": 1,
+      "reason": "display rule of the member being shown, taken from the rule tables of this module"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-call",
+      "detail": "REFUSAL_RECOVERY[entry.type]?.(entry)",
+      "count": 1,
+      "reason": "calls a function of the fixed table REFUSAL_RECOVERY, whose functions name a later step and have no effect"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "REJECTED_STAGE[protocol?.stage]",
+      "count": 1,
+      "reason": "stage number or state name from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "STATES[delivery.evidenceHold.status]",
+      "count": 1,
+      "reason": "stage number or state name from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "STATES[delivery?.evidenceHold?.status]",
+      "count": 1,
+      "reason": "stage number or state name from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "STATES[event.outcome]",
+      "count": 1,
+      "reason": "stage number or state name from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "STATES[paymentLatest.outcome]",
+      "count": 1,
+      "reason": "stage number or state name from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "STEP_STAGE[event.step]",
+      "count": 2,
+      "reason": "stage number or state name from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "history[i]",
+      "count": 1,
+      "reason": "history row by its position"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "recordedRefusals[entry.type]",
+      "count": 1,
+      "reason": "stage and state of a recorded refusal, from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "detail": "{ payment_uncertain: 'unknown', broadcast_reported: 'unknown', payment_failed: 'failed', payment_mismatch: 'rejected', cancelled: 'cancelled', expired: 'expired… sha256:80b8709eb1615fa65d8900e27ccb772bc7d4946703600c9a591e8d1b8aa9650b",
+      "count": 1,
+      "reason": "display state from a fixed table of operation states"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/agreement-create-evidence.mjs",
+      "kind": "computed-member-read",
+      "detail": "debit[key]",
+      "count": 1,
+      "reason": "amount text of a saved debit, for a fixed list of six names"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/agreement-create-evidence.mjs",
+      "kind": "computed-member-read",
+      "detail": "request[key]",
+      "count": 1,
+      "reason": "text of a saved request, for a fixed list of three names"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/agreement-create-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "v[k]",
+      "count": 1,
+      "reason": "member of a value that the local JSON writer encodes; that writer is a listed violation"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/handoff-refusal.mjs",
+      "kind": "computed-member-read",
+      "detail": "REFUSALS[code]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table REFUSALS, after a check that it has the code"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/routes.mjs",
+      "kind": "computed-member-read",
+      "detail": "SCOPE_DESCRIPTIONS[s]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table SCOPE_DESCRIPTIONS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/saved-state-view.mjs",
+      "kind": "computed-member-read",
+      "detail": "keys[i]",
+      "count": 1,
+      "reason": "copies saved state for display, by its own member names or by the fixed list of shown members"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/saved-state-view.mjs",
+      "kind": "computed-member-read",
+      "detail": "source[name]",
+      "count": 1,
+      "reason": "copies saved state for display, by its own member names or by the fixed list of shown members"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/saved-state-view.mjs",
+      "kind": "computed-member-read",
+      "detail": "target[name]",
+      "count": 1,
+      "reason": "copies saved state for display, by its own member names or by the fixed list of shown members"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/saved-state-view.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[i]",
+      "count": 1,
+      "reason": "copies saved state for display, by its own member names or by the fixed list of shown members"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/saved-state-view.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[name]",
+      "count": 1,
+      "reason": "copies saved state for display, by its own member names or by the fixed list of shown members"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/signed-stage-proof.mjs",
+      "kind": "computed-member-read",
+      "detail": "debit[key]",
+      "count": 2,
+      "reason": "amount text of a debit, for the names in DEBIT_KEYS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-disposition.mjs",
+      "kind": "computed-member-read",
+      "detail": "begin.scope[name]",
+      "count": 1,
+      "reason": "compares the members buyer, seller, jobId and listingPin of two saved records"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-disposition.mjs",
+      "kind": "computed-member-read",
+      "detail": "delegation.payload?.[name]",
+      "count": 1,
+      "reason": "compares the members buyer, seller, jobId and listingPin of two saved records"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-disposition.mjs",
+      "kind": "computed-member-read",
+      "detail": "p.delegatedCommandHandoffs?.[step?.requestId]",
+      "count": 1,
+      "reason": "saved handoff of one step, looked up by its request id; the value is data"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member",
+      "detail": "[action === 'start' ? 'address' : 'intent']: 128",
+      "count": 1,
+      "reason": "length limit of the member address or intent"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member",
+      "detail": "[field]: signature",
+      "count": 1,
+      "reason": "passes on the signature text under the one member that SIGNATURE_FIELD names for the step"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member",
+      "detail": "[signature]: 300",
+      "count": 1,
+      "reason": "length limit of the one signature member that SIGNATURE_FIELD names for the step"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member-call",
+      "detail": "purchases[action](args)",
+      "count": 1,
+      "reason": "calls the purchase service step that the staged Start routes name; the service is made from the SDK client and guards each step itself"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "OPENS[plan.kind]",
+      "count": 1,
+      "reason": "name of a stage, a member or a cause from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "SIGNATURE_FIELD[action]",
+      "count": 2,
+      "reason": "name of a stage, a member or a cause from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "UNFINISHED[error.code]",
+      "count": 1,
+      "reason": "name of a stage, a member or a cause from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "req.startBody[field]",
+      "count": 1,
+      "reason": "signature text of a checked request body, under the member that SIGNATURE_FIELD names"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/activation-seams.mjs",
+      "kind": "computed-export",
+      "detail": "refusal[name] = () => { throw new OperationError('not_configured', `sdk_part_missing: ${missingText}`, { part: missing.part, name: missing.name }); }",
+      "count": 1,
+      "reason": "function that only throws a refusal, for each name in the lists of purchase service members"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/activation-seams.mjs",
+      "kind": "computed-export",
+      "detail": "refusal[name] = async () => { throw new OperationError('sdk_purchases_off', 'SDK purchases are off on this server, so this purchase action is refused'); }",
+      "count": 1,
+      "reason": "function that only throws a refusal, for each name in the lists of purchase service members"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/activation-seams.mjs",
+      "kind": "computed-member-read",
+      "detail": "namespaces[namespace]?.[name]",
+      "count": 1,
+      "reason": "looks up a part of the installed SDK by the fixed list NAMED_PARTS and checks its kind"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/chain-reader.mjs",
+      "kind": "computed-export",
+      "detail": "reads[name] = async (...args) => { assertCurrent(); return chainReads[name](...args); }",
+      "count": 1,
+      "reason": "passes a call on to the chain reader for each name in the fixed list CHAIN_READS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/chain-reader.mjs",
+      "kind": "computed-member-call",
+      "detail": "chainReads[name](...args)",
+      "count": 1,
+      "reason": "passes a call on to the chain reader for each name in the fixed list CHAIN_READS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/native-session-capabilities.mjs",
+      "kind": "computed-member-read",
+      "detail": "dacsProtocol[input]",
+      "count": 1,
+      "reason": "input of a session, for the names in CHECKED_INPUTS; it is compared and never called"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/native-session-capabilities.mjs",
+      "kind": "computed-member-read",
+      "detail": "made[input]",
+      "count": 1,
+      "reason": "input of a session, for the names in CHECKED_INPUTS; it is compared and never called"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/purchase-refusals.mjs",
+      "kind": "computed-member-call",
+      "detail": "RELEASES[release.state]?.(release.purchaseId)",
+      "count": 1,
+      "reason": "calls a function of the fixed table RELEASES, whose functions only make a text"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/purchase-refusals.mjs",
+      "kind": "computed-member-read",
+      "detail": "REFUSALS[code]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table REFUSALS, after a check that it has the code"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-export",
+      "detail": "facade[name] = async (args) => { if (SESSION_RENEWALS.includes(name)) { admitAction(name, args); throw new OperationError('session_gone_reapprove', 'a seller se… sha256:2bc49182abec29afc36b58d05c50d60ce2908c0c9576b00207c08f99c341e18f",
+      "count": 1,
+      "reason": "guarded member of the purchase service, for each name in the list of its active members; each passes the admission checks first"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-call",
+      "detail": "off[name]()",
+      "count": 2,
+      "reason": "calls the refusal that stands for a missing member of the purchase service"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-call",
+      "detail": "service[action](args)",
+      "count": 3,
+      "reason": "passes a call on to the member of the SDK client service that the caller named, after the checks of that action"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-call",
+      "detail": "service[name](args)",
+      "count": 1,
+      "reason": "passes a call on to the member of the SDK client service that the caller named, after the checks of that action"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-read",
+      "detail": "passive.readers[name]",
+      "count": 1,
+      "reason": "read-only member, for the names in PURCHASE_SERVICE_PASSIVE"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/unsent-agreement.mjs",
+      "kind": "computed-member-read",
+      "detail": "{ claimed: 'fetched', issued: 'waiting' }[record.delivery.state]",
+      "count": 1,
+      "reason": "state name from a fixed table of two entries"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/stop-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "MESSAGES[code]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table MESSAGES, else its text for stopped writes"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/switch-files.mjs",
+      "kind": "computed-member-read",
+      "detail": "text[i]",
+      "count": 1,
+      "reason": "character of a text by its position"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/util/log.mjs",
+      "kind": "computed-member-read",
+      "detail": "LEVELS[level]",
+      "count": 1,
+      "reason": "number of a log level from a fixed table"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member",
+      "detail": "[PURPOSES.AGREEMENT_CREATE_CLAIM]: \"Claim this purchase's one Agreement record request with this wallet. This signature sends nothing by itself; your wallet wil… sha256:25d099e37cb1c63ddd494710254510cfbf2decd36b46aa86bd5283adbf2be8f7",
+      "count": 1,
+      "reason": "statement text under a purpose held in the constant PURPOSES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member",
+      "detail": "[PURPOSES.APPROVE_PURCHASE]: 'Approve exactly this DEM testnet purchase. Your wallet will ask separately before any transaction is sent.'",
+      "count": 1,
+      "reason": "statement text under a purpose held in the constant PURPOSES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member",
+      "detail": "[PURPOSES.LINK_WALLET]: 'Link this wallet to the DACS plugin account below. Only sign if you started this from your own ChatGPT conversation: the account holder… sha256:16fbc78c7665bdcda4039aca2c72d6e6a5fd0ce238f6a3b2605a0c6d29980354",
+      "count": 1,
+      "reason": "statement text under a purpose held in the constant PURPOSES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member",
+      "detail": "[PURPOSES.LOGIN]: 'Sign in to your DACS plugin account with this wallet. This does not move funds.'",
+      "count": 1,
+      "reason": "statement text under a purpose held in the constant PURPOSES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member",
+      "detail": "[PURPOSES.OFFLINE_AGREEMENT_BROKER]: 'Authenticate this linked wallet for one exact SIMULATED Agreement CREATE in this operation. This is not payment approval. … sha256:2bda006ddb1469d582546d4088533ee971214c7b11b60b4ece940cb94bd492f6",
+      "count": 1,
+      "reason": "statement text under a purpose held in the constant PURPOSES"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member-read",
+      "detail": "STATEMENTS[purpose]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table STATEMENTS"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member-read",
+      "detail": "binding[key]",
+      "count": 1,
+      "reason": "member of the challenge binding, by its own names; only a one-line text is accepted"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": ".",
+      "kind": "entry-client-unverifiable",
+      "detail": "dacs_get_listing:buyer/src/tools-discovery.mjs",
+      "count": 1,
+      "reason": "read-only Directory tool of the buyer; the checker cannot confirm that its module reaches the client"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": ".",
+      "kind": "entry-client-unverifiable",
+      "detail": "dacs_search:buyer/src/tools-discovery.mjs",
+      "count": 1,
+      "reason": "read-only Directory tool of the buyer; the checker cannot confirm that its module reaches the client"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "alignment/index.mjs",
+      "kind": "computed-member-read",
+      "detail": "s.authorizations?.[row.digest]",
+      "count": 1,
+      "reason": "saved use count or authorization, looked up by a digest"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "alignment/index.mjs",
+      "kind": "computed-member-read",
+      "detail": "s.usage[mHash]",
+      "count": 2,
+      "reason": "saved use count or authorization, looked up by a digest"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "alignment/index.mjs",
+      "kind": "computed-member-read",
+      "detail": "x[k]",
+      "count": 1,
+      "reason": "member of a value being put in key order, by its own names"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/admission.mjs",
+      "kind": "computed-member-read",
+      "detail": "block[key]",
+      "count": 2,
+      "reason": "block height under the member number or id"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/admission.mjs",
+      "kind": "computed-member-read",
+      "detail": "descriptors[key]",
+      "count": 1,
+      "reason": "property descriptor by its own name, to refuse a getter"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/admission.mjs",
+      "kind": "computed-member-read",
+      "detail": "expected[key]",
+      "count": 1,
+      "reason": "member of the expected network identity, for the names in EXPECTED_KEYS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member",
+      "detail": "[PROOF]({material: {challengeFields: fields}, operation, approved}) { return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) … sha256:9e8a1c36f17d5708096cb20d8582e07661f04a4461897c5855e9cc113699712e",
+      "count": 1,
+      "reason": "check of the purchase proof, under the kind held in the constant PROOF"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-call",
+      "detail": "CHECKS[kind]({material, request, operation, saved: operation.state.protocol, approved, renewal})",
+      "count": 1,
+      "reason": "calls the check of the fixed table CHECKS for the kind of request; it compares and builds the text to sign"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "a[key]",
+      "count": 1,
+      "reason": "compares two records member by member through the SDK canonical form"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "approvals[purchaseId]",
+      "count": 1,
+      "reason": "saved approval, renewal or slot of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "b[key]",
+      "count": 1,
+      "reason": "compares two records member by member through the SDK canonical form"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "drafted[index]",
+      "count": 1,
+      "reason": "drafted party at the same position as the approved one"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "journal.archivedApproval(owner, purchaseId)?.approvals[approval]",
+      "count": 1,
+      "reason": "saved approval, renewal or slot of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "open.slots[slot]",
+      "count": 1,
+      "reason": "saved approval, renewal or slot of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "records[approval]",
+      "count": 1,
+      "reason": "saved approval, renewal or slot of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[purchaseId]",
+      "count": 1,
+      "reason": "saved approval, renewal or slot of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "computed-member-call",
+      "detail": "TERMS[kind]({shown, material, approved, operation: approvedOperation(purchaseId, approved), connectionId})",
+      "count": 1,
+      "reason": "check or limits of the fixed tables TERMS and WRITES for the kind of write"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "computed-member-read",
+      "detail": "WRITES[kind]",
+      "count": 1,
+      "reason": "check or limits of the fixed tables TERMS and WRITES for the kind of write"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "detail": "[approval]: record",
+      "count": 1,
+      "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "detail": "[approval]: {...binding, closed: true, closedRevision}",
+      "count": 1,
+      "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "detail": "[id]: records",
+      "count": 1,
+      "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "detail": "[key]: value",
+      "count": 1,
+      "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "detail": "[nextArchive(slots, slot)]: hashesOnly(current)",
+      "count": 1,
+      "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "detail": "[slot]: intent",
+      "count": 2,
+      "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "detail": "[slot]: {...current, writeState: 'issued'}",
+      "count": 1,
+      "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-call",
+      "detail": "bindingShapes[approval](copy)",
+      "count": 1,
+      "reason": "shape, member list or size from a fixed table of this module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "FRESH_CONNECTION[kind]",
+      "count": 2,
+      "reason": "shape, member list or size from a fixed table of this module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "FRESH_DETAILS[kind]",
+      "count": 1,
+      "reason": "shape, member list or size from a fixed table of this module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "LARGEST.binding[n]",
+      "count": 1,
+      "reason": "shape, member list or size from a fixed table of this module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "NEW_TEXT_BYTES[kind]",
+      "count": 1,
+      "reason": "shape, member list or size from a fixed table of this module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "a[key]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "after[archive]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "after[key]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "after[name]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "approvals[id]",
+      "count": 4,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "b[key]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "before[key]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "before[name]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "bindings[round ? 1 : approval]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "materials[kind]",
+      "count": 2,
+      "reason": "shape, member list or size from a fixed table of this module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "moved[id]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "next.useIntents?.[id]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "next[key]?.[id]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "prev.approvals?.[id]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "prev.useIntents?.[id]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "prev[key]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "records[approval]",
+      "count": 5,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "records[descriptor.approval]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "section.approvals?.[id]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "section.useIntents?.[id]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "slots[slot]",
+      "count": 3,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[id]",
+      "count": 4,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[key]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[name]",
+      "count": 1,
+      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-call",
+      "detail": "service[name](given)",
+      "count": 1,
+      "reason": "calls the client service step that the running purchase stage names"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-call",
+      "detail": "step.journal[name](...args)",
+      "count": 1,
+      "reason": "passes a journal call on, for each name in the fixed list JOURNAL_LANE"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-read",
+      "detail": "({ approval_expired: 'expired', buyer_operation_refused: 'closed' })[error?.code]",
+      "count": 1,
+      "reason": "page answer from a fixed table of two error codes"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-read",
+      "detail": "UNSENT_TEXTS[code]",
+      "count": 2,
+      "reason": "text or value taken from the fixed table UNSENT_TEXTS, after a check that it has the code"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-read",
+      "detail": "entries[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-read",
+      "detail": "journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-read",
+      "detail": "journal[name]",
+      "count": 1,
+      "reason": "passes a journal call on, for each name in the fixed list JOURNAL_LANE"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/daily-limit.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/spend.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/directory.mjs",
+      "kind": "computed-member-read",
+      "detail": "raw.revocation[member]",
+      "count": 1,
+      "reason": "member of a revocation record, for the names in revocationChecks"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/fee-ceilings.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-call",
+      "detail": "LEAVES[node.kind](value)",
+      "count": 1,
+      "reason": "calls the check of the fixed table LEAVES for the kind of a journal field"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "document.entries?.[id]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "document.entries[held.id]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "document.entries[id]",
+      "count": 2,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "document.entries[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "entry[key]",
+      "count": 1,
+      "reason": "member of a journal record, by its own names or a fixed list"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "fields[key]",
+      "count": 1,
+      "reason": "member of a journal record, by its own names or a fixed list"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "sealed[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[key]",
+      "count": 2,
+      "reason": "member of a journal record, by its own names or a fixed list"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/listing-terms.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/listing.mjs",
+      "kind": "computed-member-read",
+      "detail": "STEP_CHECKS[step - 1]",
+      "count": 1,
+      "reason": "name of a check step from the fixed list STEP_CHECKS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "ANSWERS[given.answerClass]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table ANSWERS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "OUTWARD_REFUSALS[code]",
+      "count": 1,
+      "reason": "text of a refusal from a fixed table, after a check that it has the code"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member",
+      "detail": "[EXPIRED]: 'approval_expired'",
+      "count": 1,
+      "reason": "refusal code under a message held in the constant EXPIRED"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member-read",
+      "detail": "BINDINGS[kind]",
+      "count": 1,
+      "reason": "member list or text from a fixed table"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member-read",
+      "detail": "PURCHASE_STATUS_HELP[status]",
+      "count": 1,
+      "reason": "member list or text from a fixed table"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member-read",
+      "detail": "REFUSALS[code]",
+      "count": 1,
+      "reason": "member list or text from a fixed table"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member-read",
+      "detail": "WRITES[kind]",
+      "count": 1,
+      "reason": "member list or text from a fixed table"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member-read",
+      "detail": "{[EXPIRED]: 'approval_expired', approval_expiry_invalid: 'approval_expiry_invalid'}[error?.message]",
+      "count": 1,
+      "reason": "refusal code from a fixed table of two messages"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/approval.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/confirm-text.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member",
+      "detail": "[flag]: newPurchase = false",
+      "count": 1,
+      "reason": "reads the one yes or no input that the tool names"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member-call",
+      "detail": "MEMBERS[name](given[name])",
+      "count": 1,
+      "reason": "checks a tool input with the test of the fixed table MEMBERS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member-read",
+      "detail": "INPUT_TEXT[`${field}:${problem}`]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table INPUT_TEXT, after a check that it has the row"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member-read",
+      "detail": "given[name]",
+      "count": 1,
+      "reason": "checks a tool input with the test of the fixed table MEMBERS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[each]?.[name]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-store.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[id]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-store.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "entries[purchaseId]?.[stage === 'payment' ? 'payment' : 'agreementAnchor']",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "OUTCOMES[outcome.kind]",
+      "count": 1,
+      "reason": "member list of an outcome from the fixed table OUTCOMES, after a check that it has the kind"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "coveredPair(step.purchaseId)[stage]",
+      "count": 1,
+      "reason": "saved row or amounts of one of the two paid stages"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "entries[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "ids[n]",
+      "count": 3,
+      "reason": "id or key of one of the two paid stages, by its position"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "inspect(purchaseId).stages[stage]",
+      "count": 1,
+      "reason": "saved row or amounts of one of the two paid stages"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "inspect(purchaseId, {settling: same}).stages[stage]",
+      "count": 1,
+      "reason": "saved row or amounts of one of the two paid stages"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "keys[n]",
+      "count": 2,
+      "reason": "id or key of one of the two paid stages, by its position"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "parts[stage]",
+      "count": 4,
+      "reason": "saved row or amounts of one of the two paid stages"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "request[id]",
+      "count": 1,
+      "reason": "id members of a request, for the names that the caller lists"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "stages[stage]",
+      "count": 4,
+      "reason": "saved row or amounts of one of the two paid stages"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-call",
+      "detail": "boundSavedPurchases[name](...args)",
+      "count": 1,
+      "reason": "passes a call on to the purchase store, for savePurchase, getPurchase and listPurchases"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-call",
+      "detail": "sdkReader[method](id)",
+      "count": 1,
+      "reason": "calls the approval reader of the SDK under the method that this module names"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-read",
+      "detail": "nativeTransport?.[m]",
+      "count": 1,
+      "reason": "checks that an SDK object has the functions in a fixed list"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-read",
+      "detail": "overrides[key]",
+      "count": 1,
+      "reason": "setting under a name that OVERRIDE_KEYS allows; a function is refused"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-read",
+      "detail": "readers?.[name]",
+      "count": 1,
+      "reason": "checks that an SDK object has the functions in a fixed list"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-read",
+      "detail": "v[p]",
+      "count": 1,
+      "reason": "walks a settings value by its own names to refuse any function in it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/config.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/seller-data.mjs",
+      "kind": "computed-member-read",
+      "detail": "item[key]",
+      "count": 1,
+      "reason": "member of a seller value being copied as bounded JSON; the key is an own name of that value"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/seller-data.mjs",
+      "kind": "computed-member-read",
+      "detail": "keys[index]",
+      "count": 1,
+      "reason": "member of a seller value being copied as bounded JSON; the key is an own name of that value"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/seller-output.mjs",
+      "kind": "computed-member-read",
+      "detail": "OUTWARD_REFUSALS[code]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table OUTWARD_REFUSALS, after a check that it has the code"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/seller-output.mjs",
+      "kind": "computed-member-read",
+      "detail": "OUTWARD_REFUSALS[outCode]",
+      "count": 1,
+      "reason": "text or value taken from the fixed table OUTWARD_REFUSALS, after a check that it has the code"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/seller-output.mjs",
+      "kind": "computed-member-read",
+      "detail": "input[k]",
+      "count": 1,
+      "reason": "member of a tool answer being checked for output, by its own names"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/seller-output.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[k]",
+      "count": 1,
+      "reason": "member of a tool answer being checked for output, by its own names"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/server.mjs",
+      "kind": "computed-member-call",
+      "detail": "createPurchaseTools(buyer, error => noteRefusal(tool, error, 'call'))[name](args)",
+      "count": 1,
+      "reason": "calls the handler of the buyer tool that is registered under this name"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/start-resume.mjs",
+      "kind": "computed-member-read",
+      "detail": "view.entries?.[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/step-wallet.mjs",
+      "kind": "computed-member-read",
+      "detail": "limits[field]",
+      "count": 1,
+      "reason": "fee limit, for the names in LIMITS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/step-wallet.mjs",
+      "kind": "computed-member-read",
+      "detail": "value?.[name]",
+      "count": 1,
+      "reason": "checks that a value has the functions that the caller lists; nothing is called"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "computed-member-read",
+      "detail": "entries[id]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/config.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/spend.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/approval.ts",
+      "kind": "computed-member-read",
+      "detail": "({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]",
+      "count": 1,
+      "reason": "escapes one character through a fixed table of five entries"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/approval.ts",
+      "kind": "computed-member-read",
+      "detail": "f[k]",
+      "count": 1,
+      "reason": "number limits min, max and step of a form field"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/chain.ts",
+      "kind": "computed-member-call",
+      "detail": "(this.d as any).run.attest[kind](proof, undefined, { confirm: 'manual', maxFee: null })",
+      "count": 1,
+      "reason": "calls the identity attestation of the Demos SDK for the kind that AttestKind allows"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/config.ts",
+      "kind": "computed-member-read",
+      "detail": "e[k]",
+      "count": 1,
+      "reason": "environment setting under a name that the configuration code gives"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/confirm.ts",
+      "kind": "computed-member-read",
+      "detail": "ALPHABET[randomInt(ALPHABET.length)]",
+      "count": 1,
+      "reason": "random character of a confirmation code"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/agreement.ts",
+      "kind": "computed-member-read",
+      "detail": "CROCKFORD[r[i]! % 32]",
+      "count": 1,
+      "reason": "random character of an id"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/verify.ts",
+      "kind": "computed-member-read",
+      "detail": "SHAPES[t]",
+      "count": 2,
+      "reason": "shape of a document type from the fixed table SHAPES"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/verify.ts",
+      "kind": "computed-member-read",
+      "detail": "doc[k]",
+      "count": 2,
+      "reason": "checks that four named members of a document are lists"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/verify.ts",
+      "kind": "computed-member-read",
+      "detail": "stack[stack.length - 1]",
+      "count": 1,
+      "reason": "position in the text or nesting while a JSON text is read"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/verify.ts",
+      "kind": "computed-member-read",
+      "detail": "text[i]",
+      "count": 1,
+      "reason": "position in the text or nesting while a JSON text is read"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/verify.ts",
+      "kind": "computed-member-read",
+      "detail": "text[j++]",
+      "count": 1,
+      "reason": "position in the text or nesting while a JSON text is read"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/directory.ts",
+      "kind": "computed-member-read",
+      "detail": "raw[key]",
+      "count": 2,
+      "reason": "member of a Directory answer, for a fixed list of names; its value is checked"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/onboard.ts",
+      "kind": "computed-member-read",
+      "detail": "st.faucet?.[st.faucet.length - 1]",
+      "count": 1,
+      "reason": "last entry of the saved faucet requests"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/prepare_core.ts",
+      "kind": "computed-member-read",
+      "detail": "p?.[k]",
+      "count": 1,
+      "reason": "number of the network fee parameters, for the names that this function gives"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/receipts.ts",
+      "kind": "computed-member-read",
+      "detail": "level[i + 1]",
+      "count": 1,
+      "reason": "hash of a tree level by its position"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/receipts.ts",
+      "kind": "computed-member-read",
+      "detail": "level[i]",
+      "count": 1,
+      "reason": "hash of a tree level by its position"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/secrets.ts",
+      "kind": "computed-member-read",
+      "detail": "({ b: '\\b', f: '\\f', n: '\\n', r: '\\r', t: '\\t' } as Record<string, string>)[c]",
+      "count": 1,
+      "reason": "one escape character through a fixed table of five entries"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/server.ts",
+      "kind": "computed-member-read",
+      "detail": "(data as Record<string, unknown>)[part]",
+      "count": 1,
+      "reason": "member of a saved document, by the path that the reader of the tool asks for; the value is only shown"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/server.ts",
+      "kind": "computed-member-read",
+      "detail": "owners[w.address]",
+      "count": 1,
+      "reason": "saved owner of a wallet address"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/server.ts",
+      "kind": "computed-member-read",
+      "detail": "readListingHistory()[histKey]",
+      "count": 1,
+      "reason": "last saved version number of one Listing"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member",
+      "detail": "[day]: sent + 1",
+      "count": 1,
+      "reason": "number of debits of one day in the spending ledger"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "f.days[day]",
+      "count": 4,
+      "reason": "total or count of one day in the spending ledger"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "f.days[fromDay]",
+      "count": 1,
+      "reason": "total or count of one day in the spending ledger"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "f.days[r.day]",
+      "count": 1,
+      "reason": "total or count of one day in the spending ledger"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "f.days[record.day]",
+      "count": 1,
+      "reason": "total or count of one day in the spending ledger"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "f.sends?.[day]",
+      "count": 1,
+      "reason": "total or count of one day in the spending ledger"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "held[k]",
+      "count": 1,
+      "reason": "part of a reserved amount, for the names in PART_KEYS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "kept[k]",
+      "count": 1,
+      "reason": "part of a reserved amount, for the names in PART_KEYS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "p[k]",
+      "count": 1,
+      "reason": "part of a reserved amount, for the names in PART_KEYS"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "detail": "this.read().days[this.day()]",
+      "count": 1,
+      "reason": "total or count of one day in the spending ledger"
+    }
+  ]
+}

@@ -78,7 +78,7 @@
       "rule": "nonliteral-import",
       "file": "src/server.ts",
       "line": 7,
-      "detail": "",
+      "detail": "import(target)",
       "entry": "dacs_search",
       "chain": [
         "src/server.ts"

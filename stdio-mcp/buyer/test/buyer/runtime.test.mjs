@@ -1,13 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { loadConfig } from '../../dist/config.js';
-import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, resolutionPortsOf } from '../../src/runtime.mjs';
+import { SpendLedger } from '../../dist/spend.js';
+import { assertDailyLimit } from '../../src/daily-limit.mjs';
+import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, purchaseConfigOf, resolutionPortsOf } from '../../src/runtime.mjs';
 import { stepFeeCeilings } from '../../src/fee-ceilings.mjs';
 import { ADMISSION_REFUSED, DEC16_TESTNET, DEC16_BLOCK_ONE_HASH, NetworkBindingError,
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
@@ -15,6 +18,7 @@ import { createCloser } from '../../src/composition-close.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from '../../src/directory.mjs';
 import { createKeystoreWalletActions } from '../../src/wallet-seam.mjs';
 import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
+import { runEntry } from '../helpers/entry-child.mjs';
 import { createProductionOpenerWorld, entry as openerEntry, stepWallet } from '../helpers/production-opener-world.mjs';
 
 const origin = 'https://directory.invalid', rpcUrl = 'https://rpc.invalid/', approvalOrigin = 'https://buyer.invalid';
@@ -46,6 +50,7 @@ function setup(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const key = join(dir, 'buyer.keystore');
   writeFileSync(key, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+  writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
   const env = {
     DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key,
@@ -83,7 +88,7 @@ function setup(t) {
     exit: () => assert.fail('unexpected exit'), ...extra,
   });
   function untouched() {
-    assert.deepEqual(readdirSync(dir), ['buyer.keystore']);
+    assert.deepEqual(readdirSync(dir).sort(), ['buyer.keystore', 'limits.json']);
     assert.equal(JSON.parse(readFileSync(key, 'utf8')).address, BUYER_ADDRESS);
     assert.deepEqual(requests, []);
   }
@@ -265,7 +270,7 @@ test('admission refusals propagate unchanged with their cause and create no wall
     });
     assert.deepEqual(h.requests, h.node.failure ? [0] : [0, 1]);
     assert.equal(factory.built(), false);
-    assert.deepEqual(readdirSync(h.dir), ['buyer.keystore']);
+    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'limits.json']);
   }
 });
 
@@ -312,12 +317,12 @@ test('keystore runtime awaits wallet actions only after admission succeeds', asy
 
 test('the keystore runtime gives the wallet its configured state directory, and a relative one is refused', async t => {
   const h = setup(t), state = join(h.dir, 'state');
-  mkdirSync(state);
+  mkdirSync(state, { mode: 0o700 });
   const { purchaseConfig } = await h.run({ DEMOS_STATE_DIR: state }, { purchaseConfig: { trustedNode, approvalOrigin } });
   assert.equal(purchaseConfig.stateDir, state);
   const relConfig = (await h.run({ DEMOS_STATE_DIR: 'state' }, { purchaseConfig: { trustedNode, approvalOrigin } })).purchaseConfig;
   const factory = createPurchaseFactory(relConfig, h.factorySeams());
-  await assert.rejects(factory.get(), { code: 'purchase_composition_invalid', details: { field: 'stateDir' } });
+  await assert.rejects(factory.get(), { code: 'purchase_limit_invalid' });
   assert.deepEqual(h.requests, []);
 });
 
@@ -375,7 +380,7 @@ test('a refused journal open is never retried and a restart checks the lock agai
     await assert.rejects(factory.get(), { code: 'journal_locked' });
     assert.equal(factory.built(), false);
     assert.equal(readFileSync(lock, 'utf8'), '');
-    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'buyer.keystore.purchase-lock']);
+    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'buyer.keystore.purchase-lock', 'limits.json']);
   }
 });
 
@@ -821,7 +826,7 @@ test('server startup builds no purchase or display component, display uses its o
 
   const server = await createBuyerServerFromEnv(h.env, { clock, runtimeDeps: { fetchImpl, now: clock, purchaseConfig: { trustedNode, approvalOrigin } } });
   assert.deepEqual(reqs, [], 'startup makes zero node or directory requests');
-  assert.deepEqual(readdirSync(h.dir), ['buyer.keystore'], 'startup creates no store or journal files');
+  assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'limits.json'], 'startup creates no store or journal files');
 
   const call = await connectTools(t, server);
   const shown = await call('dacs_get_listing', coords);
@@ -830,7 +835,7 @@ test('server startup builds no purchase or display component, display uses its o
   assert.equal(shown.structuredContent.fundedPurchaseAvailable, false);
   assert.equal(shown.structuredContent.purchaseReason, 'funded_purchase_unavailable');
   assert.ok(reqs.some(u => u.includes('/api/dacs/listings/')), 'SDK display verifier ran getListingDetail');
-  assert.deepEqual(readdirSync(h.dir), ['buyer.keystore'], 'display opens no store, journal, or wallet');
+  assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'limits.json'], 'display opens no store, journal, or wallet');
 
   // Showing a Listing creates no listingPortFor entry and registers nothing in purchase authority sources.
   const cfgA = await h.factoryConfig();
@@ -949,7 +954,7 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
   // Status uses cold status without calling factory.get(): returns purchase_not_found on empty wallet, zero node requests.
   expectResult(await call('dacs_purchase_status', { purchaseId: validId }), { code: 'purchase_not_found' }, true);
   assert.deepEqual(reqs, []);
-  assert.deepEqual(readdirSync(h.dir), ['buyer.keystore']);
+  assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'limits.json']);
 
   // Admitted child (test-only activation hook): check HTTPS, daily limit, allowlist, stop, node admission, and seams identity on registered dacs_buy (Listing & ID forms).
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
@@ -1043,7 +1048,7 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
   assert.deepEqual([res.stopListing, res.stopId, res.stopReqs], ['writes_stopped', 'writes_stopped', 0]);
   assert.deepEqual([res.order, res.orderReqs], [['purchase_https_required', 'purchase_limit_invalid', 'purchase_allowlist_invalid', 'writes_stopped'].map(code => [code, code]), 0]);
   assert.deepEqual(res.nodeRes, { isError: true, structured: { code: 'testnet_admission_refused' }, text: { code: 'testnet_admission_refused' } });
-  assert.deepEqual(res.filesAfterNode, ['buyer.keystore']);
+  assert.deepEqual(res.filesAfterNode.sort(), ['buyer.keystore', 'limits.json']);
 });
 
 test('on Node 20.19 the server starts and refuses a Listing without exposing the raw result', async t => {
@@ -1134,6 +1139,7 @@ test('registered status follows live heldStep before publication, on unmatched h
   await w.start();
   await w.run();
   assert.equal(w.reconciliation.heldStep(heldId), 'unmatched-reservation');
+  writeFileSync(join(w.dir, 'limits.json'), readFileSync(join(h.dir, 'limits.json')));
   const wEnv = { ...h.env, DEMOS_STATE_DIR: w.dir, DEMOS_KEYSTORE: w.keystorePath };
 
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
@@ -1196,7 +1202,10 @@ test('registered status follows live heldStep before publication, on unmatched h
         const [ga, gb] = InMemoryTransport.createLinkedPair(), gc = new Client({ name: 'g', version: '1' });
         await gs.connect(ga); await gc.connect(gb);
         assert.equal((await gc.callTool({ name: 'dacs_buy', arguments: coords })).structuredContent.code, expectedCode);
-        assert.equal((await gc.callTool({ name: 'dacs_buy', arguments: { purchaseId: heldId } })).structuredContent.code, expectedCode);
+        const saved = (await gc.callTool({ name: 'dacs_buy', arguments: { purchaseId: heldId } })).structuredContent;
+        // While the limit refuses, a saved purchase is shown as it is saved. Every other gate gives its refusal.
+        if (expectedCode === 'purchase_limit_invalid') assert.deepEqual([saved.code, saved.purchaseId, saved.labels.verification], [undefined, heldId, 'Saved record only. Not verified.']);
+        else assert.equal(saved.code, expectedCode);
         assert.equal(factoryCreates, 0, expectedCode + ' must not call createPurchaseFactory');
         await gc.close(); await gs.close();
       } finally { if (stopFile) rmSync(join(env.DEMOS_STATE_DIR, 'STOP')); }
@@ -1374,7 +1383,7 @@ test('outside the Node versions of the purchase store dacs_buy refuses before th
       for (const form of forms) answers.push((await client.callTool({ name: 'dacs_buy', arguments: form })).structuredContent);
       await client.close(); await server.close();
       if (isStopped) rmSync(env.DEMOS_STATE_DIR + '/STOP');
-      rows.push({ version, answers, asked, files: readdirSync(env.DEMOS_STATE_DIR) });
+      rows.push({ version, answers, asked, files: readdirSync(env.DEMOS_STATE_DIR).sort() });
     }
     process.stdout.write(JSON.stringify(rows));
   `;
@@ -1387,9 +1396,9 @@ test('outside the Node versions of the purchase store dacs_buy refuses before th
   const rows = JSON.parse(stdout);
   // The sentence leaves only with the mark that it was refused before any approval.
   const refused = { code: 'runtime_unsupported', message: plainRefusal('runtime_unsupported') };
-  for (const version of older) assert.deepEqual(rows.find(row => row.version === version), { version, answers: [refused, refused], asked: 0, files: ['buyer.keystore'] }, version);
+  for (const version of older) assert.deepEqual(rows.find(row => row.version === version), { version, answers: [refused, refused], asked: 0, files: ['buyer.keystore', 'limits.json'] }, version);
   // The control: a supported version passes this gate and meets the stop file, the last gate.
-  for (const version of current) assert.deepEqual(rows.find(row => row.version === version), { version, answers: [{ code: 'writes_stopped' }, { code: 'writes_stopped' }], asked: 0, files: ['buyer.keystore'] }, version);
+  for (const version of current) assert.deepEqual(rows.find(row => row.version === version), { version, answers: [{ code: 'writes_stopped' }, { code: 'writes_stopped' }], asked: 0, files: ['buyer.keystore', 'limits.json'] }, version);
 });
 
 test('close during the window before activePort is set still closes the shared transport port', async t => {
@@ -1426,6 +1435,364 @@ test('close during the window before activePort is set still closes the shared t
   await assert.rejects(sharedPort.ready(), { code: 'purchase_composition_closed' });
   assert.equal(factory.built(), false);
   assert.equal(readdirSync(h.dir).includes('buyer.keystore.purchase-lock'), false);
+});
+
+function snapshotTree(root) {
+  const out = {};
+  for (const name of readdirSync(root).sort()) {
+    const full = join(root, name);
+    try { out[name] = readFileSync(full, 'base64'); } catch (e) { out[name] = `entry:${e.code}`; }
+  }
+  return out;
+}
+
+test('a missing, unreadable, malformed, zero or relative daily limit refuses every purchase and creates nothing', async t => {
+  const fixedMs = 1_700_000_000_000;
+  const fixedNow = () => new Date(fixedMs);
+  const limitJson = (dailyCapOs, extra = {}) => JSON.stringify({ version: 1, dailyCapOs: String(dailyCapOs), setAt: fixedNow().toISOString(), ...extra }) + '\n';
+  const freshDir = (prefix) => {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+    t.after(() => rmSync(d, { recursive: true, force: true }));
+    return d;
+  };
+  const assertNoPathLeak = (error, paths) => {
+    for (const p of paths) assert.ok(!error.message.includes(p), `refusal message leaked path ${p}: ${error.message}`);
+  };
+
+  // Missing, non-bigint or negative dailyCapOs, and missing/relative stateDir refuse purchase_limit_invalid and create nothing.
+  {
+    const h = setup(t), base = await h.factoryConfig();
+    const before = snapshotTree(h.dir);
+    for (const dailyCapOs of [undefined, '100', 100, -1n]) {
+      assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_limit_invalid');
+        assertNoPathLeak(error, [h.dir, h.key]);
+        return true;
+      });
+      await assert.rejects(createPurchaseFactory({ ...base, dailyCapOs }, h.factorySeams()).get(), { code: 'purchase_limit_invalid' });
+    }
+    for (const stateDir of [undefined, '', 'state', './state']) {
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_limit_invalid');
+        assert.equal(error.message, 'purchase_limit_invalid');
+        return true;
+      });
+    }
+    assert.deepEqual(snapshotTree(h.dir), before);
+    h.untouched();
+  }
+
+  // Absent spend files pass preview and create zero files, folders, locks or registrations; refusals also create nothing.
+  {
+    const stateDir = freshDir('daily-absent-state-'), ksDir = freshDir('daily-absent-ks-');
+    const keystorePath = join(ksDir, 'buyer.keystore');
+    writeFileSync(keystorePath, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(100n * 10n ** 9n));
+    const stateBefore = snapshotTree(stateDir), ksBefore = snapshotTree(ksDir);
+    assert.equal(assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 100n * 10n ** 9n }, fixedNow), undefined);
+    assert.deepEqual(snapshotTree(stateDir), stateBefore);
+    assert.deepEqual(snapshotTree(ksDir), ksBefore);
+    // Refusal (zero cap) also creates nothing.
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 0n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    assert.deepEqual(snapshotTree(stateDir), stateBefore);
+    assert.deepEqual(snapshotTree(ksDir), ksBefore);
+  }
+
+  // Missing, unreadable, malformed limits.json, malformed dailyPurchases, and effective zero limit (both configured 0 and limits.json 0).
+  {
+    const stateDir = freshDir('daily-limits-'), keystorePath = join(stateDir, 'buyer.keystore');
+    writeFileSync(keystorePath, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    // Missing limits.json, and a state folder that is not there.
+    assert.throws(() => assertDailyLimit({ stateDir: join(stateDir, 'none'), keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_missing', message: 'purchase_limit_missing' });
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+      assert.equal(error.code, 'purchase_limit_missing');
+      assertNoPathLeak(error, [stateDir]);
+      return true;
+    });
+    // Malformed JSON, unknown version, and malformed dailyPurchases.
+    for (const content of ['{bad json', JSON.stringify({ version: 2, dailyCapOs: '10', setAt: fixedNow().toISOString() }),
+      limitJson(10n ** 9n, { dailyPurchases: -1 }), limitJson(10n ** 9n, { dailyPurchases: '0' })]) {
+      writeFileSync(join(stateDir, 'limits.json'), content);
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_limit_damaged');
+        assertNoPathLeak(error, [stateDir]);
+        return true;
+      });
+    }
+    // Effective zero via limits.json = "0" with nonzero configured cap.
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(0n));
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    // Effective zero via configured dailyCapOs = 0n with nonzero limits.json.
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(10n ** 9n));
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 0n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    // Unreadable limits.json (when non-root).
+    if (process.getuid?.() !== 0) {
+      const limitsPath = join(stateDir, 'limits.json');
+      chmodSync(limitsPath, 0o000);
+      t.after(() => { try { chmodSync(limitsPath, 0o600); } catch {} });
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'purchase_limit_damaged');
+        assertNoPathLeak(error, [stateDir]);
+        return true;
+      });
+      chmodSync(limitsPath, 0o600);
+    }
+  }
+
+  // The factory gives the same three codes, before any node request.
+  for (const [code, change] of [['purchase_limit_missing', file => rmSync(file)], ['purchase_limit_damaged', file => writeFileSync(file, '{broken')], ['purchase_budget_cap_exceeded', file => writeFileSync(file, limitJson(0n))]]) {
+    const h = setup(t), factory = createPurchaseFactory(await h.factoryConfig(), h.factorySeams());
+    change(join(h.dir, 'limits.json'));
+    const before = snapshotTree(h.dir);
+    await assert.rejects(factory.get(), { code, message: code });
+    assert.deepEqual([snapshotTree(h.dir), h.requests, factory.built()], [before, [], false], code);
+  }
+
+  // Corrupt, unknown-version, unreadable and broken-symlink spend ledgers (legacy, buyer and registered peer) refuse purchase_limit_invalid.
+  {
+    const h = setup(t), base = await h.factoryConfig();
+    const buyerDir = `${realpathSync(h.key)}.purchase-budget`;
+    const peerDir = join(h.dir, 'peer.keystore.purchase-budget');
+    mkdirSync(buyerDir, { mode: 0o700 });
+    mkdirSync(peerDir, { mode: 0o700 });
+    writeFileSync(join(h.dir, 'purchase-budgets.json'), JSON.stringify({ version: 1, directories: [peerDir] }));
+    const validLedger = JSON.stringify({ version: 1, days: {} });
+    const files = [join(h.dir, 'spend-ledger.json'), join(buyerDir, 'spend-ledger.json'), join(peerDir, 'spend-ledger.json')];
+    for (const target of files) {
+      for (const f of files) writeFileSync(f, validLedger);
+      // Malformed JSON and unknown version.
+      for (const corrupt of ['{broken', JSON.stringify({ version: 99, days: {} })]) {
+        writeFileSync(target, corrupt);
+        assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 0n }, fixedNow), error => {
+          // Preview runs before zero check so damaged spend file refuses purchase_limit_invalid even when dailyCapOs is 0n.
+          assert.equal(error.code, 'purchase_limit_invalid');
+          assertNoPathLeak(error, [h.dir, buyerDir, peerDir]);
+          return true;
+        });
+        await assert.rejects(createPurchaseFactory(base, h.factorySeams()).get(), { code: 'purchase_limit_invalid' });
+      }
+      // Broken symlink in place of spend file is unreadable, never absent.
+      rmSync(target);
+      symlinkSync(join(h.dir, 'does-not-exist-target'), target);
+      assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+      rmSync(target);
+      // Unreadable file (chmod 000) when non-root.
+      if (process.getuid?.() !== 0) {
+        writeFileSync(target, validLedger);
+        chmodSync(target, 0o000);
+        t.after(() => { try { chmodSync(target, 0o600); } catch {} });
+        assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+        chmodSync(target, 0o600);
+      }
+      writeFileSync(target, validLedger);
+    }
+    // Removing search right on buyer budget directory refuses purchase_limit_invalid.
+    if (process.getuid?.() !== 0) {
+      chmodSync(buyerDir, 0o600);
+      t.after(() => { try { chmodSync(buyerDir, 0o700); } catch {} });
+      assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+      chmodSync(buyerDir, 0o700);
+    }
+    assert.deepEqual(h.requests, []);
+  }
+
+  // Combined debits across legacy and buyer ledgers: exact limit passes, cap - 1 OS refuses, and factory forwards clock.now() as () => Date.
+  {
+    const h = setup(t);
+    const buyerDir = `${realpathSync(h.key)}.purchase-budget`;
+    const legacy = new SpendLedger(h.dir, 100n * 10n ** 9n, fixedNow);
+    const buyer = new SpendLedger(buyerDir, 100n * 10n ** 9n, fixedNow, h.dir);
+    legacy.reserve({ priceOs: 30n, networkFeeOs: 0n, storageFeeOs: 0n }, 'legacy-1');
+    buyer.reserveKeyed(JSON.stringify(['pur_1', 'payment']), { priceOs: 70n, networkFeeOs: 0n, storageFeeOs: 0n });
+    // Combined spent on 2023-11-14 is 100 OS. At cap 100n preview passes; at 99n it refuses.
+    assert.equal(assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 100n }, fixedNow), undefined);
+    assert.throws(() => assertDailyLimit({ stateDir: h.dir, keystorePath: h.key, dailyCapOs: 99n }, fixedNow), { code: 'purchase_budget_cap_exceeded' });
+    // Factory passes () => new Date(clock.now()) so the 2023-11-14 debit is caught even though wall clock is another day.
+    const cfg = { ...(await h.factoryConfig()), dailyCapOs: 99n };
+    await assert.rejects(createPurchaseFactory(cfg, h.factorySeams()).get(), { code: 'purchase_budget_cap_exceeded' });
+    assert.deepEqual(h.requests, []);
+  }
+
+  // Symlink keystore uses realpathSync: corrupt ledger beside target refuses, corrupt ledger beside link does not; a dangling link refuses with a closed code and keeps ENOENT as its cause.
+  {
+    const stateDir = freshDir('daily-sym-state-'), targetDir = freshDir('daily-sym-target-'), linkDir = freshDir('daily-sym-link-');
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(100n * 10n ** 9n));
+    const targetKs = join(targetDir, 'real.keystore'), linkKs = join(linkDir, 'alias.keystore');
+    writeFileSync(targetKs, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    symlinkSync(targetKs, linkKs);
+    // Corrupt ledger beside link only -> ignored (passes).
+    mkdirSync(`${linkKs}.purchase-budget`, { mode: 0o700 });
+    writeFileSync(join(`${linkKs}.purchase-budget`, 'spend-ledger.json'), '{corrupt');
+    assert.equal(assertDailyLimit({ stateDir, keystorePath: linkKs, dailyCapOs: 10n ** 9n }, fixedNow), undefined);
+    // Corrupt ledger beside real target -> refuses purchase_limit_invalid.
+    mkdirSync(`${targetKs}.purchase-budget`, { mode: 0o700 });
+    writeFileSync(join(`${targetKs}.purchase-budget`, 'spend-ledger.json'), '{corrupt');
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath: linkKs, dailyCapOs: 10n ** 9n }, fixedNow), { code: 'purchase_limit_invalid' });
+    // Missing keystore file and dangling keystore symlink refuse with a closed code, leak no path, and keep ENOENT as cause.
+    const missingKs = join(targetDir, 'missing.keystore');
+    const danglingKs = join(linkDir, 'dangling.keystore');
+    symlinkSync(missingKs, danglingKs);
+    for (const badKs of [missingKs, danglingKs]) {
+      assert.throws(() => assertDailyLimit({ stateDir, keystorePath: badKs, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+        assert.equal(error.code, 'keystore_address_unavailable');
+        assert.equal(error.message, 'keystore_address_unavailable');
+        assertNoPathLeak(error, [targetDir, linkDir, 'missing.keystore', 'dangling.keystore']);
+        assert.equal(error.cause?.code, 'ENOENT');
+        return true;
+      });
+    }
+  }
+
+  // Damaged purchase-budgets.json preserves purchase_budget_reconciliation_required (never mapped to purchase_limit_invalid).
+  {
+    const stateDir = freshDir('daily-badlist-'), keystorePath = join(stateDir, 'buyer.keystore');
+    writeFileSync(keystorePath, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    writeFileSync(join(stateDir, 'limits.json'), limitJson(100n * 10n ** 9n));
+    writeFileSync(join(stateDir, 'purchase-budgets.json'), '{broken-list');
+    assert.throws(() => assertDailyLimit({ stateDir, keystorePath, dailyCapOs: 10n ** 9n }, fixedNow), error => {
+      assert.equal(error.code, 'purchase_budget_reconciliation_required');
+      assert.equal(error.message, 'purchase_budget_reconciliation_required');
+      assertNoPathLeak(error, [stateDir]);
+      return true;
+    });
+  }
+
+  // Damaged legacy spend file after a factory is already open: an open ledger's proven release finishes, while a new factory open refuses.
+  {
+    const h = setup(t), cfg = await h.factoryConfig();
+    const factory = createPurchaseFactory(cfg, h.factorySeams());
+    await factory.get();
+    assert.equal(factory.built(), true);
+    const buyerDir = `${realpathSync(h.key)}.purchase-budget`;
+    const openLedger = new SpendLedger(buyerDir, 100n * 10n ** 9n, fixedNow, h.dir);
+    const key = JSON.stringify(['pur_rel', 'payment']);
+    openLedger.reserveKeyed(key, { priceOs: 50n, networkFeeOs: 0n, storageFeeOs: 0n });
+    writeFileSync(join(h.dir, 'spend-ledger.json'), '{damaged-legacy');
+    const released = openLedger.settle(key, 'rel_1', { priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n }, { release: true });
+    assert.equal(released.released, true);
+    const secondFactory = createPurchaseFactory(cfg, h.factorySeams());
+    await assert.rejects(secondFactory.get(), { code: 'purchase_limit_invalid' });
+    assert.equal(secondFactory.built(), false);
+    await factory.close();
+  }
+});
+
+/** Every entry below `dir`: a folder, the target of a link, or the bytes of a file. */
+function treeOf(dir) {
+  return Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).map(entry => [join(entry.parentPath, entry.name), entry]).sort(([a], [b]) => a < b ? -1 : 1)
+    .map(([path, entry]) => [path, entry.isDirectory() ? 'folder' : entry.isSymbolicLink() ? 'link to ' + readlinkSync(path) : readFileSync(path, 'base64')]));
+}
+
+test('through the real server a purchase without a usable daily limit gives its listed refusal, asks no node and writes no file', async t => {
+  const { OUTWARD_REFUSALS } = await import('../../src/seller-output.mjs'), { expectResult } = await import('../helpers/tool-client.mjs');
+  const purchaseId = 'pur_' + 'a'.repeat(16), coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
+  const cases = [], add = (name, code, { change = () => {}, settings = {}, status = 'purchase_not_found', isAsked = false, hasText = true } = {}) => {
+    const h = setup(t);
+    const env = { ...h.env, ...settings, ...change(h) };
+    cases.push({ name, code, status, isAsked, hasText, h, env, before: treeOf(h.dir) });
+  };
+  const limits = text => ({ change: h => writeFileSync(join(h.dir, 'limits.json'), text) });
+  const limit = more => limits(JSON.stringify({ version: 1, dailyCapOs: String(100n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z', ...more }) + '\n');
+  const damages = { malformed: path => writeFileSync(path, '{broken'), 'of an unknown version': path => writeFileSync(path, JSON.stringify({ version: 99, days: {} })), 'a link to nothing': path => symlinkSync(path + '.gone', path) };
+  const budgetOf = key => { mkdirSync(key + '.purchase-budget', { mode: 0o700 }); return join(key + '.purchase-budget', 'spend-ledger.json'); };
+
+  for (const cap of [undefined, '', '${user_config.daily_cap_dem}']) add(`limit setting ${cap}`, 'purchase_limit_invalid', { settings: { DEMOS_DAILY_CAP_DEM: cap } });
+  for (const [how, damage] of Object.entries(damages)) {
+    add(`the older spend file is ${how}`, 'purchase_limit_invalid', { change: h => damage(join(h.dir, 'spend-ledger.json')) });
+    add(`the buyer's spend file is ${how}`, 'purchase_limit_invalid', { change: h => damage(budgetOf(h.key)) });
+    add(`a listed spend file is ${how}`, 'purchase_limit_invalid', { change: h => {
+      const file = budgetOf(join(h.dir, 'peer.keystore'));
+      writeFileSync(join(h.dir, 'purchase-budgets.json'), JSON.stringify({ version: 1, directories: [join(file, '..')] }));
+      damage(file);
+    } });
+  }
+  add('no limits file', 'purchase_limit_missing', { change: h => rmSync(join(h.dir, 'limits.json')) });
+  add('no state folder', 'purchase_limit_missing', { change: h => ({ DEMOS_STATE_DIR: join(h.dir, 'none') }) });
+  add('a malformed limits file', 'purchase_limit_damaged', limits('{broken'));
+  add('an empty limits file', 'purchase_limit_damaged', limits(''));
+  add('a limits file that is a link to nothing', 'purchase_limit_damaged', { change: h => { rmSync(join(h.dir, 'limits.json')); symlinkSync(join(h.dir, 'gone'), join(h.dir, 'limits.json')); } });
+  add('a limits file with a malformed count', 'purchase_limit_damaged', limit({ dailyPurchases: '0' }));
+  add('a saved limit of zero', 'purchase_budget_cap_exceeded', limit({ dailyCapOs: '0' }));
+  add('a limit setting of zero', 'purchase_budget_cap_exceeded', { settings: { DEMOS_DAILY_CAP_DEM: '0' } });
+  add('a damaged list of spend files', 'purchase_budget_reconciliation_required', { change: h => writeFileSync(join(h.dir, 'purchase-budgets.json'), '{broken') });
+  // The settings may name a link. The spend file that counts lies beside the keystore itself.
+  // A later step refuses the link itself, which shows that the limit was passed.
+  const linked = damaged => ({ status: 'keystore_address_unavailable', change: h => {
+    const target = join(h.dir, 'target'), link = join(h.dir, 'link');
+    for (const dir of [target, link]) mkdirSync(dir, { mode: 0o700 });
+    const real = join(target, 'real.keystore'), alias = join(link, 'alias.keystore');
+    writeFileSync(real, readFileSync(h.key));
+    symlinkSync(real, alias);
+    writeFileSync(budgetOf(damaged === 'target' ? real : alias), '{broken');
+    return { DEMOS_KEYSTORE: alias };
+  } });
+  add('a damaged spend file beside the target of the link', 'purchase_limit_invalid', linked('target'));
+  add('no keystore', 'keystore_address_unavailable', { change: h => { rmSync(h.key); }, status: 'keystore_address_unavailable' });
+  add('no keystore setting and no wallet yet', 'keystore_address_unavailable', { settings: { DEMOS_KEYSTORE: undefined }, status: 'keystore_address_unavailable' });
+  add('a damaged spend file beside the link', 'keystore_address_unavailable', { ...linked('link'), hasText: false });
+  // The controls pass the limit, read the keystore's address and ask the node, which does not answer here.
+  for (const cap of ['10', '4000']) add(`limit setting ${cap}`, 'testnet_admission_refused', { isAsked: true, settings: { DEMOS_DAILY_CAP_DEM: cap } });
+
+  const results = await runEntry({ watched: cases.map(({ h }) => h.dir), startAt: 1_700_000_000_000, trustedNode, approvalOrigin,
+    jobs: cases.map(({ env }) => ({ env, calls: [['dacs_buy', coords], ['dacs_buy', { purchaseId }], ['dacs_purchase_status', { purchaseId }]] })) });
+  for (const [index, { name, code, status, isAsked, hasText, h, env, before }] of cases.entries()) await t.test(name, () => {
+    const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = hasText && OUTWARD_REFUSALS[code];
+    for (const [at, { answer, opened, databases, requests, links }] of buys.entries()) {
+      // The second request names a purchase that this wallet has not saved: a limit refusal is the code alone. Without a keystore nothing is looked up.
+      const hasSentence = text && (at === 0 || code === 'keystore_address_unavailable');
+      expectResult(answer, hasSentence ? { code, message: text } : { code }, true);
+      assert.deepEqual([requests > 0, databases, links, opened.includes(env.DEMOS_KEYSTORE)], [isAsked, [], 0, isAsked]);
+    }
+    // A saved purchase is still looked up, whatever the limit is.
+    expectResult(saved.answer, { code: status }, true);
+    assert.equal(saved.requests, 0);
+    assert.deepEqual(treeOf(h.dir), before);
+  });
+});
+
+test('createPurchaseFactory.get() refuses Node 23.3 in a fresh child before opening any purchase file or sqlite', async t => {
+  const runProbe = async (...reported) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-floor-')));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, 'buyer.keystore'), JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+    writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../helpers/factory-floor-child.mjs', import.meta.url)), dir, ...reported], { timeout: 60_000 });
+    return { ...JSON.parse(stdout), files: readdirSync(dir).sort() };
+  };
+  const refused = await runProbe('23.3.0');
+  assert.equal(refused.code, 'runtime_unsupported');
+  assert.match(refused.message, /23\.3\.0/);
+  assert.deepEqual({ built: refused.built, touched: refused.touched, netCalls: refused.netCalls, sqliteLoaded: refused.sqliteLoaded, files: refused.files },
+    { built: false, touched: [], netCalls: 0, sqliteLoaded: false, files: ['buyer.keystore', 'limits.json'] });
+
+  // Positive control on running Node 22.23.3: passes the floor and reaches limit reads + network admission.
+  const admitted = await runProbe();
+  assert.equal(admitted.code, ADMISSION_REFUSED);
+  assert.ok(admitted.touched.length > 0);
+  assert.ok(admitted.netCalls > 0);
+});
+
+test('purchaseConfigOf builds frozen factory config with optional trustedNode and approvalOrigin and omits unset optional fields', () => {
+  const full = purchaseConfigOf({
+    stateDir: '/tmp/s', keystorePath: '/tmp/s/ks', keystorePassphrase: 'pw', keystorePassphraseFile: '/tmp/s/pw', walletMode: 'keystore',
+    network: 'testnet', directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
+    dailyCapOs: 50n, recipientAllowlist: [OTHER_PAYEE], writesEnabled: true, trustedNode: { ...trustedNode }, approvalOrigin,
+  });
+  assert.ok(Object.isFrozen(full) && Object.isFrozen(full.trustedNode) && Object.isFrozen(full.recipientAllowlist));
+  assert.deepEqual(full.trustedNode, trustedNode);
+  assert.equal(full.approvalOrigin, approvalOrigin);
+  assert.equal(full.keystorePassphrase, 'pw');
+  assert.equal(full.keystorePassphraseFile, '/tmp/s/pw');
+
+  const minimal = purchaseConfigOf({
+    stateDir: '/tmp/s', keystorePath: '/tmp/s/ks', network: 'testnet', directoryOrigin: origin,
+    chainRpcUrl: rpcUrl, recipientAllowlist: null, writesEnabled: false,
+  });
+  assert.equal(minimal.walletMode, 'keystore');
+  assert.equal(minimal.expectedChainIdentity, TP1_APPROVED_IDENTITY_RECORD.chainIdentity);
+  for (const omitted of ['keystorePassphrase', 'keystorePassphraseFile', 'dailyCapOs', 'trustedNode', 'approvalOrigin']) {
+    assert.equal(Object.hasOwn(minimal, omitted), false, omitted);
+  }
 });
 
 test("the command gets the wallet's own records and cannot open the wallet", async t => {

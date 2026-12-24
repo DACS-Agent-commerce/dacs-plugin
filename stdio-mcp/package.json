@@ -48,7 +48,7 @@
     "test:buyer:installed": "node --test buyer/test/installed/install-archive.test.mjs",
     "validate:plugin": "claude plugin validate .",
     "check:thin-plugin": "node scripts/check-thin-plugin.mjs",
-    "test:thin-plugin": "node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs"
+    "test:thin-plugin": "node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs test/local-dependency-paths.test.mjs"
   },
   "keywords": [
     "demos",

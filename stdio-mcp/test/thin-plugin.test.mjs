@@ -316,6 +316,18 @@ test('an unsupported config fails closed', t => {
   for (const config of [{}, null, {...f.config, entries: []}]) assert.equal(checkThinPlugin(f.root, config).exitCode, 2);
 });
 
+test('the report counts two places on one line as two findings, also with the same code, and an unreadable file once', t => {
+  const f = fixture(t, `import './data.json';\nimport './more.js';\nexport const both = [table[key], table[key], other[key]];`);
+  f.put('src/more.ts', `import './data.json';`); f.put('src/data.json', '{');
+  const r = f.run(), read = r.unverifiable.filter(u => u.rule === 'computed-member-read');
+  assert.deepEqual(read.map(u => u.detail), ['table[key]', 'table[key]', 'other[key]']);
+  assert.equal(new Set(read.map(u => u.line)).size, 1);
+  assert.equal(r.unverifiable.filter(u => u.rule === 'unreadable-json').length, 1);
+  assert.equal(r.summary.graph.rules['computed-member-read'], 3);
+  const local = fixture(t, 'export function deriveJobId(a) { return a; } export const o = {deriveJobId(b) { return b; }};').run();
+  assert.deepEqual(local.violations.map(v => v.detail), ['job-id:deriveJobId', 'job-id:deriveJobId']);
+});
+
 const appToolRow = {callee: 'registerAppTool', nameArg: 1};
 const refusedUnscanned = (r, details, label) => {
   assert.equal(r.exitCode, 2, label);
@@ -335,7 +347,7 @@ test('argument-index and scan-only-root grammar passes positive controls and ref
   const wrongPosition = appTool({...appToolRow, nameArg: 0});
   assert.equal(wrongPosition.exitCode, 1);
   assert.deepEqual(wrongPosition.violations.map(v => [v.rule, v.detail]), [['missing-handler-registration', 'dacs_search:dacs_search']]);
-  assert.deepEqual(wrongPosition.unverifiable.map(u => [u.rule, u.detail]), [['nonliteral-registration-name', 'registerAppTool']]);
+  assert.deepEqual(wrongPosition.unverifiable.map(u => [u.rule, u.detail]), [['nonliteral-registration-name', 'registerAppTool(server)']]);
 
   const withApp = (app, ...roots) => { const f = fixture(t); f.put('src/app.mjs', app); f.config.scanOnlyRoots = ['src/app.mjs', ...roots]; return f; };
   const clean = withApp('export const start = () => 1;', 'src/server.ts').run();
@@ -376,9 +388,45 @@ test('argument-index and scan-only-root grammar passes positive controls and ref
   refusedUnscanned(f.run(), ['registrationCalls', 'scanOnlyRoots:"src/absent.mjs"'], 'both keys');
 });
 
+test('sameAs gives an entry its own row with its target\'s result, and refuses invalid forms', t => {
+  // Valid sameAs appearing before its target (dacs_buy_prepare -> dacs_buy)
+  const f = fixture(t);
+  f.config.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy'};
+  const pass = f.run();
+  assert.equal(pass.exitCode, 0);
+  assert.deepEqual(pass.entries.map(e => e.name), names);
+  assert.deepEqual(pass.entries[2], {name: 'dacs_buy_prepare', modules: ['src/server.ts'], reachesClient: true});
+
+  // Target that does not reach client propagates reachesClient: false to the sameAs row
+  const g = fixture(t);
+  g.put('src/no-client.js', `server.registerTool('dacs_buy', {}, () => {});`);
+  g.config.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy'};
+  g.config.entries[3] = {name: 'dacs_buy', modules: [{file: 'src/no-client.js', registration: 'dacs_buy'}]};
+  const noClient = g.run();
+  assert.equal(noClient.exitCode, 1);
+  assert.deepEqual(noClient.entries[2], {name: 'dacs_buy_prepare', modules: ['src/no-client.js'], reachesClient: false});
+  assert.deepEqual(noClient.entries[3], {name: 'dacs_buy', modules: ['src/no-client.js'], reachesClient: false});
+
+  // Invalid forms: absent target, target that is itself a sameAs, self-target, both sameAs and modules
+  for (const [label, edit] of [
+    ['absent target', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'no_such_tool'}; }],
+    ['sameAs chain', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_purchase_status'}; c.entries[4] = {name: 'dacs_purchase_status', sameAs: 'dacs_buy'}; }],
+    ['self target', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy_prepare'}; }],
+    ['both sameAs and modules', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy', modules: [{file: 'src/server.ts', registration: 'dacs_buy_prepare'}]}; }],
+  ]) {
+    const h = fixture(t);
+    edit(h.config);
+    const r = h.run();
+    assert.equal(r.exitCode, 2, label);
+    assert.ok(r.unverifiable.some(u => u.rule === 'invalid-entry'), label);
+  }
+});
+
 test('absent registration-call and scan-only keys behave as empty lists, and present null or non-array values are refused', t => {
   const shipped = JSON.parse(fs.readFileSync(new URL('../scripts/thin-plugin.config.json', import.meta.url), 'utf8'));
-  for (const config of [shipped, fixture(t).config]) assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(config, key)), []);
+  assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(shipped, key)), ['scanOnlyRoots']);
+  assert.deepEqual(shipped.scanOnlyRoots, ['src/server.ts']);
+  assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(fixture(t).config, key)), []);
   const run = keys => { const f = fixture(t); f.put('src/app.mjs', 'export const start = () => 1;'); Object.assign(f.config, keys); return f.run(); };
   for (const [keys, modules] of [
     [{}, ['src/server.ts']],

@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import ts from 'typescript';
+import {createRequire} from 'node:module';
 import {summarize} from '../scripts/check-thin-plugin.mjs';
+import {createModuleScanner} from '../scripts/thin-plugin-scan.mjs';
 import {fixture, integrityOf} from './thin-plugin-fixture.mjs';
 
 const config = JSON.parse(fs.readFileSync(new URL('../scripts/thin-plugin.config.json', import.meta.url), 'utf8'));
@@ -35,20 +37,18 @@ function coreFixture(t, integrity) {
 }
 const coreScanned = r => r.modules.includes(`node_modules/${CORE}/index.js`);
 
-test('the inventory keeps all five entries, each on the required server module', () => {
+test('the inventory keeps all five entries on their registration modules and keeps src/server.ts in scanOnlyRoots', () => {
   assert.deepEqual(config.entries.map(e => e.name), names);
-  for (const entry of config.entries) {
-    const required = entry.modules.filter(m => !m.optional);
-    assert.deepEqual(required, [{file: 'src/server.ts', registration: entry.name}], entry.name);
-    assert.ok(entry.modules.filter(m => m.optional).every(m => m.file.startsWith('buyer/')), entry.name);
+  assert.deepEqual(config.scanOnlyRoots, ['src/server.ts']);
+  const byName = Object.fromEntries(config.entries.map(e => [e.name, e]));
+  for (const name of ['dacs_search', 'dacs_get_listing']) {
+    assert.deepEqual(byName[name], {name, modules: [{file: 'buyer/src/tools-discovery.mjs', registration: name}]});
   }
-  for (const entry of config.entries) {
-    const optional = entry.modules.filter(module => module.optional).map(module => module.file);
-    const discovery = ['dacs_search', 'dacs_get_listing'].includes(entry.name);
-    const file = discovery ? 'buyer/src/tools-discovery.mjs' : 'buyer/src/server.mjs';
-    assert.deepEqual(optional, entry.name === 'dacs_buy_prepare' ? [] : [file]);
+  for (const name of ['dacs_buy', 'dacs_purchase_status']) {
+    assert.deepEqual(byName[name], {name, modules: [{file: 'buyer/src/server.mjs', registration: name}]});
   }
-  const pairs = config.entries.flatMap(e => e.modules.map(m => `${m.file}:${m.registration}`));
+  assert.deepEqual(byName.dacs_buy_prepare, {name: 'dacs_buy_prepare', sameAs: 'dacs_buy'});
+  const pairs = config.entries.flatMap(e => (e.modules ?? []).map(m => `${m.file}:${m.registration}`));
   assert.equal(new Set(pairs).size, pairs.length);
   // Only a person at a terminal repairs a purchase, so no tool is listed on that command.
   assert.doesNotMatch(JSON.stringify(config), /resolve.?purchase/i);
@@ -199,8 +199,9 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   for (const name of ['buyer-adapter', 'runtime', 'server', 'tools-discovery']) assert.ok(`buyer/src/${name}.mjs` in modules, name);
   assert.deepEqual(simulationFaults(modules), []);
   assert.ok(!fs.existsSync(path.join(root, 'buyer/src/adapters.mjs')));
-  // The scan finds real imports in a shipped file and retired adapter imports.
-  assert.deepEqual(importedNames('server', modules['buyer/src/server.mjs'], 'buyer-adapter.mjs'), ['createPurchaseTools']);
+  // The scan finds real imports in a shipped file and retired adapter imports. The server loads the adapter for its fixed sentences, with other
+  // modules in one step, and for its tools.
+  assert.deepEqual(importedNames('server', modules['buyer/src/server.mjs'], 'buyer-adapter.mjs'), ['module', 'createPurchaseTools']);
   assert.deepEqual(importedNames('control', `import {${RETIRED.join(', ')}} from './adapters.mjs';`), RETIRED);
   for (const name of [...Object.keys(modules), ...under('buyer/test')]) {
     for (const removed of ['adapters.mjs', 'engine.mjs']) assert.deepEqual(importedNames(name, read(name), removed), [], `${name} loads ${removed}`);
@@ -231,14 +232,33 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   });
 });
 
-// Stays red until the Claude Code entry registers the purchase tools from the client.
-test('the checker over the stdio tree exits 1 and names each entry\'s missing registration', () => {
+// Stays red until the local copies in src/dacs/ are removed.
+test('the checker over the stdio tree exits 1 because of local copies in src/dacs/ with no missing registration', () => {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'});
   assert.equal(r.status, 1);
   const report = JSON.parse(r.stdout);
   assert.equal(report.status, 'violation');
-  const missing = report.violations.filter(v => v.rule === 'missing-handler-registration').map(v => v.detail);
-  assert.deepEqual(missing, names.map(n => `${n}:${n}`));
+  assert.deepEqual(report.violations.filter(v => v.rule === 'missing-handler-registration'), []);
+  assert.ok(report.violations.some(v => v.rule === 'local-dacs-module' && v.file.startsWith('src/dacs/')));
+});
+
+test('src/server.ts registers none of the four purchase tools yet', () => {
+  const ts = createRequire(import.meta.url)('typescript');
+  const sink = () => {};
+  const scan = createModuleScanner({
+    ts,
+    config: {primitives: []},
+    resolve: () => null,
+    rel: p => p,
+    report: {violation: sink, unverifiable: sink, waiver: sink, edge: sink},
+    modules: new Map(),
+  });
+  const serverFile = fileURLToPath(new URL('../src/server.ts', import.meta.url));
+  const {registrations} = scan(serverFile);
+  assert.ok(registrations.length > 0, 'src/server.ts registers tools');
+  for (const tool of ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']) {
+    assert.ok(!registrations.includes(tool), `src/server.ts does not register ${tool} yet`);
+  }
 });
 
 const read = file => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');

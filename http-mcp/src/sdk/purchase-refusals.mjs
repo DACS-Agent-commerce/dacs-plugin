@@ -17,8 +17,13 @@ export const WALLET_RELEASE_STATES = Object.freeze(['free', ...Object.keys(RELEA
 // The statuses with a payment that may have been sent. The client allows a cancel at the first and the last.
 export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
 
-/** The text of a purchase from before recovery rows were written by `prepare`. The server doesn't know how far it got, so it says no more. */
-export const EARLIER_VERSION_TEXT = 'This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat. While no wallet has fetched its request, you can end it with No on its page. The server does not know whether something was signed or paid for it. Do not pay again.';
+/**
+ * Returns the text of a purchase from before recovery rows were written by `prepare`. The server doesn't know how far it got, so it
+ * says no more. `held` is the purchase hold, which refuses the No.
+ */
+export const earlierVersionText = ({ held = false } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
+/** The text of a refused step of a purchase that is held after a restart. */
+export const RESTART_HELD_TEXT = 'This purchase is on hold after a restart. A wallet may have its request. Do not start or pay it a second time.';
 
 /** Returns the fixed text of a purchase refusal code, or null for a code that keeps the client's message. */
 export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : null);
@@ -38,10 +43,13 @@ export const outcomeUnknownText = (id, place = 'This page') => `The time to appr
 /** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
 export const deliveryOpenText = (id, { place = 'on this page', held = false } = {}) => `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${held ? 'This server has paused deliveries.' : `Check again ${place} to go on with the delivery.`}`;
 
-/** Fixed sentence when a withdrawal follows an Agreement transaction that the relay already admitted as signed, or whose lane state cannot be read. */
+/** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
-/** Fixed sentence when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. */
-export const WITHDRAWN_FETCHED_REQUEST_TEXT = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
+/** The text when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. `recordMayCome`: its order record can still be found by a check. */
+export const withdrawnFetchedText = ({ recordMayCome }) => `This purchase cannot go on, and the wallet that fetched its request stays locked for it.${recordMayCome ? ' If its order record is on the chain, cancel the purchase and check it again: that frees the wallet.' : ''}`;
+/** The text when a withdrawal comes while no wallet fetched the saved Agreement request. It names only the steps that are open. */
+export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase cannot go on. No wallet fetched its request.${pathHeld ? '' : held ? ' Say No on its page: that ends it.'
+  : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
 export function purchaseEndedText({ state, page }) {

@@ -34,7 +34,10 @@ The portal answers almost every other refusal with 409 too, so a 409 alone
 triggers nothing: every other refusal (an insufficient balance and its funding sentence, `unsupported_node_fee` (a node additional fee this wallet version cannot sign; not retried),
 purchase limits, wallet, signature, seller delegation, Agreement context or
 terms, network identity, an unavailable protocol) is final for the buyer and
-the page logs the server's text, as the manual page does. Automatic reads
+the page logs the server's text, as the manual page does. When a check itself is
+refused this way, automatic reads end and every purchase button except “Re-check DACS
+steps” is locked until a read of the purchase succeeds; the page adds that
+button where the view has none and keeps it when the view is drawn again. Automatic reads
 continue only where the purchase is in a readback stage or this tab already
 asked the wallet for that step. `buyer_access_closed` goes further: the page
 shows the refusal message on first load or during a later read, stops automatic
@@ -81,6 +84,9 @@ CREATE.
 An embedded wallet stays unlocked during the active purchase until five minutes
 without trusted foreground input, purchase end, or pagehide. Hidden tabs also
 have a five-minute limit, checked on return if browser timers were throttled.
+A finally refused check that ends the automatic reads locks the wallet once; the
+buyer can unlock it again on this page, under the same limits. After purchase
+end, `buyer_access_closed` or pagehide, this page keeps it locked.
 Background readbacks and synthetic events never extend unlock time. These limits
 call the wallet's existing `lock()` handle: its approval is cancelled, sensitive
 fields and phrase references cleared, and the SDK session discarded. JavaScript

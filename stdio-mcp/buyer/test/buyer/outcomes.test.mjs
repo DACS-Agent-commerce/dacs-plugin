@@ -252,7 +252,7 @@ test('each plain refusal has its text and no raw error', () => {
   const nothing = 'Nothing was signed or paid.', texts = {
     approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
     purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${nothing}`,
-    approval_expired: `You did not answer in time. That is not an approval. ${nothing}`,
+    approval_expired: `The time to answer ran out. That is not an approval. ${nothing}`,
     approval_declined: `You declined. ${nothing}`,
     approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
     purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${nothing}`,
@@ -261,6 +261,7 @@ test('each plain refusal has its text and no raw error', () => {
     approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${nothing}`,
     approval_prompt_mismatch: `The text to sign is not the text you were shown. ${nothing}`,
     keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
+    keystore_address_unavailable: 'Your keystore could not be found or read, or it shows no public address. Check the path in DEMOS_KEYSTORE, or make a wallet first if you have not set it, and restart the server. The refused step opened no wallet and sent nothing.',
   };
   // This text speaks only of the refused step, so it needs no mark.
   const always = ['keystore_passphrase_unavailable'];

@@ -85,9 +85,10 @@ function readBody(action, body) {
  * `revoke(operationId)` forgets a cancelled purchase's Start, so a request still running for it ends refused. A Start also needs
  * the parts of a server with SDK purchases on and refuses not_configured without one: `chain`'s nonce reader, `readPurchase` and
  * `admittedBindingFor` of the same composition as `purchases`, and the installed `paidWriteFeeCeilingOs`.
+ * `endWithdrawn(id)` ends a withdrawn purchase that no wallet fetched and resolves whether it is over; a new Start asks it first.
  */
 export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, readPurchase = null, admittedBindingFor = null, paidWriteFeeCeilingOs = null,
-  now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
+  endWithdrawn = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
   const records = new Map();
   // Evicting a Start must never make its old id available again in this process.
   const reservedTaken = new Set();
@@ -189,8 +190,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
   }
 
   // `answerView(operation, extra, sellerIdentity?)` is the purchase as a Start answers it. `ranOut(operation)` ends a purchase that ran out and frees its wallet.
-  // `askClient(operationId, ask, readBack)` resolves `ask()`, the client's Agreement step, or `readBack()` while the saved CREATE request is with the wallet.
-  function mount(router, { api, json, answerView, address, ranOut = async () => {}, askClient = (operationId, ask) => ask(), stopGuard = null }) {
+  // `askClient(operationId, ask, readBack, check)` resolves `ask()`, the client's Agreement step, or `readBack()` while the saved CREATE request is with
+  // the wallet. `check()` throws what refuses the step once the calls before it are over.
+  function mount(router, { api, json, answerView, address, ranOut = async () => {}, askClient = (operationId, ask, readBack, check) => (check(), ask()), stopGuard = null }) {
     // Of the six routes only a clicked `start` lifts a pause; the later ones refuse a paused purchase, also with a fresh signature.
     // With `automatic` false only the stop is asked: before a replaced or late request is refused, so that it saves the pause too.
     const guard = (operationId, action, automatic = true) => { stopGuard?.afterAuthorization({ operationId, route: `intent/${action}`, automatic }); };
@@ -213,8 +215,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     // The body and the purchase hold come before any read of the purchase.
     const checks = (action) => ({ beforeRead(req) { req.startBody = readBody(action, req.body); if (readPurchase) assertPurchasePathOpen(); } });
 
-    /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. */
-    async function prepareStart(first, token, operation, automatic) {
+    /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. `resume` is the click's. */
+    async function prepareStart(first, token, operation, automatic, resume) {
+      // A click lifts an older pause; one saved while it waits refuses it like a Start without a click.
+      const unpaused = () => { guard(first.operationId, 'start', automatic); resume?.still(); };
       const fresh = () => {
         const read = unsuspended(stillOpen(recordChecks(first.operationId, token, first.id, undefined, () => guard(first.operationId, 'start', false)).operation));
         if (read.status !== operation.status) throw refused('the purchase ended or moved on');
@@ -223,18 +227,18 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       let binding = null, nonce = null;
       try { binding = await admittedBindingFor(operation); } catch { /* A failed selection admits nobody. */ }
       const checked = fresh();
-      guard(first.operationId, 'start', automatic);
+      unpaused();
       if (!binding) throw notConfigured('an admitted buyer session');
       if (!stepsSaved(saved(checked))) {
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet }))
-          .catch((error) => { fresh(); guard(first.operationId, 'start', automatic); throw error; });
+          .catch((error) => { fresh(); unpaused(); throw error; });
         const afterBegin = fresh();
-        guard(first.operationId, 'start', automatic);
+        unpaused();
         if (result.message !== saved(afterBegin).sessionBegin?.buyerProofMessage) throw refused('the begin message is not the saved one');
       }
       try { nonce = await chain.getAddressNonce(first.wallet); } catch { /* Refused below. */ }
       const row = fresh();
-      guard(first.operationId, 'start', automatic);
+      unpaused();
       if (!Number.isSafeInteger(nonce) || nonce < 0 || !Number.isSafeInteger(nonce + 1)) throw notConfigured('the wallet nonce');
       return { row, plannedNonce: nonce + 1 };
     }
@@ -302,11 +306,12 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (missing) throw notConfigured(missing);
       if (!over && stepsSaved(saved(operation)) && !arrivals.has(id)) throw new OperationError('intent_refused', 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.');
       const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
+      if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {
-        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true), plan = planOf(row), p = saved(row);
+        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true, resume), plan = planOf(row), p = saved(row);
         const next = { stage: plan === null ? 'delegation' : plan.next ?? OPENS[plan.kind], resume: plan?.kind ?? null, ...(plan?.kind === 'create-recovery' ? { recovery: true } : {}) };
         const answer = advance(first, next, answerView(row, { start: {
           intent: { id: first.id, expiresAt: new Date(first.expiresAt).toISOString() },
@@ -379,8 +384,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       step.need(['accepted', 'signed'].includes(plan?.kind));
       step.signs(plan.kind === 'accepted');
       step.guard();
-      // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked.
-      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), () => kept);
+      // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
+      // waited for another call of the purchase, so the Start, the purchase, the stop and the pause are read again.
+      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); step.read(); });
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

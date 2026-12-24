@@ -24,6 +24,7 @@ const { until } = await import('./helpers/paid-readback-world.mjs');
 
 const { chainIdentity: CHAIN, network: NETWORK } = TP1_APPROVED_IDENTITY_RECORD;
 const HELD = 'recovery_readback_only';
+const ON_HOLD = 'This purchase is on hold after a restart. A wallet may have its request. Do not start or pay it a second time.';
 // A server with SDK purchases on has these two settings; the page's sign and recheck then ask the saved delivery first.
 const SERVED = { intentApproval: 'on', portalAutoAdvance: 'off' };
 const asSigner = (role, wallet) => ({ role, address: wallet.address, primaryClaim: wallet.claim, signBytes: wallet.signBytes });
@@ -190,12 +191,33 @@ test('a claimed Agreement CREATE with no signed lane record is not read from the
   // There is nothing to read back, so each click gets the refusal of the hold.
   for (const click of [{}, {}, { resume: true }]) {
     const res = await postJson(c.w.h, `/portal/api/purchase/${c.operationId}/protocol/recheck`, { token: c.token, ...click });
-    assert.deepEqual([res.status, res.body.error], [409, 'recovery_held']);
+    assert.deepEqual([res.status, res.body.error, res.body.message], [409, 'recovery_held', ON_HOLD]);
   }
   assert.equal(c.services().ops.get(c.accountId, c.operationId).status, 'agreement_pending');
   assert.equal(c.node.storageReads, readsBefore);
   assert.deepEqual(await c.services().clientJournal.entries(), journalBefore);
   assert.equal((await c.services().purchases.status(c.accountId, c.operationId)).recoveryHeld, true);
+});
+
+test('a CREATE check whose signal ends during its read writes nothing, and the next check finishes the record', async (t) => {
+  const c = await claimedCreateWorld(t), { db, services } = c.w.h.app, control = new AbortController();
+  c.node.storage.include(c.signedCreate);
+  let clock = 1_000_000;
+  const rc = createRestartCheck({ parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: () => clock });
+  t.after(() => rc.close());
+  const operation = services.ops.get(c.accountId, c.operationId), before = await services.clientJournal.entries(), stage = async () => (await createLaneView({ journal: services.clientJournal }).get(c.lane)).stage;
+  c.node.during = () => control.abort();
+  assert.equal((await rc.recheck(operation, { signal: control.signal })).outcome, 'stopped');
+  assert.ok(control.signal.aborted && c.node.storageReads > 0, 'the signal ended while the CREATE was read');
+  assert.deepEqual(await services.clientJournal.entries(), before);
+  assert.notEqual(await stage(), 'broadcast-accepted');
+
+  c.node.during = null;
+  clock += RECHECK_BOUNDS.maxPauseMs;
+  assert.equal((await rc.recheck(operation)).outcome, 'verified');
+  assert.equal(await stage(), 'broadcast-accepted');
+  assert.deepEqual(c.node.sent, []);
 });
 
 test('a fetched request that no signed copy proves keeps the refusal of the hold, also past the time to approve, and nothing ends the purchase', async (t) => {
@@ -207,7 +229,7 @@ test('a fetched request that no signed copy proves keeps the refusal of the hold
     if (over) db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), c.operationId);
     for (const [route, body] of [['agreement/sign'], ['protocol/recheck'], ['protocol/recheck', { resume: true }]]) {
       const answer = await post(route, body);
-      assert.deepEqual([answer.status, answer.body.error], [409, 'recovery_held'], `${route} over=${over}`);
+      assert.deepEqual([answer.status, answer.body.error, answer.body.message], [409, 'recovery_held', ON_HOLD], `${route} over=${over}`);
     }
     assert.equal((await post('view')).status, 200);
     assert.deepEqual(state(), ['agreement_pending', 'claimed'], `over=${over}`);
