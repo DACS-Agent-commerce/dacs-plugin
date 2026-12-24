@@ -10,7 +10,7 @@ import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
 
-const { OperationError } = await import('@kynesyslabs/dacs-client'), { createStartResume } = await import('../../src/start-resume.mjs');
+const { OperationError, SellerTlsUnusableError } = await import('@kynesyslabs/dacs-client'), { createStartResume } = await import('../../src/start-resume.mjs');
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 /** The seller does not take up the first request, so the start ends right after its reservation. */
@@ -243,13 +243,15 @@ test('a process that ends between the cancel and the release frees both stages o
   assert.equal(signal, 'SIGKILL', log);
   rmSync(join(home, readdirSync(home, { recursive: true }).find(name => name.endsWith('.purchase-lock'))));
 
-  const world = await createStartWorld(t, { home, startAt: START + HOUR, realReconciliation: true }), { id, status } = world.newest(), before = await world.saved(id);
-  assert.deepEqual([status, before.approval1.closed, before.held], ['cancelled', true, BOTH]);
+  const world = await createStartWorld(t, { home, startAt: START + HOUR / 60, realReconciliation: true }), { id, status } = world.newest(), before = await world.saved(id);
+  // The start frees the order record of a cancelled purchase by its own proof. The payment stays reserved until the ending is repeated.
+  assert.deepEqual([status, before.approval1.closed, before.held], ['cancelled', true, ['payment']]);
   const shown = await world.buy();
   assert.deepEqual([shown.value?.purchaseId, shown.value?.outcome.code, shown.value?.next], [id, 'cancelled_unpaid', 'none'], shown.message);
   assertSaysKept(shown.value);
 
   const finish = createStartResume(lastStartResumeParts()), scope = { purchaseId: id, operationId: id, stage: 'cleanup' };
+  world.advance(HOUR);
   for (const time of ['once', 'again']) {
     const ended = await finish(scope), { held, debits } = await world.saved(id);
     assert.deepEqual([ended.diagnostics.reservation, held, debits.map(row => row.settlements.length)], ['released', [], [1, 1]], time);
@@ -270,6 +272,58 @@ test('a Start whose anchor CREATE was issued or may have been keeps both reserve
     async 'not known, because the slot cannot be read'(t) {
       const run = await runStart(t, { onAnchor: () => 'deny', before(world) { world.on('journal.approvalView', () => { throw coded('purchase_journal_commit_uncertain'); }); } });
       assertHeld(run, { writeState: null });
+    },
+  });
+});
+
+test('an open Start whose first contact fails keeps both holds and offers nothing, while an ended Start answers explicit-new', async t => {
+  const answer = (answerClass, code = 'seller_not_ready') => Object.assign(new OperationError(code, code), { answerClass });
+  const assertOpenHold = async (run, expectedOutcome, { stopped = false, diagnostics } = {}) => {
+    const { world, id, view, saved } = run;
+    assert.deepEqual([run.answer.code, view?.status, view?.outcome, view?.next], [null, 'agreement_pending', expectedOutcome, 'none']);
+    assert.deepEqual(view?.diagnostics, diagnostics);
+    assert.deepEqual([saved.held, saved.approval1?.closed === true, saved.entry, saved.record], [BOTH, false, null, null]);
+    assert.deepEqual([world.count('guard.closeBinding'), world.count('lane.releaseUnsentStart')], [0, 0]);
+    if (stopped) {
+      assert.equal((await world.buy()).code, 'writes_stopped');
+      world.stop(null);
+    }
+    const repeat = await world.buy();
+    assert.deepEqual([repeat.code, repeat.value?.purchaseId, repeat.value?.status, repeat.value?.outcome.retry, repeat.value?.next, world.newest().id],
+      [null, id, 'agreement_pending', 'none', 'none', id]);
+    assert.deepEqual((await world.saved(id)).held, BOTH);
+  };
+  await each(t, {
+    async 'not-sent on first contact'(t) {
+      const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', async () => { throw new SellerTlsUnusableError('private'); }); } });
+      await assertOpenHold(run, { class: 'not-started', code: 'seller_tls_unusable', cause: 'tls', retry: 'none', transportInvoked: false });
+      assert.equal(run.world.count('service.cancel'), 0);
+    },
+    async 'not-started on first contact'(t) {
+      const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', async () => { throw answer('not-started'); }); } });
+      await assertOpenHold(run, { class: 'not-started', code: 'seller_not_ready', retry: 'none', transportInvoked: true });
+      assert.equal(run.world.count('service.cancel'), 0);
+    },
+    async 'failed-bootstrap with a stop file'(t) {
+      const run = await runStart(t, { before(world) {
+        world.on('service.agreementBeginAccept', async () => { world.stop('kill'); throw answer('failed-bootstrap'); });
+      } });
+      await assertOpenHold(run, { class: 'refused', code: 'seller_not_ready', retry: 'none', transportInvoked: true }, { stopped: true });
+      assert.equal(run.world.count('service.cancel'), 0);
+    },
+    async 'ending the Start fails'(t) {
+      const run = await runStart(t, { before(world) {
+        world.on('service.agreementBeginAccept', async () => { throw answer('failed-bootstrap'); });
+        world.on('service.cancel', async () => { throw coded('cancel_failed'); });
+      } });
+      await assertOpenHold(run, { class: 'unknown', code: 'seller_not_ready', retry: 'none', transportInvoked: null },
+        { diagnostics: { ended: false, plan: 'none', reservation: 'cancel_failed' } });
+      assert.equal(run.world.count('service.cancel'), 1);
+    },
+    async 'ended failed-bootstrap still answers explicit-new'(t) {
+      const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', async () => { throw answer('failed-bootstrap'); }); } });
+      assertUnsent(run, 'seller_not_ready', { attempted: false });
+      assert.deepEqual(run.view.outcome, { class: 'refused', code: 'seller_not_ready', retry: 'explicit-new', transportInvoked: true });
     },
   });
 });

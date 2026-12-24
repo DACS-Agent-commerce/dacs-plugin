@@ -293,7 +293,7 @@ test('any number of status reads leaves a held purchase held, with its debit and
   assert.deepEqual(heldView.outcome, {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null});
   assert.equal(heldView.next, 'none');
   assert.equal(heldView.verified, false);
-  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.');
+  assert.equal(heldView.message, "This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. To resolve it, close this app, open a terminal in the plugin's stdio-mcp folder and run: npm run resolve:purchase -- followed by the purchase ID.");
   await read();
   assert.deepEqual(facts(), held);
 });

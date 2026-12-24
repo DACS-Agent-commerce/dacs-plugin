@@ -1,0 +1,120 @@
+// Tests for a repeated purchase call after the saved time of the first purchase is over: what it ends, what it frees and what stays held.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import '../helpers/start-resume-parts.mjs';
+import { atDispatch, BOTH, coded, finished, ONE_CREATE, NOTHING, sentOf } from '../helpers/start-checks.mjs';
+import { startResumeCalls } from '../helpers/start-resume-parts.mjs';
+import { createStartWorld, HOUR } from '../helpers/start-world.mjs';
+
+const cleanups = () => startResumeCalls.at(-1).calls;
+/** Buy once in a new world, then let `change` alter what is saved. */
+async function begun(t, { before = () => {}, change = () => {}, ...options } = {}) {
+  const world = await createStartWorld(t, { realReconciliation: true, realHistoryPort: true, ...options });
+  await before(world);
+  const first = await finished(world, await world.buy());
+  await change(world, first);
+  return { world, id: first.id, first, before: world.effects() };
+}
+/** Buy again after the saved time. Nothing is signed, sent, asked or shown by a repeat. */
+async function repeated({ world, id, before }) {
+  if (Date.parse(world.newest().expiresAt) > world.clock.now()) world.advance(Date.parse(world.newest().expiresAt) - world.clock.now() + 1000);
+  const answer = await world.buy();
+  assert.deepEqual([answer.code, answer.value?.purchaseId, world.newest().id], [null, id, id], answer.message);
+  assert.deepEqual(world.effects(), before);
+  return { view: answer.value, saved: await world.saved(id) };
+}
+const lostAnswer = world => world.on('service.agreementBeginAccept', () => { throw coded('seller_timeout'); });
+const saveStatus = (world, id, to, change = () => {}) => {
+  const { status, state: { protocol } } = world.readers.operation(id);
+  change(protocol);
+  world.ops.transition(id, status, to, { state: { protocol } });
+};
+
+test('a repeat after the saved time ends an unsent Start, closes its approval and frees both stages once', async t => {
+  const run = await begun(t, { before: lostAnswer }), { world, id, first } = run;
+  assert.deepEqual([first.view.status, first.view.next, first.saved.held, first.saved.approval1.closed === true], ['agreement_pending', 'none', BOTH, false]);
+  const early = await world.buy();
+  assert.deepEqual([early.value?.status, early.value?.next, cleanups(), (await world.saved(id)).held], ['agreement_pending', 'none', 0, BOTH]);
+
+  const { view, saved } = await repeated(run);
+  // The first approval was given, so the answer is how the purchase ended and not that no approval came.
+  assert.deepEqual([view.status, view.next, view.outcome.class, view.outcome.retry], ['expired', 'none', 'readback-only', 'none']);
+  assert.deepEqual([saved.held, saved.approval1.closed, world.count('guard.closeBinding'), world.count('lane.releaseUnsentStart'), sentOf(world.effects())], [[], true, 1, 1, NOTHING]);
+
+  const bytes = readFileSync(world.journalFile, 'utf8'), again = await repeated(run);
+  assert.deepEqual([again.view, readFileSync(world.journalFile, 'utf8') === bytes, world.count('lane.releaseUnsentStart')], [view, true, 1]);
+});
+
+test('a repeat after the saved time frees what an earlier stop left reserved for an ended Start', async t => {
+  const run = await begun(t, { before: lostAnswer, change: (world, { id }) => saveStatus(world, id, 'expired') });
+  assert.deepEqual(run.first.saved.held, BOTH);
+  const { view, saved } = await repeated(run);
+  assert.deepEqual([view.status, view.next, saved.held, saved.approval1.closed, run.world.count('lane.releaseUnsentStart')], ['expired', 'none', [], true, 1]);
+});
+
+test('a repeat after the saved time ends a purchase that was never approved', async t => {
+  const run = await begun(t, { before: world => world.on('service.agreementBeginRequest', () => { throw coded('store_busy'); }) }), { world } = run;
+  assert.deepEqual([world.newest().status, run.first.saved.approval1, run.first.saved.held], ['agreement_pending', null, []]);
+  const { view } = await repeated(run);
+  assert.deepEqual([view.status, view.outcome, view.next], ['expired', { class: 'refused', code: 'approval_not_given', retry: 'explicit-new', transportInvoked: false }, 'none']);
+  assert.deepEqual([world.count('service.cancel'), world.count('lane.releaseUnsentStart')], [1, 0]);
+});
+
+test('a repeat after the saved time ends a recorded unpaid order and frees no amount', async t => {
+  for (const [name, change] of [
+    ['awaiting_approval', () => {}],
+    ['recorded, without the answer of the seller', (world, { id }) => saveStatus(world, id, 'agreement_pending', protocol => { delete protocol.commitment; })],
+  ]) await t.test(name, async t => {
+    const run = await begun(t, { change }), { world, id, first } = run;
+    assert.deepEqual([first.view.status, first.saved.held], ['awaiting_approval', BOTH]);
+    const { view, saved } = await repeated(run);
+    assert.deepEqual([view.status, view.outcome.code, view.next, world.readers.operation(id).status], ['order_recorded_never_paid', 'order_recorded_never_paid', 'none', 'expired']);
+    assert.deepEqual([saved.held, world.count('service.cancel'), world.count('lane.releaseUnsentStart'), sentOf(world.effects())], [BOTH, 1, 0, ONE_CREATE]);
+  });
+});
+
+test('a repeat after the saved time neither ends nor frees a purchase whose order record or payment may be out', async t => {
+  const issued = world => atDispatch(world, () => { throw coded('approval_declined'); });
+  const approvePay = (world, { id }) => world.on('journal.approvalView', run => {
+    const view = run();
+    return { ...view, approvals: { ...view.approvals, [id]: { ...view.approvals[id], 2: { closed: false } } } };
+  });
+  for (const [name, status, given] of [
+    ['an order record that was issued', 'agreement_pending', { before: issued }],
+    ['an order record whose wallet records cannot be read', 'agreement_pending', { before(world) { lostAnswer(world); world.on('protocol.readIssued', () => { throw coded('unreadable'); }); } }],
+    ['a payment that was handed to the wallet', 'awaiting_approval', { change: (world, { id }) => saveStatus(world, id, 'awaiting_approval', protocol => { protocol.nativePaymentLaneIssued = true; }) }],
+    ['a payment that was approved', 'awaiting_approval', { change: approvePay }],
+    ['an uncertain payment', 'payment_uncertain', { change: (world, { id }) => saveStatus(world, id, 'payment_uncertain', protocol => { protocol.nativePaymentLaneIssued = true; }) }],
+  ]) await t.test(name, async t => {
+    const run = await begun(t, given), { world, id } = run;
+    assert.equal(world.readers.operation(id).status, status);
+    const { view, saved } = await repeated(run);
+    assert.deepEqual([view.status, view.next, ['unknown', 'readback-only', 'refused'].indexOf(view.outcome.class), world.readers.operation(id).status], [status, 'none', 0, status]);
+    assert.doesNotMatch(view.message ?? '', /ended|not paid|Nothing was paid/);
+    assert.deepEqual([saved.held, world.count('service.cancel'), world.count('lane.releaseUnsentStart')], [BOTH, 0, 0]);
+  });
+});
+
+test('a repeat after the saved time shows an unmatched purchase as held and changes nothing', async t => {
+  const run = await begun(t, { before: lostAnswer }), { world, id } = run;
+  const unmatched = Object.assign(coded('purchase_reconciliation_incomplete'), { step: 'unmatched-reservation' });
+  world.on('reconciliation.requireReconciled', () => { throw unmatched; });
+  world.on('reconciliation.heldStep', () => 'unmatched-reservation');
+  const { view, saved } = await repeated(run);
+  assert.deepEqual([view.status, view.outcome.class, view.outcome.code, view.next], ['agreement_pending', 'held', 'purchase_held_unmatched', 'none']);
+  assert.deepEqual([saved.held, saved.approval1.closed === true, world.count('service.cancel'), world.readers.operation(id).status], [BOTH, false, 0, 'agreement_pending']);
+});
+
+test('a repeat before the saved time or with a stop file ends nothing', async t => {
+  const run = await begun(t, { before: lostAnswer }), { world, id } = run;
+  world.advance(Date.parse(run.first.operation.expiresAt) - world.clock.now() - HOUR / 60);
+  const early = await world.buy();
+  assert.deepEqual([early.value?.status, early.value?.next, cleanups()], ['agreement_pending', 'none', 0]);
+  world.advance(HOUR);
+  world.stop('kill');
+  assert.equal((await world.buy()).code, 'writes_stopped');
+  assert.deepEqual([cleanups(), world.readers.operation(id).status], [0, 'agreement_pending']);
+  world.stop(null);
+  assert.deepEqual((await world.saved(id)).held, BOTH);
+});

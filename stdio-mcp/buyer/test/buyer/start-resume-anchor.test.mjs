@@ -141,6 +141,32 @@ test('a prepared anchor asks on a new page and sends one CREATE while a recorded
     assert.equal(held.status, 'agreement_pending');
     assert.deepEqual([world.pages.length, world.count('bridgeWallet.authorizePaidWrite'), world.count('guard.claimPreparedWrite'), sentOf(world.effects())], [before.pages, before.permits, before.claims, NOTHING]);
   });
+
+  await t.test('anchorReopen with the saved readback returns that purchase and sends nothing more', async t => {
+    const world = await createStartWorld(t, { realReconciliation: true });
+    world.on('savedPurchases.savePurchase', () => { throw coded('stop_before_close'); });
+    const first = await finished(world, await world.buy());
+    assert.ok(first.operation.state.protocol.agreement?.anchorReceipt);
+    assert.equal(first.saved.record, null);
+    world.on('savedPurchases.savePurchase', null);
+    const asked = world.seller.requests.length, pages = world.pages.length;
+    const done = await createStartResume(lastStartResumeParts())({ purchaseId: first.id, operationId: first.id, stage: 'anchorReopen', approval: 1 });
+    assert.deepEqual(done.state.protocol.agreement.anchorReceipt, first.operation.state.protocol.agreement.anchorReceipt);
+    assert.deepEqual([sentOf(world.effects()), world.pages.length, world.seller.requests.length], [ONE_CREATE, pages, asked]);
+    const saved = await world.saved(first.id);
+    assert.deepEqual([saved.record, saved.record?.payment, saved.held], [saved.entry, 'approved', ['anchor', 'payment']]);
+  });
+
+  await t.test('anchorReopen with unmatched anchor intent sends nothing', async t => {
+    const world = await createStartWorld(t, { realReconciliation: true, answer: page => page.kind === 'start' ? 'approve' : (page.handle.cancel(), 'leave') });
+    const first = await finished(world, await world.buy());
+    assert.deepEqual([first.operation.status, (await world.saved(first.id)).writeState], ['agreement_pending', null]);
+    world.ops.record(first.id, 'protocol_wallet_anchor_intent', { logicalAddress: 'addr', agreementHash: 'hash' });
+    const before = { pages: world.pages.length, permits: world.count('bridgeWallet.authorizePaidWrite'), claims: world.count('guard.claimPreparedWrite') };
+    const held = await createStartResume(lastStartResumeParts())({ purchaseId: first.id, operationId: first.id, stage: 'anchorReopen', approval: 1 });
+    assert.equal(held.status, 'agreement_pending');
+    assert.deepEqual([world.pages.length, world.count('bridgeWallet.authorizePaidWrite'), world.count('guard.claimPreparedWrite'), sentOf(world.effects())], [before.pages, before.permits, before.claims, NOTHING]);
+  });
 });
 
 test('after the client left the anchor page the same process asks again for the same purchase', async t => {
@@ -152,7 +178,7 @@ test('after the client left the anchor page the same process asks again for the 
     const done = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementSubmit', approval: 1 });
     assert.deepEqual([world.count('guard.recordApproval1'), (await world.saved(id)).reservations.length, anchorPages(world).length], [1, 2, 2]);
     if (secondAnswer === 'approve') assert.deepEqual([done.status, sentOf(world.effects()), world.node.included.length], ['awaiting_approval', ONE_CREATE, 1]);
-    else assert.deepEqual([done.status, sentOf(world.effects()), (await world.saved(id)).approval1.closed], ['cancelled', NOTHING, true]);
+    else assert.deepEqual([done.status, sentOf(world.effects()), (await world.saved(id)).approval1.closed, done.diagnostics], ['cancelled', NOTHING, true, { ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }]);
   });
 
   await t.test('control: after restart cleanup before deadline opens no page and changes nothing', async t => {

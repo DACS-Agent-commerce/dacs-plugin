@@ -560,7 +560,7 @@ test('once a request may have left, buy answers a view and never a refusal', asy
 
 test('the status of a held purchase says that it is held and changes nothing', async t => {
   const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. '
-    + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.';
+    + "Nothing more is signed or sent for it, and its reserved amount stays reserved. To resolve it, close this app, open a terminal in the plugin's stdio-mcp folder and run: npm run resolve:purchase -- followed by the purchase ID.";
   const heldOutcome = { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null };
   const { run } = await open(t), { idA, idB, idC, idD, idE, requestA, requestC, requestD, requestE } = await run('setupHeld');
   const got = await run('heldStatus', { idA, idB, idC, idD, idE, requestA, requestC, requestD, requestE });

@@ -158,11 +158,28 @@ export async function withSettlementHistory(settlementEvidence, owner, purchaseI
   return settlementEvidence.withPurchase(owner, purchaseId, () => parts.withEffectHistory(purchaseId, stage, work));
 }
 
-/** Whether the lane freed both stages of a Start that sent nothing. Such a pair is settled although no write was ever bound. */
-function isReleasedStart(records, intents, operation) {
-  return records.length === 2 && intents.length === 2 && operationIsOver(operation) && records.every(({key, stage, released, remaining, settlements}) =>
-    released && settlements.length === 1 && settlements[0].id.startsWith(`${UNSENT}${stage}:`) && Object.values(remaining).every(part => part === 0n)
-    && intents.some(row => row.key === key && row.settlementId === settlements[0].id && row.state === 'done'));
+/** Whether `id` is a reconciliation revocation settlement ID for this purchase's anchor stage. */
+function isRevokedAnchorId(purchaseId, id) {
+  const prefix = `${purchaseId}:anchor:`, suffix = ':revoked';
+  return typeof id === 'string' && id.startsWith(prefix) && id.endsWith(suffix)
+    && /^(0|[1-9][0-9]*)$/.test(id.slice(prefix.length, -suffix.length));
+}
+/** Whether the lane freed both stages of a Start that sent nothing, including when reconciliation already revoked the bound anchor stage. */
+function isReleasedStart(records, allIntents, operation, view, purchaseId) {
+  // A refused row never reached the ledger. The lane leaves it out of the pair too.
+  const intents = allIntents.filter(row => row.state !== 'closed-refused');
+  if (records.length !== 2 || intents.length !== 2 || !operationIsOver(operation)) return false;
+  const doneMatch = (record, id) => record.released && record.settlements.length === 1 && record.settlements[0].id === id
+    && Object.values(record.remaining).every(part => part === 0n)
+    && intents.some(row => row.key === record.key && row.settlementId === id && row.state === 'done'
+      && row.release === true && Object.values(row.retained ?? {}).every(v => v === '0'));
+  return records.every(record => {
+    const id = record.settlements[0]?.id;
+    if (typeof id !== 'string' || !doneMatch(record, id)) return false;
+    if (id.startsWith(`${UNSENT}${record.stage}:`)) return true;
+    return record.stage === 'anchor' && operation.status === 'cancelled'
+      && bindingOf(view, purchaseId, 'anchor')?.operationId === operation.id && isRevokedAnchorId(purchaseId, id);
+  });
 }
 
 /**
@@ -192,7 +209,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   /** Whether the ledger holds a debit of a purchase the client does not know, or a settlement that no binding of the purchase explains. */
   function isOrphan(purchaseId, debits) {
     const view = journal.liveView(), records = debits.filter(own(purchaseId)), operation = readers.operation(purchaseId);
-    if (isReleasedStart(records, view.settlementIntents.filter(own(purchaseId)), operation)) return false;
+    if (isReleasedStart(records, view.settlementIntents.filter(own(purchaseId)), operation, view, purchaseId)) return false;
     return records.some(({stage, settlements}) => !operation || (settlements.length > 0 && bindingOf(view, purchaseId, stage)?.operationId !== operation.id));
   }
   /** Whether the journal and the ledger agree about a purchase. Another refusal of the lane is its own later check. */

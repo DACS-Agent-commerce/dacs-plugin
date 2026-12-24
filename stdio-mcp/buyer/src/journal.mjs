@@ -10,8 +10,8 @@
 // Version 3 document:
 //   { version: 3, revision: n, active: entryId | null, store?: { identity }, walletJournalId?: identity,
 //     entries:   { [entryId]: { payment: <state>, agreementAnchor: <state> } },
-//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...},
-//     approvalArchive?: <SHA-256> }
+//     reservations?: [...], moves?: [...], settlementIntents?: [...], resolutionAudit?: [...],
+//     approvals?: {...}, useIntents?: {...}, approvalArchive?: <SHA-256> }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. An entryId is the SDK's purchase ID, and
 //   `reservation` is that same ID. `store` names the wallet's SQLite purchase store (purchase-store.mjs), and
@@ -87,8 +87,26 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
     retained: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
     historySeq: {kind: 'revision'}, expectedRevision: {kind: 'revision'}, state: {kind: 'settlementState'}, code: optionalText,
   }}},
+  resolutionAudit: {optional: true, list: {fields: {
+    ...stageFields, purchaseId: {kind: 'id'}, kind: {kind: 'resolutionKind'},
+    operatorId: {kind: 'operatorId'}, assertedAt: {kind: 'utcTime'}, state: {kind: 'auditState'},
+    target: {fields: {
+      intentId: {kind: 'id', optional: true},
+      ledgerRevision: {kind: 'revision', optional: true},
+      settlementId: {kind: 'id', optional: true},
+    }},
+  }}},
 }});
 const ENTRY = JOURNAL_RECORD_SCHEMA.fields.entries.each, PURCHASE_RECORD = {fields: {status: optionalText}, group: {...ENTRY.fields, ...ENTRY.group}};
+function isUtcTime(v) {
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/.exec(v);
+  if (!m) return false;
+  const [, y, mo, d, h, mi, s] = m.map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || s > 59) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
 const LEAVES = {
   stage: v => v === 'anchor' || v === 'payment',
   stageKey: v => typeof v === 'string' && v.length <= MAX_STAGE_KEY_LENGTH,
@@ -96,6 +114,10 @@ const LEAVES = {
   intentState: v => ['open', 'linked', 'closed-refused', 'abandoned-no-write'].includes(v),
   moveState: v => v === 'open' || v === 'done',
   settlementState: v => ['open', 'done', 'closed-refused'].includes(v),
+  resolutionKind: v => ['abandoned-no-write', 'link-ledger-only', 'replay-settlement'].includes(v),
+  operatorId: v => typeof v === 'string' && v.length > 0 && v.length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(v),
+  utcTime: isUtcTime,
+  auditState: v => v === 'pending' || v === 'done',
   id: v => typeof v === 'string' && v.length > 0 && v.length <= MAX_TEXT_LENGTH,
   flag: v => typeof v === 'boolean',
   version: v => v === JOURNAL_VERSION,
@@ -176,17 +198,19 @@ export function checkPurchaseRecord(record) {
 }
 const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry[key]));
 const holderOf = document => Object.keys(document.entries).filter(id => holds(document.entries[id]));
-/** Whether the journal itself shows an unfinished reservation, day move or settlement for purchase `id`. */
-function hasOpenAmount({reservations = [], moves = [], settlementIntents = []}, id) {
+/** Whether the journal itself shows an unfinished reservation, day move, settlement or resolution for purchase `id`. */
+function hasOpenAmount({reservations = [], moves = [], settlementIntents = [], resolutionAudit = []}, id) {
   const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
   const released = stage => settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true);
   return reservations.some(row => row.purchaseId === id && (row.state === 'open' || (row.state === 'linked' && !released(row.stage))))
     || moves.some(row => row.state === 'open' && keys.includes(row.key))
-    || settlementIntents.some(row => row.purchaseId === id && row.state === 'open');
+    || settlementIntents.some(row => row.purchaseId === id && row.state === 'open')
+    || !Array.isArray(resolutionAudit) || resolutionAudit.some(row => row.purchaseId === id && row.state === 'pending');
 }
 /**
  * The closed paid stages of purchase `id` that the journal itself allows to move to the archive, or null.
- * Keeps `except`, the active purchase, any entry holding an issued write, and any open or unreleased reservation, day move or settlement.
+ * Keeps `except`, the active purchase, any entry holding an issued write, any open or unreleased reservation, day move or settlement, and
+ * any unfinished resolution.
  */
 export function archivableStages(document, id, except) {
   if (id === except || document.active === id || holds(document.entries?.[id] ?? {}) || hasOpenAmount(document, id)) return null;
@@ -202,6 +226,15 @@ function checkActive(document) {
 /** A settlement intent carries a code exactly when a refusal closed it. */
 function checkSettlementCodes({settlementIntents = []}) {
   if (settlementIntents.some(i => (i.state === 'closed-refused') !== Object.hasOwn(i, 'code'))) throw journalError(INVALID);
+}
+const AUDIT_TARGET = {'abandoned-no-write': 'intentId', 'link-ledger-only': 'ledgerRevision', 'replay-settlement': 'settlementId'};
+/** A resolution audit row is pending only for a replay and holds only the target key of its kind. */
+function checkResolutionAudit({resolutionAudit = []}) {
+  for (const row of resolutionAudit) {
+    const keys = Object.keys(row.target);
+    if (!row.key.length || (row.state === 'pending' && row.kind !== 'replay-settlement') ||
+        keys.length !== 1 || keys[0] !== AUDIT_TARGET[row.kind]) throw journalError(INVALID);
+  }
 }
 
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
@@ -241,6 +274,7 @@ export function validateJournal(document) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
   checkReservations(document);
   checkSettlementCodes(document);
+  checkResolutionAudit(document);
   checkActive(document);
   checkApprovals(document);
   return document;
@@ -265,6 +299,7 @@ function checkCandidate(document, revision, held) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
   if (document.revision !== revision || !LEAVES.revision(revision + 1)) throw journalError(INVALID);
   checkSettlementCodes(document);
+  checkResolutionAudit(document);
   requireHeldEntry(held, document);
   checkReservations(document);
   checkActive(document);
@@ -318,12 +353,12 @@ const historyFull = (purchaseId, state, step) => journalError('purchase_history_
   {purchaseId, payment: paymentOf(state), message: fullText(purchaseId, state, step)});
 /** Compare other purchases at their closed sizes, even in an older journal already short of room. */
 function bytesWithout(document, id) {
-  const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], store, walletJournalId} = document;
+  const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], resolutionAudit = [], store, walletJournalId} = document;
   const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
   const drop = map => Object.fromEntries(Object.entries(map).filter(([key]) => key !== id));
   const closing = otherClosings(document, id);
   const section = jsonBytes({approvals: drop(approvals), useIntents: drop(useIntents)}) + closing.section;
-  const file = section + closing.other + jsonBytes([store, walletJournalId, drop(entries), ...[reservations, moves, settlementIntents].map(rows => rows.filter(row => !keys.includes(row.key)))]);
+  const file = section + closing.other + jsonBytes([store, walletJournalId, drop(entries), ...[reservations, moves, settlementIntents, resolutionAudit].map(rows => rows.filter(row => !keys.includes(row.key)))]);
   return {section, file};
 }
 /** Other purchases and further renewals must leave enough room for the payment's result. */
@@ -337,7 +372,7 @@ function keepRoom(next, {id, others, round}) {
 /** Project the reservation lane's live fields without treating an unreadable operator log as an empty one. */
 export function laneView(document) {
   const {revision, store, walletJournalId, entries, reservations = [], moves = [], settlementIntents = []} = document;
-  const view = {revision, ...(store && {store}), ...(walletJournalId && {walletJournalId}), entries, reservations, moves, settlementIntents};
+  const view = {revision, ...(store && {store}), ...(walletJournalId && {walletJournalId}), entries, reservations, moves, settlementIntents, resolutionAudit: []};
   if (Object.hasOwn(document, 'resolutionAudit')) {
     try { view.resolutionAudit = document.resolutionAudit ?? null; } catch { view.resolutionAudit = null; }
   }

@@ -64,7 +64,7 @@ test('both manifests, both lock files and the checker config pin core, client an
 test('every stdio script that runs buyer code stages the built files first', () => {
   const {scripts} = readJson('../../../package.json');
   const running = Object.keys(scripts).filter(name => /\bbuyer\/(src|test)\//.test(scripts[name]));
-  assert.deepEqual(running.sort(), ['start:buyer', 'test:buyer', 'test:buyer:expected', 'test:buyer:floor', 'test:buyer:installed']);
+  assert.deepEqual(running.sort(), ['resolve:purchase', 'start:buyer', 'test:buyer', 'test:buyer:expected', 'test:buyer:floor', 'test:buyer:installed']);
   for (const name of running) assert.equal(scripts['pre' + name], 'node buyer/scripts/stage-config.mjs', name);
 });
 
@@ -246,7 +246,7 @@ function unusableCommands(guide, runs) {
     }
     if (/^ci(?: --[\w-]+| "[^"]+")*$/.test(call)) return existsSync(join(stdio, folder, 'package-lock.json'));
     const {scripts} = JSON.parse(readFileSync(join(stdio, folder, 'package.json'), 'utf8'));
-    return Object.hasOwn(scripts, call === 'test' ? call : /^run (\S+)$/.exec(call)?.[1] ?? '');
+    return Object.hasOwn(scripts, call === 'test' ? call : /^run (\S+)(?: -- .+)?$/.exec(call)?.[1] ?? '');
   }
   for (const sentence of guide.split(/(?<=[.:])\s+|\n\n/)) {
     for (const [, inline, line] of sentence.matchAll(/`((?:npm|node) [^`\n]+)`|^((?:npm|node) .+)$/gm)) {

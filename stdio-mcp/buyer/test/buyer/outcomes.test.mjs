@@ -304,7 +304,7 @@ test('each plain refusal has its text and no raw error', () => {
 });
 
 const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. '
-  + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.';
+  + "Nothing more is signed or sent for it, and its reserved amount stays reserved. To resolve it, close this app, open a terminal in the plugin's stdio-mcp folder and run: npm run resolve:purchase -- followed by the purchase ID.";
 const GATE_STEPS = ['run-incomplete', 'orphan-settlement', 'unmatched-reservation', 'retry-exhausted',
   'payment-readback-unavailable', 'anchor-readback-unavailable', 'purchase-id-invalid'];
 
@@ -510,4 +510,33 @@ test('a purchase held because its records do not match gets its own code and tex
   // After close, heldStep returns null and the view maps normally again.
   currentStep = null;
   assert.deepEqual(map(operation), before);
+});
+
+test('an open purchase never answers retry explicit-new, and its view offers no continuation', () => {
+  const cases = [
+    ['not-sent', new SellerTlsUnusableError('private'), { class: 'not-started', code: 'seller_tls_unusable', cause: 'tls', transportInvoked: false }],
+    ['not-started', { answerClass: 'not-started', code: 'seller_not_ready' }, { class: 'not-started', code: 'seller_not_ready', transportInvoked: true }],
+    ['failed-bootstrap', { answerClass: 'failed-bootstrap', code: 'seller_not_ready' }, { class: 'refused', code: 'seller_not_ready', transportInvoked: true }],
+  ];
+  for (const [name, given, expected] of cases) {
+    assert.deepEqual(outcome(given, none, { purchaseEnded: false }), { ...expected, retry: 'resume' }, `${name} open in outcomeOf`);
+    assert.deepEqual(outcome(given, none, { purchaseEnded: true }), { ...expected, retry: 'explicit-new' }, `${name} ended in outcomeOf`);
+    const openView = saved({ status: 'agreement_pending', history: events(...START) }).view({ clientResult: given, historyMark: 3 });
+    assert.deepEqual([openView.outcome, openView.next], [{ ...expected, retry: 'none' }, 'none'], `${name} open view`);
+    const endedView = saved({ status: 'agreement_rejected', history: events(...START) }).view({ clientResult: given, historyMark: 3 });
+    assert.deepEqual([endedView.outcome, endedView.next], [{ ...expected, retry: 'explicit-new' }, 'none'], `${name} ended view`);
+  }
+  const later = { answerClass: 'not-started', code: 'seller_not_ready' };
+  for (const [purchaseEnded, retry] of [[undefined, 'resume'], [false, 'resume'], [true, 'explicit-new']]) assert.equal(outcome(later, some, { purchaseEnded }).retry, retry, `earlier work, ended ${purchaseEnded}`);
+});
+
+test('an ended purchase with a recorded suspension shows its end and offers no resume', () => {
+  const protocol = { sellerSuspension: { id: 'TEST', cause: 'seller_stopped', path: '/', at: '' } }, history = events(...START, 'seller_suspended');
+  const shown = purchase => {
+    const { outcome: { class: cls, code, retry }, next } = saved({ history, ...purchase, protocol: { ...protocol, ...purchase.protocol } }).view();
+    return [cls, code, retry, next];
+  };
+  for (const status of ['payment_failed', 'payment_mismatch', 'terms_changed', 'superseded', 'agreement_rejected']) assert.deepEqual(shown({ status }), ['readback-only', status, 'none', 'none']);
+  assert.deepEqual(shown({ status: 'settled_verified', protocol: { stage: 'delivery-rejected' } }), ['readback-only', 'settled_verified', 'none', 'none']);
+  for (const status of ['agreement_pending', 'awaiting_approval', 'payment_uncertain']) assert.deepEqual(shown({ status }), ['suspended', 'seller_stopped', 'none', 'none']);
 });

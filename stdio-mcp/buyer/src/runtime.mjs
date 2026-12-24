@@ -14,7 +14,7 @@ import { markRefusalProof } from './seller-output.mjs';
 const FIXED_TEXT_SERVICE = Object.freeze({ kind: 'fixed-text' }), TRANSPORT_AUTHORITY = 'dacs-stdio-buyer';
 const AUTHORITY_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/, OWNER_FEE_LIMIT_OS = 18n * OS_PER_DEM, DAILY_CAP_CEILING_OS = 4_000n * OS_PER_DEM;
 const OVERRIDE_KEYS = ['chainRpcUrl', 'trustedNode', 'approvalOrigin', 'recipientAllowlist'];
-const listingPorts = new WeakMap(), portInternals = new WeakMap(), displayScope = new AsyncLocalStorage(), authorityScope = new AsyncLocalStorage();
+const listingPorts = new WeakMap(), portInternals = new WeakMap(), resolutionPorts = new WeakMap(), displayScope = new AsyncLocalStorage(), authorityScope = new AsyncLocalStorage();
 const isFn = v => typeof v === 'function', isObject = v => v !== null && typeof v === 'object', isText = v => typeof v === 'string' && v.length > 0;
 const isPlain = v => isObject(v) && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 const refusal = (code, details, cause) => Object.assign(new Error(code, cause === undefined ? undefined : { cause }), { code }, details && { details });
@@ -277,11 +277,19 @@ function makeDelegatedCommands({ db, accountId, address, ownClaim, binding, clos
 
 const ownResource = async (closer, name, closeFn) => { try { closer.own(name, closeFn); } catch (error) { await Promise.resolve().then(closeFn).catch(() => {}); throw error; } };
 
+/** Returns the private recovery and lane ports for an exact factory publication, or refuses purchase_composition_invalid. */
+export function resolutionPortsOf(published) {
+  if (!isObject(published) || !resolutionPorts.has(published)) throw invalid('published');
+  return resolutionPorts.get(published);
+}
+
 /**
  * Lazy purchase factory: builds no purchase authority until `get()`, shares pending construction, and closes every resource in order.
  * - `seams.disconnect` and `seams.stopWithClient` are required: a client that leaves stops every later step and ends an open approval page.
  * - A closed factory also closes the Listing port of this settings object, for good. A second factory with the same object refuses with
  *   purchase_composition_closed, so give it a copy of the settings.
+ * - `seams.recordsOnly` is true only for the repair of saved records. The factory then opens without the keystore's password, and every
+ *   later step that needs the password still refuses.
  */
 export function createPurchaseFactory(config, seams = {}) {
   let published = null, pending = null, closed = false, closePromise = null, activeCloser = null, activeAbort = null, activePort = null, clearForwarding = null;
@@ -294,7 +302,7 @@ export function createPurchaseFactory(config, seams = {}) {
     const directoryFetchImpl = seams.directoryFetchImpl === undefined ? fetchImpl : seams.directoryFetchImpl, chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl;
     requireAll({ clock: isFn(clock?.now), fetchImpl: isFn(fetchImpl), directoryFetchImpl: isFn(directoryFetchImpl), chainFetchImpl: isFn(chainFetchImpl),
       terminal: seams.terminal === undefined || isFn(seams.terminal?.acquire), getListing: seams.getListing === undefined || isFn(seams.getListing),
-      disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), exit: seams.exit === undefined || isFn(seams.exit) });
+      disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), recordsOnly: [undefined, true].includes(seams.recordsOnly), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
     assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, clock.now());
@@ -308,7 +316,7 @@ export function createPurchaseFactory(config, seams = {}) {
     if (config.writesEnabled !== true) throw refusal('purchase_configuration_refused', Object.freeze({ field: 'writesEnabled' }));
     if (!isFn(seams.stepFeeCeilings)) throw invalid('stepFeeCeilings');
     if ((await import('./guards.mjs')).createGuards({ stateDir: config.stateDir, keystorePath: config.keystorePath }).stopCheck()) throw refusal('writes_stopped');
-    passphraseOf(config);
+    if (!seams.recordsOnly) passphraseOf(config);
     const capOs = config.dailyCapOs < DAILY_CAP_CEILING_OS ? config.dailyCapOs : DAILY_CAP_CEILING_OS, buyerMandateCapOs = capOs.toString();
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
@@ -430,9 +438,9 @@ export function createPurchaseFactory(config, seams = {}) {
         createListingVerifier({ directory: createDirectoryClient({ origin: config.directoryOrigin, fetchImpl: directoryFetchImpl }), chain: createChainReader({ admission: nodeAdmission, rpcUrl: endpoint, fetchImpl: chainFetchImpl }), now: () => clock.now(), walletMode: 'keystore' }).getListing));
       const adapter = createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, requirePassword: () => { passphraseOf(config); } });
       const resolution = Object.freeze({ journal, ledger, lane, settlementEvidence, readers: recoveryReaders, withSettlementHistory: (o, id, stage, work) => withSettlementHistory(settlementEvidence, o, id, stage, work) });
-      void resolution;
       if (closed || closer.closing()) throw closedNow();
       published = Object.freeze({ adapter, reconciliation, readers });
+      resolutionPorts.set(published, resolution);
       return published;
     } catch (error) { unwinding = true; clearForwarding(); attemptAbort.abort(); await closer.unwind(error); }
   }

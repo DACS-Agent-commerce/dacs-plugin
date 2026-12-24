@@ -26,28 +26,41 @@ function expectedMessage(operation, kind) {
   return undefined;
 }
 
+/** Whether `id` is a reconciliation revocation settlement ID for this purchase's anchor stage. */
+function isRevokedAnchorId(purchaseId, id) {
+  const prefix = `${purchaseId}:anchor:`, suffix = ':revoked';
+  return typeof id === 'string' && id.startsWith(prefix) && id.endsWith(suffix)
+    && /^(0|[1-9][0-9]*)$/.test(id.slice(prefix.length, -suffix.length));
+}
+
 /**
- * If the only mismatch in the live journal is this purchase's open `unsent:` pair, return its stored Approval 1 close revision; otherwise
- * return null so the gate refusal stands untouched.
+ * If the only mismatch in the live journal is this purchase's open `unsent:` pair (or its open `unsent:payment:` row beside a completed
+ * anchor revocation), return its stored Approval 1 close revision; otherwise return null so the gate refusal stands untouched.
  */
 function openUnsentClosedRev(view, purchaseId, operationId) {
-  const allIntents = view?.settlementIntents ?? [], ownIntents = allIntents.filter(row => row.purchaseId === purchaseId);
+  // A refused row never reached the ledger. The lane leaves it out of the pair too.
+  const allIntents = view?.settlementIntents ?? [], ownIntents = allIntents.filter(row => row.purchaseId === purchaseId && row.state !== 'closed-refused');
   if (ownIntents.length !== 2 || allIntents.some(row => row.purchaseId !== purchaseId && row.state === 'open')) return null;
   const byStage = Object.fromEntries(ownIntents.map(row => [row.stage, row]));
-  const match = /^unsent:anchor:([0-9]+)$/.exec(byStage.anchor?.settlementId ?? '');
-  if (!match || !byStage.payment) return null;
-  const closedRev = Number(match[1]);
-  if (!Number.isSafeInteger(closedRev) || byStage.payment.settlementId !== `${UNSENT}payment:${closedRev}`) return null;
-  const okIntent = (row, stage) => row.state === 'open' && row.intentId === row.settlementId && row.release === true
-    && row.retained?.priceOs === '0' && row.retained?.networkFeeOs === '0' && row.retained?.storageFeeOs === '0'
+  if (!byStage.anchor || !byStage.payment) return null;
+  const zeroRetained = row => row.release === true && row.retained?.priceOs === '0' && row.retained?.networkFeeOs === '0' && row.retained?.storageFeeOs === '0';
+  const okIntent = (row, stage) => row.state === 'open' && row.intentId === row.settlementId && zeroRetained(row)
     && row.key === JSON.stringify([purchaseId, stage]);
-  if (!okIntent(byStage.anchor, 'anchor') || !okIntent(byStage.payment, 'payment')) return null;
+  const payMatch = /^unsent:payment:([0-9]+)$/.exec(byStage.payment.settlementId ?? '');
+  if (!payMatch || !okIntent(byStage.payment, 'payment')) return null;
+  const closedRev = Number(payMatch[1]);
+  if (!Number.isSafeInteger(closedRev)) return null;
+  const anchorUnsent = byStage.anchor.settlementId === `${UNSENT}anchor:${closedRev}` && okIntent(byStage.anchor, 'anchor');
+  const anchorRevoked = byStage.anchor.state === 'done' && zeroRetained(byStage.anchor)
+    && byStage.anchor.key === JSON.stringify([purchaseId, 'anchor']) && isRevokedAnchorId(purchaseId, byStage.anchor.settlementId);
+  if (!anchorUnsent && !anchorRevoked) return null;
   const reservations = view.reservations ?? [], ownRes = reservations.filter(row => row.purchaseId === purchaseId);
   if (reservations.some(row => row.binding && row.state !== 'open' && row.state !== 'linked')) return null;
   const active = ownRes.filter(row => row.state === 'open' || row.state === 'linked');
   if (active.length !== 2) return null;
   const anchor = active.find(row => row.stage === 'anchor'), payment = active.find(row => row.stage === 'payment');
-  if (anchor?.state !== 'linked' || payment?.state !== 'linked' || payment.binding || (anchor.binding && anchor.binding.operationId !== operationId)) return null;
+  if (anchor?.state !== 'linked' || payment?.state !== 'linked' || payment.binding || (anchor.binding && anchor.binding.operationId !== operationId)
+    || (anchorRevoked && anchor.binding?.operationId !== operationId)) return null;
   if ((view.moves ?? []).some(row => row.state === 'open')) return null;
   const entry = view.entries?.[purchaseId];
   if (entry && (entry.payment === 'issued' || entry.agreementAnchor === 'issued')) return null;
@@ -63,6 +76,18 @@ export function createStartResume({ runStepFrame, startWork, endUnsentStart, rec
     try {
       const stages = lane.releasedStages?.()(purchaseId);
       return Array.isArray(stages) && stages.includes('anchor') && stages.includes('payment');
+    } catch { return false; }
+  }
+  /** Whether the reconciled ledger and journal together prove this purchase never reserved either stage. */
+  function hasNoReservation(purchaseId) {
+    try {
+      const stages = lane.releasedStages?.()(purchaseId);
+      if (!Array.isArray(stages) || stages.length !== 0) return false;
+      const { reservations = [], settlementIntents = [], moves = [] } = journal.liveView();
+      const keys = ['anchor', 'payment'].map(stage => JSON.stringify([purchaseId, stage]));
+      return !reservations.some(row => row.purchaseId === purchaseId && row.state !== 'closed-refused')
+        && !settlementIntents.some(row => row.purchaseId === purchaseId)
+        && !moves.some(row => keys.includes(row.key));
     } catch { return false; }
   }
 
@@ -137,7 +162,12 @@ export function createStartResume({ runStepFrame, startWork, endUnsentStart, rec
       if (gateError && (!approval1.closed || approval1.closedRevision !== expectedClosedRev)) throw gateError;
       if (!pastDeadline) {
         if (gateError) throw gateError;
-        return { done: true, operation: withDiagnostics(operation, isAlreadyReleased(purchaseId) ? RELEASED : hold(Number.isFinite(deadlineMs) ? 'deadline_not_passed' : 'deadline_invalid')) };
+        if (isAlreadyReleased(purchaseId)) return { done: true, operation: withDiagnostics(operation, RELEASED) };
+        const reason = Number.isFinite(deadlineMs) ? 'deadline_not_passed' : 'deadline_invalid';
+        if (isUnsentTerminal && hasNoReservation(purchaseId)) {
+          return { done: true, operation: withDiagnostics(operation, approval1.closed ? { ended: true, plan: 'none', reservation: 'none' } : { ended: false, plan: 'none', reservation: 'none', reason }) };
+        }
+        return { done: true, operation: withDiagnostics(operation, hold(reason)) };
       }
       if (!isUnsentTerminal && operation.status !== 'agreement_pending') {
         if (gateError) throw gateError;
@@ -171,6 +201,7 @@ export function createStartResume({ runStepFrame, startWork, endUnsentStart, rec
     const amountOs = locked.operation.terms?.price?.amountOs;
     if (!isAmount(amountOs)) refuse('purchase_reservation_invalid');
     const deadlineAt = typeof locked.operation.expiresAt === 'string' ? Date.parse(locked.operation.expiresAt) : NaN;
+    let ending = null;
     await runStepFrame({
       purchaseId, operationId, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt, approval, preflight, rollover,
       async record({ owner, operation: current }) {
@@ -185,8 +216,11 @@ export function createStartResume({ runStepFrame, startWork, endUnsentStart, rec
         return { operation: readers.operation(purchaseId) };
       },
       work: startWork({ purchaseId, operationId, approval, stage, beforeUsedSlot: slotChecker(purchaseId, operationId) }),
-      async afterCleanup({ owner, result }) { if (result?.isUnsent) await endUnsentStart(owner, { purchaseId, operationId }); },
+      async afterCleanup({ owner, result }) { if (result?.isUnsent) ending = await endUnsentStart(owner, { purchaseId, operationId }); },
     });
-    return readers.operation(purchaseId);
+    const fresh = readers.operation(purchaseId);
+    if (!ending) return fresh;
+    const diagnostics = ending.reservation === 'none' && isAlreadyReleased(purchaseId) ? { ...ending, reservation: 'released' } : ending;
+    return withDiagnostics(fresh, diagnostics);
   };
 }
