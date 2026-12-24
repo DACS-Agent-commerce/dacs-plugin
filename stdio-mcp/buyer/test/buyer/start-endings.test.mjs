@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
-import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
-import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { OUTWARD_REFUSALS, SELLER_DATA_BEGIN } from '../../src/seller-output.mjs';
+import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, KEPT, NOTHING, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
-import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
+import { createStartWorld, HOUR, LISTING_ID, SELLER, START } from '../helpers/start-world.mjs';
+import { connectTools } from '../helpers/tool-client.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client'), { createStartResume } = await import('../../src/start-resume.mjs');
+const { createBuyerServer } = await import('../../src/server.mjs');
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 /** The seller does not take up the first request, so the start ends right after its reservation. */
@@ -232,6 +234,59 @@ test('a wallet that does not open keeps both reserved stages when the Start may 
       const again = await run.world.buy();
       assert.deepEqual([again.value?.outcome.code, again.value?.next], ['cancelled_unpaid', 'none'], again.message);
       assertSaysKept(again.value);
+    },
+  });
+});
+
+test('the fixed texts of a Start and the wallet codes reach the client as our own, and the same words of a seller do not', async t => {
+  let answer = null;
+  const fail = async () => { throw new Error('not used'); };
+  const call = await connectTools(t, createBuyerServer({ buyer: { buy: async () => answer, resume: fail, status: fail }, directoryClient: { search: fail }, getListing: fail, projectListing: fail }));
+  /** What the real server hands to the client for a view of the buyer. */
+  const shown = async view => {
+    answer = view;
+    const { isError, structuredContent } = await call('dacs_buy', { listingId: LISTING_ID, version: 1, seller: SELLER.claim });
+    assert.equal(isError ?? false, false);
+    return structuredContent;
+  };
+  const isMarked = value => value?.text?.startsWith(SELLER_DATA_BEGIN) === true;
+  /** The view leaves with exactly these words. One more character is no fixed text, nor are words that say what became of the order record in its other state. */
+  async function assertOwn(view, code, message, { anyState = false } = {}) {
+    assert.deepEqual([view?.outcome.code, view?.message], [code, message]);
+    const { outcome, message: given } = await shown(view);
+    assert.deepEqual([outcome.code, given], [code, message]);
+    assert.ok(isMarked((await shown({ ...view, message: `${message}!` })).message));
+    assert.equal(isMarked((await shown({ ...view, stage: view.stage === 'agreement-anchored' ? 'identity' : 'agreement-anchored' })).message), !anyState);
+  }
+  const unopened = (code, more = () => {}) => runStart(t, { before(world) { world.on('adapter.walletFor', () => { more(world); return closedWallet(code)(); }); } });
+  const isStuck = world => world.on('service.cancel', () => { throw coded('store_busy'); }), isUnfreed = world => world.on('lane.releaseUnsentStart', () => { throw coded('store_busy'); });
+  const ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+  await each(t, {
+    async 'a wallet that does not open, by each of its codes'(t) {
+      for (const code of ['keystore_unlock_failed', 'keystore_unreadable', 'keystore_address_mismatch']) await assertOwn((await unopened(code)).view, code, ENDED);
+      await assertOwn((await unopened(CLOSED, isUnfreed)).view, CLOSED, `${ENDED} ${KEPT}`);
+      await assertOwn((await unopened(CLOSED, isStuck)).view, CLOSED, KEPT, { anyState: true });
+      const code = 'keystore_passphrase_unavailable';
+      await assertOwn((await unopened(code, world => world.stop('kill'))).view, code, `${OUTWARD_REFUSALS[code]} ${KEPT}`, { anyState: true });
+    },
+    async 'a page for the order record that is declined, runs out or closes'() {
+      const unsent = 'It was not sent to the network. Nothing was paid.';
+      await assertOwn((await runStart(t, { onAnchor: () => 'deny' })).view, 'approval_declined', `You declined the order record. ${unsent} ${KEPT}`);
+      await assertOwn((await runStart(t, { onAnchor(world) { world.advance(300_001); return 'leave'; } })).view, 'approval_expired', `You did not answer in time, so the order record was not sent to the network. Nothing was paid. ${KEPT}`);
+      const closed = await runStart(t, { onAnchor(world, page) { page.handle.cancel(); return 'leave'; } });
+      await assertOwn(closed.view, 'buyer_operation_refused', `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${KEPT}`);
+    },
+    async 'a recorded order, and an ended purchase that is asked for again'() {
+      const recorded = await runStart(t, { before(world) { world.seller.refuse('/dacs/v1/commitments', REFUSAL); } });
+      await assertOwn(recorded.view, 'agreement_pending', 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.');
+      const { world, id } = await unopened(CLOSED, isUnfreed);
+      await assertOwn((await world.buy()).value, 'cancelled_unpaid', `Purchase ${id} was cancelled before its order was recorded. Nothing was paid. ${KEPT}`, { anyState: true });
+    },
+    async 'a seller that answers with our words'() {
+      const { view } = await runStart(t, { before(world) { world.seller.refuse('begin', { status: 409, error: CLOSED, message: ENDED }); } });
+      assert.deepEqual([view.outcome.code, view.outcome.transportInvoked, view.message], [CLOSED, true, ENDED]);
+      const { outcome, message } = await shown(view);
+      assert.deepEqual([isMarked(outcome.code), message], [true, ENDED], 'the code is the word of the seller, and the text is our own');
     },
   });
 });

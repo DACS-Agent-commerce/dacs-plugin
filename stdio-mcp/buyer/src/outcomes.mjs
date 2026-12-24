@@ -93,6 +93,20 @@ export const endingTexts = id => Object.freeze([
 ]);
 /** Every other text that a payment which was not made can show for one purchase ID. */
 export const unpaidTexts = id => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`)];
+/** Whether a saved purchase can be continued. It is not built, so no view offers it. The part that builds it changes this value. */
+export const CAN_CONTINUE = false;
+/** What the view of a Start says about its order record, and last about an amount that stays reserved. */
+export const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
+export const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
+export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
+  approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
+const COULD_NOT_GO_ON = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+/** How a Start that sent nothing ended, by the code that ended it. */
+export const unsentBase = code => Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : COULD_NOT_GO_ON;
+/** Every fixed text that a Start's view can show for one purchase ID and outcome code. `isRecorded` says whether its order record is on the network. */
+export const startTexts = (id, code, isRecorded) => [KEPT, ...[...(isRecorded ? [ORDER_RECORDED] : [PAGE_ENDED, ...Object.values(UNSENT_TEXTS), COULD_NOT_GO_ON]),
+  ...endingTexts(id), fixedRefusalText(code, null)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
 export function endingOf({ id, status, state }, history) {
   const { nativePaymentLaneIssued, planned, walletAnchor, agreement, commitment } = state?.protocol ?? { nativePaymentLaneIssued: true };

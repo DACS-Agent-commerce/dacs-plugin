@@ -7,7 +7,7 @@ import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { earlierAttemptsOf, endingOf, isClientAnswer, limitRefusal, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
+import { CAN_CONTINUE, earlierAttemptsOf, endingOf, isClientAnswer, KEPT, limitRefusal, ORDER_RECORDED, outcomeOf, PAGE_ENDED, plainRefusal, toolRefusal, unsentBase } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
@@ -136,8 +136,7 @@ export function createStepFrame({ readers, walletFor, guard, lane, reconciliatio
   };
 }
 
-/** Whether a saved purchase can be continued. It is not built, so no view offers it. The part that builds it changes this value. */
-const CAN_CONTINUE = false, GO_ON = CAN_CONTINUE ? 'resume' : 'none';
+const GO_ON = CAN_CONTINUE ? 'resume' : 'none';
 const REAPPROVE = 'session_gone_reapprove';
 /**
  * Build `mapPurchaseView(operation, {historyMark, clientResult})`. With `clientResult`, a client's answer or error or a caller's
@@ -341,15 +340,10 @@ const PLAN_KEPT = ['paid-write-permit-required', 'paid-write-callback-required',
 const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
 const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
 const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit', 'anchorReopen'];
-const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
-const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
-const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
 /** The view of an ending that keeps the reserved amount, which its message says last. The fixed text of a held purchase says it itself. */
 const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : view.message === plainRefusal('purchase_held_unmatched') ? view.message : `${view.message} ${KEPT}` });
-const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
-  approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
 const unsentText = (code, ending) => {
-  const base = Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+  const base = unsentBase(code);
   return ending?.reservation && !['released', 'none'].includes(ending.reservation) ? `${base} ${KEPT}` : base;
 };
 
