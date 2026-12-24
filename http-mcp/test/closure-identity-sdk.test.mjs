@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url';
 
 import { startHarness } from './helpers/harness.mjs';
 import { tool, linkedUser } from './helpers/flows.mjs';
+import { linkOverHttp } from './helpers/wallet-link.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { startSdkChainFixture } from './helpers/embedded-wallet-transaction-chain.mjs';
 
@@ -96,12 +97,8 @@ async function walletUser(decide = () => true) {
     },
   });
   const { address } = await session.create();
-  const link = new URL((await tool(h, user, 'start_wallet_link')).linkUrl);
-  const f = new URLSearchParams(link.hash.slice(1));
-  const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-  const challenge = await post('/portal/api/link/challenge', { ...body, address });
-  const signed = await session.request({ method: 'sign', params: [challenge.body.message] });
-  assert.equal((await post('/portal/api/link/complete', { ...body, challengeId: challenge.body.challengeId, signature: signed.data.signature })).status, 200);
+  const signer = { address, signHex: async (message) => (await session.request({ method: 'sign', params: [message] })).data.signature };
+  assert.equal((await linkOverHttp(h.origin, await tool(h, user, 'start_wallet_link'), signer)).status, 200);
   return { user, session, address, asked };
 }
 

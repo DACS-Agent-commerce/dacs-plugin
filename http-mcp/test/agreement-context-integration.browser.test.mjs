@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { startAgreementChain } from './helpers/offline-agreement-fixture.mjs';
 import { tool, linkedUser, tokenFrom } from './helpers/flows.mjs';
+import { openWalletLink } from './helpers/wallet-link.mjs';
 import { memoryAnchorJournal } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { startContextHarness, startDemoContextSeller, providerSlot, TEST_AUTHORITY } from './helpers/agreement-context-integration.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
@@ -31,7 +32,7 @@ async function setup(t) {
   await page.route('**/*', (route) => (new URL(route.request().url()).origin === h.origin ? route.continue() : route.abort()));
   const user = await linkedUser(h);
   const link = await tool(h, user, 'start_wallet_link');
-  await page.goto(link.linkUrl);
+  await openWalletLink(page, link);
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   const wallet = page.locator('#embedded-wallet'), password = freshPassword();
   const address = await uiCreate(wallet, password);

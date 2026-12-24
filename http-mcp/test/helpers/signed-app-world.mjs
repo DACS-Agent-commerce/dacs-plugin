@@ -20,7 +20,8 @@ import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 /**
  * Starts the enabled app over `node`; `relay: 'reject'` makes the keyless relay factory fail. `portal` and `agreementCreate` are the
- * options the composition gave its routers, and `passive` lists the phase of each request the passive resolver served.
+ * options the composition gave its routers, and `passive` lists the phase of each request the passive resolver served. Each relay
+ * request is signed in as the seeded buyer, 'acct-relay'.
  */
 export async function enabledApp(t, { relay, node = tp1Node(), dataDir } = {}) {
   const dir = dataDir ?? mkdtempSync(join(tmpdir(), 'signed-app-')), logger = recordingLogger(), captured = {}, passive = [];
@@ -33,7 +34,7 @@ export async function enabledApp(t, { relay, node = tp1Node(), dataDir } = {}) {
   } };
   function portal(options) {
     captured.portal = options;
-    return createPortalRouter({ ...options, nativeTransportFor: (lane, request) => { passive.push(request.phase); return options.nativeTransportFor(lane, request); } });
+    return createPortalRouter({ ...options, requestAccount: async () => 'acct-relay', nativeTransportFor: (lane, request) => { passive.push(request.phase); return options.nativeTransportFor(lane, request); } });
   }
   const routerFactories = { portal, agreementCreate: options => createAgreementCreateRouter(captured.agreementCreate = options) };
   const app = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, logger, fetchImpl: routedFetch(node),

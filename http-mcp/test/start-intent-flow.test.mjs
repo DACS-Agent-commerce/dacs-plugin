@@ -83,7 +83,7 @@ test('a Start record replayed for another purchase or account, after expiry, aft
     const refused = await plan(target, recordA);
     assert.equal(refused.status, 409, name);
     assert.equal(refused.error, 'intent_refused', name);
-    assert.match(refused.message, /belongs to another purchase or account/, name);
+    assert.match(refused.message, /unknown or was replaced/, name);
   }
   // A new Start replaces the old record.
   const recordA2 = (await begin(b, a)).start.intent.id;
