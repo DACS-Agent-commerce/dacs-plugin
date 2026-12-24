@@ -351,8 +351,10 @@ for (const auto of [false, true]) {
   });
 
   test(`${entry} page: a click on a kept payment reads the purchase first and asks no wallet once the payment is no longer waiting`, async () => {
-    for (const [status, evidence] of [['cancelled'], ['expired'], ['payment_uncertain'], ['settled_verified'],
-      ['payment_handoff', { reportedTxHash: HASH }], ['payment_handoff', { outcomeUnknown: true, next: 'TEST outcome unknown' }]]) {
+    // Every status except the two in which the server still waits for this payment, and those two with a recorded result.
+    for (const [status, evidence] of [['agreement_pending'], ['awaiting_approval'], ['broadcast_reported'], ['payment_uncertain'], ['settled_verified'], ['payment_failed'],
+      ['payment_mismatch'], ['expired'], ['terms_changed'], ['cancelled'], ['superseded'], ['agreement_rejected'],
+      ['approved', { outcomeUnknown: true, next: 'TEST outcome unknown' }], ['payment_handoff', { reportedTxHash: HASH }], ['payment_handoff', { outcomeUnknown: true, next: 'TEST outcome unknown' }]]) {
       const ext = extensionWallet(), right = embeddedWallet();
       const h = openNative({ auto });
       await h.start();
@@ -880,6 +882,57 @@ test('automatic page: the next check of a purchase cancelled elsewhere removes t
   assert.ok(!h.text().includes(CHANGED), h.text());
   assert.deepEqual([...wallet.calls, ...ext.calls], []);
   h.destroy();
+});
+
+test('automatic page: a page closed while a click on a kept payment reads the purchase locks the wallet and gives it nothing', async () => {
+  for (const status of ['cancelled', 'payment_handoff']) {
+    const right = embeddedWallet(), ext = extensionWallet();
+    let reading = () => {}, locks = 0;
+    const h = openNative({ auto: true, onView: () => reading() });
+    // The wallet as the page opens it: a lock reports back at once, and the page then has no wallet and no address.
+    h.context.__opened = { getPublicState: () => ({ locked: false }), lock() { locks += 1; vm.runInContext('onEmbeddedState({ locked: true })', h.context); } };
+    vm.runInContext('embedded = __opened', h.context);
+    await h.start();
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    setWallet(h, { provider: right.provider });
+    reading = () => { reading = () => {}; h.state.status = status; void h.window.fire('pagehide'); };
+    const before = h.requests.length;
+    await h.click(SEND_LABEL);
+    assert.equal(locks, 1, status);
+    assert.deepEqual(h.requests.slice(before).map((r) => r.path.split('/').at(-1)), ['view'], status);
+    assert.deepEqual([...right.calls, ...right.relayAccess, ...ext.calls, ...h.reports()], [], status);
+  }
+});
+
+test('automatic page: after a dropped read of a kept payment the page goes on checking when another tab changes its note, and then sends once', async () => {
+  const right = embeddedWallet(), ext = extensionWallet();
+  let reading = () => {};
+  const h = openNative({ auto: true, onView: () => reading() });
+  const send = () => h.document.getElementById('flow').querySelectorAll('button').find((b) => b.text === SEND_LABEL);
+  const nextCheck = () => h.clock.advance(Math.min(...[...h.clock.timers.values()].map((timer) => timer.ms)));
+  try {
+    await h.start();
+    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+    setWallet(h, { provider: right.provider });
+    h.state.status = 'approved';
+    await nextCheck();
+    assert.equal(h.clock.timers.size, 0, 'an approved purchase waits for the buyer');
+
+    reading = () => { throw new Error('TEST connection down'); };
+    await h.click(SEND_LABEL);
+    reading = () => {};
+    await h.window.fire('storage', { key: 'dacs:payment:TEST', storageArea: h.shared });
+    assert.equal(h.clock.timers.size, 1, 'the next check is planned');
+    assert.equal(send().disabled, true);
+    assert.deepEqual(h.buttons(), [SEND_LABEL]);
+
+    await nextCheck();
+    assert.notEqual(send().disabled, true);
+    assert.deepEqual([...right.calls, ...ext.calls], []);
+    await h.click(SEND_LABEL);
+    assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
+    assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
+  } finally { h.destroy(); }
 });
 
 for (const noted of [false, true]) test(`automatic page: a kept payment stays locked when another tab ${noted ? 'notes the payment' : 'changes its note'} after a dropped and a refused check, and Re-check DACS steps is offered once`, async () => {

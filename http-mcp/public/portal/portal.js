@@ -893,10 +893,10 @@ async function purchaseFlow(id) {
     needWallet({ writes: 'payment' });
     if (notesPayments()) await paymentNotes.requireNotes(id);
     if (paymentNotes.read(id)) { keptPayment = null; render(kept.view); paymentNotes.refuseNoted(id); }
-    // The purchase may have ended elsewhere: the wallet is asked only while the server still waits for this payment.
+    // The purchase may have ended elsewhere: render drops the kept payment unless the server still waits for it.
     const now = await api(`/portal/api/purchase/${id}/view`, { token });
     render(now);
-    if (keptPayment !== kept || !['approved', 'payment_handoff'].includes(now.status)) return;
+    if (keptPayment !== kept) return;
     try { const record = approvedRecord(); matchTerms(record, kept.view.terms); matchApproved(record, kept.view.payload, address); }
     catch (error) { if (error.message === NO_APPROVAL) refuse(NO_APPROVAL); throw new Error(kept.reason); }
     // The old reason stops being true once the wallet is asked. A new refusal keeps the payment again.
