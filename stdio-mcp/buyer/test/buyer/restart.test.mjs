@@ -128,3 +128,183 @@ test('a reservation left half done is not touched by time, a status call or anot
   assert.deepEqual([other.view?.outcome.code, other.id === id, await kept()], ['approval_declined', false, before]);
   assert.deepEqual([world.count('lane.reserveForPurchase'), world.count('lane.bindReservedWrite'), world.effects().keystoreEntries], [0, 0, 0]);
 });
+
+test('dacs_buy with the purchase ID alone continues via resume, refuses bad or mixed forms, and preserves stops and no-wallet refusal', async t => {
+  const { OperationError } = await import('@kynesyslabs/dacs-client');
+  const { isPurchaseId } = await import('../../src/purchase-id.mjs');
+  const { createBuyerServer, createBuyerServerFromEnv, TOOL_NAMES } = await import('../../src/server.mjs');
+  const { createBuyerAdapter, createPurchaseTools, unboundPurchasePorts } = await import('../../src/buyer-adapter.mjs');
+  const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
+
+  const validId = 'pur_' + 'a'.repeat(16), unknownId = 'pur_' + '0'.repeat(16);
+  const seller = 'did:demos:agent:' + 'a'.repeat(64);
+  const coords = { listingId: 'fixture-report', version: 1, seller };
+  const dummyView = Object.freeze({
+    purchaseId: validId,
+    outcome: Object.freeze({ class: 'unknown', code: 'agreement_pending', retry: 'resume', transportInvoked: null }),
+    status: 'agreement_pending',
+    stage: 'agreement-signing',
+    approvals: Object.freeze({ 1: 'approved', 2: 'none' }),
+    labels: Object.freeze({
+      network: 'genesis ' + 'b'.repeat(64),
+      status: "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment.",
+    }),
+    next: 'resume',
+    message: null,
+  });
+
+  // 1. Registered ID-form dispatch with a test-only stand-in resume: receiver preserved, frozen {purchaseId}, zero buy/getListing.
+  const calls = [], reads = [];
+  let resumeBehavior = async function (arg) {
+    calls.push(['resume', this === adapter, arg, Object.isFrozen(arg)]);
+    reads.push(arg.purchaseId);
+    if (arg.purchaseId === unknownId) throw new OperationError('purchase_not_found', 'purchase_not_found');
+    return dummyView;
+  };
+  const adapter = {
+    async buy(arg) { calls.push(['buy', this === adapter, arg]); return dummyView; },
+    async resume(arg) { return resumeBehavior.call(this, arg); },
+    async status(id) {
+      if (!isPurchaseId(id)) throw new OperationError('purchase_id_invalid', 'purchase_id_invalid');
+      calls.push(['status', this === adapter, id]); reads.push(id); return dummyView;
+    },
+  };
+  const call = await connectTools(t, createBuyerServer({
+    buyer: adapter,
+    directoryClient: { async search() { return { listings: [] }; } },
+    async getListing(arg) { calls.push(['getListing', arg]); return {}; },
+    projectListing: async r => r,
+  }));
+
+  expectResult(await call('dacs_buy', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  assert.deepEqual(calls, [['resume', true, { purchaseId: validId }, true]]);
+  assert.deepEqual(reads, [validId]);
+
+  calls.length = reads.length = 0;
+  expectResult(await call('dacs_buy', { purchaseId: unknownId }), { code: 'purchase_not_found' }, true);
+  assert.deepEqual(calls, [['resume', true, { purchaseId: unknownId }, true]]);
+  assert.deepEqual(reads, [unknownId]);
+
+  // 2. Wrong values for ID-only buy and status: zero reads, zero dispatch.
+  calls.length = reads.length = 0;
+  for (const bad of ['', 1, null, {}, '550e8400-e29b-41d4-a716-446655440000', 'bad_' + 'a'.repeat(16)]) {
+    expectResult(await call('dacs_buy', { purchaseId: bad }), { code: 'purchase_id_invalid' }, true);
+  }
+  for (const bad of [{}, { purchaseId: '' }, { purchaseId: 7 }, { purchaseId: null }, { purchaseId: {} }]) {
+    expectResult(await call('dacs_purchase_status', bad), { code: 'buyer_operation_refused' }, true);
+  }
+  for (const bad of ['550e8400-e29b-41d4-a716-446655440000', 'bad_' + 'a'.repeat(16)]) {
+    expectResult(await call('dacs_purchase_status', { purchaseId: bad }), { code: 'purchase_id_invalid' }, true);
+  }
+  assert.deepEqual([calls, reads], [[], []]);
+
+  // 3. Mixed forms through registered dacs_buy: buy_input_invalid with sole row {field:null,problem:'extra'}, zero dispatch.
+  const extraMsg = 'The request has a field that this tool does not know. Nothing was signed or paid.';
+  for (const mixed of [
+    { purchaseId: validId, listingId: coords.listingId },
+    { purchaseId: validId, version: coords.version },
+    { purchaseId: validId, seller: coords.seller },
+    { purchaseId: validId, new_purchase: false },
+    { purchaseId: validId, new_purchase: true },
+    { purchaseId: validId, newPurchase: false },
+    { purchaseId: validId, extra: 'x' },
+    { purchaseId: validId, ...coords },
+  ]) {
+    expectResult(await call('dacs_buy', mixed), { code: 'buy_input_invalid', message: extraMsg, fields: [{ field: null, problem: 'extra' }] }, true);
+  }
+  assert.deepEqual([calls, reads], [[], []]);
+
+  // 4. Same stops: shipped 'held' activation (in a clean child without the test activation hook), local stop, unbound ports, and missing resume member.
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { stdout: heldOut } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import { OperationError } from '@kynesyslabs/dacs-client';
+    import { STDIO_PURCHASE_ACTIVATION } from './src/activation.mjs';
+    import { createBuyerServer } from './src/server.mjs';
+    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+    let ports = 0;
+    const guard = () => { if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable'); ports++; };
+    const server = createBuyerServer({ buyer: { async buy() { guard(); }, async resume() { guard(); }, async status() { return {}; } }, directoryClient: { async search() { return { listings: [] }; } }, getListing: () => { ports++; }, projectListing: async r => r });
+    const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
+    await server.connect(a); await client.connect(b);
+    const idAns = await client.callTool({ name: 'dacs_buy', arguments: { purchaseId: ${JSON.stringify(validId)} } });
+    const listAns = await client.callTool({ name: 'dacs_buy', arguments: ${JSON.stringify(coords)} });
+    await client.close(); await server.close();
+    process.stdout.write(JSON.stringify({ activation: STDIO_PURCHASE_ACTIVATION, idAns, listAns, ports }));
+  `], { cwd: new URL('../..', import.meta.url), timeout: 30_000 });
+  const heldChild = JSON.parse(heldOut);
+  assert.equal(heldChild.activation, 'held');
+  assert.equal(heldChild.ports, 0);
+  expectResult(heldChild.idAns, { code: 'funded_purchase_unavailable' }, true);
+  expectResult(heldChild.listAns, { code: 'funded_purchase_unavailable' }, true);
+
+  // Local stop refuses both forms equally before any port opens.
+  const stoppedCall = await connectTools(t, createBuyerServer({
+    buyer: {
+      async buy() { throw new OperationError('writes_stopped', 'writes_stopped'); },
+      async resume() { throw new OperationError('writes_stopped', 'writes_stopped'); },
+      async status() { return dummyView; },
+    },
+    directoryClient: { async search() { return { listings: [] }; } },
+    getListing: () => assert.fail('getListing'),
+    projectListing: async r => r,
+  }));
+  expectResult(await stoppedCall('dacs_buy', { purchaseId: validId }), { code: 'writes_stopped' }, true);
+  expectResult(await stoppedCall('dacs_buy', coords), { code: 'writes_stopped' }, true);
+
+  // Unbound adapter still refuses resume with resume_unbuilt (stand-in is only in tests; real resume stays unbuilt here).
+  const unbound = createBuyerAdapter({
+    ...unboundPurchasePorts(), getListing: () => assert.fail('getListing'),
+    page: { prepare: () => assert.fail('page') }, terminal: { acquire: () => assert.fail('terminal') },
+    guards: { effectsStopped: () => true, effectsStoppedReason: () => 'plugin_held' }, mode: 'keystore', clock: { now: () => 0 },
+  });
+  const unboundCall = await connectTools(t, createBuyerServer({
+    buyer: unbound, directoryClient: { async search() { return { listings: [] }; } },
+    getListing: () => assert.fail('getListing'), projectListing: async r => r,
+  }));
+  expectResult(await unboundCall('dacs_buy', { purchaseId: validId }), { code: 'buyer_operation_refused' }, true);
+  expectResult(await unboundCall('dacs_buy', coords), { code: 'writes_stopped' }, true);
+
+  // Missing resume member on buyer refuses both dacs_buy and dacs_purchase_status with buyer_operation_refused.
+  assert.throws(() => createPurchaseTools({ buy() {}, status() {} }), { code: 'buyer_operation_refused' });
+  const missingResumeCall = await connectTools(t, createBuyerServer({
+    buyer: { buy: async () => dummyView, status: async () => dummyView },
+    directoryClient: { async search() { return { listings: [] }; } },
+    getListing: () => assert.fail('getListing'), projectListing: async r => r,
+  }));
+  expectResult(await missingResumeCall('dacs_buy', coords), { code: 'buyer_operation_refused' }, true);
+  expectResult(await missingResumeCall('dacs_purchase_status', { purchaseId: validId }), { code: 'buyer_operation_refused' }, true);
+
+  // 5. Latched delegate fixture: resume keeps receiver, status answers while latched.
+  let factoryBuilt = 0;
+  const latched = Object.freeze({
+    async buy() { factoryBuilt++; return dummyView; },
+    async resume(arg) { factoryBuilt++; return adapter.resume(arg); },
+    async status() { return dummyView; },
+  });
+  const latchedCall = await connectTools(t, createBuyerServer({
+    buyer: latched, directoryClient: { async search() { return { listings: [] }; } },
+    getListing: () => assert.fail('getListing'), projectListing: async r => r,
+  }));
+  expectResult(await latchedCall('dacs_purchase_status', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  assert.equal(factoryBuilt, 0);
+  calls.length = 0;
+  expectResult(await latchedCall('dacs_buy', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  assert.equal(factoryBuilt, 1);
+  assert.deepEqual(calls, [['resume', true, { purchaseId: validId }, true]]);
+
+  // 6. Repeated Listing order and status never call resume.
+  calls.length = 0;
+  expectResult(await call('dacs_buy', coords), JSON.parse(JSON.stringify(dummyView)), false);
+  expectResult(await call('dacs_purchase_status', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  assert.deepEqual(calls.map(([m]) => m), ['buy', 'status']);
+
+  // 7. No wallet mode answers wallet_mode_required for the ID form too, before input check.
+  const noModeServer = await createBuyerServerFromEnv({ DACS_DIRECTORY_ORIGIN: 'https://directory.invalid' });
+  const noModeCall = await connectTools(t, noModeServer);
+  for (const args of [{ purchaseId: validId }, { purchaseId: '' }, { purchaseId: validId, ...coords }]) {
+    expectResult(await noModeCall('dacs_buy', args), { code: 'wallet_mode_required' }, true);
+  }
+  assert.deepEqual(TOOL_NAMES, ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']);
+});

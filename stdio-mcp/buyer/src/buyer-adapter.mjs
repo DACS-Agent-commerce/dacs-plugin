@@ -11,6 +11,8 @@ import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLi
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
+import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
+import { createStartResume } from './start-resume.mjs';
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
 const demand = (condition, code) => { if (!condition) refuse(code); };
@@ -120,7 +122,7 @@ const REAPPROVE = 'session_gone_reapprove';
  * `{code, message}`, the view says what it means. `historyMark` is the history length right before that request. Without it the view says only
  * what the saved purchase proves, and never that something was refused. A `message` is the caller's own fixed text, never an error's.
  */
-export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf }) {
+export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf, heldStep }) {
   return function mapPurchaseView(operation, { historyMark, clientResult } = {}) {
     const { id: purchaseId, status, createdAt } = operation, protocol = operation.state?.protocol ?? {}, history = historyOf(readers, purchaseId);
     const whole = earlierAttemptsOf(history), isUntouched = !whole.possibleDispatch, isAgreeing = status === 'agreement_pending';
@@ -139,7 +141,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const answered = outcomeOf(clientResult ?? { code: reapprovalRequired && !reapprovalClosed ? undefined : retained }, {
       earlierAttempts: isLocal && !isUntouched ? whole : earlierAttemptsOf(history, historyMark),
       context: { knownPurchase: true, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension,
-        reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason() },
+        reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason(), heldStep: typeof heldStep === 'function' ? heldStep(purchaseId) : null },
     });
     const kept = (cls, code, retry, transportInvoked = isUntouched ? false : null) => Object.freeze({ class: cls, code, retry, transportInvoked });
     const savedOutcome = () => {
@@ -148,18 +150,21 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
       if (answered.class === 'readback-only') return answered;
       return kept(isAgreeing && isUntouched && approvalDeadlineMs(operation) > clock.now() ? 'progress' : 'unknown', isAgreeing ? 'purchase_in_progress' : status, 'resume');
     };
-    const ending = clientResult && answered.code === 'writes_stopped' ? null : endingOf(operation, history);
-    const outcome = ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
+    const isUnmatched = answered.code === 'purchase_held_unmatched', ending = isUnmatched || (clientResult && answered.code === 'writes_stopped') ? null : endingOf(operation, history);
+    const outcome = isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
-    return Object.freeze({
+    const approval1Approved = Boolean(protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned);
+    const canCarry = outcome.class === 'refused' && isUntouched && !approval1Approved && outcome.transportInvoked === false;
+    const view = Object.freeze({
       purchaseId, outcome, status: isUnpaidOrder ? ending.code : status, stage: protocol.stage ?? null,
-      approvals: Object.freeze({ 1: protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned ? 'approved' : isAgreeing ? 'open' : 'none',
+      approvals: Object.freeze({ 1: approval1Approved ? 'approved' : isAgreeing ? 'open' : 'none',
         2: protocol.nativePaymentLaneIssued === true ? 'approved' : status === 'awaiting_approval' ? 'open' : 'none' }),
       labels: isUnpaidOrder ? Object.freeze({ ...labels, status: ending.text }) : labels,
       next: outcome.retry !== 'resume' ? 'none' : reapprovalClosed && outcome.class !== 'suspended' ? 're-approve' : 'resume',
-      message: typeof given === 'string' ? given : ending?.text ?? (outcome.class === 'refused' && isUntouched ? toolRefusal(clientResult).message : null) ?? null,
+      message: typeof given === 'string' ? given : isUnmatched ? plainRefusal('purchase_held_unmatched') : ending?.text ?? (canCarry ? toolRefusal(clientResult).message : null) ?? null,
     });
+    return canCarry && !ending && typeof given !== 'string' ? carryRefusalProof(view, clientResult) : view;
   };
 }
 
@@ -310,11 +315,12 @@ const PLAN_KEPT = ['paid-write-permit-required', 'paid-write-callback-required',
 /** The refusals that leave an approval unused, after which the buyer is asked again with a fresh preview. */
 const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
 const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
+const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit', 'anchorReopen'];
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
 const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
 const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
-/** The view of an ending that keeps the reserved amount, which its message says last. */
-const withKept = view => Object.freeze({ ...view, message: view.message ? `${view.message} ${KEPT}` : KEPT });
+/** The view of an ending that keeps the reserved amount, which its message says last. The fixed text of a held purchase says it itself. */
+const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : view.message === plainRefusal('purchase_held_unmatched') ? view.message : `${view.message} ${KEPT}` });
 const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
 const unsentText = (code, ending) => {
@@ -400,9 +406,10 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     return Object.freeze(done);
   }
 
-  /** The `work` of a fresh Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal, next}`, from which the view is made. */
+  /** The `work` of a fresh or resumed Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal, next}`, from which the view is made. */
   function startWork({ purchaseId, operationId, approval, stage, beforeUsedSlot }) {
-    demand(stage === 'agreementBeginRequest' && beforeUsedSlot === undefined, 'invalid_state');
+    const from = START_STAGES.indexOf(stage);
+    demand(from >= 0 && (beforeUsedSlot === undefined || typeof beforeUsedSlot === 'function'), 'invalid_state');
     return async ({ owner, wallet, operation, token, historyMark, markHistory }) => {
       const scope = { purchaseId, operationId, approval }, address = operation.terms.buyer.wallet, saved = () => readers.operation(purchaseId).state.protocol;
       // isUnanswered: a request may be without its answer. isOut: the CREATE may have been issued.
@@ -437,20 +444,55 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
         demand(success === true && data?.address === address && data.signature, 'wallet_signature_refused');
         return data.signature;
       }
-      /** The signed exchange with the seller, up to the client's request for the CREATE. */
+      async function useSlot(kind, keptSig, doSign) {
+        if (beforeUsedSlot) try { await beforeUsedSlot({ approval: 1, kind }); } catch (error) { if (keptSig || error?.code !== 'approval_intent_missing') throw error; }
+        return keptSig ?? doSign();
+      }
+      async function checkAnchorSlot() {
+        if (!beforeUsedSlot) return null;
+        try { return await beforeUsedSlot({ approval: 1, kind: ANCHOR_WRITE.kind }); } catch (error) { if (error?.code === 'approval_intent_missing') return null; throw error; }
+      }
+      /** The signed exchange with the seller, from `stage` up to the client's request for the CREATE. */
       async function exchange() {
-        const begin = await ask('agreementBeginRequest', { address }), { proofPayload } = saved().sessionBegin;
-        const buyerProofSignature = await sign('session-begin', begin.message, operation.state.protocol.sessionBegin.buyerProofMessage, { proofPayload });
-        await ask('agreementBeginAccept', { buyerProofSignature });
-        const { delegation } = await ask('agreementIdentity', { address }), { delegationMessage, sessionDelegation: { payload } } = saved(), { recordDigest, localDigest, authorityDigest, profile } = binding;
-        const delegationSignature = await sign('delegation', delegation.message, delegationMessage, { payload, bindingDigests: { recordDigest, localDigest, authorityDigest, profile } });
-        const presentation = await ask('agreementDelegation', { delegationSignature }), { identity, challenge: { sessionNonce, expiresAt }, challengeScope } = saved();
-        const presentationSignature = await sign('identity-presentation', presentation.message, identity.message,
-          { bundleSession: { address, presentedAt: identity.bundle.presentedAt, sessionNonce, ...identity }, challenge: { sessionNonce, expiresAt, challengeScope } });
-        await ask('agreementIdentityAccept', { presentationSignature });
-        await ask('agreementContextAccept');
-        const { request } = await ask('agreementPlan', { signature: presentationSignature }), { agreementMessage, plan } = saved().planned;
-        await ask('agreementSubmit', { agreementSignature: await sign('agreement-signature', request.agreementMessage, agreementMessage, { plan }) });
+        let begin, delegation, presentation, presentationSignature, request;
+        if (from === 0) begin = await ask('agreementBeginRequest', { address });
+        if (from <= 1) {
+          const { proofPayload, buyerProofMessage, body } = saved().sessionBegin, keptSig = body?.buyerProof?.signature;
+          const doSign = () => sign('session-begin', begin?.message ?? buyerProofMessage, operation.state.protocol.sessionBegin.buyerProofMessage, { proofPayload });
+          await ask('agreementBeginAccept', { buyerProofSignature: from === 0 && !keptSig ? await doSign() : await useSlot('session-begin', keptSig, doSign) });
+        }
+        if (from <= 2) ({ delegation } = await ask('agreementIdentity', { address }));
+        if (from <= 3) {
+          const { delegationMessage, sessionDelegation: { payload, signature: keptSig } } = saved(), { recordDigest, localDigest, authorityDigest, profile } = binding;
+          const doSign = () => sign('delegation', delegation?.message ?? delegationMessage, delegationMessage, { payload, bindingDigests: { recordDigest, localDigest, authorityDigest, profile } });
+          presentation = await ask('agreementDelegation', { delegationSignature: from < 3 && !keptSig ? await doSign() : await useSlot('delegation', keptSig, doSign) });
+        }
+        if (from <= 4) {
+          const { identity, challenge: { sessionNonce, expiresAt }, challengeScope, buyerBundle } = saved(), keptSig = buyerBundle?.presentation?.signatures?.[0]?.signature;
+          const doSign = () => sign('identity-presentation', presentation?.message ?? identity.message, identity.message,
+            { bundleSession: { address, presentedAt: identity.bundle.presentedAt, sessionNonce, ...identity }, challenge: { sessionNonce, expiresAt, challengeScope } });
+          presentationSignature = from < 4 && !keptSig ? await doSign() : await useSlot('identity-presentation', keptSig, doSign);
+          await ask('agreementIdentityAccept', { presentationSignature });
+        }
+        if (from <= 5) await ask('agreementContextAccept');
+        if (from <= 6) {
+          if (!presentationSignature) presentationSignature = await useSlot('identity-presentation', saved().buyerBundle?.presentation?.signatures?.[0]?.signature, () => refuse('invalid_state'));
+          ({ request } = await ask('agreementPlan', { signature: presentationSignature }));
+        }
+        const { planned, signatures, walletAnchor } = saved(), keptSig = signatures?.agreement;
+        const doSign = () => sign('agreement-signature', request?.agreementMessage ?? planned.agreementMessage, planned.agreementMessage, { plan: planned.plan });
+        const agreementSignature = from === 8 ? await useSlot('agreement-signature', keptSig, () => null) : from < 7 && !keptSig ? await doSign() : await useSlot('agreement-signature', keptSig, doSign);
+        const hasUnmatchedAnchor = () => {
+          const asked = [];
+          return !historyOf(readers, purchaseId)?.every(({ seq }, i) => seq === i + 1) || anchorEventsOf(purchaseId).some(({ type, data: { logicalAddress, agreementHash } }) => {
+            const scope = `${logicalAddress} ${agreementHash}`, at = asked.indexOf(scope);
+            return type === ASKED ? (asked.push(scope), false) : type === NOT_ISSUED ? (at < 0 || (asked.splice(at, 1), false)) : type !== RELEASE_REFUSED;
+          }) || asked.length > 0;
+        };
+        if (from >= 7 || keptSig || walletAnchor) {
+          if (await checkAnchorSlot() !== null || walletAnchor || (from === 8 && (!planned || !keptSig || hasUnmatchedAnchor()))) return;
+        }
+        if (approval === 1) await ask('agreementSubmit', keptSig ? {} : { agreementSignature });
       }
       /** Whether the saved approval of exactly this request was never claimed. What cannot be read counts as claimed. */
       async function isUnused(captured) {
@@ -488,13 +530,18 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
           }
         }
       }
+      if (from === 8 && readers.operation(purchaseId).state.protocol.agreement?.anchorReceipt) return finish(owner, purchaseId, readers.operation(purchaseId));
       try {
+        if (approval !== 1) { await exchange(); return { isUnsent: false, historyMark: mark }; }
         return await anchorPermit.withStep({ ...scope, stage: 'anchor', owner, wallet, guard, readOperation: () => readers.operation(purchaseId), readCharge: () => savedPurchases.getCharge(purchaseId, { owner }) }, drive);
-      } catch (error) { return settle(error); }
+      } catch (error) {
+        if (beforeUsedSlot && ['approval_intent_invalid', 'approval_intent_missing'].includes(error?.code)) throw error;
+        return settle(error);
+      }
     };
   }
 
-  return async function start(operation) {
+  async function start(operation) {
     const { id: purchaseId, terms: { price: { amountOs } } } = operation, scope = { purchaseId, operationId: purchaseId };
     demand(isAmount(amountOs), MISMATCH);
     let ending = null;
@@ -508,12 +555,16 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     if (!ending.ended || !clientResult) return Object.freeze({ ...(kept ? withKept(view) : view), diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
     return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending), diagnostics: ending });
-  };
+  }
+  return { start, startWork, endUnsentStart };
 }
 
-/** A refusal made before anything was signed, marked so that its fixed text may be shown. */
-const beforeSigning = error => error instanceof OperationError && plainRefusal(error.code) !== null
-  ? new OperationError(error.code, plainRefusal(error.code), Object.freeze({ beforeSigning: true })) : error;
+/** Mark a local refusal raised before the first approval page, never a seller answer. */
+const markLocal = (error, proof) => !isSellerAnswer(error) && error instanceof OperationError && plainRefusal(error.code) !== null
+  ? markRefusalProof(Object.assign(new OperationError(error.code, plainRefusal(error.code), error.details), error.step !== undefined ? { step: error.step } : {}), proof) : error;
+const beforeApproval = error => markLocal(error, 'before-approval');
+/** Mark a local refusal raised before any signature or send, never a seller answer. */
+const beforeSigning = error => markLocal(error, 'before-signing');
 
 /**
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
@@ -522,15 +573,17 @@ const beforeSigning = error => error instanceof OperationError && plainRefusal(e
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  */
-export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, requirePassword = () => {} }) {
+export function createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, requirePassword = () => {} }) {
   needFunctions(requirePassword, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed });
-  const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf });
+  const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation?.heldStep?.(id) ?? null });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
-  const start = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });
+  const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });
+  // eslint-disable-next-line no-unused-vars -- the function is not called yet
+  const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
 
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. */
   async function requirePurchasable(request) {
@@ -543,11 +596,22 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
 
   /** Throw unless today's limit leaves room for `needOs`. With 0n that is a limit that is there and readable. A later reservation compares again and decides. */
   function requireLimit(needOs) {
-    try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) { const code = limitRefusal(error); throw beforeSigning(new OperationError(code, code)); }
+    try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) {
+      if (isSellerAnswer(error)) throw error;
+      const code = limitRefusal(error), text = plainRefusal(code);
+      const err = Object.assign(new OperationError(code, text ?? code), { step: error?.step });
+      throw ['purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded'].includes(code) ? markRefusalProof(err, 'before-approval') : err;
+    }
   }
 
   /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing. */
   const isKept = purchaseId => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && !row.released), true);
+  /** The view after `error` once something of this purchase may have left, or null while nothing can have. */
+  function leftView(purchaseId, error) {
+    if (!earlierAttemptsOf(historyOf(readers, purchaseId)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return null;
+    const view = mapPurchaseView(readers.operation(purchaseId), { clientResult: error });
+    return isKept(purchaseId) ? withKept(view) : view;
+  }
 
   /** Show the first approval and resolve its answer. The person sees the whole text that the wallet signs first. */
   async function askFirst(operation, { listingId, version }) {
@@ -556,23 +620,32 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
     const expiresAt = decisionDeadlineMs(approvalDeadlineMs(operation), clock);
     requireLimit(BigInt(price.amountOs) + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
     const { message } = await service.agreementBeginRequest({ operationId, token: readers.token(operationId), address: buyer.wallet });
-    const prompt = wholeTextRows('Text your wallet will sign', message);
-    const facts = [['Approval', 'Start'], ['Seller', seller.claim], ['Listing', `${listingId} v${version}`], ['Price', `${price.amount} DEM`], ['Payee', seller.payee],
-      ['Network', purchaseLabels(operation).network], ['Answer before', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
-    const card = {
-      headline: `START the purchase of ${listingId}`, rows: [...facts.flatMap(([label, value]) => wholeTextRows(label, value).slice(0, -1)), ...prompt], digest: prompt.at(-1)[1],
-      untrusted: [['Title', offering.title], ['Description', offering.description], ['Seller name', shown.displayName]].flatMap(([label, text]) => text ? untrustedRows(label, text) : []),
-    };
-    const answer = await pages.showDecisionPage({ card, expiresAt });
-    if (answer === 'approved') assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage);
+    let card;
+    try {
+      const prompt = wholeTextRows('Text your wallet will sign', message);
+      const facts = [['Approval', 'Start'], ['Seller', seller.claim], ['Listing', `${listingId} v${version}`], ['Price', `${price.amount} DEM`], ['Payee', seller.payee],
+        ['Network', purchaseLabels(operation).network], ['Answer before', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
+      card = {
+        headline: `START the purchase of ${listingId}`, rows: [...facts.flatMap(([label, value]) => wholeTextRows(label, value).slice(0, -1)), ...prompt], digest: prompt.at(-1)[1],
+        untrusted: [['Title', offering.title], ['Description', offering.description], ['Seller name', shown.displayName]].flatMap(([label, text]) => text ? untrustedRows(label, text) : []),
+      };
+    } catch (error) { throw beforeApproval(error); }
+    let answer;
+    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw beforeSigning(error); }
+    if (answer === 'approved') {
+      try { assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage); }
+      catch (error) { throw beforeSigning(error); }
+    }
     return answer;
   }
 
-  /** The view of a purchase that ended without a yes, or null when its history or state shows more than the first approval. */
+  /** The view of a purchase that ended without a yes, or null when its history or state shows more than the first approval or its records do not match. */
   function unansweredView(operation, code, retry) {
+    const view = mapPurchaseView(operation);
+    if (view.outcome.code === 'purchase_held_unmatched') return null;
     const history = historyOf(readers, operation.id)?.filter(({ type }) => !['cancelled', 'expired'].includes(type)), kept = operation.state.protocol;
     if (earlierAttemptsOf(history).possibleDispatch || kept.sessionBegin?.body || kept.sessionDelegation || kept.planned || kept.walletAnchor) return null;
-    return Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) });
+    return markRefusalProof(Object.freeze({ ...view, outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) }), 'before-signing');
   }
   /** Cancel a purchase that got no yes. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
   async function endPurchase(operationId, code) {
@@ -596,7 +669,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
         await gates.beforeNew();
         requireLimit(0n);
         await requirePurchasable(request);
-        await gates.cost().catch(error => { throw beforeSigning(error); });
+        await gates.cost().catch(error => { throw beforeApproval(error); });
       }
       // The key was free a moment ago, so a conflict now is another process with the same request: read what it saved, once.
       const { operation: { id }, created } = await prepare().catch(error => { if (isKnown || error?.code !== 'idempotency_conflict') throw error; return prepare(); });
@@ -609,18 +682,23 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
       let answer;
       try {
         answer = await askFirst(operation, request);
-        if (answer === 'approved') return await start(readers.operation(id));
       } catch (error) {
         const ended = error instanceof DeadlineRefused ? await endPurchase(id, error.code) : null;
         if (ended && error.code === 'approval_expired') return ended;
         // Once something may have left, the answer is a view and never a refusal.
-        if (earlierAttemptsOf(historyOf(readers, id)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) {
-          const view = mapPurchaseView(readers.operation(id), { clientResult: error });
-          return isKept(id) ? withKept(view) : view;
-        }
-        throw beforeSigning(error);
+        const left = leftView(id, error);
+        if (left) return left;
+        throw error;
       }
-      return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
+      if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
+      // Approval 1 was given: nothing after this point may get a before-approval or before-signing mark.
+      try {
+        return await start(readers.operation(id));
+      } catch (error) {
+        const left = leftView(id, error);
+        if (left) return left;
+        throw error;
+      }
     },
     async resume() { refuse('resume_unbuilt'); },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */
@@ -635,11 +713,16 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
   });
 }
 
-/** The two purchase tools over `{buy, status}`, as functions that never throw: `{result, isError}` holds a view or a closed refusal. */
-export function createPurchaseTools(buyer) {
-  needFunctions(buyer?.buy, buyer?.status);
-  const answering = run => async args => { try { return { result: await run(args), isError: false }; } catch (error) { return { result: toolRefusal(error), isError: true }; } };
-  return Object.freeze({ buy: answering(args => buyer.buy(purchaseInput(args, 'new_purchase'))), status: answering(args => buyer.status(args?.purchaseId)) });
+/** The two purchase tools over `{buy, resume, status}`, as functions that never throw: `{result, isError}` holds a view or a closed refusal.
+ * `onError` gets each caught error and must not throw. */
+export function createPurchaseTools(buyer, onError = () => {}) {
+  needFunctions(buyer?.buy, buyer?.resume, buyer?.status);
+  const answering = run => async args => { try { return { result: await run(args), isError: false }; } catch (error) { onError(error); return { result: toolRefusal(error), isError: true }; } };
+  const buy = answering(args => {
+    const input = purchaseInput(args, 'new_purchase');
+    return Object.hasOwn(input, 'purchaseId') ? buyer.resume(input) : buyer.buy(input);
+  });
+  return Object.freeze({ buy, status: answering(args => buyer.status(args?.purchaseId)) });
 }
 
 /** The ports of `createBuyerAdapter` for a start without a purchase store. Every function refuses purchase_store_unavailable and opens nothing. */

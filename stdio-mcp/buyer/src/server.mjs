@@ -5,38 +5,86 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
-import { checkedInput, coordinates, registerDiscoveryTools, response } from './tools-discovery.mjs';
+import { isSellerAnswer, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
 export const TOOL_NAMES = Object.freeze(['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']);
 
 // The shown limits of dacs_buy. Every value passes unchanged, so the refusal can name the field.
 const raw = context => context.input, { listingId, version, seller } = coordinates.shape;
-const buyInput = z.object({ listingId: listingId.catch(raw), version: version.catch(raw), seller: seller.catch(raw), new_purchase: z.boolean().catch(raw) }).passthrough();
+const buyInput = z.object({
+  listingId: listingId.catch(raw).optional(), version: version.catch(raw).optional(), seller: seller.catch(raw).optional(),
+  new_purchase: z.boolean().catch(raw).optional(), purchaseId: z.string().catch(raw).optional(),
+}).passthrough();
 
-/** The handler `name` of the buyer's purchase tools. They load with the first call, so a start without a wallet mode never loads them.
- * Input that is refused by the schema arrives as an error and goes no further. */
-const purchaseTool = (buyer, name) => async args => {
+const PURCHASE_TOOLS = new Set(['dacs_buy', 'dacs_purchase_status']), NO_MODE_REFUSAL = Object.freeze({});
+const noModeResult = () => ({ content: [{ type: 'text', text: '{"code":"wallet_mode_required"}' }], structuredContent: { code: 'wallet_mode_required' }, isError: true });
+const ownData = (obj, key) => { const d = obj && typeof obj === 'object' ? Object.getOwnPropertyDescriptor(obj, key) : null; return d && 'value' in d ? d.value : undefined; };
+const isPurchaseEnvelope = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 2
+  && Object.hasOwn(v, 'result') && Object.hasOwn(v, 'isError') && typeof v.isError === 'boolean';
+
+let ownTextsPromise;
+const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs')])
+  .then(([{ endingTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }]) => ({
+    formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
+    ownTexts({ code, purchaseId, blockingPurchaseId, fields, view } = {}) {
+      const out = [];
+      if (view && purchaseId) out.push(...endingTexts(purchaseId));
+      if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT);
+      if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) out.push(walletBlockedText(blockingPurchaseId, s, p));
+      if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
+      return out;
+    },
+  }));
+
+async function blockedCatchResult(name, error) {
+  if (isSellerAnswer(error)) return null;
+  let code;
+  try { code = ownData(error, 'code'); } catch { return null; }
+  if (code !== 'purchase_wallet_blocked') return null;
   try {
-    if (args instanceof Error) throw args;
-    const { createPurchaseTools } = await import('./buyer-adapter.mjs');
-    const { result, isError } = await createPurchaseTools(buyer)[name](args);
-    return response(result, isError);
-  } catch { return response({ code: 'buyer_operation_refused' }, true); }
-};
-
-// The two purchase handlers of a server without a wallet mode. Only a handler in this set gives the fixed refusal.
-const noModeHandlers = new WeakSet();
-function noModeHandler() {
-  const handler = async () => ({ code: 'wallet_mode_required' });
-  noModeHandlers.add(handler);
-  return handler;
+    const details = ownData(error, 'details'), blockingPurchaseId = ownData(details, 'blockingPurchaseId'), stage = ownData(details, 'stage'), paying = ownData(details, 'paying');
+    if ((stage === 'anchor' || stage === 'payment') && typeof paying === 'boolean' && typeof blockingPurchaseId === 'string') {
+      const { ownTexts, formatBlocked } = await loadOwnTexts(), message = formatBlocked(blockingPurchaseId, stage, paying);
+      if (message) return toToolResult(name, { code, message, blockingPurchaseId }, { isError: true, ownTexts });
+    }
+  } catch { /* fall back below */ }
+  return toToolError(name, { code });
 }
 
-/** Registers a tool under its literal name and checks its input. An ordinary handler keeps its own results and refusals. */
-function register(name, server, schema, handler, options) {
-  const run = noModeHandlers.has(handler) ? async () => response(await handler(), true) : handler;
-  server.registerTool(name, { ...options, inputSchema: checkedInput(schema) }, run);
+/** The handler `name` of the buyer's purchase tools. They load with the first call, so a start without a wallet mode never loads them.
+ * Each error that a call meets leaves one line on stderr. Only loading can throw here; register notes that. */
+const purchaseTool = (buyer, name, tool) => async args => {
+  const texts = loadOwnTexts();
+  const { createPurchaseTools } = await import('./buyer-adapter.mjs');
+  await texts;
+  return createPurchaseTools(buyer, error => noteRefusal(tool, error, 'call'))[name](args);
+};
+
+// The two purchase handlers of a server without a wallet mode. Only their sentinel return gives the fixed refusal.
+const noModeHandlers = new WeakSet();
+function noModeHandler() { const handler = async () => NO_MODE_REFUSAL; noModeHandlers.add(handler); return handler; }
+
+/** Registers a tool under its literal name, checks its input, and projects every outward result or error once. */
+function register(name, server, schema, handler, options = {}) {
+  const { describeRefusal, ...meta } = options, isNoMode = noModeHandlers.has(handler), isPurchase = PURCHASE_TOOLS.has(name);
+  const run = async args => {
+    if (args instanceof InvalidInput) return toToolError(name, args);
+    let value;
+    try { value = await handler(args); } catch (error) {
+      if (name === 'dacs_search' && typeof describeRefusal === 'function') {
+        let tuple;
+        try { tuple = describeRefusal(error); } catch { tuple = undefined; }
+        if (validDirectoryDiagnostic(tuple)) return toToolResult('dacs_search', tuple, { isError: true });
+      }
+      return (await blockedCatchResult(name, error)) ?? toToolError(name, error, isPurchase ? 'load' : undefined);
+    }
+    if (isNoMode && value === NO_MODE_REFUSAL) return noModeResult();
+    if (isPurchase) return isPurchaseEnvelope(value) ? toToolResult(name, value.result, { isError: value.isError, ownTexts: (await loadOwnTexts()).ownTexts }) : toToolError(name, null);
+    return toToolResult(name, value);
+  };
+  server.registerTool(name, { ...meta, inputSchema: checkedInput(schema) }, run);
 }
 
 function createServer({ directoryClient, getListing, projectListing }, buy, status) {
@@ -48,7 +96,8 @@ function createServer({ directoryClient, getListing, projectListing }, buy, stat
   register('dacs_buy', server, buyInput, buy, {
     description: 'Rehearse a purchase with separate local approvals for Start and Pay. '
       + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the first purchase of that Listing. '
-      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false.',
+      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
+      + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   });
   register('dacs_purchase_status', server, z.object({ purchaseId: z.string().min(1) }).strict('Unexpected status field'), status, {
@@ -64,7 +113,7 @@ export function createBuyerServer(deps) {
   const buyer = deps?.buyer;
   if (!buyer) throw TypeError('buyer_required');
   if (typeof deps.projectListing !== 'function') throw new OperationError('buyer_operation_refused', 'buyer_operation_refused');
-  return createServer(deps, purchaseTool(buyer, 'buy'), purchaseTool(buyer, 'status'));
+  return createServer(deps, purchaseTool(buyer, 'buy', 'dacs_buy'), purchaseTool(buyer, 'status', 'dacs_purchase_status'));
 }
 
 /** The page for one client: when `signal` aborts, an open question ends without an approval, and an answer that arrives with the client gone
@@ -90,7 +139,7 @@ export function watchClientClose({ server: protocol }, controller) {
 async function verifiedInputs(runtime, now) {
   const { admission, rpcUrl, fetchImpl, directory, config } = runtime;
   if (typeof admission?.admit !== 'function' || typeof fetchImpl !== 'function' ||
-      typeof rpcUrl !== 'string' || rpcUrl !== config.rpcUrl) throw Error('testnet_admission_refused');
+      typeof rpcUrl !== 'string' || rpcUrl !== config.rpcUrl) throw Object.assign(Error('testnet_admission_refused'), { code: 'testnet_admission_refused' });
   const { createChainReader } = await import('./chain-reader.mjs');
   const chain = createChainReader({ admission, rpcUrl, fetchImpl });
   const { createListingVerifier } = await import('./listing.mjs');
@@ -111,18 +160,42 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     return createServer({ directoryClient, getListing }, noModeHandler(), noModeHandler());
   }
   const { terminal = createApprovalTerminal(), runtimeDeps, clock = Date.now } = options;
-  const { createPurchaseRuntime } = await import('./runtime.mjs');
+  const { createPurchaseRuntime, createPurchaseFactory, createDisplayListingVerifier, createPayeeAllowlist } = await import('./runtime.mjs');
   const runtime = await createPurchaseRuntime(env, runtimeDeps);
   const { directory, verifier } = await verifiedInputs(runtime, clock);
-  const { stateDir, keystorePath } = runtime.config, { getListing } = verifier, disconnect = new AbortController();
-  const { createBuyerAdapter, unboundPurchasePorts } = await import('./buyer-adapter.mjs');
-  const { createPageApproval } = await import('./page.mjs'), { createGuards } = await import('./guards.mjs');
-  const page = stopWithClient(createPageApproval({ now: clock }), disconnect.signal);
-  disconnect.signal.addEventListener('abort', () => void page.close(), { once: true });
+  const { purchaseConfig, fetchImpl } = runtime, { getListing } = verifier, disconnect = new AbortController();
+  const seams = { terminal, getListing, clock: { now: clock }, disconnect, stopWithClient, fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl };
+  let factory, display, coldStatus;
+  const checkClosed = () => { if (disconnect.signal.aborted) throw Error('purchase_composition_closed'); };
+  /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
+  const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
+  const runPurchase = async call => {
+    const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit }, { createGuards }] = await Promise.all([
+      import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
+    assertPurchaseRuntime();
+    if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
+    assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
+    assertDailyLimit(purchaseConfig, clock());
+    try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
+    if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
+    const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
+    factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
+    if (disconnect.signal.aborted) closeBehind(factory);
+    return call((await factory.get()).adapter);
+  };
+  const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords)), resume: input => runPurchase(a => a.resume(input)),
+    status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, pid => factory?.heldStep(pid) ?? null))(id) });
+  const projectListing = async (result, request) => {
+    const [{ projectBuyerListing }, { STDIO_PURCHASE_ACTIVATION }] = await Promise.all([import('./listing.mjs'), import('./activation.mjs')]);
+    return projectBuyerListing(result, { request, activation: STDIO_PURCHASE_ACTIVATION, mode: 'keystore', verifier: { async verify(asked) {
+      checkClosed(); const ready = await (display ??= createDisplayListingVerifier(purchaseConfig, seams)).ready().catch(() => { throw Error('display verifier unavailable'); });
+      checkClosed(); const verdict = await ready.verifier.verify(asked); checkClosed(); return verdict;
+    } } });
+  };
+  disconnect.signal.addEventListener('abort', () => { closeBehind(factory); closeBehind(display); }, { once: true });
   try {
-    const guards = createGuards({ stateDir, keystorePath });
-    const buyer = createBuyerAdapter({ ...unboundPurchasePorts(), getListing, page, terminal, guards, mode: 'keystore', clock: { now: clock } });
-    const registered = createBuyerServer({ buyer, directoryClient: directory, getListing, projectListing: neverForSale });
+    const registered = createBuyerServer({ buyer, directoryClient: directory, getListing, projectListing }), closeServer = registered.close.bind(registered);
+    registered.close = async () => { disconnect.abort(); await Promise.all([closeServer(), factory?.close(), display?.close()]); };
     watchClientClose(registered, disconnect);
     return registered;
   } catch (error) {
@@ -130,10 +203,6 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     throw error;
   }
 }
-
-/** Shows a Listing as not for sale. It keeps the reader's own reasons and can only take an offer away. */
-const neverForSale = async result => ({ ...result, purchasable: false, fundedPurchaseAvailable: false,
-  purchaseReason: result.purchaseReason ?? 'funded_purchase_unavailable' });
 
 async function main() {
   const registered = await createBuyerServerFromEnv(process.env);

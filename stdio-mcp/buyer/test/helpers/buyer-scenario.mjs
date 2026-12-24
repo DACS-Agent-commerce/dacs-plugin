@@ -166,6 +166,18 @@ const roles = {
     const before = b.operations(), fresh = await settle(b.buyer.buy({ ...b.request, ...more }));
     return { rows, fresh: { code: fresh.code, created: b.operations() - before, isNew: newest(world).id !== operation.id } };
   },
+  /** Purchases that ended without a yes, ordered again before and after their records were found not to match. */
+  async endedAndHeld(world) {
+    const { operation } = await start(world, {}, more), held = new Set(), rows = {};
+    const b = openBuyer(world, { ports: { reconciliation: { requireReconciled() { throw Error('no step may run'); }, heldStep: id => held.has(id) ? 'unmatched-reservation' : null } } });
+    for (const status of ['expired', 'cancelled']) {
+      const { id, request } = savePurchase(world, operation, `held-${status}`, { status, events: [status] }), before = await b.buyer.buy(request);
+      held.add(id);
+      const again = await touchedBy(b, () => b.buyer.buy(request)), shown = await b.buyer.status(id);
+      rows[status] = { isSame: [before, again.value, shown].every(({ purchaseId }) => purchaseId === id), before: said(before), again: said(again.value), touched: again.touched, asStatus: JSON.stringify(shown) === JSON.stringify(again.value) };
+    }
+    return { rows, effects: b.effects() };
+  },
   async accounts(world) {
     const rows = [];
     for (const accountId of ['another-account', undefined]) {

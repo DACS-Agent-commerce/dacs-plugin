@@ -244,14 +244,17 @@ test('a part or a step that does not finish closing is reported after its limit,
     'only a close with something still stuck ends the program, never unwind, and never with code 0');
 
   // An existing non-zero exitCode is kept when the closer ends the program.
+  // Node also takes the text '0', which is no such code.
   const prior = process.exitCode;
   try {
-    process.exitCode = 2;
-    const preset = setup({...shortLimits(), closes: {page: hang}});
-    await assert.rejects(preset.closer.close(), incomplete(['page']));
-    const waitPreset = performance.now() + 5_000;
-    while (!preset.exits.length && performance.now() < waitPreset) await sleep(20);
-    assert.deepEqual(preset.exits, [2]);
+    for (const [set, ended] of [[2, 2], ['0', 1]]) {
+      process.exitCode = set;
+      const preset = setup({...shortLimits(), closes: {page: hang}});
+      await assert.rejects(preset.closer.close(), incomplete(['page']));
+      const waitPreset = performance.now() + 5_000;
+      while (!preset.exits.length && performance.now() < waitPreset) await sleep(20);
+      assert.deepEqual(preset.exits, [ended]);
+    }
   } finally { process.exitCode = prior; }
 });
 
@@ -317,8 +320,10 @@ test('a program whose part or step never ends still closes its records and ends 
     assert.ok(closedAfter >= PURCHASE_CLOSE_PART_MS - 50 && closedAfter < PURCHASE_CLOSE_PART_MS + 3_000, `closed after ${closedAfter} ms`);
     assert.ok(took < closedAfter + 4_000, `ended after ${took} ms`);
   }
+  // What is stuck gets its whole second to save a result.
+  for (const {closedAfter, took} of [part, step]) assert.ok(took >= closedAfter + 900, `ended ${took - closedAfter} ms after the close`);
   assert.ok(quiet.took < quiet.closedAfter + 500, `quiet ended after ${quiet.took} ms`);
-  assert.ok(clean.took < 500, `clean ended after ${clean.took} ms`);
+  assert.ok(clean.took < clean.closedAfter + 500, `clean ended after ${clean.took} ms`);
   assert.deepEqual([clean.code, clean.order, clean.isStoreOpen, clean.isWalletClosed, clean.isLocked],
     [null, IN_ORDER.filter(name => name !== 'step' && name !== 'enrollments'), false, true, false]);
   for (const {code, failed, causes, order, isStoreOpen, isWalletClosed, isLocked} of [part, quiet]) {

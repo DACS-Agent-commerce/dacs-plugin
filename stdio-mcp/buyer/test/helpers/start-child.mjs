@@ -34,25 +34,51 @@ export function startChild(t, job) {
 }
 
 async function main(job) {
+  await import('./start-resume-parts.mjs');
   const { adapterClient } = await import('./start-client.mjs');
   if (job.reserveOs) adapterClient.reserveOs = job.reserveOs;
   const { mock } = await import('node:test'), { createStartWorld, settle } = await import('./start-world.mjs'), { REFUSAL } = await import('./start-checks.mjs');
+  const { lastStartResumeParts } = await import('./start-resume-parts.mjs'), { createStartResume } = await import('../../src/start-resume.mjs');
   const endings = [], leave = () => process.kill(process.pid, 'SIGKILL');
   const world = await createStartWorld({ mock, after: end => { endings.unshift(end); } }, {
-    ...job.home && { home: job.home }, ...job.startAt && { startAt: job.startAt },
+    ...job.home && { home: job.home }, ...job.startAt && { startAt: job.startAt }, ...job.limitOs !== undefined && { limitOs: BigInt(job.limitOs) },
+    realReconciliation: Boolean(job.realReconciliation), realHistoryPort: Boolean(job.realHistoryPort), skipReconcileRun: Boolean(job.skipReconcileRun),
     answer: page => job.answer?.[page.kind] ?? 'approve',
   });
   if (job.refuseBegin) world.seller.refuse('begin', REFUSAL);
   const { killAt, holdAt } = job;
   if (killAt?.name === 'sent') world.node.afterApplied = leave;
-  // The last checks before a signature or a send must answer at once, so this waits only for a call that it lets finish first.
-  else if (killAt) world.on(killAt.name, (run, ...args) => {
+  else if (killAt?.name === 'ledger.settle') {
+    let calls = 0;
+    const origSettle = world.ledger.settle.bind(world.ledger);
+    world.ledger.settle = (...args) => {
+      calls++;
+      if (killAt.call && calls !== killAt.call) return origSettle(...args);
+      if (killAt.when === 'before') leave();
+      const res = origSettle(...args);
+      if (killAt.when === 'after') leave();
+      return res;
+    };
+  } else if (killAt) world.on(killAt.name, (run, ...args) => {
     if (killAt.phase && args[0]?.phase !== killAt.phase) return run();
-    return killAt.when === 'after' ? run().then(leave) : leave();
+    return killAt.when === 'after' ? Promise.resolve(run()).finally(leave) : leave();
   });
   const hold = async () => { process.send({ held: true }); await once(process, 'message'); };
   if (holdAt?.name === 'open') await hold();
   else if (holdAt) world.on(holdAt.name, async run => { world.on(holdAt.name, null); await hold(); return run(); });
+  if (job.resume) {
+    const resumeStartStage = createStartResume(lastStartResumeParts());
+    const id = job.resume.purchaseId ?? world.newest()?.id;
+    const operationId = job.resume.operationId ?? id;
+    const { code, message, value: op, error } = await settle(resumeStartStage({ ...job.resume, purchaseId: id, operationId }));
+    const effects = world.effects();
+    const { value: saved } = id ? await settle(world.saved(id)) : {};
+    for (const end of endings) await end();
+    process.send({ result: { code, message, step: error?.step ?? null, status: op?.status ?? null, diagnostics: op?.diagnostics ?? null, id, effects, saved,
+      counts: { cancel: world.count('service.cancel'), retire: world.count('service.retireUnsentAgreementPlan'), close: world.count('guard.closeBinding'), release: world.count('lane.releaseUnsentStart'), walletFor: world.count('adapter.walletFor') } } });
+    process.disconnect();
+    return;
+  }
   const { code, message, value: view } = await world.buy(job.buy?.listingId, job.buy?.more), id = world.newest()?.id ?? null, effects = world.effects();
   // Another process may hold the wallet lock, and then nothing can be read back here.
   const { value: saved } = id ? await settle(world.saved(id)) : {};

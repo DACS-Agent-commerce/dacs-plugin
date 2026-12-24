@@ -8,6 +8,7 @@ import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { createBuyerAdapter, createPurchaseTools, createStepFrame, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
+import { markRefusalProof } from '../../src/seller-output.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
 import { MANY, settle } from '../helpers/buyer-world.mjs';
 import { createScenarioFixture, resultOf } from '../helpers/scenario-fixture.mjs';
@@ -285,7 +286,8 @@ test('the buyer never creates, stores or uses a session key', async t => {
     assert.deepEqual([found, effects], [[], 0]);
     codes.push(...rest.codes);
   }
-  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'start_reached', 'purchase_in_progress']);
+  // The registered tool shows the closed code in place of the internal one.
+  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
   for (const name of readdirSync(new URL('../../src/', import.meta.url))) assert.doesNotMatch(source(name), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/, name);
   // A wallet reaches the buyer only through its port.
   for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /wallet(-seam)?\.mjs/, name);
@@ -351,6 +353,17 @@ test('a repeat after Approval 1 was declined or expired returns the first purcha
   assert.deepEqual(named(true).map(name => [rows[name].code, rows[name].message, rows[name].retry]), Array(3).fill([NOT_GIVEN.code, NOT_GIVEN.message, 'explicit-new']));
   for (const name of named(false)) assert.deepEqual([rows[name].class, rows[name].retry], ['readback-only', 'none'], name);
   assert.deepEqual(fresh, { code: 'start_reached', created: 1, isNew: true });
+});
+
+test('a repeat of an expired or a cancelled purchase whose records do not match shows the hold, as its status does', async t => {
+  const { rows, effects } = await only(t, 'endedAndHeld');
+  assert.deepEqual([Object.keys(rows), effects], [['expired', 'cancelled'], 0]);
+  for (const [status, { isSame, before, again, touched, asStatus }] of Object.entries(rows)) {
+    const { purchaseId } = before, ended = { purchaseId, status, class: 'refused', ...NOT_GIVEN, retry: 'explicit-new', transportInvoked: false, next: 'none' };
+    assert.deepEqual([isSame, before], [true, ended], status);
+    assert.deepEqual(again, { purchaseId, status, class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null, next: 'none', message: plainRefusal('purchase_held_unmatched') }, status);
+    assert.deepEqual([touched, asStatus], [{ byKey: 1 }, true], status);
+  }
 });
 
 test('the composed account id reaches prepare and cancel, and a different or missing account id fails', async t => {
@@ -465,15 +478,32 @@ test('a purchase whose fees and storage could pass the limit is refused before a
 test('the two tool calls pass the agreed arguments and return only a view or a closed refusal', async () => {
   const given = [], view = Object.freeze({ purchaseId: id });
   let answer = async () => view;
-  const tools = createPurchaseTools({ async buy(...args) { given.push(args); return answer(); }, async status(...args) { given.push(args); return answer(); } }), { listingId, version, seller } = LISTING;
+  const buyer = {
+    async buy(...args) { given.push(['buy', this === buyer, ...args]); return answer(); },
+    async resume(...args) { given.push(['resume', this === buyer, ...args]); return answer(); },
+    async status(...args) { given.push(['status', this === buyer, ...args]); return answer(); },
+  };
+  const tools = createPurchaseTools(buyer), { listingId, version, seller } = LISTING;
   for (const [flag, newPurchase] of [[{}, false], [{ new_purchase: false }, false], [{ new_purchase: true }, true]]) assert.deepEqual(await tools.buy({ ...LISTING, ...flag }), { result: view, isError: false }, String(newPurchase));
+  assert.deepEqual(await tools.buy({ purchaseId: id }), { result: view, isError: false });
   assert.deepEqual(await tools.status({ purchaseId: id }), { result: view, isError: false });
-  assert.deepEqual(given, [[{ listingId, version, seller, newPurchase: false }], [{ listingId, version, seller, newPurchase: false }], [{ listingId, version, seller, newPurchase: true }], [id]]);
+  assert.deepEqual(given, [
+    ['buy', true, { listingId, version, seller, newPurchase: false }],
+    ['buy', true, { listingId, version, seller, newPurchase: false }],
+    ['buy', true, { listingId, version, seller, newPurchase: true }],
+    ['resume', true, { purchaseId: id }],
+    ['status', true, id],
+  ]);
+  assert.ok(Object.isFrozen(given[3][2]));
 
   given.length = 0;
   for (const extra of [{ approve: true }, { request: 'x' }, { newPurchase: true }, { purchaseId: id }, { new_purchase: 'yes' }]) {
     const { result, isError } = await tools.buy({ ...LISTING, ...extra });
     assert.deepEqual([result.code, isError, Object.keys(result)], ['buy_input_invalid', true, ['code', 'message', 'fields']]);
+  }
+  for (const badId of ['', 1, null, {}, '550e8400-e29b-41d4-a716-446655440000', 'bad_' + 'a'.repeat(16)]) {
+    const { result, isError } = await tools.buy({ purchaseId: badId });
+    assert.deepEqual([result, isError], [{ code: 'purchase_id_invalid' }, true], String(badId));
   }
   for (const args of [undefined, null, 'text']) assert.equal((await tools.buy(args)).result.code, 'buy_input_invalid');
   assert.deepEqual(given, []);
@@ -482,13 +512,16 @@ test('the two tool calls pass the agreed arguments and return only a view or a c
   for (const [thrown, result] of [
     [new OperationError('listing_mismatch', 'a private message'), { code: 'listing_mismatch' }], ...PASSED.map(code => [coded(code), { code }]), [coded('ENOENT'), { code: HELD }], [coded('seller_said_no'), { code: HELD }],
     [Error('approval_expired'), { code: HELD }], ['approval_expired', { code: HELD }], [null, { code: HELD }], [new OperationError('approval_expired', 'a private message'), { code: 'approval_expired' }],
-    [new OperationError('approval_expired', 'a private message', { beforeSigning: true }), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
-    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
+    [markRefusalProof(new OperationError('approval_expired', 'a private message'), 'before-signing'), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
+    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full' }],
+    [markRefusalProof(new OperationError('approval_record_full', 'a private message'), 'before-approval'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
   ]) {
     answer = async () => { throw thrown; };
-    for (const call of [tools.buy({ ...LISTING }), tools.status({ purchaseId: id })]) assert.deepEqual(await call, { result, isError: true });
+    for (const call of [tools.buy({ ...LISTING }), tools.buy({ purchaseId: id }), tools.status({ purchaseId: id })]) assert.deepEqual(await call, { result, isError: true });
   }
-  for (const buyer of [undefined, {}, { buy() {} }, { status() {} }]) assert.throws(() => createPurchaseTools(buyer), { code: HELD });
+  for (const incomplete of [undefined, {}, { buy() {} }, { status() {} }, { resume() {} }, { buy() {}, status() {} }, { buy() {}, resume() {} }, { resume() {}, status() {} }]) {
+    assert.throws(() => createPurchaseTools(incomplete), { code: HELD });
+  }
 });
 
 test('without a purchase store buy stays held and status says the store is unavailable', async t => {

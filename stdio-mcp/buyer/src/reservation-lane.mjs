@@ -282,9 +282,9 @@ export function createReservationLane(options) {
     return due;
   }
   /**
-   * An intent is linked or bound, left open alone after a refused second debit, or a move marked done, only after the ledger is on disk,
-   * and no record is ever removed. One that the ledger lacks therefore shows a missing or older ledger file. Its totals are too low,
-   * so no debit is added and none moves to another day. A done move of `purchaseId` itself does not count here: `compare` decides whether
+   * An intent is linked or bound, a move is marked done, or an intent is left open alone after a refused second debit, a refused move, or a
+   * lock during the repeated save, only after the ledger file held that debit, and no record is ever removed. One that the ledger lacks
+   * therefore shows a missing or older ledger file. Its totals are too low, so no debit is added and none moves to another day. A done move of `purchaseId` itself does not count here: `compare` decides whether
    * that purchase may repair it.
    */
   function requireCurrentLedger(purchaseId) {

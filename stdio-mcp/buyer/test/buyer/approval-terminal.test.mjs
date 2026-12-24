@@ -144,9 +144,9 @@ test('each approval needs a finished terminal write and a local decision before 
     // A stop before the call, while the page is open and right after the yes. Afterwards every new buy is refused before the Listing is read.
     assert.deepEqual(rows[fault + ' before'], { code: 'writes_stopped', isError: true, cards: 0, replies: [], ended: 0, next: 'writes_stopped', effects: 0 });
     assert.deepEqual(rows[fault + ' open'], { code: 'buyer_operation_refused', isError: true, cards: 1, replies: [null], ended: 0, next: 'writes_stopped', effects: 0 });
-    assert.deepEqual(rows[fault + ' approved'], { code: 'start_reached', isError: true, cards: 1, replies: [200], ended: 0, next: 'writes_stopped', effects: 0 });
+    assert.deepEqual(rows[fault + ' approved'], { code: SEAM.code, isError: true, cards: 1, replies: [200], ended: 0, next: 'writes_stopped', effects: 0 });
   }
-  for (const moment of ['before', 'open', 'approved']) assert.deepEqual(rows['none ' + moment], { code: 'start_reached', isError: true, cards: 1, replies: [200], ended: 0, next: 'start_reached', effects: 0 });
+  for (const moment of ['before', 'open', 'approved']) assert.deepEqual(rows['none ' + moment], { code: SEAM.code, isError: true, cards: 1, replies: [200], ended: 0, next: SEAM.code, effects: 0 });
   assert.deepEqual([expired.answer.outcome.code, expired.events, approved.answer, approved.events], ['approval_expired', PAGE, SEAM, PAGE]);
   for (const row of [expired, approved]) dead(row);
 });
@@ -226,5 +226,6 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   // Through dacs_buy a spent limit refuses before the page, gives no amount and never reads as an approval.
   const { spent, enough } = await runRole(t, 'limits');
   const spentCode = 'purchase_budget_cap_exceeded', usedUp = refusal(spentCode, { message: plainRefusal(spentCode) });
-  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0 }, { answer: SEAM, cards: 1, terminals: 1, effects: 0 }]);
+  const line = code => [`dacs-buyer dacs_buy: ${code} at call\n`];
+  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0, log: line(spentCode) }, { answer: SEAM, cards: 1, terminals: 1, effects: 0, log: line('start_reached') }]);
 });

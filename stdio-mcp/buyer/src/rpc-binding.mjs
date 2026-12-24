@@ -1,7 +1,8 @@
 // The node address of a purchase. Reading may use other addresses; a purchase goes only to an HTTPS origin that the SDK accepts for the network.
 import {assertNodeRpcEndpoint} from '@kynesyslabs/dacs-client/rpc-endpoint';
+import {markRefusalProof} from './seller-output.mjs';
 
-const refusal = (code, cause) => Object.assign(new Error(code, cause && {cause}), {code});
+const refusal = (code, cause) => markRefusalProof(Object.assign(new Error(code, cause && {cause}), {code}), 'before-approval');
 
 /**
  * Returns the SDK's own answer for this node address. Throws `purchase_https_required` for plain HTTP, also on this computer, and

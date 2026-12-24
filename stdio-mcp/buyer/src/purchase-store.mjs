@@ -14,6 +14,7 @@ import {claimIdentity, exactListingPin} from './directory.mjs';
 import {checkPurchaseRecord} from './journal.mjs';
 import {claimForAddress} from './listing-terms.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
+import {markRefusalProof} from './seller-output.mjs';
 
 /** How long a purchase without an issued payment stays open, and the longest time a handoff value can open any purchase. */
 export const PURCHASE_HANDOFF_TTL_MS = 86_400_000, PURCHASE_ROW_TTL_MS = 2_592_000_000;
@@ -40,7 +41,7 @@ const refusal = (code, cause) => Object.assign(new Error(code, cause && {cause})
 /** Throws runtime_unsupported unless this Node is in the client's own range for purchases: ^22.22.2 or ^24.15.0. */
 export function assertPurchaseRuntime() {
   const [, major, minor, patch] = (/^v(\d+)\.(\d+)\.(\d+)$/.exec(process.version) ?? []).map(Number);
-  if (!((major === 22 && (minor > 22 || (minor === 22 && patch >= 2))) || (major === 24 && minor >= 15))) throw refusal('runtime_unsupported');
+  if (!((major === 22 && (minor > 22 || (minor === 22 && patch >= 2))) || (major === 24 && minor >= 15))) throw markRefusalProof(refusal('runtime_unsupported'), 'before-approval');
 }
 /** The one file of a keystore's purchase store. */
 const storeFile = keystoreRealPath => `${keystoreRealPath}.purchases.sqlite`;

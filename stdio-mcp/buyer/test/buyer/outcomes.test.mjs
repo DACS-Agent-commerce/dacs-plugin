@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError, SellerTlsUnusableError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { createPurchaseViewMapper } from '../../src/buyer-adapter.mjs';
-import { earlierAttemptsOf, endingOf, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
+import { earlierAttemptsOf, endingOf, limitRefusal, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
+import { markRefusalProof } from '../../src/seller-output.mjs';
 
 const NOW = 1_900_000_000_000, id = 'pur_' + '1'.repeat(16), STOP_CODES = ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
 const none = { possibleDispatch: false, retainedWork: false }, some = { possibleDispatch: true, retainedWork: true };
@@ -208,6 +209,26 @@ test('an error raised on this computer after a step began its work is never a re
   assert.equal(saved({ history: left }).view({ clientResult: { answerClass: 'definite', code: 'seller_said_no' }, historyMark: 3 }).outcome.class, 'refused');
 });
 
+test('only a missing or older ledger is called outdated: its code and its step together, and never a seller\'s words', () => {
+  const RECORD = 'purchase_budget_reconciliation_required', OUTDATED = 'purchase_ledger_outdated', fault = (code, step, Kind = Error) => Object.assign(Reflect.construct(Kind, [code, 'private']), { code, step });
+  assert.equal(plainRefusal(OUTDATED), 'The spend ledger of this wallet is missing or older than its purchase journal, so nothing new can be reserved. Keep every file and put the current ledger file back. The buyer guide says how, under "Limits and cost".');
+  for (const [code, step, told] of [[RECORD, 'spend-ledger', RECORD], [RECORD, undefined, RECORD], ['purchase_in_progress', 'older-ledger', 'purchase_in_progress']]) {
+    for (const error of [fault(code, step), fault(code, step, OperationError)]) {
+      assert.deepEqual([toolRefusal(error), limitRefusal(error), outcomeOf(error, {}).code], [{ code: told }, told, told], `${code} ${step}`);
+    }
+  }
+  const answer = Object.assign(new SellerRefusedError(RECORD, 'private', 409), { step: 'older-ledger' });
+  assert.equal(outcomeOf(answer, {}).code, RECORD);
+  assert.deepEqual(toolRefusal(answer), { code: 'buyer_operation_refused' });
+  for (const [code, step, told] of [[RECORD, 'older-ledger', OUTDATED]]) {
+    for (const error of [fault(code, step), fault(code, step, OperationError)]) {
+      assert.deepEqual(toolRefusal(error), { code: told, message: plainRefusal(OUTDATED) });
+    }
+  }
+  assert.deepEqual(toolRefusal(new OperationError(OUTDATED, 'raw')), { code: 'buyer_operation_refused' });
+  assert.equal(outcomeOf(new OperationError(OUTDATED, 'raw'), {}).code, 'buyer_operation_refused');
+});
+
 test('each plain refusal has its text and no raw error', () => {
   const nothing = 'Nothing was signed or paid.', texts = {
     approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
@@ -222,20 +243,21 @@ test('each plain refusal has its text and no raw error', () => {
     approval_prompt_mismatch: `The text to sign is not the text you were shown. ${nothing}`,
     keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
   };
-  // These two texts speak only of the refused step, so they need no mark.
-  const always = ['approval_record_full', 'keystore_passphrase_unavailable'];
+  // This text speaks only of the refused step, so it needs no mark.
+  const always = ['keystore_passphrase_unavailable'];
   for (const [code, text] of Object.entries(texts)) assert.equal(plainRefusal(code), text);
   for (const code of ['another_code', 'toString', '__proto__', '', undefined, null, {}]) assert.equal(plainRefusal(code), null);
 
-  // Only a refusal that the first approval marked says that nothing was signed. A later page answers with the same codes.
-  const marked = code => new OperationError(code, 'the seller wrote this', { beforeSigning: true });
+  // Only a refusal with the explicit local proof mark says that nothing was signed or that nothing was asked. A later page answers with the same codes.
+  const marked = code => markRefusalProof(new OperationError(code, 'the seller wrote this'), 'before-approval');
   for (const [code, text] of Object.entries(texts)) {
     assert.deepEqual(toolRefusal(marked(code)), { code, message: text });
     assert.deepEqual(toolRefusal(local(code)), always.includes(code) ? { code, message: text } : { code }, code);
     const purchase = saved({ history: events(...START) }).view({ clientResult: local(code), historyMark: 3 });
     assert.deepEqual([purchase.outcome.code, purchase.message], [code, always.includes(code) ? text : null]);
-    // Even a marked refusal says nothing about a purchase whose history shows more.
+    // Even a marked refusal says nothing about a purchase whose history shows more or whose Approval 1 was given.
     assert.equal(saved({ history: events(...START, 'protocol_seller_session_begin_signed') }).view({ clientResult: marked(code), historyMark: 3 }).message, null);
+    assert.equal(saved({ history: events(...START), protocol: { planned: {} } }).view({ clientResult: marked(code), historyMark: 3 }).message, null);
   }
   assert.equal(saved({ history: events(...START) }).view({ clientResult: marked('approval_declined'), historyMark: 3 }).message, texts.approval_declined);
 
@@ -244,16 +266,60 @@ test('each plain refusal has its text and no raw error', () => {
     assert.deepEqual(toolRefusal(Object.assign(Error('the seller wrote this'), { code })), { code });
   }
   assert.deepEqual(toolRefusal(Object.assign(Error('the seller wrote this'), { code: 'keystore_passphrase_unavailable' })), { code: 'keystore_passphrase_unavailable', message: texts.keystore_passphrase_unavailable });
-  const hostile = { get code() { throw Error('the seller wrote this'); } }, seller = new SellerRefusedError('approval_declined', 'the seller wrote this', 409);
-  for (const thrown of [Error('approval_declined'), 'approval_declined', undefined, null, 7, seller, Object.assign(Error('x'), { code: 'purchase_wallet_blocked', details: { blockingPurchaseId: id, stage: 'payment', paying: false } }),
+  const hostile = { get code() { throw Error('the seller wrote this'); } }, seller = new SellerRefusedError('seller_unlisted', 'the seller wrote this', 409);
+  for (const thrown of [Error('approval_declined'), 'approval_declined', undefined, null, 7, seller, Object.assign(Error('x'), { code: 'unlisted_plain_code' }),
     new OperationError('Not a code', 'x'), new OperationError(undefined, 'x'), hostile]) assert.deepEqual(toolRefusal(thrown), { code: 'buyer_operation_refused' });
+  assert.deepEqual(toolRefusal(Object.assign(Error('x'), { code: 'purchase_wallet_blocked', details: { blockingPurchaseId: id, stage: 'payment', paying: false } })),
+    { code: 'purchase_wallet_blocked', message: walletBlockedText(id, 'payment', false), blockingPurchaseId: id });
+  // A seller's 409 carrying a listed outward code leaves as buyer_operation_refused, never as our local refusal.
+  assert.deepEqual(toolRefusal(new SellerRefusedError('approval_declined', 'the seller wrote this', 409)), { code: 'buyer_operation_refused' });
 
   const blocked = { blockingPurchaseId: id, stage: 'payment', paying: false }, fields = [{ field: 'seller', problem: 'missing' }];
   assert.deepEqual(toolRefusal(new OperationError('purchase_wallet_blocked', 'x', { ...blocked, url: 'x' })), { code: 'purchase_wallet_blocked', message: walletBlockedText(id, 'payment', false), blockingPurchaseId: id });
-  assert.deepEqual(toolRefusal(new OperationError('purchase_wallet_blocked', 'x', { ...blocked, blockingPurchaseId: 'https://example.invalid' })), { code: 'purchase_wallet_blocked' });
+  assert.deepEqual(toolRefusal(new OperationError('purchase_wallet_blocked', 'x', { ...blocked, blockingPurchaseId: 'https://example.invalid' })), { code: 'purchase_wallet_blocked', message: plainRefusal('purchase_wallet_blocked') });
   assert.deepEqual(toolRefusal(new OperationError('buy_input_invalid', 'x', { fields })), { code: 'buy_input_invalid', message: 'seller is missing. Nothing was signed or paid.', fields });
   assert.deepEqual(toolRefusal(new OperationError('buy_input_invalid', 'x', { fields: [{ field: 'the seller wrote this', problem: 'wrong' }] })), { code: 'buy_input_invalid' });
   // The words a caller hands over are shown as they are. An error's own words never are.
   assert.equal(saved().view({ clientResult: { code: 'unavailable', message: 'A fixed text.' } }).message, 'A fixed text.');
   assert.equal(saved().view({ clientResult: Object.assign(seller, { message: 'the seller wrote this' }) }).message, null);
+});
+
+test('a purchase held because its records do not match gets its own code and text', () => {
+  const expectedText = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.';
+  assert.equal(plainRefusal('purchase_held_unmatched'), expectedText);
+
+  // Direct outcomeOf check.
+  assert.deepEqual(
+    outcomeOf({ code: 'agreement_pending' }, { earlierAttempts: { possibleDispatch: false, retainedWork: false }, context: { heldStep: 'unmatched-reservation' } }),
+    { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null },
+  );
+
+  // Live heldStep lookup in createPurchaseViewMapper: before hold -> held -> after close.
+  let currentStep = null;
+  const operation = {
+    id, status: 'awaiting_approval', createdAt: new Date(10_000).toISOString(), expiresAt: new Date(60_000).toISOString(),
+    terms: { domain: { chainIdentity: 'b'.repeat(64) } }, state: { protocol: { stage: 'agreement-anchored', planned: {} } },
+  };
+  const map = createPurchaseViewMapper({
+    readers: { operation: () => operation, history: () => [{ seq: 1, type: 'created', data: {} }] },
+    guard: {}, guards: { effectsStoppedReason: () => null }, clock: { now: () => 20_000 },
+    handoffTtlMs: 86_400_000, outcomeOf, heldStep: asked => (asked === id ? currentStep : null),
+  });
+  const before = map(operation);
+  assert.notEqual(before.outcome.code, 'purchase_held_unmatched');
+  assert.equal(before.message, null);
+
+  currentStep = 'unmatched-reservation';
+  const held = map(operation);
+  assert.deepEqual(held.outcome, { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null });
+  assert.equal(held.next, 'none');
+  assert.equal(held.message, expectedText);
+
+  // Another step name does not map to purchase_held_unmatched.
+  currentStep = 'anchor-readback-unavailable';
+  assert.notEqual(map(operation).outcome.code, 'purchase_held_unmatched');
+
+  // After close, heldStep returns null and the view maps normally again.
+  currentStep = null;
+  assert.deepEqual(map(operation), before);
 });

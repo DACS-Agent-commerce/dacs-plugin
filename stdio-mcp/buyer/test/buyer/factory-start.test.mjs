@@ -27,11 +27,13 @@ const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
 const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
-const { stopWithClient } = await import('../../src/server.mjs');
+const { noteRefusal, toToolResult } = await import('../../src/seller-output.mjs');
+const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
+const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
 const { party } = await import('./purchase-world.mjs');
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 
@@ -302,7 +304,7 @@ async function createFactoryWorld(t, {
     closeSync() {},
   });
 
-  const { purchaseConfig } = await createPurchaseRuntime({
+  const env = {
     DACS_BUYER_WALLET_MODE: 'keystore',
     DEMOS_NETWORK: 'testnet',
     DEMOS_WALLET_MODE: 'purchase-only',
@@ -313,11 +315,16 @@ async function createFactoryWorld(t, {
     ...password({ dir, stateDir }),
     DEMOS_RPC_URL: RPC_URL,
     DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
-  }, {
+  };
+  const runtimeDeps = {
     fetchImpl: nodeFetch,
     now: clock.now,
     purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN },
-  });
+  };
+  const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
+  /** The tools of the real server over the same files, node and Directory. */
+  const serverTools = async () => connectTools(t, await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps,
+    fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init) } }));
 
   const stopFn = wrapStopWithClient
     ? (page, signal) => wrapStopWithClient(stopWithClient(page, signal), page, signal)
@@ -385,7 +392,7 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger };
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
 }
 
 const NO_PASSWORD = {
@@ -639,18 +646,21 @@ test('a password that cannot be read refuses before any approval and before anyt
     'a link to a file that others can read': (file, target) => { putFile(target, PASSPHRASE, 0o644); symlinkSync(target, file); },
   };
   for (const [name, put] of Object.entries(broken)) await t.test(name, async t => {
-    const output = watchOutput(t), errors = [], answers = [];
+    const output = watchOutput(t), errors = [];
     let file;
     const w = await createFactoryWorld(t, { password: ({ dir }) => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file = join(dir, 'unlock') }) }), target = join(w.dir, 'target');
     const clear = () => { for (const path of [file, target]) rmSync(path, { recursive: true, force: true }); };
+    const untouched = (before, when) => {
+      assert.equal(w.budgetLedger().remainingToday(), before, `${when}: the daily limit is unchanged`);
+      assert.deepEqual(w.budgetLedger().keyedAll(), [], `${when}: nothing is reserved`);
+      assert.deepEqual([w.links.length, w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests], [0, { messages: 0, transactions: 0 }, 0, 0, []], `${when}: nobody was asked, and nothing was signed or sent`);
+    };
     const refused = async (run, when) => {
       const before = w.budgetLedger().remainingToday(), { code, error } = await settle(run());
       assert.equal(code, NO_PASSWORD.code, `${when}: ${inspect(error)}`);
       assert.deepEqual([error.message, 'cause' in error], [NO_PASSWORD.code, false], when);
       errors.push(error);
-      assert.equal(w.budgetLedger().remainingToday(), before, `${when}: the daily limit is unchanged`);
-      assert.deepEqual(w.budgetLedger().keyedAll(), [], `${when}: nothing is reserved`);
-      assert.deepEqual([w.links.length, w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests], [0, { messages: 0, transactions: 0 }, 0, 0, []], `${when}: nobody was asked, and nothing was signed or sent`);
+      untouched(before, when);
     };
     clear(); put(file, target);
     await refused(() => w.factory.get(), 'building');
@@ -661,10 +671,30 @@ test('a password that cannot be read refuses before any approval and before anyt
     const { adapter } = await w.factory.get();
     clear(); put(file, target);
     await refused(() => adapter.buy(w.request), 'buying');
-    answers.push(await createPurchaseTools(adapter).buy(w.request));
-    assert.deepEqual(answers, [{ result: NO_PASSWORD, isError: true }]);
-    const everything = output.stdout + output.stderr + inspect([errors, answers], { depth: Infinity, showHidden: true });
+
+    // The tool gives the fixed text and leaves one line with the code on stderr.
+    const met = [], tools = createPurchaseTools(adapter, error => { met.push(error); noteRefusal('dacs_buy', error, 'call'); });
+    const before = w.budgetLedger().remainingToday(), written = output.stderr.length, { result, isError } = await tools.buy(w.request), answer = toToolResult('dacs_buy', result, { isError });
+    assert.deepEqual([result, isError], [NO_PASSWORD, true]);
+    expectResult(answer, NO_PASSWORD, true);
+    assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${NO_PASSWORD.code} at call\n`);
+    assert.deepEqual(met.map(error => [error.code, error.message, 'cause' in error]), [[NO_PASSWORD.code, NO_PASSWORD.code, false]], inspect(met));
+    untouched(before, 'through the tool');
+    const everything = output.stdout + output.stderr + JSON.stringify(answer) + inspect([errors, met, result], { depth: Infinity, showHidden: true });
     for (const secret of [PASSPHRASE, file, target]) assert.ok(!everything.includes(secret), secret);
+  });
+  await t.test('through the tools of the real server', async t => {
+    const output = watchOutput(t);
+    let file;
+    const w = await createFactoryWorld(t, { password: ({ dir }) => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file = join(dir, 'unlock') }) });
+    broken['a file with mode 640'](file);
+    const call = await w.serverTools(), before = w.budgetLedger().remainingToday(), written = output.stderr.length, answer = await call('dacs_buy', w.request);
+    expectResult(answer, NO_PASSWORD, true);
+    assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${NO_PASSWORD.code} at call\n`);
+    assert.deepEqual([w.budgetLedger().remainingToday(), w.budgetLedger().keyedAll()], [before, []], 'nothing is reserved');
+    assert.deepEqual([w.links.length, w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests], [0, { messages: 0, transactions: 0 }, 0, 0, []], 'nobody was asked, and nothing was signed or sent');
+    const everything = output.stdout + output.stderr + JSON.stringify(answer);
+    for (const secret of [PASSPHRASE, file]) assert.ok(!everything.includes(secret), secret);
   });
 });
 

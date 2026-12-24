@@ -6,6 +6,7 @@ import { projectBuyerListing } from '../../src/listing.mjs';
 import { protocolSupport } from '../../src/protocol-contract.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
+import { sellerData } from '../../src/seller-output.mjs';
 import { createBuyerServer } from '../../src/server.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
 import { createListingVerifierDouble, supportedListing } from '../helpers/listing-verifier.mjs';
@@ -13,7 +14,12 @@ import { openFiles, PAGE, refusal, runRole, SEAM } from '../helpers/server-runs.
 import { connectTools, expectResult, expectSharedRegistration, watchRegistrations } from '../helpers/tool-client.mjs';
 
 const request = { listingId: 'fixture-report', version: 1, seller: 'did:demos:agent:' + 'a'.repeat(64) };
-const closed = { error: 'buyer_operation_refused' }, mismatch = { error: 'listing_mismatch' };
+const closed = { code: 'buyer_operation_refused' }, mismatch = { code: 'listing_mismatch' };
+const projectedListing = obj => ({
+  ...obj,
+  evidenceMode: sellerData(obj.evidenceMode), verified: sellerData(obj.verified), purchaseProfileSupported: sellerData(obj.purchaseProfileSupported),
+  coordinates: sellerData(obj.coordinates), contentHash: sellerData(obj.contentHash), listing: { title: sellerData(obj.listing.title) }, price: sellerData(obj.price),
+});
 // What the reader gives for a Listing that may be bought. Its coordinates are for display and differ from the request on purpose.
 const raw = Object.freeze({ evidenceMode: 'public-directory-read', verified: true, purchasable: true, purchaseProfileSupported: true,
   fundedPurchaseAvailable: false, coordinates: { ...request, listingId: 'display-only', logicalAddress: 'dacs1:display-only' }, contentHash: contentHash(supportedListing(request)),
@@ -29,7 +35,7 @@ async function connect(t, { read = () => raw, change = verdict => verdict, activ
     events.push(['project', result, asked]);
     return project ? project(result) : projectBuyerListing(result, { request: asked, verifier, activation, mode });
   }
-  const server = createBuyerServer({ buyer: { buy: effect('buy'), status: effect('status') }, terminal: { acquire: effect('terminal') },
+  const server = createBuyerServer({ buyer: { buy: effect('buy'), resume: effect('resume'), status: effect('status') }, terminal: { acquire: effect('terminal') },
     directoryClient: { async search(args) { events.push(['search', args]); return { listings: [] }; } },
     async getListing(asked) { events.push(['read', asked]); return read(); }, projectListing });
   return { events, call: await connectTools(t, server) };
@@ -44,7 +50,7 @@ test('registered Listing projects the fresh reader result with the configured ve
   assert.deepEqual(protocolSupport(supportedListing(request)), { supported: true, reasons: [] });
   const registrations = watchRegistrations(t), sold = await connect(t);
   expectSharedRegistration(registrations);
-  expectResult(await sold.call('dacs_get_listing', request), { ...raw, purchasable: true, fundedPurchaseAvailable: true });
+  expectResult(await sold.call('dacs_get_listing', request), projectedListing({ ...raw, purchasable: true, fundedPurchaseAvailable: true }));
   expectOneDisplay(sold.events);
 
   // With everything else in order, the named check and each verified coordinate still has to be right.
@@ -58,7 +64,7 @@ test('registered Listing projects the fresh reader result with the configured ve
     expectOneDisplay(events);
   }
 
-  const unavailable = { ...raw, purchasable: false, fundedPurchaseAvailable: false, purchaseReason: 'funded_purchase_unavailable' };
+  const unavailable = projectedListing({ ...raw, purchasable: false, fundedPurchaseAvailable: false, purchaseReason: 'funded_purchase_unavailable' });
   for (const setting of [{ activation: 'held' }, { activation: null }, { mode: null }, { mode: 'keystore-purchase-only' }, { mode: 'simulated-fixture' }]) {
     const { events, call } = await connect(t, setting);
     expectResult(await call('dacs_get_listing', request), unavailable);
@@ -71,7 +77,7 @@ test('a refused Listing keeps its reason and is never checked again, and no fail
   const unsupported = { ...raw, purchasable: false, purchaseReason: 'purchase_unsupported_deadline' };
   for (const result of [refused, unsupported]) {
     const { events, call } = await connect(t, { read: () => result });
-    expectResult(await call('dacs_get_listing', request), result);
+    expectResult(await call('dacs_get_listing', request), projectedListing(result));
     assert.deepEqual(events.map(([name]) => name), ['read', 'project']);
   }
 
@@ -163,10 +169,14 @@ test('a wrong, missing or unknown field in a buy request is refused by name with
   assert.deepEqual([operations, effects], [0, 0]);
   // What a chat app is shown: the limits of the Listing tool, the new flag, and that other fields reach the check.
   const shown = Object.fromEntries(tools.map(({ name, inputSchema }) => [name, inputSchema])), { properties, additionalProperties, required, ...rest } = shown.dacs_buy, listing = shown.dacs_get_listing;
-  assert.deepEqual([properties, additionalProperties, required], [{ ...listing.properties, new_purchase: { type: 'boolean' } }, true, undefined]);
+  assert.deepEqual([properties, additionalProperties, required], [{ ...listing.properties, new_purchase: { type: 'boolean' }, purchaseId: { type: 'string' } }, true, undefined]);
   assert.deepEqual([rest, listing.additionalProperties], [{ type: listing.type, $schema: listing.$schema }, false]);
-  assert.deepEqual(Object.values(properties).map(({ type }) => type), ['string', 'integer', 'string', 'boolean']);
-  assert.match(tools.find(({ name }) => name === 'dacs_buy').description, /returns the first purchase of that Listing\. Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false\.$/);
+  assert.deepEqual(Object.values(properties).map(({ type }) => type), ['string', 'integer', 'string', 'boolean', 'string']);
+  assert.equal(tools.find(({ name }) => name === 'dacs_buy').description,
+    'Rehearse a purchase with separate local approvals for Start and Pay. '
+    + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the first purchase of that Listing. '
+    + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
+    + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.');
 });
 
 test('a repeat through the registered buy returns the first purchase, and a full record or a refused text answers in plain words', async t => {
@@ -174,7 +184,7 @@ test('a repeat through the registered buy returns the first purchase, and a full
   assert.deepEqual([first.bought.answer, names(first.order).filter(name => name === 'read').length], [SEAM, 1]);
   assert.deepEqual([isSame, again.answer.outcome?.code, again.answer.isError, again.touched, effects], [true, 'purchase_in_progress', false, { byKey: 1 }, 0]);
   // A new purchase does reach the reader, and is refused by it before anything is prepared.
-  assert.deepEqual(controls, [{ listing: 1 }, { listing: 1, byKey: 1 }].map(touched => ({ answer: refusal('listing_not_found'), touched, reads: 0 })));
+  assert.deepEqual(controls, [{ listing: 1 }, { listing: 1, byKey: 1 }].map(touched => ({ answer: refusal('buyer_operation_refused'), touched, reads: 0 })));
 
   assert.deepEqual(await runRole(t, 'full'), { answer: refusal('approval_record_full', { message: plainRefusal('approval_record_full') }), touched: {}, reads: 0, effects: 0 });
   const { answer, links, effects: signed } = await runRole(t, 'changed', { field: 'price' });
@@ -207,19 +217,39 @@ test('the registered buy names the purchase that blocks the wallet', async t => 
   assert.deepEqual([own.answer.purchaseId, own.answer.isError, own.touched, effects], [id, false, { byKey: 1 }, 0]);
 });
 
+test('a refusal right before the first page keeps its details for local errors, and hides a seller 409 behind buyer_operation_refused', async t => {
+  const details = { blockingPurchaseId: 'pur_' + 'b'.repeat(16), stage: 'payment', paying: false }, rest = { cards: 0, effects: 0 };
+  const [blocked, answered] = await runRole(t, 'noPayee', { failures: [['purchase_wallet_blocked', details], ['approval_expired', { status: 409 }]] });
+  assert.deepEqual(blocked, { answer: refusal('purchase_wallet_blocked', { message: walletBlockedText(details.blockingPurchaseId, 'payment', false), blockingPurchaseId: details.blockingPurchaseId }),
+    log: ['dacs-buyer dacs_buy: purchase_wallet_blocked at call\n'], ...rest });
+  assert.deepEqual([answered.answer, answered.log, answered.cards, answered.effects], [refusal('buyer_operation_refused'), ['dacs-buyer dacs_buy: unrecognized at call\n'], 0, 0]);
+});
+
+test('after Approval 1 is given and before Start sends, whole-call sentences are never attached', async t => {
+  const codes = ['purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_expired', 'approval_declined'];
+  const rows = await runRole(t, 'afterApproval1', { codes });
+  for (const code of codes) {
+    assert.deepEqual(rows[code].answer, refusal(code), `after Approval 1 ${code}`);
+    assert.doesNotMatch(JSON.stringify(rows[code].answer), /Nothing was signed|You were not asked/, code);
+  }
+});
+
 test('only an approval goes on: a declined, an expired and an unshown first page each end the registered buy without a wallet call', async t => {
   const rows = await runRole(t, 'unanswered'), dead = { effects: 0 }, no = (code, status) => ({ code, status, isError: false, ...dead });
   const seen = Object.fromEntries(Object.entries(rows).map(([name, { answer: { code, outcome, isError }, status, effects }]) => [name, { code: code ?? outcome.code, status, isError, effects }]));
   const kept = code => ({ code, status: 'agreement_pending', isError: true, ...dead }), NO_TERMINAL = kept('approval_terminal_unavailable'), HELD = kept('buyer_operation_refused');
-  assert.deepEqual(seen, { approved: kept('start_reached'), declined: no('approval_declined', 'cancelled'), expired: no('approval_expired', 'cancelled'),
+  assert.deepEqual(seen, { approved: kept('buyer_operation_refused'), declined: no('approval_declined', 'cancelled'), expired: no('approval_expired', 'cancelled'),
     open: NO_TERMINAL, short: NO_TERMINAL, throw: NO_TERMINAL, 'no activation': HELD, 'no page': HELD });
   for (const { links } of Object.values(rows)) assert.ok(links.every(link => link !== 200));
 });
 
 test('a missing or damaged daily limit never reads as a spent one, and each refuses before the first page', async t => {
-  const { enough, ...refused } = await runRole(t, 'limits');
+  const { enough, record, ...refused } = await runRole(t, 'limits'), line = (code, step = 'call') => [`dacs-buyer dacs_buy: ${code} at ${step}\n`];
   const codes = { missing: 'purchase_limit_missing', damaged: 'purchase_limit_damaged', spent: 'purchase_budget_cap_exceeded' };
-  assert.deepEqual(refused, Object.fromEntries(Object.entries(codes).map(([name, code]) => [name, { answer: refusal(code, { message: plainRefusal(code) }), cards: 0, terminals: 0, effects: 0 }])));
+  assert.deepEqual(refused, Object.fromEntries(Object.entries(codes).map(([name, code]) => [name, { answer: refusal(code, { message: plainRefusal(code) }), cards: 0, terminals: 0, effects: 0, log: line(code) }])));
   assert.equal(new Set(Object.values(refused).map(({ answer }) => answer.message)).size, 3);
   assert.deepEqual([enough.answer, enough.cards], [SEAM, 1]);
+  // A damaged ledger is no limit: its own code, and the line names the step that the ledger gave.
+  const RECORD = 'purchase_budget_reconciliation_required';
+  assert.deepEqual(record, { answer: refusal(RECORD), cards: 0, terminals: 0, effects: 0, log: line(RECORD, 'spend-ledger') });
 });

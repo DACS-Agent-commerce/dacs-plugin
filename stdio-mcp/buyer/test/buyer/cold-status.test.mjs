@@ -18,6 +18,7 @@ const {createPurchaseViewMapper} = await import('../../src/buyer-adapter.mjs');
 const {createGuards} = await import('../../src/guards.mjs');
 const {outcomeOf} = await import('../../src/outcomes.mjs');
 const {openSavedPurchases, PURCHASE_HANDOFF_TTL_MS} = await import('../../src/purchase-store.mjs');
+const {sellerData} = await import('../../src/seller-output.mjs');
 const {createBuyerServer} = await import('../../src/server.mjs');
 const {heldBuyer} = await import('../helpers/held-buyer.mjs');
 const {connectTools, expectResult} = await import('../helpers/tool-client.mjs');
@@ -98,7 +99,9 @@ test('each saved purchase is shown as saved and never as verified, on any node a
       assert.deepEqual(view, savedView(w, id, address), name);
       assert.deepEqual([view.verified, view.labels.verification], [false, LABELS[address]], name);
       assert.ok([view, view.labels, view.outcome].every(Object.isFrozen), name);
-      expectResult(await call('dacs_purchase_status', {purchaseId: id}), JSON.parse(JSON.stringify(view)));
+      const projected = JSON.parse(JSON.stringify(view));
+      if (name === 'renewal') projected.outcome.code = sellerData(projected.outcome.code);
+      expectResult(await call('dacs_purchase_status', {purchaseId: id}), projected);
     }
     const shown = Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([name, id]) => { const {status: saved, outcome, next} = await status(id); return [name, [saved, outcome.class, outcome.transportInvoked, next]]; })));
     assert.deepEqual(shown, {settled: ['settled_verified', 'result', true, 'none'], paid: ['settled_verified', 'unknown', null, 'resume'], page: ['awaiting_approval', 'unknown', null, 'resume'], fresh: ['agreement_pending', 'progress', false, 'resume'],
@@ -278,13 +281,19 @@ test('any number of status reads leaves a held purchase held, with its debit and
   const read = async () => { for (let time = 0; time < 10; time++) assert.deepEqual((({verified, purchaseId: shown}) => [verified, shown])(await status(id)), [false, id]); };
   const before = structuredClone(facts());
   assert.equal(before[3], null);
+  assert.notEqual((await status(id)).outcome.code, 'purchase_held_unmatched');
   await read();
   assert.deepEqual(facts(), before);
 
   await w.run();
   const held = structuredClone(facts());
-  assert.equal(typeof held[3], 'string');
+  assert.equal(held[3], 'unmatched-reservation');
   assert.deepEqual([held[4], held[5]], [held[3], ['open', 'open']]);
+  const heldView = await status(id);
+  assert.deepEqual(heldView.outcome, {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null});
+  assert.equal(heldView.next, 'none');
+  assert.equal(heldView.verified, false);
+  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.');
   await read();
   assert.deepEqual(facts(), held);
 });

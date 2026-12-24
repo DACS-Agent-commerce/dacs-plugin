@@ -9,6 +9,7 @@ import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from '
 import { createDirectoryClient, exactListingPin, parseDirectoryOrigin } from './directory.mjs';
 import { PAYEE } from './payee.mjs';
 import { requirePurchaseRuntime } from './runtime-floor.mjs';
+import { markRefusalProof } from './seller-output.mjs';
 
 const FIXED_TEXT_SERVICE = Object.freeze({ kind: 'fixed-text' }), TRANSPORT_AUTHORITY = 'dacs-stdio-buyer';
 const AUTHORITY_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/, OWNER_FEE_LIMIT_OS = 18n * OS_PER_DEM, DAILY_CAP_CEILING_OS = 4_000n * OS_PER_DEM;
@@ -55,7 +56,7 @@ function observeCalls(observe) {
 
 const findFn = (v, k = '') => isFn(v) ? k || 'config' : !isObject(v) ? null
   : (Array.isArray(v) ? v.map((x, i) => findFn(x, k || String(i))) : Reflect.ownKeys(v).map(p => findFn(v[p], k || String(p)))).find(Boolean) ?? null;
-const requireFactoryRuntime = v => { try { requirePurchaseRuntime(v); } catch (cause) { throw Object.assign(Error(cause.message, { cause }), { code: 'runtime_unsupported' }); } };
+const requireFactoryRuntime = v => { try { requirePurchaseRuntime(v); } catch (cause) { throw markRefusalProof(Object.assign(Error(cause.message, { cause }), { code: 'runtime_unsupported' }), 'before-approval'); } };
 const isOriginUrl = (v, allowHttp = false) => isText(v) && URL.canParse(v) && (u => (u.protocol === 'https:' || (allowHttp && u.protocol === 'http:')) && u.origin === v && !u.username && !u.password && !u.search && !u.hash)(new URL(v));
 /** Builds the synchronous payee allowlist check over a frozen copy of normalized addresses, or a no-op when `list` is null. */
 export function createPayeeAllowlist(list) {
@@ -155,10 +156,10 @@ function makeMatchingOpenJobs(db, accountId, jobLookup, operationIsOver) {
   };
 }
 
-/** Shared lazy display and purchase verification port, keyed by the server's config object. */
-export function listingPortFor(config, seams = {}) {
+const DISPLAY_SOURCES = Object.freeze({ listings: Object.freeze({ isRegistered() { throw invalid('listings'); } }), purchases: Object.freeze({ findByJobId() { throw invalid('purchases'); } }), participantImplementations: Object.freeze({ entriesFor() { throw invalid('participantImplementations'); } }) });
+function createListingPort(config, seams, display) {
   if (!isObject(config)) throw invalid('config');
-  if (listingPorts.has(config)) return listingPorts.get(config);
+  if (!display && listingPorts.has(config)) return listingPorts.get(config);
   if (!isObject(seams)) throw invalid('seams');
   const fetchImpl = seams.fetchImpl === undefined ? globalThis.fetch : seams.fetchImpl, directoryFetchImpl = seams.directoryFetchImpl === undefined ? fetchImpl : seams.directoryFetchImpl;
   const chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl, clock = seams.clock === undefined ? { now: Date.now } : seams.clock;
@@ -206,15 +207,15 @@ export function listingPortFor(config, seams = {}) {
     const createdOwner = nodeWallet.createNodeTransportOwner({ endpoint, transportAuthority: TRANSPORT_AUTHORITY, fetchImpl, chainIdentity: snap.chainIdentity });
     owner = createdOwner;
     try {
-      const claim = () => currentAtt?.ownClaim ?? null, authority = nodeWallet.createNodeAuthorityCapability({ owner: createdOwner, claim });
-      const sdkRead = dacsClient.createAuthorityReader({ authority, identityRecord: TP1_APPROVED_IDENTITY_RECORD, claim, ...portSources });
-      const readAuthority = scope => authorityScope.run({ sessionId: scope?.sessionId ?? null, attachment: currentAtt }, () => sdkRead(scope));
+      const claim = display ? () => null : () => currentAtt?.ownClaim ?? null, authority = nodeWallet.createNodeAuthorityCapability({ owner: createdOwner, claim });
+      const sdkRead = dacsClient.createAuthorityReader({ authority, identityRecord: TP1_APPROVED_IDENTITY_RECORD, claim, ...(display ? DISPLAY_SOURCES : portSources) });
+      const readAuthority = display ? sdkRead : scope => authorityScope.run({ sessionId: scope?.sessionId ?? null, attachment: currentAtt }, () => sdkRead(scope));
       const binding = await bindStdioTestnet({ local: createdOwner.currentLocal(), readAuthority });
       if (closed) throw closedNow();
       const directory = dacsClient.createDirectoryClient({ origin: snap.directoryOrigin, fetchImpl: directoryFetchImpl });
       const chain = demosSub.createDemosPublicChainReader({ rpcUrl: endpoint, network: snap.network, pinnedIdentity: snap.chainIdentity, fetchImpl: chainFetchImpl });
       const rawVerifier = dacsClient.createListingVerifier({ directory, chain, now: () => clock.now(), admission: { binding, currentLocal: createdOwner.currentLocal } });
-      const verifier = Object.freeze({ async verify(request) {
+      const verifier = display ? rawVerifier : Object.freeze({ async verify(request) {
         const isDisplay = displayScope.getStore() === true, att = isDisplay ? null : currentAtt, verdict = await rawVerifier.verify(request);
         const coords = Array.isArray(verdict?.checks) ? verdict.checks.filter(c => c?.name === 'directory-coordinates-match') : [];
         if (!isDisplay && att && currentAtt === att && att.open && !att.closeSignal.aborted && request?.fresh !== false && verdict?.transactable === true
@@ -229,23 +230,27 @@ export function listingPortFor(config, seams = {}) {
       return Object.freeze({ owner: createdOwner, binding, reader: readAuthority, verifier, endpoint });
     } catch (error) { owner = null; await Promise.resolve(createdOwner.close()).catch(() => {}); throw error; }
   }
+  // A refused setting stays refused, because the settings are read once at the start. Any other failure may pass, so the next request tries again.
   const withRestartNote = error => {
-    if (!(error instanceof Error) || error.code === 'purchase_composition_closed' || error.message.includes('restart the server')) return error;
+    if (!(error instanceof Error) || error.code !== 'purchase_composition_invalid' || error.message.includes('restart the server')) return error;
     const message = `${error.message}; restart the server to retry`;
     try { error.message = message; return error; } catch {
       return Object.assign(new Error(message, { cause: error }), error.code !== undefined && { code: error.code }, error.details !== undefined && { details: error.details });
     }
   };
   const port = Object.freeze({
-    ready: () => (closed ? Promise.reject(closedNow()) : (pending ??= init().catch(error => { throw withRestartNote(error); }))),
+    ready: () => (closed ? Promise.reject(closedNow()) : (pending ??= init().catch(error => { pending = null; throw withRestartNote(error); }))),
     close: () => closePromise ??= (closed = true, currentAtt && (currentAtt.open = false, currentAtt = null),
       (async () => { if (pending) await pending.catch(() => {}); const target = owner; owner = null; if (target) await target.close(); })()),
   });
+  if (display) return port;
   portInternals.set(port, { portSources, runDisplay: work => displayScope.run(true, work),
     attach(att) { currentAtt = att; }, detach(att) { if (currentAtt === att) { att.open = false; currentAtt = null; } } });
   listingPorts.set(config, port);
   return port;
 }
+export const listingPortFor = (config, seams = {}) => createListingPort(config, seams, false);
+export const createDisplayListingVerifier = (config, seams = {}) => createListingPort(config, seams, true);
 
 function makeDelegatedCommands({ db, accountId, address, ownClaim, binding, closer, stopped, createDelegatedPurchaseApprovalReader }) {
   const selectRow = db.prepare("SELECT id, terms, terms_hash, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
