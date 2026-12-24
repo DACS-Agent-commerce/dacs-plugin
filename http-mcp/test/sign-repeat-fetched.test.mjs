@@ -114,16 +114,21 @@ for (const [name, during, refusal, prepare = challenged] of [
   const w = await installedStart(t), { id: operationId } = w.purchase, held = Promise.withResolvers(), arrived = Promise.withResolvers(), { askClient } = w.delivery;
   await prepare(w);
   const before = await facts(w), calls = asked(w), running = askClient({ operationId, journal: w.opened.journal, ask: () => held.promise, readBack: () => held.promise });
+  let answer;
   try {
     w.delivery.askClient = args => { arrived.resolve(); return askClient(args); };
-    const answer = w.post('intent/sign', { intent: w.record().id });
+    answer = w.post('intent/sign', { intent: w.record().id });
     await Promise.race([arrived.promise, answer]);
     await during(w);
     held.resolve('first');
     const { error, message } = await answer;
     assert.deepEqual([await running, error, refusal[1] && message], ['first', ...refusal]);
     assert.deepEqual([asked(w), await facts(w)], [calls, before], 'the client was not asked');
-  } finally { held.resolve(); }
+  } finally {
+    // Both requests are over before the world closes, also after a failed assertion.
+    held.resolve();
+    await Promise.allSettled([running, answer]);
+  }
 });
 
 test('a waiting call reads what the call before it left', async t => {
