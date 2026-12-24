@@ -100,23 +100,39 @@ test('when a cancel cannot close the mark, the wallet stays held', async (t) => 
   assert.deepEqual(await w.cancel(order), FREED);
 });
 
-test('a server without a signed admission asks for a payment only after it saved that no mark counts any more', async (t) => {
-  const w = await declinedPaymentWorld(t), order = await approved(w, 'ungranted'), seen = [];
-  const portal = await ownPortal(t, w, order, { signedAdmission: null, signedTransport: null, asked: () => { seen.push(typesOf(w, order)); } });
-  assert.deepEqual([(await portal.post('handoff', { token: 'another-purchase-token' })).status >= 400, typesOf(w, order)], [true, []], 'only the link of the purchase writes');
-  assert.equal((await portal.post('handoff')).status, 200);
-  assert.deepEqual(seen, [['payment_handout_ungranted']]);
-  assert.equal(laneOf(w, order), 'unknown');
-  // The client is not asked when that cannot be saved.
+test('a server without a signed admission gives a marked payment out only after it saved that no mark counts any more', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await approved(w, 'ungranted'), { db } = w.h.app, seen = [], look = (point) => () => { seen.push([point, typesOf(w, order), laneOf(w, order)]); };
+  const without = { signedAdmission: null, signedTransport: null }, HANDED = ['payment_handout_marked', 'payment_handoff'];
+  await handoffInChild(t, w, order, { stop: 'asked' });
+  const portal = await ownPortal(t, w, order, { ...without, asked: look('asked'), handedOut: look('handed out'), answering: look('answering') });
+  assert.equal((await portal.post('handoff')).body.payload !== null, true);
+  // Until the event is saved no page has the payment, so the mark still speaks for it.
+  assert.deepEqual(seen, [['asked', ['payment_handout_marked'], 'unsigned'], ['handed out', HANDED, 'unsigned'], ['answering', [...HANDED, 'payment_handout_ungranted'], 'unknown']]);
+
+  // When that cannot be saved the page gets no payment and no relay access, and a cancel frees the wallet.
   const other = await declinedPaymentWorld(t, { beside: w }), late = await approved(other, 'late');
-  let reads = 0;
-  const { db } = w.h.app, prepare = db.prepare.bind(db);
-  t.after(() => { db.prepare = prepare; });
-  const second = await ownPortal(t, other, late, { signedAdmission: null, signedTransport: null, asked: () => { reads += 1; } });
-  db.exec(`CREATE TEMP TRIGGER unsaved BEFORE INSERT ON main.operation_events WHEN NEW.type = 'payment_handout_ungranted' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
-  assert.equal((await second.post('handoff')).status >= 400, true);
+  await handoffInChild(t, other, late, { stop: 'asked' });
+  const second = await ownPortal(t, other, late, without);
+  db.exec("CREATE TEMP TRIGGER unsaved BEFORE INSERT ON main.operation_events WHEN NEW.type = 'payment_handout_ungranted' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+  const failed = await second.post('handoff');
   db.exec('DROP TRIGGER unsaved');
-  assert.deepEqual([reads, other.status(late)], [0, 'approved'], 'the client was not asked');
+  assert.deepEqual([failed.status >= 400, failed.body.payload, failed.body.relayAccess, relayRows(other, late), laneOf(other, late)], [true, undefined, undefined, NONE, 'unsigned']);
+  assert.deepEqual(await other.cancel(late), FREED);
+});
+
+test('a cancel between the handout and an answer without a grant holds: the page gets nothing', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await approved(w, 'ungranted-cancel'), cancels = [];
+  await handoffInChild(t, w, order, { stop: 'asked' });
+  const portal = await ownPortal(t, w, order, { signedAdmission: null, signedTransport: null, handedOut: async () => { cancels.push(await w.cancel(order)); } });
+  assert.deepEqual(without(await portal.post('handoff')), REFUSED);
+  assert.deepEqual([cancels, w.status(order), relayRows(w, order)], [[FREED], 'cancelled', NONE]);
+});
+
+test('a server without a signed admission saves nothing about a payment without a mark, which reads unknown', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await approved(w, 'unmarked'), portal = await ownPortal(t, w, order, { signedAdmission: null, signedTransport: null });
+  assert.equal((await portal.post('handoff', { token: 'another-purchase-token' })).status >= 400, true);
+  assert.deepEqual([typesOf(w, order), w.status(order)], [[], 'approved'], 'only the link of the purchase gets it');
+  assert.deepEqual([(await portal.post('handoff')).status, typesOf(w, order), laneOf(w, order)], [200, ['payment_handoff'], 'unknown']);
 });
 
 test('the reader takes only one handout after a mark, with its saved payment, for an unsigned one', async (t) => {
@@ -130,7 +146,12 @@ test('the reader takes only one handout after a mark, with its saved payment, fo
   assert.equal(lane(), 'unknown', 'no mark');
   assert.equal(marks.mark(order.id), null, 'no mark joins a handout');
   assert.deepEqual(typesOf(w, order), ['payment_handoff']);
-  undo(() => { marks.ungranted(order.id); marks.ungranted(order.id); assert.deepEqual([lane(), typesOf(w, order)], ['unknown', ['payment_handoff', 'payment_handout_ungranted']], 'saved once'); });
+  undo(() => { assert.equal(marks.ungranted(order.id), true); assert.deepEqual([lane(), typesOf(w, order)], ['unknown', ['payment_handoff']], 'without a mark nothing is saved'); });
+  undo(() => { event('payment_handout_marked', { markId: 'first' }); handOutLast(); assert.equal(lane(), 'unsigned');
+    assert.deepEqual([marks.ungranted(order.id), marks.ungranted(order.id)], [true, true]);
+    assert.deepEqual([lane(), typesOf(w, order)], ['unknown', ['payment_handout_marked', 'payment_handoff', 'payment_handout_ungranted']], 'saved once'); });
+  undo(() => { event('payment_handout_marked', { markId: 'first' }); handOutLast(); marks.close(order.id);
+    assert.deepEqual([marks.ungranted(order.id), lane()], [false, 'unsigned'], 'closed for a cancel'); });
   undo(() => { event('payment_handout_marked', { markId: 'late' }); assert.equal(lane(), 'unknown', 'a mark after the handout'); });
   undo(() => { event('payment_handout_marked', { markId: 'first' }); handOutLast(); assert.equal(lane(), 'unsigned', 'a mark before the handout');
     assert.deepEqual(['first', 'other', undefined].map((id) => marks.grantable(order.id, id)), [true, false, false]);

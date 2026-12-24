@@ -74,7 +74,7 @@ test('a mark from an earlier run does not speak for a later handout without a gr
   assert.deepEqual([typesOf(w, order), laneOf(w, order)], [['payment_handout_marked'], 'unsigned']);
   const given = await handoffInChild(t, w, order, { granted: false });
   assert.deepEqual([given.status, given.body.payload], [200, order.payload]);
-  assert.deepEqual([typesOf(w, order), relayRows(w, order).grants], [['payment_handout_marked', 'payment_handout_ungranted', 'payment_handoff'], 0]);
+  assert.deepEqual([typesOf(w, order), relayRows(w, order).grants], [['payment_handout_marked', 'payment_handoff', 'payment_handout_ungranted'], 0]);
   assert.equal(laneOf(w, order), 'unknown');
   assertPageHeldUnknown(await readPage(w, order), order.id, 'payment_handoff');
   assert.deepEqual(await w.cancel(order), HELD);

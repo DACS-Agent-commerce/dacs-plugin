@@ -28,7 +28,7 @@ import { createStopStateRouter } from './stop-state.mjs';
 import { WritesStopped, createStopOwner } from '../stop-guard.mjs';
 import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
-import { signedGrantRefusal } from './signed-grant-refusal.mjs';
+import { paymentAccessRefused, signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
@@ -514,13 +514,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const handoutMarks = createHandoutMarks({ db, now });
   // Before calling the client, ask signed admission for an in-process single-use proof that this purchase has no handoff
   // without a grant. It saves the mark that its grant names later; a signed or unknown lane refuses here before the client
-  // runs. Without signed admission, save first that no mark speaks for this payment any more.
+  // runs. Without signed admission there is no proof and nothing to save yet.
   const paymentProof = (req, name) => {
+    if (!signedAdmission) return null;
     const operation = actionPurchase(req);
-    if (!signedAdmission) {
-      if (operation) handoutMarks.ungranted(operation.id);
-      return null;
-    }
     if (endPurchase) assertAgreementMode(name, { operation });
     assertPurchasePathOpen();
     // The client hands nothing out before the approval step, so a purchase that is only prepared keeps its history.
@@ -532,7 +529,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
   // that already signed gets neither and answers signed_relay_recovery_unavailable.
   const paymentRelay = (operationId, proof) => {
-    if (!signedAdmission) return relayAccess.mint({ operationId, phases: RELAY_PHASES });
+    // Before a payment leaves without a grant, save that no mark speaks for it any more.
+    if (!signedAdmission) return transaction(db, () => {
+      if (!handoutMarks.ungranted(operationId)) throw paymentAccessRefused();
+      return relayAccess?.mint({ operationId, phases: RELAY_PHASES });
+    });
     assertPurchasePathOpen();
     try {
       return transaction(db, () => {
@@ -543,12 +544,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     } catch (error) { throw signedGrantRefusal(error); }
   };
   // A payload comes with a relay capability for this purchase; a refusal code with this plugin's explanation of it.
-  const handoffAnswer = (req, result, proof) => ({
-    payload: result.payload,
-    ...(result.payload && result.paymentFeeCeilingOs !== undefined ? { paymentFeeCeilingOs: result.paymentFeeCeilingOs } : {}),
-    ...(result.payload && (relayAccess || signedAdmission) ? { relayAccess: paymentRelay(req.params.id, proof) } : {}),
-    ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
-  });
+  const handoffAnswer = (req, result, proof) => {
+    const relay = result.payload ? paymentRelay(req.params.id, proof) : null;
+    return {
+      payload: result.payload,
+      ...(result.payload && result.paymentFeeCeilingOs !== undefined ? { paymentFeeCeilingOs: result.paymentFeeCeilingOs } : {}),
+      ...(relay ? { relayAccess: relay } : {}),
+      ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
+    };
+  };
   // The client refuses a handoff in its answer too, without a throw: nothing was offered then, and the pause stays.
   const wasTaken = ({ payload, refused }) => Boolean(payload || !refused);
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {

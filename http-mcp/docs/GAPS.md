@@ -11,8 +11,9 @@ A native payment is handed out in three steps, each saved in a transaction of it
 3. The server saves the relay capability together with the payment grant, for the
    payment that was marked with this id. Only then does the page get the payment.
 
-A server that has no signed relay admission saves `payment_handout_ungranted` instead of
-step 1 and gives the payment out without step 3.
+A server that has no signed relay admission saves no mark and no grant. Before it gives out
+a payment that an earlier run marked, it saves `payment_handout_ungranted`, so that mark
+does not count any more. It gives nothing out once the mark is closed.
 
 | Saved | The signed lane reader says | What frees the wallet |
 | --- | --- | --- |
