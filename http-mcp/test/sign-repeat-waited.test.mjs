@@ -133,7 +133,7 @@ test('a pause saved while the wallet journal is read refuses the call before the
   await fetched(w);
   const calls = asked(w);
   // A later CREATE of the wallet is in the lane, so the client may be asked about this one.
-  journal.get = async key => { journal.get = get; await pause(w); return { nonce: Number.MAX_SAFE_INTEGER }; };
+  journal.get = async () => { journal.get = get; await pause(w); return { nonce: Number.MAX_SAFE_INTEGER }; };
   try { assert.equal((await w.recheck({ resume: true })).error, 'writes_suspended'); } finally { journal.get = get; }
   assert.deepEqual([asked(w), w.paused()], [calls, true]);
 });
