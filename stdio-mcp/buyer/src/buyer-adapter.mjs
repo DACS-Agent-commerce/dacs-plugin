@@ -648,9 +648,17 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     }
   }
 
-  const hasDebit = (purchaseId, isMeant) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), true);
-  /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing. */
-  const isKept = purchaseId => hasDebit(purchaseId, row => !row.released);
+  const hasDebit = (purchaseId, isMeant, unread = true) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), unread);
+  /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing: `unread` is false only when nothing can have been reserved. */
+  const isKept = (purchaseId, unread) => hasDebit(purchaseId, row => !row.released, unread);
+  /** Whether an amount of this purchase can have been reserved: its first approval is saved before that, in the journal. What cannot be read counts as saved. */
+  async function mayBeReserved({ id, state }) {
+    if (state.protocol.sessionBegin?.body) return true;
+    try {
+      const { approvals = {}, reservations = [] } = await journal.read();
+      return Object.hasOwn(approvals, id) || reservations.some(({ purchaseId }) => purchaseId === id);
+    } catch { return true; }
+  }
   /** The view after `error` once something of this purchase may have left, or null while nothing can have. */
   function leftView(purchaseId, error) {
     if (!earlierAttemptsOf(historyOf(readers, purchaseId)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return null;
@@ -724,8 +732,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         if (operation.status === 'agreement_pending') gates.payee(operation);
         // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
         // Only a yes reserves an amount, so a purchase that has one in the ledger, freed or not, shows how it ended.
-        const isEnded = ['cancelled', 'expired'].includes(operation.status), view = (isEnded && !hasDebit(id, () => true) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
-        return isEnded && isKept(id) ? withKept(view) : view;
+        const isEnded = ['cancelled', 'expired'].includes(operation.status), unread = isEnded && await mayBeReserved(operation);
+        const view = (isEnded && !hasDebit(id, () => true, unread) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
+        return isEnded && isKept(id, unread) ? withKept(view) : view;
       }
       let answer;
       try {
