@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -645,6 +645,8 @@ test('with both sources set the setting is used, right or wrong, as the other se
 });
 
 test('a password that cannot be read refuses before any approval and before anything is reserved, and nothing shows the password or its file', async t => {
+  const ends = [];
+  t.after(() => ends.forEach(end => closeSync(end)));
   const broken = {
     'no file': () => {},
     'an empty file': file => putFile(file, ''),
@@ -655,7 +657,8 @@ test('a password that cannot be read refuses before any approval and before anyt
     'a link to nothing': (file, target) => symlinkSync(target, file),
     'a link to a file that others can read': (file, target) => { putFile(target, PASSPHRASE, 0o644); symlinkSync(target, file); },
     'a link to a private file': (file, target) => { putFile(target, PASSPHRASE); symlinkSync(target, file); },
-    'a pipe': file => execFileSync('mkfifo', ['-m', '600', file]),
+    // Its other end stays open, so that any opening returns here, also one that waits.
+    'a pipe': file => { execFileSync('mkfifo', ['-m', '600', file]); ends.push(openSync(file, constants.O_RDWR | constants.O_NONBLOCK)); },
     'a file that is too large': file => putFile(file, PASSPHRASE + '\n'.repeat(4096)),
   };
   for (const [name, put] of Object.entries(broken)) await t.test(name, async t => {

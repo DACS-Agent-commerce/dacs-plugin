@@ -183,6 +183,11 @@ test('a wallet that does not open keeps both reserved stages when the Start may 
       assertWaits(run, 'writes_stopped', [0, 0, 0]);
       assert.deepEqual([run.operation.status, run.saved.approval1.closed === true], ['agreement_pending', false]);
     },
+    async 'a stop while the wallet fails for another reason'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', () => { world.stop('kill'); return closedWallet()(); }); } });
+      assertWaits(run, CLOSED, [0, 0, 0]);
+      assert.deepEqual([run.operation.status, run.saved.approval1.closed === true], ['agreement_pending', false]);
+    },
     async 'a stop that is over when the step ends'(t) {
       const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet('writes_stopped')); } });
       assertWaits(run, 'writes_stopped', [0, 0, 0]);
@@ -195,6 +200,11 @@ test('a wallet that does not open keeps both reserved stages when the Start may 
     async 'the first proof fails'(t) {
       const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('journal.approvalView', (run, owner) => { const view = run(owner); return { ...view, useIntents: { [world.newest().id]: { '1:anchor-create': { writeState: 'issued' } } } }; }); } });
       assertWaits(run, CLOSED, [0, 0, 0]);
+      assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
+    },
+    async 'the second proof fails'(t) {
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', closedWallet()); world.on('journal.approvalView', (run, owner) => { const view = run(owner); return world.count('service.cancel') ? { ...view, useIntents: { [world.newest().id]: { '1:anchor-create': { writeState: 'issued' } } } } : view; }); } });
+      assertWaits(run, 'cancelled_unpaid', [1, 0, 0]);
       assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
     },
     async 'the cancel is not saved'(t) {

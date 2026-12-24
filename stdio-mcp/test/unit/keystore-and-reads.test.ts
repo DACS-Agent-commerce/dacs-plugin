@@ -91,9 +91,10 @@ test('the passphrase comes from the setting, then the session, then a private fi
   refuses(/keystore passphrase file must not be a link/, 'a link to a private file');
   rmSync(file);
 
-  // A pipe that nobody writes to is refused at once.
+  // A pipe is refused for its type. This other end lets any opening return, also one that waits. That none waits is checked with the flags below.
   execFileSync('mkfifo', ['-m', '600', file]);
-  refuses(/keystore passphrase file is not a regular file/, 'a pipe');
+  const end = fs.openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+  try { refuses(/keystore passphrase file is not a regular file/, 'a pipe'); } finally { fs.closeSync(end); }
 
   // The bound counts bytes. The last size that fits is read whole.
   put('é'.repeat(2048));
