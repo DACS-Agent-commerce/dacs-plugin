@@ -318,10 +318,30 @@ const PAGE_CLOSED = 'The page closed before you answered. The order record was n
 const KEPT_TODAY = " The reserved amount still counts toward today's daily limit.";
 const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
-const unsentText = (code, ending) => {
-  const base = Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+const LOCAL_START_REFUSALS = new WeakSet();
+const unsentText = (code, ending, isLocal) => {
+  const base = isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
   return ending?.reservation && !['released', 'none'].includes(ending.reservation) ? base + KEPT_TODAY : base;
 };
+/** Fixed Start-step sentences allowed for a projected view state. Local-only refusal sentences require a locally produced view. */
+export function startOwnTexts({ code, view, source } = {}) {
+  if (!view) return [];
+  const out = [];
+  if (view.isPostCreate && !view.ending && view.outcomeClass === 'progress' && view.status === 'awaiting_approval') {
+    out.push(ORDER_RECORDED);
+  }
+  if (!view.isPostCreate && !view.ending && code === 'buyer_operation_refused' && view.status === 'agreement_pending' && view.outcomeClass === 'unknown') {
+    out.push(PAGE_CLOSED);
+  }
+  if (!view.isPostCreate && !view.ending && view.outcomeClass === 'refused' && (view.status === 'cancelled' || view.status === 'expired')) {
+    out.push(UNSENT_ENDED, UNSENT_ENDED + KEPT_TODAY);
+    if (LOCAL_START_REFUSALS.has(source) && view.retry === 'explicit-new' && Object.hasOwn(UNSENT_TEXTS, code)) {
+      out.push(UNSENT_TEXTS[code], UNSENT_TEXTS[code] + KEPT_TODAY);
+    }
+  }
+  return out;
+}
 
 /**
  * Build `start(operation)`, which takes a purchase from its first approval to the verified record of its Agreement. It saves the approval,
@@ -506,11 +526,14 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     if (!ending) return view;
     if (!ending.ended || !clientResult) return Object.freeze({ ...view, diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
-    return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending), diagnostics: ending });
+    const isLocal = !isSellerAnswer(clientResult);
+    const endedView = Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending, isLocal), diagnostics: ending });
+    if (isLocal) LOCAL_START_REFUSALS.add(endedView);
+    return endedView;
   };
 }
 
-/** Mark a local refusal raised before the first approval page, never a seller answer. */
+/** Mark a local refusal raised before the first approval page, never a seller answer (second guard: markRefusalProof also rejects seller answers; checking here also blocks top-level answerClass/status before copying). */
 const markLocal = (error, proof) => !isSellerAnswer(error) && error instanceof OperationError && plainRefusal(error.code) !== null
   ? markRefusalProof(Object.assign(new OperationError(error.code, plainRefusal(error.code), error.details), error.step !== undefined ? { step: error.step } : {}), proof) : error;
 const beforeApproval = error => markLocal(error, 'before-approval');
@@ -569,7 +592,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
       };
     } catch (error) { throw beforeApproval(error); }
     let answer;
-    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw beforeSigning(error); }
+    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw error instanceof DeadlineRefused ? error : beforeSigning(error); }
     if (answer === 'approved') {
       try { assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage); }
       catch (error) { throw beforeSigning(error); }

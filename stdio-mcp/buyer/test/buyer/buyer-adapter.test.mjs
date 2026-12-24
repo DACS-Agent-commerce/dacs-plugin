@@ -193,6 +193,13 @@ test('expiry during Approval 1 refuses before any wallet call', async t => {
   assert.deepEqual([first, again, touched, last, cards, effects], [ended, { ...ended, ...NOT_GIVEN }, { byKey: 1 }, 'expired', 1, 0]);
 });
 
+test('a deadline that passes inside agreementBeginRequest still ends the purchase and its repeat says approval_not_given', async t => {
+  const { first, again, touched, last, cards, effects } = await only(t, 'unanswered', { how: 'expiredDuringBegin' }), { purchaseId } = first;
+  assert.ok(purchaseId);
+  const ended = { purchaseId, status: 'expired', class: 'refused', code: 'approval_expired', retry: 'explicit-new', transportInvoked: false, next: 'none', message: plainRefusal('approval_expired') };
+  assert.deepEqual([first, again, touched, last, cards, effects], [ended, { ...ended, ...NOT_GIVEN }, { byKey: 1 }, 'expired', 0, 0]);
+});
+
 test('a cancel refused because time ran out still ends the purchase', async t => {
   const [late, noAccess, moved, settled] = [await only(t, 'unanswered', { how: 'lateNo' }), ...await Promise.all(['noAccess', 'moved'].map(how => only(t, 'unanswered', { how }))), await only(t, 'unanswered', { how: 'settled' })];
   // The answer was no, so the first answer says that. The saved purchase knows only that its time ran out.
