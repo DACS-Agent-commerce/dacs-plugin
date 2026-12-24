@@ -448,6 +448,11 @@ function nextArchive(slots, slot) {
  */
 const FRESH_DEBIT = {networkFeeDem: string, totalDem: string, totalOs: os};
 const FRESH_DETAILS = {'anchor-create': {referenceBlock: uint, feeCeilingOs: os}, payment: {referenceBlock: uint}};
+/**
+ * A payment also names the connection it was previewed on, which every process opens anew. It is no part of what the buyer approved. Before a
+ * preview is saved or claimed, approval-paid-writes.mjs requires it to name the connection of its own process.
+ */
+const FRESH_CONNECTION = {'anchor-create': {}, payment: {connectionId: text(256)}};
 
 function withoutMembers(value, tests) {
   for (const [name, test] of Object.entries(tests)) {
@@ -463,6 +468,7 @@ function repeatedPreview(kind, given) {
   preview.purpose = preview.purpose.replace(`Total debit ${details.debit.totalDem} DEM`, 'Total debit');
   withoutMembers(details.debit, FRESH_DEBIT);
   withoutMembers(details, FRESH_DETAILS[kind]);
+  withoutMembers(details.networkBinding, FRESH_CONNECTION[kind]);
   return preview;
 }
 /** Whether a fresh preview of the wallet changes nothing that a refresh refuses. The renewed page uses the same rule. A malformed preview throws. */
@@ -472,6 +478,10 @@ export const repeatsPreview = (kind, before, after) => same(repeatedPreview(kind
 function repeatedPart(kind, {request, material, originalRequest}) {
   const {content, ...kept} = JSON.parse(request), limits = {...material};
   if (FRESH_DETAILS[kind].feeCeilingOs) delete limits.feeCeilingOs;
+  if (kind === 'payment') {
+    limits.transactionSummary = JSON.parse(limits.transactionSummary);
+    withoutMembers(limits.transactionSummary.networkBinding, FRESH_CONNECTION[kind]);
+  }
   return {kept, preview: repeatedPreview(kind, content), limits, originalRequest};
 }
 

@@ -127,10 +127,13 @@ const CHECKS = {
  * - expect(owner, input) checks and remembers one request. approve(request) resolves true for exactly that request.
  * - recordPreparedWrite(owner, {purchaseId, approval, kind, operationId, content, material, originalRequest}) resolves {revision} once
  *   the wallet's preview of a paid write is stored. A stored one refuses every repeat, identical bytes included.
- * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. Only the
- *   height, the network fee and its totals may differ, and for the anchor CREATE its fee limit. The buyer approves each preview first.
+ * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. A payment that was
+ *   approved on an earlier connection and never claimed may be replaced in a new step too. Only the height, the network fee and its totals
+ *   may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be the current one. The buyer approves
+ *   each preview first.
  * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once the write is marked `issued`. A step
- *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back.
+ *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back in this
+ *   step, or on this connection.
  * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
  *   requireOpenApproval({purchaseId, approval}, owner) reads under exactly that live owner, also before a step, and compares the approval
