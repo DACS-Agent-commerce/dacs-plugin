@@ -8,7 +8,7 @@ import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, UN
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
-/** How many pages may show a changed payment, and how many permits are asked for on one yes: the first and the four fresh previews the journal has room for. */
+/** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
 const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 
@@ -289,6 +289,8 @@ export function createPayDriver({
               if (yes && (operationIsOver(live) || paySlot(owner, purchaseId)?.writeState !== 'approved')) return mapPurchaseView(live);
               const preview = await wallet.preparePaidWrite(request, { feeCeilingOs: limitOs }), current = readers.operation(purchaseId), details = preview?.content?.content;
               demand(details?.amountOs === current.terms.price.amountOs && details?.to === current.terms.seller.payee, 'approval_material_invalid');
+              // A node that is behind made this one. It costs a try, and nothing of it is shown or saved.
+              if (kept !== null && details.referenceBlock < JSON.parse(kept).content.referenceBlock) { demand(tries++ < MAX_PERMIT_TRIES, 'approval_intent_invalid'); continue; }
               const isApproved = yes !== null && current.termsHash === yes.termsHash && onlyHeightMoved(yes.content, preview.content);
               if (!isApproved || tries >= MAX_PERMIT_TRIES) {
                 if (yes && !isApproved) {
