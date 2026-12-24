@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
-import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
 
@@ -88,6 +88,33 @@ test('a step that fails while it closes says that the amount is kept, and only w
       assert.doesNotMatch(run.view.message ?? '', /still counts/);
     },
   });
+});
+
+test('an order record that may be out names the kept amount, also when the spending ledger cannot be read afterwards', async t => {
+  const hidden = { program: { success: false }, getTransactionStatus: { state: 'unknown' }, searchStoragePrograms: [], getTxByHash: null };
+  for (const isReadable of [true, false]) {
+    await t.test(isReadable ? 'the ledger can be read' : 'the ledger cannot be read', async t => {
+      let world = null, reads = 0;
+      const ports = ({ ledger }) => ({ ledger: {
+        checkPurchase: (...given) => ledger.checkPurchase(...given),
+        keyedAll() {
+          if (!world?.node.included.length) return ledger.keyedAll();
+          reads++;
+          if (!isReadable) throw coded('ledger_unreadable');
+          return ledger.keyedAll();
+        },
+      } });
+      const run = await runStart(t, { ports, before(given) {
+        world = given;
+        world.node.mode = 'lost';
+        world.node.changeRead = (name, answer) => name in hidden ? hidden[name] : answer;
+        world.on('guard.beginStep', run => { const step = run(); return { ...step, end() { step.end(); throw coded('step_close_failed'); } }; });
+      } });
+      assertHeld(run);
+      assert.deepEqual([sentOf(run.effects), world.node.included.length, reads], [ONE_CREATE, 1, 1]);
+      assert.doesNotMatch(JSON.stringify(run.view), /ledger_unreadable/);
+    });
+  }
 });
 
 test('a purchase whose records do not match is shown as held at each end of its Start, and both reserved stages stay held', async t => {
