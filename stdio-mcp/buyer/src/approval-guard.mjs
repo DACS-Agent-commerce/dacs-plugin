@@ -303,6 +303,21 @@ export function createApprovalGuard(ports) {
       throw error;
     }
   }
+  /** Whether a closed Approval 1 belongs to a finished Start of this exact purchase and operation. */
+  function finishedStart(owner, purchaseId, approved) {
+    try {
+      if (journal.archivedApproval(owner, purchaseId) !== null) return false;
+      const entry = journal.liveView().entries?.[purchaseId], op = approvedOperation(purchaseId, approved);
+      if (operationIsOver(op) || op.status !== 'awaiting_approval') return false;
+      const p = op.state?.protocol, receipt = p?.sellerReceipt, hash = p?.agreement?.hash;
+      const hasReceipt = Boolean(receipt && typeof receipt === 'object' && Object.keys(receipt).sort().join() === 'agreementHash,reservedMaximumOs' &&
+        /^[0-9a-f]{64}$/.test(hash) && receipt.agreementHash === hash && /^[1-9][0-9]*$/.test(receipt.reservedMaximumOs) &&
+        BigInt(receipt.reservedMaximumOs) >= BigInt(approved.priceOs) && p?.stage === 'seller-committed' && typeof p?.commitment?.verifiedAt === 'string' && p.commitment.verifiedAt.length > 0);
+      return hasReceipt && entry?.agreementAnchor === 'done' && entry?.payment === 'approved' &&
+        typeof op.termsHash === 'string' && op.termsHash.length > 0 && entry.termsHash === op.termsHash &&
+        entry.amountOs === approved.priceOs && entry.payee === approved.payee;
+    } catch { return false; }
+  }
   async function recordApproval(owner, approval, input) {
     checkOpen();
     const approved = approvalBinding({approval, binding: input}), {purchaseId} = approved, terms = approved.agreement ?? approved;
@@ -329,7 +344,11 @@ export function createApprovalGuard(ports) {
     // The save that starts a purchase also requires room for the largest whole one, so nothing is signed for one that cannot finish.
     // The first save of Approval 2 requires room for the rest, before the proof and the payment's slot are used up.
     const {revision} = await commit(owner, section => {
-      if (approval === 2) demand(section.approvals[purchaseId]?.[1]?.closed === false, 'approval_binding_closed');
+      if (approval === 2) {
+        const firstRecord = section.approvals[purchaseId]?.[1];
+        demand(firstRecord && (firstRecord.closed === false || finishedStart(owner, purchaseId, approved)), 'approval_binding_closed');
+        checkUnexpired(JSON.parse(firstRecord.binding).expiresAt);
+      }
       return addBinding(section, {purchaseId, approval, binding: approved});
     }, purchaseId, isNew || (approval === 2 && !record));
     checkOpen();

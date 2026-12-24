@@ -299,6 +299,141 @@ row('Approval 2 needs an open first approval even if the purchase is still in th
   });
 });
 
+row('Approval 2 accepts Approval 1 closed by a finished Start and refuses every missing, mismatched, ended, archived or expired part', async t => {
+  const makeFinished = async (t, {entryMut, opMut, closeA1 = true, nowOffset = 0, a2ExpiresAt, ports = {}} = {}) => {
+    const w = await createWorld(t, {wallet: false, ports}), purchase = makePurchase(), {id, operation} = purchase;
+    const agreementHash = 'a'.repeat(64);
+    operation.status = 'awaiting_approval';
+    operation.state.protocol.stage = 'seller-committed';
+    operation.state.protocol.agreement.hash = agreementHash;
+    operation.state.protocol.commitment = {verifiedAt: new Date(w.now).toISOString()};
+    operation.state.protocol.sellerReceipt = {agreementHash, reservedMaximumOs: String(BigInt(operation.terms.price.amountOs) + 2n * 18_000_000_000n)};
+    const baseEntry = {
+      state: 'started', agreementAnchor: 'done', payment: 'approved',
+      termsHash: operation.termsHash, amountOs: operation.terms.price.amountOs,
+      feeCeilingOs: '18000000000', payee: operation.terms.seller.payee, reservation: id,
+    };
+    const entry = entryMut ? entryMut(structuredClone(baseEntry)) : baseEntry;
+    if (opMut) opMut(operation);
+    await w.journal.withLock(async owner => {
+      await w.prepare(owner, purchase, {approvals: [1], reserve: false});
+      if (entry !== null) await w.journal.updateUnderOwner(owner, doc => { doc.entries[id] = entry; });
+      if (closeA1) await w.guard.closeBinding(owner, {purchaseId: id, approval: 1});
+    });
+    w.now += nowOffset;
+    const approval2 = a2ExpiresAt === undefined ? purchase.approval2 : {...purchase.approval2, expiresAt: a2ExpiresAt};
+    return {w, purchase, approval2};
+  };
+
+  // Positive case: Approval 1 closed by a finished Start -> Approval 2 succeeds and persists.
+  {
+    const {w, purchase, approval2} = await makeFinished(t);
+    await w.journal.withLock(async owner => {
+      assert.equal(document(w).approvals[purchase.id][1].closed, true);
+      await w.guard.recordApproval2(owner, approval2);
+      assert.equal(document(w).approvals[purchase.id][2].closed, false);
+    });
+  }
+
+  // Every single missing/wrong/over/unverified part refuses approval_binding_closed and saves nothing.
+  const closedCases = [
+    ['missing journal entry', {entryMut: () => null}],
+    ['agreementAnchor not done', {entryMut: e => ({...e, agreementAnchor: 'failed'})}],
+    ['payment not approved', {entryMut: e => ({...e, payment: 'failed'})}],
+    ['entry termsHash mismatch', {entryMut: e => ({...e, termsHash: 'b'.repeat(64)})}],
+    ['entry amountOs mismatch', {entryMut: e => ({...e, amountOs: '999'})}],
+    ['entry payee mismatch', {entryMut: e => ({...e, payee: '0x' + '9'.repeat(64)})}],
+    ['missing sellerReceipt', {opMut: op => { delete op.state.protocol.sellerReceipt; }}],
+    ['sellerReceipt wrong agreementHash', {opMut: op => { op.state.protocol.sellerReceipt.agreementHash = 'c'.repeat(64); }}],
+    ['sellerReceipt unverified commitment', {opMut: op => { delete op.state.protocol.commitment; }}],
+    ['operation cancelled', {opMut: op => { op.status = 'cancelled'; }}],
+    ['operation expired', {opMut: op => { op.status = 'expired'; }}],
+    ['operation declined/rejected', {opMut: op => { op.status = 'agreement_rejected'; }}],
+    ['operation terms_changed/withdrawn', {opMut: op => { op.status = 'terms_changed'; }}],
+    ['operation still agreement_pending', {opMut: op => { op.status = 'agreement_pending'; }}],
+  ];
+  for (const [label, opts] of closedCases) {
+    const {w, purchase, approval2} = await makeFinished(t, opts);
+    await w.journal.withLock(async owner => {
+      const beforeRev = document(w).revision;
+      await refuses(w, 'approval_binding_closed', () => w.guard.recordApproval2(owner, approval2));
+      assert.equal(document(w).approvals[purchase.id][2], undefined, label);
+      assert.equal(document(w).revision, beforeRev, label);
+    });
+  }
+
+  // Unreadable operation inside the save, archived Approval 1, or unreadable archive all refuse approval_binding_closed.
+  for (const [label, mode] of [['archived Approval 1', 'archived'], ['unreadable archive', 'archiveThrows'], ['unreadable operation during save', 'opThrows']]) {
+    const w = await createWorld(t, {wallet: false}), purchase = makePurchase(), {id, operation} = purchase;
+    const agreementHash = 'a'.repeat(64);
+    operation.status = 'awaiting_approval';
+    operation.state.protocol.stage = 'seller-committed';
+    operation.state.protocol.agreement.hash = agreementHash;
+    operation.state.protocol.commitment = {verifiedAt: new Date(w.now).toISOString()};
+    operation.state.protocol.sellerReceipt = {agreementHash, reservedMaximumOs: String(BigInt(operation.terms.price.amountOs) + 2n * 18_000_000_000n)};
+    const entry = {
+      state: 'started', agreementAnchor: 'done', payment: 'approved',
+      termsHash: operation.termsHash, amountOs: operation.terms.price.amountOs,
+      feeCeilingOs: '18000000000', payee: operation.terms.seller.payee, reservation: id,
+    };
+    await w.journal.withLock(async owner => {
+      await w.prepare(owner, purchase, {approvals: [1], reserve: false});
+      await w.journal.updateUnderOwner(owner, doc => { doc.entries[id] = entry; });
+      await w.guard.closeBinding(owner, {purchaseId: id, approval: 1});
+    });
+    let opCalls = 0;
+    const w2 = await createWorld(t, {
+      wallet: false, dir: w.dir,
+      ports: mode === 'opThrows'
+        ? {readOperation: pid => { if (++opCalls >= 2) throw new Error('op unreadable'); return operation; }}
+        : {},
+    });
+    w2.operations.set(id, operation);
+    if (mode !== 'opThrows') {
+      const origArchived = w2.journal.archivedApproval;
+      const wrappedJournal = {...w2.journal, archivedApproval: (o, pid) => {
+        if (pid === id) {
+          if (mode === 'archiveThrows') throw new Error('archive unreadable');
+          return {approvals: {1: {closed: true}}};
+        }
+        return origArchived(o, pid);
+      }};
+      const {createApprovalGuard} = await import('../../src/approval-guard.mjs');
+      const custom = createApprovalGuard({
+        journal: wrappedJournal, lane: w2.lane, guards: {effectsStoppedReason: () => null},
+        admission: {bind: async () => ({}), fences: {beforeSignature: async () => ({})}},
+        clock: {now: () => w2.now}, monotonic: () => w2.elapsed, binding: w2.binding, currentLocal: () => w2.owner.currentLocal(),
+        readOperation: pid => w2.operations.get(pid), consumeApprovedSelection: () => undefined, assertPayeeAllowed: () => undefined,
+      });
+      await w2.journal.withLock(async owner => {
+        const beforeRev = document(w2).revision;
+        await assert.rejects(() => custom.recordApproval2(owner, purchase.approval2), {code: 'approval_binding_closed'}, label);
+        assert.equal(document(w2).approvals[id][2], undefined, label);
+        assert.equal(document(w2).revision, beforeRev, label);
+      });
+    } else {
+      await w2.journal.withLock(async owner => {
+        const beforeRev = document(w2).revision;
+        await refuses(w2, 'approval_binding_closed', () => w2.guard.recordApproval2(owner, purchase.approval2));
+        assert.equal(document(w2).approvals[id][2], undefined, label);
+        assert.equal(document(w2).revision, beforeRev, label);
+      });
+    }
+  }
+
+  // First approval's expiry still counts even after a finished Start when Approval 2 carries a later expiry.
+  {
+    const {w, purchase} = await makeFinished(t, {nowOffset: 10 * 60_000, a2ExpiresAt: undefined});
+    const laterA2 = {...purchase.approval2, expiresAt: w.now + 5 * 60_000};
+    await w.journal.withLock(async owner => {
+      const beforeRev = document(w).revision;
+      await refuses(w, 'approval_expired', () => w.guard.recordApproval2(owner, laterA2));
+      assert.equal(document(w).approvals[purchase.id][2], undefined);
+      assert.equal(document(w).revision, beforeRev);
+    });
+  }
+});
+
 for (const stage of ['Approval 2', 'first signature', 'paid preview', 'preview refresh']) {
   row(stage + ' makes room before saving and reports a full section before signing', async t => {
     for (const movable of [true, false]) {

@@ -18,14 +18,16 @@ let sharedTpl = null, midnightTpl = null;
 const getTpl = t => sharedTpl ??= createAnchoredTemplate(t);
 const getMidnightTpl = t => midnightTpl ??= createAnchoredTemplate(t, { startAt: Date.UTC(2026, 10, 1, 23, 59, 0), limitOs: 500n * DEM });
 
-test('base contradiction: Start closes Approval 1 while approval-guard refuses recordApproval2 on closed Approval 1', async t => {
-  const world = await createPayWorld(t, { keepApproval1Open: false });
+test('Start closes Approval 1 on seller receipt and Pay records Approval 2 over that real close', async t => {
+  const world = await createPayWorld(t);
   const anchored = await world.startAnchored();
   assert.equal(anchored.startRes.code, null);
   assert.equal((await world.saved(anchored.id)).approval1.closed, true);
   const res = await world.pay(anchored);
-  assert.equal(res.code, 'approval_binding_closed');
-  assert.equal(world.node.broadcasts, 1, 'only the CREATE was broadcast; zero payment sends');
+  assert.equal(res.code, null, res.message);
+  assert.equal(res.value.status, 'settled_verified');
+  assert.equal((await world.saved(anchored.id)).approval1.closed, true);
+  assert.equal(world.node.broadcasts, 2, 'CREATE plus one payment broadcast');
 });
 
 test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid, proof signing and verified payment', async t => {

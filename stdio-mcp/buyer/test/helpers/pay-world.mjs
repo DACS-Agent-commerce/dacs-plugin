@@ -122,12 +122,10 @@ function kindOfCard(card) {
 
 /**
  * Create a full Pay test world over the real installed client, guard, lane, journal, reconciliation and shipped Pay driver.
- * `keepApproval1Open` defaults to true to work past the base contradiction between buyer-adapter.mjs:351 and approval-guard.mjs:319
- * (set false to reproduce that contradiction directly).
  */
 export async function createPayWorld(t, {
   home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
-  keepApproval1Open = true, sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
+  sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
   receiptFeeCeilings = null, allowAnchorHold = false,
 } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'pay-world-'))), began = performance.now(), listings = new Map();
@@ -342,12 +340,6 @@ export async function createPayWorld(t, {
     readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed,
   });
   const guard = traced('guard', rawGuard);
-  if (keepApproval1Open) {
-    handlers.set('guard.closeBinding', (run, owner, input) => {
-      if (input?.approval === 1) return Promise.resolve({ revision: journal.liveView().revision });
-      return run();
-    });
-  }
 
   // Open wallet session with payment's own remaining fee ceiling on approval === 2 (P49c1aa.md:36).
   const openedSessionLimits = [];
