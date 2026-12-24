@@ -6,32 +6,62 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { canonicalize, compositeVerificationAddress, sha256Hex } from '@kynesyslabs/dacs';
+import * as wire from '@kynesyslabs/dacs/wire';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { BoundedHttpError } from '../public/portal/embedded-wallet/bounded-http.mjs';
+import { checkSellerSessionDelegation, sameWireProfile } from '../public/portal/seller-session-delegation.mjs';
 import { TP1_IDENTITY_RECORD } from '../public/portal/tp1-identity-record.mjs';
 import { DACS_STORAGE_ANCHOR_CHAIN_IDENTITY } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import * as portal from '../public/portal-intent/intent.mjs';
 import { sellerTextLine } from '../public/portal/seller-text.mjs';
+import { createPurchasesOff, PURCHASE_SERVICE_ACTIVE } from '../src/sdk/activation-seams.mjs';
 import { preflightSwitchOn } from '../src/sdk/switch-on.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
 import { flush } from './helpers/portal-auto-dom.mjs';
 import { driveStartApproval } from './helpers/start-staged-approval.mjs';
-import { makeStagedFixture, makeStagedWorld, ORIGIN } from './helpers/start-staged-tp1-world.mjs';
+import { makeServedClaim, makeStagedFixture, makeStagedWorld, ORIGIN } from './helpers/start-staged-tp1-world.mjs';
+import { now, purchase } from './helpers/tp1-create-content.mjs';
 
 test('live signed resume restores checked Agreement without a second signature and hands view to stage5; restart stays passive readback only', async () => {
-  // Live-process signed resume.
+  // Before Agreement restoration, signCreateClaim refuses; after signed resume restoration, stage5 gets exact forward shape and one signCreateClaim succeeds.
   const fx = await makeStagedFixture({ resumeKind: 'signed' });
-  const w = makeStagedWorld(fx);
+  const served = makeServedClaim(fx);
+  {
+    const pre = makeStagedWorld(fx);
+    await pre.gate.open(fx.intent, { start: pre.gate.beginStart(pre.wallet) });
+    await assert.rejects(pre.gate.signCreateClaim(served, { origin: ORIGIN, start: fx.intent.record, submit: async () => ({}) }), { name: 'IntentMismatch', field: 'agreement' });
+    assert.equal(pre.signed.length, 0);
+  }
+  let claimSubmits = 0;
+  const w = makeStagedWorld(fx, {
+    stage5: async (args) => {
+      w.stage5Calls.push(args);
+      assert.deepEqual(Object.keys(args).sort(), ['address', 'api', 'gate', 'id', 'origin', 'start', 'token', 'view']);
+      assert.equal(args.recovery, undefined);
+      assert.equal(typeof args.api, 'function');
+      assert.equal(args.origin, ORIGIN);
+      assert.equal(args.start.intent.id, fx.intent.record);
+      const claimed = await args.gate.signCreateClaim(served, { origin: args.origin, start: args.start.intent.id, submit: async (sig) => { claimSubmits += 1; return { claimed: true, sig }; } });
+      assert.equal(claimed.submitted.claimed, true);
+      return args.view;
+    },
+  });
   const view = await runStart(w.runArgs());
   assert.equal(view.delivery.state, 'issued');
-  assert.equal(w.signed.length, 0, 'no second Agreement signature');
+  assert.deepEqual(w.signed.map((s) => s.purpose), ['create-claim'], 'zero Agreement signatures, one create-claim after restoration');
+  assert.equal(claimSubmits, 1);
   assert.deepEqual(w.posts.map((p) => p.stage), ['start', 'sign']);
   assert.deepEqual(Object.keys(w.posts[1].body).sort(), ['intent', 'token'], 'unsigned stage 4 POST');
   assert.equal(w.stage5Calls.length, 1);
-  assert.equal(w.stage5Calls[0].recovery, undefined);
   assert.equal(w.stage5Calls[0].view.delivery.state, 'issued');
+
+  // With stage5 unset, signed resume returns stage 4 view directly.
+  const noHook = makeStagedWorld(fx);
+  const direct = await runStart({ ...noHook.runArgs(), stage5: null });
+  assert.equal(direct.delivery.state, 'issued');
+  assert.equal(noHook.signed.length, 0);
 
   // Clean restart at the same cut: page only reads /view, shows saved status, never invokes runStart or signs.
   const h = portalHarness(
@@ -69,25 +99,35 @@ test('live signed resume restores checked Agreement without a second signature a
 
 test('create-recovery branches before buildIntent and gate.open, makes zero stage 2-4 calls, and calls stage5 once with recovery: true', async () => {
   const fx = await makeStagedFixture({ resumeKind: 'create-recovery' });
-  const w = makeStagedWorld(fx);
+  const recoveryResult = { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false };
+  const w = makeStagedWorld(fx, {
+    stage5: async (args) => { w.stage5Calls.push(args); return recoveryResult; },
+  });
   let openCalls = 0;
   const origOpen = w.gate.open;
   const gate = { ...w.gate, open: async (...args) => { openCalls += 1; return origOpen(...args); } };
-  await runStart({ ...w.runArgs(), gate });
+  const result = await runStart({ ...w.runArgs(), gate });
+  assert.deepEqual(result, recoveryResult);
   assert.equal(openCalls, 0);
   assert.equal(w.dialogs.length, 0);
   assert.equal(w.signed.length, 0);
   assert.deepEqual(w.posts.map((p) => p.stage), ['start']);
   assert.equal(w.stage5Calls.length, 1);
-  assert.equal(w.stage5Calls[0].recovery, true);
+  const call = w.stage5Calls[0];
+  assert.deepEqual(Object.keys(call).sort(), ['address', 'api', 'gate', 'id', 'origin', 'recovery', 'start', 'token', 'view']);
+  assert.equal(call.recovery, true);
+  assert.equal(call.start.resume.kind, 'create-recovery');
+  assert.equal(call.start.resume.delivery.state, 'claimed');
+  assert.equal(new Date(Date.parse(call.start.intent.expiresAt)).toISOString(), call.start.intent.expiresAt);
 
   // Without stage5, create-recovery falls back to recheck() rather than returning the stale Start view.
   let rechecks = 0;
   const refreshed = { ...fx.baseView, status: 'awaiting_approval', delivery: fx.delivery };
   const w2 = makeStagedWorld(fx, { recheck: async () => { rechecks += 1; return refreshed; } });
-  const result = await runStart({ ...w2.runArgs(), stage5: null });
+  const rechecked = await runStart({ ...w2.runArgs(), stage5: null });
   assert.equal(rechecks, 1);
-  assert.deepEqual(result, refreshed);
+  assert.deepEqual(rechecked, refreshed);
+  assert.deepEqual(w2.posts.map((p) => p.stage), ['start']);
   assert.equal(w2.dialogs.length, 0);
   assert.equal(w2.signed.length, 0);
 });
@@ -372,6 +412,50 @@ test('boundedJson validators check every route shape, decode 409 write-fee-cap a
     assert.equal(w.stage5Calls.length, 0);
   }
 
+  // Swapped stage shapes, extra keys, missing identity.message and invalid pending.next are rejected before any next permit.
+  const badStageReplies = [
+    ['begin extra key', 'begin', 'begin', (fx) => ({ status: 200, json: { ...fx.answers.begin.json, extra: 1 } })],
+    ['delegation missing identity.message', 'reuse-delegation', 'delegation', (fx) => ({ status: 200, json: { ...fx.answers.delegation.json, identity: { bundle: fx.bundle } } })],
+    ['presentation swapped with context draft', 'reuse-delegation', 'presentation', (fx) => ({ status: 200, json: fx.answers.context.json })],
+    ['context extra key', 'pending-context', 'context', (fx) => ({ status: 200, json: { ...fx.answers.context.json, extra: true } })],
+    ['sign missing delivery', 'signed', 'sign', (fx) => ({ status: 200, json: { ...fx.answers.sign.json, delivery: null } })],
+    ['start invalid pending.next', 'pending-context', 'start', (fx) => {
+      const s = structuredClone(fx.answers.start.json);
+      s.start.resume.next = 'sign';
+      return { status: 200, json: s };
+    }],
+  ];
+  for (const [label, resumeKind, failStage, makeReply] of badStageReplies) {
+    const fx = await makeStagedFixture({ resumeKind, needsProof: false });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === failStage ? makeReply(fx) : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' }, label);
+    assert.equal(w.stage5Calls.length, 0, label);
+  }
+
+  // Mounted page 409 write-fee-cap at Start and begin: zero dialogs, zero signatures, zero further stage POSTs.
+  for (const failStage of ['start', 'begin']) {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === failStage ? { status: 409, json: { error: 'write-fee-cap', message: 'fee exceeds 18 DEM' } } : fx.answers[stage]),
+    });
+    const h = portalHarness(
+      { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+      async () => ({ ok: true, data: {} }),
+      { page: 'plain', pageSdk: false },
+    );
+    await h.start();
+    const btn = h.context.action('Cap test', () => runStart(w.runArgs()), { id: `cap-${failStage}` });
+    h.document.getElementById('flow').append(btn);
+    await btn.fire('click');
+    await flush();
+    assert.match(h.document.getElementById('log').text, /fee exceeds 18 DEM/, failStage);
+    assert.deepEqual([w.dialogs.length, w.signed.length], [0, 0], failStage);
+    assert.deepEqual(w.posts.map((p) => p.stage), failStage === 'start' ? ['start'] : ['start', 'begin'], failStage);
+    h.destroy?.();
+  }
+
   // Largest legal Start and context answers serialize well below 65,536 bytes.
   const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
   assert.ok(Buffer.byteLength(JSON.stringify(fx.answers.start.json), 'utf8') < 65536);
@@ -423,9 +507,71 @@ test('seller-text sanitization neutralizes control, format and bidi characters a
   assert.ok(renderedFlow.includes('nxhello world <b>tag</b>'));
   assert.ok(renderedLog.includes('lghello world <b>tag</b>'));
   assert.ok(renderedLog.includes('bchello world <b>tag</b>'));
+
+  // start-flow.mjs display points: refusal message/cause, held-context 202 message, and failed resume.code all pass through sellerTextLine.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 409, json: { error: 'intent_refused', message: `ref${hostile}` } }),
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.equal(err.message, 'refhello world <b>tag</b>');
+    assert.equal(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(err.message), false);
+  }
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'context' ? { status: 202, json: { error: 'context_attempt_pending', message: `ctx${hostile}` } } : fx.answers[stage]),
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.equal(err.message, 'ctxhello world <b>tag</b>');
+    assert.ok(w.logs.some((l) => l.text === 'ctxhello world <b>tag</b>'));
+  }
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'failed-fresh' });
+    fx.answers.start.json.start.resume.code = `cd${hostile}`;
+    const w = makeStagedWorld(fx);
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.equal(err.bootstrapCode, 'cdhello world <b>tag</b>');
+  }
 });
 
 test('stage 2-3 challenge time, identity message and Vet ref checks enforce exact matches and reject foreign job Vet refs', async () => {
+  // Earlier-generation (generatedAt < presentedAt) reaches stage 4 cleanly.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    assert.ok(fx.generatedAt < fx.bundle.presentedAt);
+    const w = makeStagedWorld(fx);
+    const view = await runStart(w.runArgs());
+    assert.equal(view.status, 'awaiting_approval');
+  }
+
+  // Altered challengeScope.generatedAt at presentation refuses before /context.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'presentation'
+        ? { status: 200, json: { next: 'context', challengeScope: { generatedAt: fx.generatedAt + 1 } } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'agreement' });
+    assert.equal(w.posts.some((p) => p.stage === 'context'), false);
+    assert.equal(w.signed.filter((s) => s.purpose === 'agreement').length, 0);
+  }
+
+  // Foreign buyer in delegation bundle refuses before identity signing.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const badBundle = { ...fx.bundle, presentedBy: 'did:demos:agent:' + '9'.repeat(64) };
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'delegation'
+        ? { status: 200, json: { ...fx.answers.delegation.json, identity: { bundle: badBundle, message: `dacs-bundle-presentation:v1:${sha256Hex(canonicalize(badBundle))}` } } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'parties' });
+    assert.equal(w.signed.length, 0);
+  }
+
   // Altered challengeScope.generatedAt at context refuses before Agreement signing.
   {
     const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
@@ -456,6 +602,21 @@ test('stage 2-3 challenge time, identity message and Vet ref checks enforce exac
     });
     await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'agreement' });
     assert.equal(w.signed.length, 0);
+    assert.equal(w.posts.some((p) => p.stage === 'sign'), false);
+  }
+
+  // Changed Vet ref contentHash at context refuses before Agreement signing and stage 4.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
+    const badVetRefs = { buyer: fx.vetRefs.buyer, seller: { ...fx.vetRefs.seller, contentHash: '0'.repeat(64) } };
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'context'
+        ? { status: 200, json: { ...fx.answers.context.json, context: { vetRefs: badVetRefs } } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'agreement' });
+    assert.equal(w.signed.length, 0);
+    assert.equal(w.posts.some((p) => p.stage === 'sign'), false);
   }
 
   // Altered identity message at delegation refuses before identity signing.
@@ -521,9 +682,10 @@ test('mounted page sets sdk: true only for exact approved 8-member TP-1 boot ans
     assert.deepEqual(opened.map((o) => o.sdk), [true]);
   }
 
-  // Invalid / malformed / unrecognized-held / absent / wrong-origin / extra-key / fixture-chain answers -> pageSdk === null, zero approvals/signatures.
+  // Invalid / malformed / held / absent / wrong-origin / extra-key / fixture-chain answers -> pageSdk === null, zero approvals/signatures.
   const badProfiles = [
-    ['unrecognized held', { ok: true, data: { writes: 'off-held', testnet: { profile: 'held', network: 'demos-testnet' } } }, false],
+    ['real server held testnet', { ok: true, data: { writes: 'off', testnet: { profile: 'held', executable: false, network: 'demos-testnet' } } }, true],
+    ['unrecognized held', { ok: true, data: { writes: 'off-held', testnet: { profile: 'held', network: '' } } }, false],
     ['missing/failed', { ok: false, status: 500, data: {} }, false],
     ['empty object', { ok: true, data: {} }, false],
     ['extra key on tp1', { ok: true, data: { ...validTp1, extra: 1 } }, true],
@@ -645,21 +807,55 @@ test('SDK purchases off with intent approval on boots, refuses Start 503 not_con
   assert.equal([...seen.keys()].some((k) => k.includes('/portal/assets/intent/')), false);
   assert.equal([...seen.keys()].some((k) => k.includes('bounded-http.mjs')), false);
 
-  // SDK purchases off + intent approval on: boots and Start route answers 503 not_configured.
+  // SDK purchases off + intent approval on: boots and all six Start routes answer 503 not_configured; runStart refuses before any dialog.
   const hOn = await startHarness({ env: { DACS_SDK_PURCHASES: 'off', DACS_INTENT_APPROVAL: 'on' } });
   t.after(() => hOn.close());
-  const res = await fetch(`${hOn.origin}/portal/api/purchase/pur_test/intent/start`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ token: 'tok', address: '0x' + '1'.repeat(64) }),
+  for (const [stage, body] of [
+    ['start', { token: 'tok', address: '0x' + '1'.repeat(64) }],
+    ['begin', { token: 'tok', intent: 'rec_1234567890123456' }],
+    ['delegation', { token: 'tok', intent: 'rec_1234567890123456' }],
+    ['presentation', { token: 'tok', intent: 'rec_1234567890123456' }],
+    ['context', { token: 'tok', intent: 'rec_1234567890123456' }],
+    ['sign', { token: 'tok', intent: 'rec_1234567890123456' }],
+  ]) {
+    const res = await fetch(`${hOn.origin}/portal/api/purchase/pur_test/intent/${stage}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 503, stage);
+    const json = await res.json();
+    assert.equal(json.error, 'not_configured', stage);
+  }
+  for (const name of ['agreementDelegation', 'sessionRenewal', 'sessionRenewalAccept', 'agreementIdentityAccept', 'agreementContextAccept']) {
+    assert.equal(PURCHASE_SERVICE_ACTIVE.includes(name), true, name);
+  }
+  assert.equal(PURCHASE_SERVICE_ACTIVE.includes('agreementBeginRequest'), false);
+  assert.equal(PURCHASE_SERVICE_ACTIVE.includes('agreementBeginAccept'), false);
+  const offFacade = createPurchasesOff();
+  for (const name of ['agreementDelegation', 'sessionRenewal', 'sessionRenewalAccept', 'agreementIdentityAccept', 'agreementContextAccept']) {
+    await assert.rejects(offFacade[name]({}), { code: 'sdk_purchases_off' }, name);
+  }
+  const fxOff = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  const wOff = makeStagedWorld(fxOff, {
+    onStage: async (stage, body) => {
+      const r = await fetch(`${hOn.origin}/portal/api/purchase/${fxOff.input.view.id}/intent/${stage}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return { status: r.status, json: await r.json() };
+    },
   });
-  assert.equal(res.status, 503);
-  const body = await res.json();
-  assert.equal(body.error, 'not_configured');
+  await assert.rejects(runStart(wOff.runArgs()), { code: 'not_configured', status: 503 });
+  assert.deepEqual([wOff.dialogs.length, wOff.signed.length], [0, 0]);
 });
 
 test('fee ceiling matches installed SDK constant through preflight, stage 1 and approved intent.fees', async () => {
   assert.equal(PAID_WRITE_FEE_CEILING_OS, '18000000000');
+  for (const bad of [undefined, '', '0', '-1', '18.0']) {
+    await assert.rejects(preflightSwitchOn({
+      config: { sdkPurchases: 'on', chain: { network: TP1_IDENTITY_RECORD.network } },
+      purchaseClientNamespace: { PAID_WRITE_FEE_CEILING_OS: bad },
+      walletBridgeNamespace: { createPurchaseWalletBridge: () => ({}) },
+    }), { code: 'fee_ceiling_required' }, String(bad));
+  }
   const preflight = await preflightSwitchOn({
     config: { sdkPurchases: 'on', chain: { network: TP1_IDENTITY_RECORD.network } },
     purchaseClientNamespace: { PAID_WRITE_FEE_CEILING_OS },
@@ -750,8 +946,59 @@ test('driveStartApproval verifies proof and delegation dialogs and refuses misma
   await assert.rejects(driveStartApproval({ page: p4, expected: proofExpected, decision: 'approve' }), /expected exactly 1/);
   assert.deepEqual(p4.clicked, []);
 
-  // Canonical delegation vector check (exact wire bytes).
-  const expectedBytes = `dacs-seller-http:v1:delegation:${canonicalize(fx.delegation.payload)}`;
-  assert.equal(fx.delegation.message, expectedBytes);
-  assert.match(sha256Hex(expectedBytes), /^[0-9a-f]{64}$/);
+  // Canonical delegation vector check (exact 821-byte wire vector and SHA-256).
+  const local = { endpoint: 'https://rpc.example.invalid/', transportAuthority: 'vector-authority', connectionId: 'vector-conn-1' };
+  const record = wire.TP1_APPROVED_IDENTITY_RECORD;
+  const binding = await wire.bindTp1Profile({ record, local, readAuthority: async (scope) => ({
+    local: scope.local, chainIdentity: record.chainIdentity, provenance: 'TEST-C0', sessionId: scope.sessionId,
+    participants: scope.participants.map((claim) => ({ claim, profile: binding.profile, modules: wire.TESTNET_PROFILE_TP1.tuple })),
+  }) });
+  const base = purchase(sameWireProfile);
+  const listingPin = { listingId: 'tp1-vector-listing', version: 1, contentHash: sha256Hex('contracts-vector-listing') };
+  const vecPayload = { ...base.start.delegation.payload, listingPin, profile: binding.profile };
+  const vecBytes = await wire.sellerSessionDelegationSigningBytes(vecPayload, binding, local);
+  assert.equal(vecBytes.length, 821);
+  assert.equal(sha256Hex(vecBytes), '5d43ce506fd18689880b65a345eadd9b1f0767d0103460e54e358e464bccf922');
+  const liveIntent = await portal.buildIntent(base);
+  const liveDerived = portal.delegationMessage(liveIntent, liveIntent.delegation, { now, check: checkSellerSessionDelegation });
+  assert.deepEqual(Buffer.from(liveDerived.message), await wire.sellerSessionDelegationSigningBytes(liveIntent.delegation, binding, local));
+});
+
+test('runStart refuses retained message lanes, bad begin proofs and 409 intent_refused on every stage without further signatures or POSTs', async () => {
+  // Retained or unreadable message lane at begin proof or delegation refuses before dialog/signing with zero submits.
+  for (const kind of ['signed', 'signed-held', 'dispatch-withheld', 'dispatch-unknown', 'dispatch-acknowledged', 'observed', 'unreadable']) {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    const w = makeStagedWorld(fx, {
+      onHistory: (lane) => (kind === 'unreadable'
+        ? { success: false, error: { code: 'eb_indexeddb_unavailable' } }
+        : { success: true, data: { lane, identity: { operationId: fx.input.view.id, pinVersion: 'pin-1', approvalRevision: 'r' }, hash: 'a'.repeat(64), records: [{ seq: 1, kind, passId: 'p1' }] } }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'step' }, kind);
+    assert.deepEqual([w.dialogs.length, w.signed.length, w.stage5Calls.length], [0, 0, 0], kind);
+    assert.deepEqual(w.posts.map((p) => p.stage), ['start'], kind);
+  }
+
+  // Bad begin proof scope returned by /start refuses before step 1 dialog and zero /begin POST.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    fx.answers.start.json.start.resume.scope.route = '/dacs/v1/sessions/evil';
+    const w = makeStagedWorld(fx);
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'begin' });
+    assert.deepEqual([w.dialogs.length, w.signed.length], [0, 0]);
+    assert.deepEqual(w.posts.map((p) => p.stage), ['start']);
+  }
+
+  // Per-stage 409 intent_refused matrix across all 6 routes stops immediately with zero further POSTs or stage5 calls.
+  const stages = ['start', 'begin', 'delegation', 'presentation', 'context', 'sign'];
+  for (const failStage of stages) {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === failStage
+        ? { status: 409, json: { error: 'intent_refused', message: `${failStage} refused` } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'intent_refused', status: 409 }, failStage);
+    assert.deepEqual(w.posts.map((p) => p.stage), stages.slice(0, stages.indexOf(failStage) + 1), failStage);
+    assert.equal(w.stage5Calls.length, 0, failStage);
+  }
 });
