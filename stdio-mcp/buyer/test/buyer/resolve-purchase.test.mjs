@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, unlinkSync, writeFileSync, writeSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test as nodeTest} from 'node:test';
@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
 
-const self = fileURLToPath(import.meta.url), isChild = process.argv[2] === 'terminal' || process.argv[2] === 'pty-exec';
+const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run'].includes(process.argv[2]);
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
 const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
@@ -100,8 +100,75 @@ async function runGuarded(args, {detached = false, input = '', env = {}} = {}) {
   return JSON.parse(stdout);
 }
 
+/** Builds a deterministic local testnet fetchImpl for real createPurchaseFactory runs without network access. */
+function localTestnetFetch(DEC16_TESTNET_IN, DEC16_BLOCK_ONE_HASH_IN) {
+  const BLOCK_TWO = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
+  const blockReply = number => {
+    if (number === 0) return {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false};
+    if (number === '0') return {result: 200, require_reply: false, extra: '', response: {number: 0, hash: DEC16_TESTNET_IN.chainIdentity}};
+    const hashes = [DEC16_TESTNET_IN.chainIdentity, DEC16_BLOCK_ONE_HASH_IN, BLOCK_TWO];
+    return {result: 200, require_reply: false, extra: '', response: {id: number + 1, number, hash: hashes[number], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
+      content: {previousHash: hashes[number - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {}}}};
+  };
+  return async (url, init) => {
+    const {message, data} = JSON.parse(init.body).params[0];
+    const body = message === 'getBlockByNumber' ? blockReply(data.blockNumber) : {result: 200, response: 2, require_reply: false, extra: ''};
+    const response = new Response(JSON.stringify(body), {status: 200, headers: {'content-type': 'application/json'}});
+    return Object.defineProperty(response, 'url', {value: String(url)});
+  };
+}
+
+/** Child runner for real SIGKILL crash-cut recovery tests over the real purchase factory and disk files. */
+async function killRun({stateDir, keystorePath, id, cut, at, lines}) {
+  const {DEC16_BLOCK_ONE_HASH: B1, DEC16_TESTNET: TNET} = await import('../../src/admission.mjs');
+  const {trustedNode: tn} = await import('../helpers/enrollment-proof-fixture.mjs');
+  const {createColdStatus: coldStatus} = await import('../../src/cold-status.mjs');
+  const {stepFeeCeilings: feeCeilings} = await import('../../src/fee-ceilings.mjs');
+  const {createPurchaseFactory: makeFactory, createPurchaseRuntime: makeRuntime, resolutionPortsOf: portsOf} = await import('../../src/runtime.mjs');
+  const fetchImpl = localTestnetFetch(TNET, B1), clock = {now: () => Date.parse(at)};
+  const {purchaseConfig} = await makeRuntime({
+    DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
+    DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath,
+    DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid',
+  }, {fetchImpl, now: clock.now, purchaseConfig: {trustedNode: tn, approvalOrigin: 'https://buyer.invalid'}});
+  const seams = {fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl, clock, stepFeeCeilings: feeCeilings, exit: () => process.exit(2)};
+  const waiting = [...lines], shown = [], calls = [];
+  const freezeForKill = () => {
+    process.stdout.write('READY_TO_KILL\n');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+  };
+  const answer = await resolvePurchase({
+    args: [id], clock,
+    terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), readTerminalLine: () => waiting.shift() ?? null},
+    loadSettings: async () => purchaseConfig,
+    createColdStatus: coldStatus,
+    async openPorts(cfg) {
+      const factory = makeFactory(cfg, seams);
+      try {
+        const published = await factory.get(), ports = portsOf(published);
+        const realSettle = ports.ledger.settle.bind(ports.ledger);
+        if (cut === 'before-ledger') {
+          ports.ledger.settle = () => { freezeForKill(); };
+        } else if (cut === 'after-ledger') {
+          ports.ledger.settle = (...args) => { const res = realSettle(...args); freezeForKill(); return res; };
+        }
+        const realResolve = ports.lane.resolveMismatch.bind(ports.lane);
+        return Object.freeze({
+          ...ports,
+          lane: {...ports.lane, resolveMismatch: (owner, req) => { calls.push(req); return realResolve(owner, req); }},
+          heldStep: factory.heldStep,
+          close: factory.close,
+        });
+      } catch (error) { await factory.close().catch(() => {}); throw error; }
+    },
+  });
+  console.log(JSON.stringify({answer, callsCount: calls.length, calls: calls.map(({kind, proof}) => ({kind, operatorId: proof.operatorId, assertedAt: proof.assertedAt, settlementId: proof.settlementId})), shown: shown.join('')}));
+  process.exitCode = answer === 'resolved' ? 0 : 1;
+}
+
 if (process.argv[2] === 'terminal') await atTerminal(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'pty-exec') await ptyExec(JSON.parse(process.argv[3]));
+if (process.argv[2] === 'kill-run') await killRun(JSON.parse(process.argv[3]));
 
 const parts = (priceOs, networkFeeOs, storageFeeOs) => ({priceOs, networkFeeOs, storageFeeOs});
 const text = amounts => Object.fromEntries(Object.entries(amounts).map(([name, amount]) => [name, String(amount)]));
@@ -561,6 +628,124 @@ test('an interrupted resolution is finished under the first name and time', asyn
   const [ledger] = late.w.bytes(), finished = await command(late.w, late.id, {at: LATER});
   noCall(finished, 'after the next start', {says: 'The opening check found no mismatch hold for this purchase.'});
   assert.deepEqual([audits(late.w).map(({operatorId, assertedAt, state}) => [operatorId, assertedAt, state]), late.w.intents(late.id).map(({state}) => state), late.w.bytes()[0]], [[[NAME, AT, 'done']], ['done'], ledger]);
+});
+
+test('a real killed child process finishes the same repair once under the first name and time', async t => {
+  const {createLocalPurchaseAccount, createPurchaseOperations} = await import('@kynesyslabs/dacs-client');
+  const {TP1_APPROVED_IDENTITY_RECORD} = await import('@kynesyslabs/dacs/wire');
+  const {openPurchaseStore, PURCHASE_ROW_TTL_MS} = await import('../../src/purchase-store.mjs');
+
+  async function seedRevokedCut(label) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), `resolve-kill-${label}-`))), stateDir = join(dir, 'state');
+    mkdirSync(stateDir, {mode: 0o700});
+    writeFileSync(join(stateDir, 'limits.json'), JSON.stringify({version: 1, dailyCapOs: String(100n * dem), setAt: AT}) + '\n', {mode: 0o600});
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const address = '0x' + 'b'.repeat(64), payee = '0x' + 'a'.repeat(64), keystorePath = join(dir, 'buyer.keystore');
+    writeFileSync(keystorePath, JSON.stringify({version: 1, address}), {mode: 0o600});
+    const fetchImpl = localTestnetFetch(DEC16_TESTNET, DEC16_BLOCK_ONE_HASH), nowMs = Date.parse(AT), clock = {now: () => nowMs};
+    const {purchaseConfig} = await createPurchaseRuntime({
+      DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
+      DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath,
+      DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid',
+    }, {fetchImpl, now: clock.now, purchaseConfig: {trustedNode, approvalOrigin: 'https://buyer.invalid'}});
+    const seams = {fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl, clock, stepFeeCeilings, exit: assert.fail};
+    const seed = createPurchaseFactory({...purchaseConfig}, seams), seeded = await seed.get(), ports0 = resolutionPortsOf(seeded);
+    let id;
+    await ports0.journal.withLock(async owner => {
+      const opened = await openPurchaseStore({owner, journal: ports0.journal, keystoreRealPath: keystorePath, clock});
+      try {
+        const {secret} = opened.db.prepare('SELECT handoff_secret AS secret FROM stdio_store_identity').get();
+        const {accountId} = createLocalPurchaseAccount({db: opened.db, store: opened.store, wallet: address, now: clock.now});
+        const ops = createPurchaseOperations({db: opened.db, store: opened.store, handoffSecret: secret, handoffTtlMs: PURCHASE_ROW_TTL_MS, now: clock.now});
+        const expiresAt = new Date(nowMs + 86_400_000).toISOString();
+        const domain = {network: 'testnet', rail: 'demos-native:DEM', mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity};
+        const terms = {domain, approvalExpiresAt: expiresAt, buyer: {accountId, wallet: address}, seller: {claim: 'did:demos:agent:' + 'a'.repeat(64), payee},
+          listing: {listingId: label, version: 1, contentHash: 'd'.repeat(64)}, price: {amount: '1.5', currency: 'DEM', amountOs: String(PRICE)}, rail: 'demos-native:DEM'};
+        ({operation: {id}} = ops.createIdempotent({accountId, kind: 'purchase', idempotencyKey: label, request: {listingId: label}, status: 'agreement_pending', terms, termsHash: 'a'.repeat(64), expiresAt, state: {protocol: {stage: 'identity'}}}));
+        ops.transition(id, 'agreement_pending', 'cancelled', {state: {protocol: {stage: 'cancelled'}}, event: 'cancelled', data: {}});
+      } finally { opened.close(); }
+    });
+    const key = keyOf(id, 'payment'), settlementId = `${id}:payment:2:revoked`;
+    const rec = ports0.ledger.reserveKeyed(key, parts(PRICE, ceiling, 0n), 'payment');
+    await ports0.journal.withLock(owner => ports0.journal.updateUnderOwner(owner, doc => {
+      (doc.reservations ??= []).push({intentId: 'res-pay-1', key, purchaseId: id, stage: 'payment', state: 'linked', parts: text(parts(PRICE, ceiling, 0n)), ledgerRevision: rec.revision,
+        binding: {operationId: id, reservedWriteId: `dem-transfer:${address}:1`}});
+      (doc.settlementIntents ??= []).push({intentId: 'settle-pay-1', settlementId, key, purchaseId: id, stage: 'payment', release: true, retained: text(parts(0n, 0n, 0n)), historySeq: 2, expectedRevision: 1, state: 'open'});
+    }));
+    await seed.close();
+    const journalPath = `${keystorePath}.purchases.json`, lockPath = `${keystorePath}.purchase-lock`, ledgerPath = `${keystorePath}.purchase-budget/spend-ledger.json`;
+    return {dir, stateDir, keystorePath, id, settlementId, journalPath, lockPath, ledgerPath, purchaseConfig, seams};
+  }
+
+  function spawnKillChild(payload) {
+    const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', self, 'kill-run', JSON.stringify(payload)], {stdio: ['ignore', 'pipe', 'pipe']});
+    t.after(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); });
+    return proc;
+  }
+
+  async function killAtCut(fix, cut) {
+    const proc = spawnKillChild({stateDir: fix.stateDir, keystorePath: fix.keystorePath, id: fix.id, cut, at: AT, lines: [NAME, fix.id]});
+    let stdout = '', stderr = '';
+    proc.stderr.on('data', c => { stderr += c; });
+    const closed = once(proc, 'close');
+    await Promise.race([
+      new Promise(resolve => {
+        const onData = c => { stdout += c; if (stdout.includes('READY_TO_KILL')) { proc.stdout.off('data', onData); resolve(); } };
+        proc.stdout.on('data', onData);
+      }),
+      closed.then(([code, signal]) => assert.fail(`child exited before cut (${code}/${signal}): ${stderr}`)),
+    ]);
+    const killedPid = proc.pid;
+    proc.kill('SIGKILL');
+    assert.deepEqual(await closed, [null, 'SIGKILL']);
+    // Confirm the abandoned lock holds the dead child's PID, then remove only that abandoned lock file (per BUYER.md).
+    assert.ok(existsSync(fix.lockPath), 'wallet lock stays after SIGKILL');
+    assert.ok(readFileSync(fix.lockPath, 'utf8').includes(String(killedPid)), 'abandoned lock names killed pid');
+    unlinkSync(fix.lockPath);
+  }
+
+  async function runCleanChild(fix, at, lines) {
+    const proc = spawnKillChild({stateDir: fix.stateDir, keystorePath: fix.keystorePath, id: fix.id, cut: 'none', at, lines});
+    let stdout = '', stderr = '';
+    proc.stdout.on('data', c => { stdout += c; });
+    proc.stderr.on('data', c => { stderr += c; });
+    const [code, signal] = await once(proc, 'close');
+    assert.equal(signal, null, stderr);
+    return {code, stderr, ...JSON.parse(stdout)};
+  }
+
+  // Run 1: killed right after pending audit row is durably saved, before ledger write.
+  const pre = await seedRevokedCut('pre-ledger');
+  await killAtCut(pre, 'before-ledger');
+  const preJournal = JSON.parse(readFileSync(pre.journalPath, 'utf8'));
+  const preLedger = JSON.parse(readFileSync(pre.ledgerPath, 'utf8'));
+  assert.deepEqual(preJournal.resolutionAudit.map(({operatorId, assertedAt, state, target}) => [operatorId, assertedAt, state, target]), [[NAME, AT, 'pending', {settlementId: pre.settlementId}]]);
+  assert.deepEqual(preLedger.keyedReservations[0].settlements, []);
+  // Next start at LATER displays stored name and time, asks only ID, settles once under original name and time.
+  const preNext = await runCleanChild(pre, LATER, [pre.id]);
+  assert.equal(preNext.code, 0, preNext.shown + preNext.stderr);
+  assert.equal(preNext.answer, 'resolved');
+  assert.ok(preNext.shown.includes(`An earlier try by ${NAME} at ${AT} was not finished. This run finishes it under that name and time.`) && !preNext.shown.includes(ASKS_NAME), preNext.shown);
+  assert.deepEqual(preNext.calls, [{kind: 'replay-settlement', operatorId: NAME, assertedAt: AT, settlementId: pre.settlementId}]);
+  const preDoneJournal = JSON.parse(readFileSync(pre.journalPath, 'utf8')), preDoneLedger = JSON.parse(readFileSync(pre.ledgerPath, 'utf8'));
+  assert.deepEqual(preDoneJournal.resolutionAudit.map(({operatorId, assertedAt, state}) => [operatorId, assertedAt, state]), [[NAME, AT, 'done']]);
+  assert.deepEqual([preDoneJournal.settlementIntents.map(({state}) => state), preDoneLedger.keyedReservations[0].settlements.length, preDoneLedger.keyedReservations[0].released], [['done'], 1, true]);
+
+  // Run 2: killed right after ledger was durably written, before journal marks done.
+  const post = await seedRevokedCut('post-ledger');
+  await killAtCut(post, 'after-ledger');
+  const postJournal = JSON.parse(readFileSync(post.journalPath, 'utf8')), postLedgerRaw = readFileSync(post.ledgerPath, 'utf8'), postLedger = JSON.parse(postLedgerRaw);
+  assert.deepEqual(postJournal.resolutionAudit.map(({operatorId, assertedAt, state}) => [operatorId, assertedAt, state]), [[NAME, AT, 'pending']]);
+  assert.deepEqual([postJournal.settlementIntents.map(({state}) => state), postLedger.keyedReservations[0].settlements.length, postLedger.keyedReservations[0].released], [['open'], 1, true]);
+  // Next start at LATER finishes intent and audit on startup alone with no second ledger write and no operator call.
+  const postNext = await runCleanChild(post, LATER, []);
+  assert.equal(postNext.code, 1);
+  assert.equal(postNext.answer, 'stopped');
+  assert.equal(postNext.callsCount, 0);
+  assert.ok(postNext.shown.includes('The opening check found no mismatch hold for this purchase.'), postNext.shown);
+  const postDoneJournal = JSON.parse(readFileSync(post.journalPath, 'utf8'));
+  assert.deepEqual(postDoneJournal.resolutionAudit.map(({operatorId, assertedAt, state}) => [operatorId, assertedAt, state]), [[NAME, AT, 'done']]);
+  assert.deepEqual([postDoneJournal.settlementIntents.map(({state}) => state), readFileSync(post.ledgerPath, 'utf8')], [['done'], postLedgerRaw]);
 });
 
 test('opening the records can finish the proven work of another purchase, whatever the person answers', async t => {
