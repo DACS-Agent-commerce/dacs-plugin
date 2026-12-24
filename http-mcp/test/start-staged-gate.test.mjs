@@ -179,6 +179,10 @@ test('approvalRevision binds the immutable scope and ignores record id, clocks a
     ['price', { price: { ...intent.price, amountOs: '3500000000' } }],
     ['network', { network: { ...intent.network, name: 'other-net' } }],
     ['agreement', { agreement: { ...intent.agreement, deadlineAfterMs: intent.agreement.deadlineAfterMs + 1000 } }],
+    ...Object.entries({
+      version: '2', kind: 'other-kind', buyer: party(4).claim, seller: party(5).claim,
+      listingPin: { ...intent.delegation.listingPin, version: intent.delegation.listingPin.version + 1 }, jobId: '01J00000000000000000000000',
+    }).map(([member, value]) => [`delegation.${member}`, { delegation: { ...intent.delegation, [member]: value } }]),
     ['delegation.expiresAt', { delegation: { ...intent.delegation, expiresAt: intent.delegation.expiresAt + 1000 } }],
     ['delegation.profile', { delegation: { ...intent.delegation, profile: { ...intent.delegation.profile, revision: 'TP-2' } } }],
     ['vet', { vet: { mode: 'placeholder' } }],
@@ -519,6 +523,17 @@ test('beginProof checks every scope/message field, requires approval of exact by
     assert.equal(submits, 0, 'mismatched termsHash: zero submits');
   }
 
+  // A purchase bound to another wallet, with its own terms hash and a proof for the connected wallet.
+  {
+    const other = { ...input, view: structuredClone(input.view) };
+    other.view.terms.buyer.wallet = party(4).address;
+    other.view.termsHash = await portal.sha256Hex(portal.canonicalJson(other.view.terms));
+    const fx = await makeBeginFixture(other), w = boundaryGate(), fence = w.gate.beginStart(w.wallet);
+    let submits = 0;
+    await assert.rejects(w.gate.beginProof(other.view, { start: fx.start, fence, submit: async () => { submits += 1; } }), { ...mismatch('wallet'), message: /bound to a different wallet/ });
+    assert.deepEqual([w.dialogs.length, w.historyCalls.length, w.signed.length, submits], [0, 0, 0, 0], 'another wallet: no dialog, no signature, no submit');
+  }
+
   // Cancel, replace, peerStarted or lock during proof dialog -> zero signatures/submits.
   for (const [label, action] of [
     ['rejected', () => 'rejected'],
@@ -589,6 +604,50 @@ test('beginProof checks every scope/message field, requires approval of exact by
     assert.equal(w.claims.length, 0);
     assert.equal(w.signed.length, 0);
     assert.deepEqual(argsSeen, [[]]);
+  }
+});
+
+test('a Start dropped while its begin proof is hashed asks for nothing, and one dropped between the consent and the last check signs and submits nothing', async (t) => {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
+  const { subtle } = globalThis.crypto, digest = subtle.digest.bind(subtle);
+  let onDigest = null;
+  t.mock.method(subtle, 'digest', async (...args) => { const hashed = await digest(...args); onDigest?.(); return hashed; });
+  // Asks for the proof of a new Start; `drop` runs after digest number `atDigest` of that request.
+  async function prove(w, { needsProof = true, atDigest = 0, drop } = {}) {
+    const fx = await makeBeginFixture(input, { needsProof });
+    let digests = 0, submits = 0;
+    w.fence = w.gate.beginStart(w.wallet);
+    onDigest = () => { if ((digests += 1) === atDigest) drop(w); };
+    const error = await w.gate.beginProof(input.view, { start: fx.start, fence: w.fence, submit: async () => { submits += 1; return {}; } }).then(() => null, (e) => e);
+    onDigest = null;
+    return { error, submits };
+  }
+
+  // The terms and the scope are hashed for every proof, its revision and its message only for one that is signed.
+  for (const [needsProof, hashes] of [[false, 2], [true, 4]]) {
+    for (let atDigest = 1; atDigest <= hashes; atDigest += 1) {
+      const label = `needsProof ${needsProof}, digest ${atDigest}`, w = boundaryGate();
+      const { error, submits } = await prove(w, { needsProof, atDigest, drop: (x) => x.gate.finish(x.fence) });
+      assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded'], label);
+      assert.deepEqual([w.dialogs.length, w.historyCalls.length, w.signed.length, submits], [0, 0, 0, 0], label);
+    }
+  }
+
+  for (const [label, drop] of [
+    ['finish', (w) => w.gate.finish(w.fence)],
+    ['replace', (w) => w.gate.beginStart(w.wallet)],
+    ['peerStarted', (w) => w.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: w.wallet })],
+    ['lock', (w) => { w.locked = true; }],
+    ['another wallet', (w) => { w.address = party(4).address; }],
+    ['expire', (w) => { w.time = now + 30 * 60 * 1000; }],
+  ]) {
+    let dropped = 0;
+    const w = boundaryGate({ onWorld: (world) => world.on('authority', 3, () => { dropped += 1; drop(w); }) });
+    const { error, submits } = await prove(w);
+    assert.deepEqual([w.dialogs.length, w.claims.length, dropped], [1, 1, 1], `${label}: dropped after the consent`);
+    assert.deepEqual([error?.name, error?.outcomeUnknown], ['IntentMismatch', true], label);
+    assert.deepEqual([w.signed.length, submits], [0, 0], `${label}: no signature and no submit`);
+    assert.equal(w.lastEffect.approval(), 'approval_consumed', `${label}: the consent is used up`);
   }
 });
 
@@ -731,6 +790,18 @@ test('a new seller key needs its own Start approval; old approval and changed by
   assert.equal(submits, 1);
   await assert.rejects(w.gate.signDelegation(input1.start.delegation.payload, { message: msg1, submit: async () => { submits += 1; } }), mismatch('step'));
   assert.equal(submits, 1);
+});
+
+test('a Start that runs out while its dialog is open is not approved and signs nothing', async () => {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
+  const intent = await portal.buildIntent(input), { payload } = input.start.delegation;
+  const { message } = portal.delegationMessage(intent, payload, { now, check: checkSellerSessionDelegation });
+  const w = boundaryGate({ dialog: () => { w.time = intent.expiresAt; return true; } });
+  let submits = 0;
+  await assert.rejects(w.gate.open(intent, { start: w.gate.beginStart(w.wallet) }), { ...mismatch('wallet'), message: /the start expired, during approval/ });
+  assert.deepEqual([w.dialogs.length, w.gate.active], [1, false]);
+  await assert.rejects(w.gate.signDelegation(payload, { message, submit: async () => { submits += 1; } }), mismatch('intent'));
+  assert.deepEqual([w.claims.length, w.signed.length, submits], [0, 0, 0]);
 });
 
 test('real createSdkWalletSession signs all four Start messages made by the real gate and refuses begin-proof near misses', async (t) => {
