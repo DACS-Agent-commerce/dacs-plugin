@@ -292,7 +292,7 @@ test('read-only dialog is refused for another wallet, a locked wallet, and an ex
   let clockMs = BASE_NOW;
   const dialogs = [];
   const gate = createIntentGate({
-    approve: async (req) => { dialogs.push(req); return true; },
+    approve: async (req) => { dialogs.push(req); req.onShown?.(); return true; },
     checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD,
     now: () => clockMs,
   });
@@ -329,6 +329,63 @@ test('read-only dialog is refused for another wallet, a locked wallet, and an ex
   await assert.rejects(stage5({ id: 'pur_1', token: 'tok', address: s1.address, gate, api: () => {}, origin: 'https://127.0.0.1:8443', start, recovery: true }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
   assert.equal(dialogs.length, 1);
   assert.equal(dom.dialogs().length, 0);
+});
+
+test('recovery refusals say that nothing was signed now, not that nothing was ever signed', async (t) => {
+  const { session, address } = await openRealSession(t);
+  const endMs = BASE_NOW + 300_000;
+  const expiresAt = new Date(endMs).toISOString();
+  let clockMs = BASE_NOW;
+  const gate = createIntentGate({ approve: async () => true, now: () => clockMs });
+  gate.attach(session);
+  const stage5 = createStage5({ boundedJson: () => {}, now: () => clockMs });
+  const claimed = { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } };
+  const refusal = (resume) => stage5({ id: 'pur_1', token: 'tok', address, gate, api: () => {}, origin: 'https://127.0.0.1:8443',
+    start: { intent: { id: 'rec_1', expiresAt }, resume }, recovery: true }).then(() => null, (error) => [error.field, error.message]);
+  assert.deepEqual(await refusal({ kind: 'create-recovery', delivery: { id: 'del_1', state: 'issued' } }),
+    ['recovery', 'Nothing was signed now: this purchase has no claimed Agreement delivery to show']);
+  clockMs = endMs;
+  assert.deepEqual(await refusal(claimed), ['expiry', 'Nothing was signed now: the purchase start expired']);
+  session.lock();
+  assert.deepEqual(await refusal(claimed), ['wallet', 'Nothing was signed now: connect and unlock the wallet bound to this purchase']);
+});
+
+test('recovery information that could not be shown is refused and keeps the earlier Start', async (t) => {
+  const dom = installDialogDom(t);
+  const { session, address } = await openRealSession(t);
+  const expiresAt = new Date(BASE_NOW + 300_000).toISOString();
+  const controller = createApprovalController(dom.host, { timeoutMs: 30_000 });
+  t.after(() => controller.cancel());
+  let approve = async () => true;
+  const gate = createIntentGate({ approve: (request) => approve(request), checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => BASE_NOW });
+  gate.attach(session);
+  await openApprovedStart(gate, address, BASE_NOW);
+  const stage5 = createStage5({ boundedJson: () => {}, now: () => BASE_NOW });
+  const show = () => stage5({ id: 'pur_1', token: 'tok', address, gate, api: () => {}, origin: 'https://127.0.0.1:8443',
+    start: { intent: { id: 'rec_1', expiresAt }, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } }, recovery: true });
+  const notShown = (error) => error instanceof IntentMismatch && error.field === 'dialog' && error.message.startsWith('Nothing was signed now: ');
+
+  // Another wallet dialog is open, then the page no longer passes requests on to the dialog.
+  approve = controller.approve;
+  const other = controller.approve({ method: 'sign', params: ['hello'] });
+  await assert.rejects(show(), notShown);
+  assert.equal(dom.dialogs().length, 1);
+  assert.equal(gate.active, true);
+  controller.cancel();
+  assert.equal(await other, false);
+  approve = async () => false;
+  await assert.rejects(show(), notShown);
+  assert.equal(gate.active, true);
+
+  // Once it can be shown, it is, and only then the earlier Start ends.
+  approve = controller.approve;
+  const shown = show();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dom.dialogs().length, 1);
+  assert.ok(dom.dialogs()[0].textContent.includes(READBACK_ONLY_TEXT));
+  assert.equal(gate.active, false);
+  dom.buttons(dom.dialogs()[0])[0].dispatch('click', { isTrusted: true });
+  assert.deepEqual(await shown, LITERAL_ANSWER);
 });
 
 test('malformed hand-off envelopes, bad stage5 arguments, forward refusal, and all five recovery messages', async (t) => {

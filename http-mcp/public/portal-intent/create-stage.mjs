@@ -25,7 +25,7 @@ export function createStage5({ boundedJson, now } = {}) {
     const expiryMs = typeof wire === 'string' ? Date.parse(wire) : Number.NaN;
     if (!delivery || typeof delivery !== 'object' || Array.isArray(delivery) || !nonEmpty(delivery.id) || delivery.state !== 'claimed'
       || !Number.isFinite(expiryMs) || new Date(expiryMs).toISOString() !== wire) {
-      throw new IntentMismatch('recovery', 'this purchase has no claimed Agreement delivery to show');
+      throw new IntentMismatch('recovery', 'this purchase has no claimed Agreement delivery to show', { prefix: 'Nothing was signed now: ' });
     }
     const next = Object.freeze({ wallet: address, expiresAt: expiryMs, answer: READBACK_ONLY_ANSWER });
     await gate.openReadbackOnly(next);

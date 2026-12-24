@@ -12,7 +12,7 @@ export class EmbeddedWalletError extends Error {
   }
 }
 /** The codes of the wallet's own refusal classes. */
-export const TYPED_REFUSAL = /^(writes_stopped|stop_check_[a-z]+|wallet_auth_clock|signed_relay_recovery_unavailable|journal_envelope_too_large|agreement_too_large|tp1_[a-z0-9_]{1,48}|eb_[a-z0-9_]{1,48})$/;
+export const TYPED_REFUSAL = /^(writes_stopped|stop_check_[a-z]+|wallet_auth_clock|signed_relay_recovery_unavailable|journal_envelope_too_large|journal_locked|evidence_conflict|agreement_too_large|tp1_[a-z0-9_]{1,48}|eb_[a-z0-9_]{1,48})$/;
 /** Codes shown as the wallet's own; a code read from a relay answer is shown only when it is in RELAY_REFUSAL. */
 export const WALLET_REFUSAL = new Set(['user_rejected', 'locked', 'busy', 'held_for_review', 'invalid_params', 'not_configured', 'unsupported', 'unsupported_node_fee', 'fee_limit_exceeded', 'identity_mismatch', 'wrong_wallet', 'stale_plan', 'payload_mismatch', 'approval_consumed', 'journal_error', 'transaction_preimage_refused', 'sdk_error', 'upstream_unavailable']);
 /** Codes the operator's relay may answer. */

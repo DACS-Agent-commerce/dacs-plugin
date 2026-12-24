@@ -71,6 +71,8 @@ export function createApprovalController(host, { timeoutMs = 300_000 } = {}) {
           el('pre', { class: 'ew-approval-content', tabindex: '0' }, content),
           el('div', { class: 'ew-actions' }, close),
         ), close);
+        // Its answer is always false, so the caller learns here that the dialog was shown.
+        request.onShown?.();
         return;
       }
       const reject = el('button', { type: 'button', class: 'ew-secondary', 'data-approval': 'reject' }, 'Reject');

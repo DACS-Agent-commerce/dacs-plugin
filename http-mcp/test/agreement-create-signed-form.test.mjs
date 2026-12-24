@@ -414,7 +414,7 @@ async function runRealSignedAgreementFlow(t, { targetBytes = null, jobId = c0.in
   await session.importMnemonic(buyerMnemonic);
 
   const adapter = createAgreementCreateJournal({ purchaseId: opId, token, journalCapability: claimed.journalCapability, boundedJson });
-  const binding = session.bindCreateJournal(adapter);
+  const binding = session.bindCreateJournal(adapter, opId);
   let passAnswer;
   try {
     adapter.useLane(binding.lane);
@@ -700,7 +700,7 @@ test('browser read-after-put refuses reordered signedTransaction.content with jo
       return rec;
     },
   };
-  const binding = session.bindCreateJournal(sortingGetAdapter);
+  const binding = session.bindCreateJournal(sortingGetAdapter, opId);
   let answer;
   try {
     realAdapter.useLane(binding.lane);

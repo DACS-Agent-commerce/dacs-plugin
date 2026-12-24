@@ -796,8 +796,11 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       if (!agreementHash) throw new IntentMismatch('agreement', 'the Agreement was not checked first');
       return Object.freeze({ intent: checked, agreementHash });
     },
-    // Validates a read-only recovery hand-off, checks wallet and expiry, drops any earlier Start, and shows one dialog.
+    // Validates a read-only recovery hand-off, checks wallet and expiry, and shows one dialog. An earlier Start ends when
+    // the dialog is shown; a dialog that was not shown is a refusal. The purchase may have been signed before, so each
+    // refusal speaks only of now.
     async openReadbackOnly(next) {
+      const refuse = (field, reason) => { throw new IntentMismatch(field, reason, { prefix: 'Nothing was signed now: ' }); };
       const ans = next?.answer;
       if (!exactKeys(next, ['answer', 'expiresAt', 'wallet']) || typeof next.wallet !== 'string' || !next.wallet
         || typeof next.expiresAt !== 'number' || !Number.isFinite(next.expiresAt)
@@ -807,17 +810,19 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         throw new TypeError('openReadbackOnly needs { wallet, expiresAt, answer }');
       }
       if (!session || session.isLocked() || session.getPublicAccount()?.address !== next.wallet) {
-        throw new IntentMismatch('wallet', 'connect and unlock the wallet bound to this purchase');
+        refuse('wallet', 'connect and unlock the wallet bound to this purchase');
       }
-      if (now() >= next.expiresAt) throw new IntentMismatch('expiry', 'the purchase start expired');
-      end();
+      if (now() >= next.expiresAt) refuse('expiry', 'the purchase start expired');
+      let shown = false;
       await approve({
         method: 'showRecoveryReadback',
         informationOnly: true,
         address: next.wallet,
         purpose: 'Read-only information about this purchase. Nothing here can be approved.',
         message: describeRecovery(ans),
+        onShown: () => { shown = true; end(); },
       });
+      if (!shown) refuse('dialog', 'the information about this purchase could not be shown; close any other wallet dialog and open the purchase again');
     },
     // Testnet: the claim of the one Agreement CREATE request, for the Agreement this gate checked.
     async signCreateClaim(served, { origin, start, submit } = {}) {

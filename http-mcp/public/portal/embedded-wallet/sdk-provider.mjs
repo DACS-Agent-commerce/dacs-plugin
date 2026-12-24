@@ -62,7 +62,7 @@ import { txSignatureText } from './tx-signature.mjs';
 import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 import { canonicalValue, sha256Hex as sha256HexOfText, utf8Length } from './canonical-value.mjs';
 import {
-  AGREEMENT_CREATE_FINISH_HEADROOM_BYTES, AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES,
+  AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES,
   AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES, AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES,
 } from '../agreement-create-limits.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
@@ -1689,6 +1689,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const anchorStore = activeJournal();
     if (pin ? !tp1CreateKinds().includes(request.kind) : !anchorStore) throw new EmbeddedWalletError('not_configured', 'an explicit atomic anchor journal is required');
     const usingBound = Boolean(pin && boundJournal && anchorStore === boundJournal.journal);
+    if (usingBound && operationId !== boundJournal.purchaseId) throw new EmbeddedWalletError('not_configured', 'the bound create journal belongs to another purchase; nothing was signed');
     const asJournalError = (error) => (error instanceof EmbeddedWalletError || error instanceof EffectBoundaryRefusal || error instanceof Tp1PinError
       ? error : new EmbeddedWalletError(typeof error?.code === 'string' ? error.code : 'journal_error', typeof error?.message === 'string' ? error.message : 'journal error'));
     const storeGet = async (key) => { try { return await anchorStore.get(key); } catch (error) { throw usingBound ? asJournalError(error) : error; } };
@@ -1785,13 +1786,13 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         return 'agreement_too_large';
       }
       if (!usingBound) return true;
-      const bytes = utf8Length(canonicalValue(issuedRecord(signedCandidate)));
-      return (bytes + AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES <= AGREEMENT_CREATE_JOURNAL_MAX_BYTES
-        && bytes + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES <= AGREEMENT_CREATE_JOURNAL_MAX_BYTES + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES)
-        || 'journal_envelope_too_large';
+      // The accepted form is the longest record this wallet puts.
+      const bytes = utf8Length(canonicalValue({ ...issuedRecord(signedCandidate), stage: 'broadcast-accepted' }));
+      return bytes + AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES <= AGREEMENT_CREATE_JOURNAL_MAX_BYTES || 'journal_envelope_too_large';
     };
     const prepareSigning = async () => {
-      if (pin && !usingBound) await checkNonceLane();
+      // Read before the wallet saves that signing starts, so a failed read leaves the purchase usable.
+      if (pin) await checkNonceLane();
       if (demos.rpc_url !== transport.rpcUrl) throw new EmbeddedWalletError('payload_mismatch', 'the approved anchor RPC route changed; nothing was signed');
       const recheckedNetwork = await nodeRead(demos, started, 'getNetworkInfo', {}, (v) => isPlainObject(v));
       if ((!source && (recheckedNetwork.simulated !== true || recheckedNetwork.chainIdentity !== DACS_STORAGE_ANCHOR_CHAIN_IDENTITY)) || recheckedNetwork.forks?.osDenomination?.activated !== postFork) {
@@ -2098,14 +2099,16 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       return live.mnemonic;
     },
 
-    bindCreateJournal(candidate) {
+    // Binds one purchase's create journal. While it is bound, only that purchase's CREATE is signed.
+    bindCreateJournal(candidate, purchaseId) {
       if (!candidate || typeof candidate !== 'object' || ['get', 'put', 'withWalletLock'].some((k) => typeof candidate[k] !== 'function')) {
         throw new EmbeddedWalletError('invalid_params', 'a create journal must provide get, put and withWalletLock');
       }
+      if (!nonempty(purchaseId)) throw new EmbeddedWalletError('invalid_params', 'a create journal is bound for one purchase id');
       if (!transport?.tp1) throw new EmbeddedWalletError('unsupported', 'binding a create journal requires the testnet-tp1 transport');
       if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
       if (boundJournal !== null) throw new EmbeddedWalletError('journal_bound', 'a create journal is already bound in this wallet session');
-      const binding = { journal: candidate };
+      const binding = { journal: candidate, purchaseId };
       boundJournal = binding;
       return { lane: anchorLane(live.address), unbind() { if (boundJournal === binding) boundJournal = null; } };
     },

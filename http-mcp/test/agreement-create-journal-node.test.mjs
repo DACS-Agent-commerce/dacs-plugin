@@ -547,12 +547,82 @@ async function buildValidCreateRequest({ address, mnemonic, sellerParty, jobId, 
   return { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: NETWORK, owner: buyerDid, artifactKind: 'Agreement', jobId, logicalAddress, contentHash: contentHashHex, envelopeHash, transaction: { content, signature: null, hash: '', status: '', blockNumber: null } };
 }
 
+// A well-formed TP-1 CREATE request with a 24 KiB worst-case Agreement and a publication label of the caller's length.
+async function buildLargeCreateRequest(d, authority, { lineBreaks = 0 } = {}) {
+  const buyerDemos = new Demos();
+  await buyerDemos.connectWallet(d.mnemonic, { algorithm: 'ed25519' });
+  const sellerDemos = new Demos();
+  await sellerDemos.connectWallet(sellerDemos.newMnemonic(256), { algorithm: 'ed25519' });
+  const buyerDid = `did:demos:agent:${d.address.slice(2)}`;
+  const sellerDid = `did:demos:agent:${sellerDemos.getAddress().slice(2)}`;
+  const jobId = '1'.repeat(26);
+  const scope = {
+    payeeBoundAgreementVersion: '1',
+    derivedFromPattern: 'fixed-price',
+    jobId,
+    parties: [
+      { role: 'buyer', primaryClaim: buyerDid },
+      { role: 'seller', primaryClaim: sellerDid },
+    ],
+    terms: {
+      price: { currency: 'DEM' },
+      rail: { railId: 'demos-native:DEM', railVersion: 1 },
+      payoutBindings: [{ payeeAddress: sellerDemos.getAddress(), phaseIndex: 2, railId: 'demos-native:DEM' }],
+    },
+  };
+  const sigPlaceholders = scope.parties.map(({ primaryClaim }) => ({ party: primaryClaim, algorithm: 'ed25519', value: 'x'.repeat(86) }));
+  scope[''] = '';
+  const remArt = 24 * 1024 - utf8Length(canonicalize({ ...scope, signatures: sigPlaceholders }));
+  // A quote and a line break take two bytes each in the artifact; the strings that hold it escape a quote further.
+  scope[''] = '\n'.repeat(lineBreaks) + '"'.repeat(Math.floor(remArt / 2) - lineBreaks) + 'x'.repeat(remArt % 2);
+  const chash = sha256Hex(canonicalize(scope));
+  const agreeMsg = `dacs-payee-bound-agreement:v1:${chash}`;
+  const [bs, ss] = await Promise.all([
+    buyerDemos.signMessage(agreeMsg, { algorithm: 'ed25519', raw: true }),
+    sellerDemos.signMessage(agreeMsg, { algorithm: 'ed25519', raw: true }),
+  ]);
+  const overArtifact = {
+    ...scope,
+    signatures: [
+      { party: buyerDid, algorithm: 'ed25519', value: Buffer.from(bs.data.replace(/^0x/, ''), 'hex').toString('base64url') },
+      { party: sellerDid, algorithm: 'ed25519', value: Buffer.from(ss.data.replace(/^0x/, ''), 'hex').toString('base64url') },
+    ],
+  };
+  const logicalAddress = `dacs3:agreement:${jobId}`;
+  const programName = logicalAddress.replaceAll(':', '%3A');
+  const nonce = d.node.nonce + 1;
+  const to = 'stor-' + sha256Hex(`${d.address}:${programName}:${nonce}:`).slice(0, 40);
+  const netBinding = {
+    source: 'devnet-agreement-transport/v1',
+    bindingVersion: 'dacs-demos-network-binding/v1',
+    network: NETWORK,
+    chainIdentity: CHAIN,
+    pinVersion: TP1_APPROVED_IDENTITY_RECORD.pinVersion,
+    endpoint: 'https://node.chain.invalid/',
+    transportAuthority: 'tp1-node',
+    bindingId: d.portalTransportBinding?.bindingId ?? d.h.app.services.switchOn.startupResult.binding.bindingId,
+    // The label fills the request between the portal 64 KiB cap and the wallet 96 KiB cap.
+    settlementPublication: {
+      policy: 'dacs-settlement-publication/v1',
+      artifactKind: 'SettlementEvidence',
+      phase: 'pay-dem',
+      railId: 'demos-native:DEM',
+      phaseIndex: 2,
+      authority,
+    },
+  };
+  const metadata = { logicalAddress, contentHash: chash, envelopeHash: sha256Hex(canonicalize(overArtifact)), artifactKind: 'Agreement', networkBinding: netBinding };
+  const op = { operation: 'CREATE_STORAGE_PROGRAM', storageAddress: to, programName, encoding: 'json', data: overArtifact, metadata, acl: { mode: 'public' }, salt: '', storageLocation: 'onchain' };
+  const content = { type: 'storageProgram', from: d.address, to, amount: 0, nonce, timestamp: d.clock.now(), network: NETWORK, chainIdentity: CHAIN, data: ['storageProgram', op], transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } };
+  return { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: NETWORK, owner: buyerDid, artifactKind: 'Agreement', jobId, logicalAddress, contentHash: chash, envelopeHash: metadata.envelopeHash, transaction: { content, signature: null, hash: '', status: '', blockNumber: null } };
+}
+
 test('reordered canonical HTTP readback passes and retained signed bytes are sent once', async (t) => {
   const d = await createDirectDriver(t, { mutateJournalGet: reverseKeys });
   const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim();
 
   const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
-  const binding = d.session.bindCreateJournal(d.gate.fenceJournal(adapter, EmbeddedWalletError));
+  const binding = d.session.bindCreateJournal(d.gate.fenceJournal(adapter, EmbeddedWalletError), id);
   let answer;
   try {
     adapter.useLane(binding.lane);
@@ -587,7 +657,7 @@ test('mutated readback and undefined post-issue readback fail with journal_error
       const d = await createDirectDriver(st, { mutateJournalGet: mutate });
       const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim();
       const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
-      const binding = d.session.bindCreateJournal(d.gate.fenceJournal(adapter, EmbeddedWalletError));
+      const binding = d.session.bindCreateJournal(d.gate.fenceJournal(adapter, EmbeddedWalletError), id);
       let answer;
       try {
         adapter.useLane(binding.lane);
@@ -620,7 +690,7 @@ test('mutated readback and undefined post-issue readback fail with journal_error
         return sawPut ? undefined : real;
       },
     };
-    const binding = d.session.bindCreateJournal(d.gate.fenceJournal(wrapped, EmbeddedWalletError));
+    const binding = d.session.bindCreateJournal(d.gate.fenceJournal(wrapped, EmbeddedWalletError), id);
     let answer;
     try {
       adapter.useLane(binding.lane);
@@ -652,11 +722,11 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   assert.equal(preBind.error.code, 'not_configured');
 
   // bindCreateJournal refusal order: invalid_params, unsupported (non-TP-1), locked, journal_bound.
-  assert.throws(() => d.session.bindCreateJournal(null), { code: 'invalid_params' });
-  assert.throws(() => d.session.bindCreateJournal({ get() {}, put() {} }), { code: 'invalid_params' });
+  assert.throws(() => d.session.bindCreateJournal(null, id), { code: 'invalid_params' });
+  assert.throws(() => d.session.bindCreateJournal({ get() {}, put() {} }, id), { code: 'invalid_params' });
   const nonTp1 = createSdkWalletSession({ DemosCtor: Demos, validateMnemonic, approve: async () => true });
   await nonTp1.create();
-  assert.throws(() => nonTp1.bindCreateJournal({ get() {}, put() {}, withWalletLock() {} }), { code: 'unsupported' });
+  assert.throws(() => nonTp1.bindCreateJournal({ get() {}, put() {}, withWalletLock() {} }, id), { code: 'unsupported' });
   nonTp1.lock();
 
   // Adapter pre-useLane refuses not_configured with zero HTTP requests.
@@ -678,11 +748,11 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
       return fenced.withWalletLock(lane, work, step);
     },
   };
-  const binding = d.session.bindCreateJournal(observingJournal);
+  const binding = d.session.bindCreateJournal(observingJournal, id);
   assert.equal(binding.lane, walletLane({ network: NETWORK, chainIdentity: CHAIN, address: d.address }));
   assert.deepEqual(d.session.getWriteProfile().transactionKinds, ['native-send', DEVNET_AGREEMENT_KIND]);
   assert.equal(d.session.getWriteProfile().nativeOnly, false);
-  assert.throws(() => d.session.bindCreateJournal(observingJournal), { code: 'journal_bound' });
+  assert.throws(() => d.session.bindCreateJournal(observingJournal, id), { code: 'journal_bound' });
 
   // First useLane(A), then repeat useLane(B) throws synchronously journal_bound and leaves A usable.
   const laneA = binding.lane;
@@ -725,7 +795,19 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
     );
   }
 
-  // Two passes at once on the bound journal give ONE signature, not two.
+  // A put answer counts only with a true or false `stored` beside its record.
+  const answerPut = (body) => {
+    const mockAdapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability,
+      boundedJson: (url, opts) => boundedJson(url, { ...opts, fetchImpl: async () => Response.json(body) }) });
+    mockAdapter.useLane(laneA);
+    return mockAdapter.put(laneA, { stage: 'broadcast-started' });
+  };
+  for (const body of [{ record: null, stored: 'true' }, { record: null, stored: 1 }, { record: null, stored: null }, { record: null }, { stored: true }]) {
+    await assert.rejects(() => answerPut(body), { code: 'journal_error' }, JSON.stringify(body));
+  }
+  assert.deepEqual(await answerPut({ record: null, stored: false }), { record: null, stored: false });
+
+  // Two passes at once in one session on the bound journal give ONE signature, not two.
   d.session.setRelayAccess(claimed.relayAccess.capability);
   d.gate.expectAgreementCreate();
   const reqObj = JSON.parse(requestText);
@@ -752,7 +834,7 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   assert.equal(afterUnbind.success, false);
   assert.equal(afterUnbind.error.code, 'not_configured');
 
-  const binding2 = d.session.bindCreateJournal(observingJournal);
+  const binding2 = d.session.bindCreateJournal(observingJournal, id);
   binding.unbind(); // stale unbind
   assert.deepEqual(d.session.getWriteProfile().transactionKinds, ['native-send', DEVNET_AGREEMENT_KIND]);
 
@@ -763,10 +845,10 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   binding2.unbind();
 
   // lock() clears binding and refuses bindCreateJournal with locked.
-  const binding3 = d.session.bindCreateJournal(observingJournal);
+  const binding3 = d.session.bindCreateJournal(observingJournal, id);
   assert.deepEqual(d.session.getWriteProfile().transactionKinds, ['native-send', DEVNET_AGREEMENT_KIND]);
   d.session.lock();
-  assert.throws(() => d.session.bindCreateJournal(observingJournal), { code: 'locked' });
+  assert.throws(() => d.session.bindCreateJournal(observingJournal, id), { code: 'locked' });
   assert.deepEqual(d.session.getWriteProfile().transactionKinds, ['native-send']);
   binding3.unbind();
 });
@@ -795,7 +877,7 @@ test('issued put, readback get and accepted put each carry the live send handle,
   recorder.get = (lane) => { hops.at(-1)?.ops.push('get'); return origGet(lane); };
   recorder.put = (lane, rec) => { hops.at(-1)?.ops.push(`put:${rec.stage}`); return origPut(lane, rec); };
 
-  const binding = d.session.bindCreateJournal(recorder);
+  const binding = d.session.bindCreateJournal(recorder, id);
   let answer;
   try {
     adapter.useLane(binding.lane);
@@ -830,15 +912,17 @@ test('issued put, readback get and accepted put each carry the live send handle,
     const { id: id2, token: tok2, claimed: cl2, requestText: rt2, feeCeilingOs: fee2 } = await d2.seedAndClaim();
     const ad2 = createAgreementCreateJournal({ purchaseId: id2, token: tok2, journalCapability: cl2.journalCapability, boundedJson });
     const pendingHash = 'a'.repeat(64);
-    let observedInLock = null;
+    let observedInLock = null, locked = false;
+    // The lane is empty at the read before signing starts and holds a record at the read under the wallet lock.
     const j2 = {
-      get: async () => ({ stage: 'broadcast-started', hash: pendingHash, nonce: 1 }),
+      get: async () => (locked ? { stage: 'broadcast-started', hash: pendingHash, nonce: 1 } : undefined),
       put: (l, r) => ad2.put(l, r),
       withWalletLock: async (l, work, step) => ad2.withWalletLock(l, async () => {
+        locked = true;
         try { return await work(); } catch (err) { observedInLock = err; throw err; }
       }, step),
     };
-    const b2 = d2.session.bindCreateJournal(d2.gate.fenceJournal(j2, EmbeddedWalletError));
+    const b2 = d2.session.bindCreateJournal(d2.gate.fenceJournal(j2, EmbeddedWalletError), id2);
     let workRes;
     try {
       ad2.useLane(b2.lane);
@@ -866,7 +950,7 @@ test('issued put, readback get and accepted put each carry the live send handle,
       put: async () => undefined,
       withWalletLock: async () => { throw Object.assign(new Error(rawSecret), { code: 'tp1_fence_not_owned' }); },
     };
-    const b3 = d3.session.bindCreateJournal(d3.gate.fenceJournal(j3, EmbeddedWalletError));
+    const b3 = d3.session.bindCreateJournal(d3.gate.fenceJournal(j3, EmbeddedWalletError), id3);
     let journalRes;
     try {
       d3.session.setRelayAccess(cl3.relayAccess.capability);
@@ -882,6 +966,138 @@ test('issued put, readback get and accepted put each carry the live send handle,
     assert.equal(journalRes.error.code, 'tp1_fence_not_owned', 'plain journal error must map to EmbeddedWalletError so typed code survives');
     assert.equal(JSON.stringify(journalRes).includes(rawSecret), false, 'raw error text must never leak into public result');
   });
+});
+
+// Another tab of the same wallet: its own session over the shared browser storage and locks.
+async function openTab(t, d, { approve = async () => true, locks = d.locks.tab(), indexedDB = d.indexedDB } = {}) {
+  const session = createSdkWalletSession({ DemosCtor: d.DriverDemos, validateMnemonic, approve,
+    transactionTransport: tp1Transport(d.publicOrigin), indexedDB, locks, clock: createFakeClock() });
+  t.after(() => session.lock());
+  await session.importMnemonic(d.mnemonic);
+  return session;
+}
+
+test('a purchase journal read that fails before signing starts leaves the purchase usable', async (t) => {
+  const d = await createDirectDriver(t);
+  const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim();
+  let failNext = null;
+  const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability,
+    boundedJson: (url, opts) => {
+      const answer = failNext;
+      failNext = null;
+      return boundedJson(url, answer ? { ...opts, fetchImpl: answer } : opts);
+    } });
+  const session = await openTab(t, d);
+  const binding = session.bindCreateJournal(adapter, id);
+  adapter.useLane(binding.lane);
+  session.setRelayAccess(claimed.relayAccess.capability);
+  const send = () => session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs });
+  for (const [code, answer] of [
+    ['journal_locked', async () => Response.json({ error: 'journal_locked' }, { status: 503 })],
+    ['evidence_conflict', async () => Response.json({ error: 'evidence_conflict' }, { status: 409 })],
+    ['journal_error', async () => { throw new TypeError('fetch failed'); }],
+  ]) {
+    failNext = answer;
+    const refused = await send();
+    assert.equal(refused.success, false, code);
+    assert.equal(failNext, null, 'the lane read ran');
+    const history = await session.request({ method: 'readEffectHistory', params: [{ lane: refused.data.lane }] });
+    assert.deepEqual(history.data.records, [], `${code}: nothing is recorded for this purchase`);
+    assert.equal(refused.error.code, code);
+    assert.equal(refused.error.message, 'The wallet refused this request. Nothing was sent.', code);
+  }
+  assert.equal(d.signEvents.length, 0);
+  const answer = await send();
+  assert.equal(answer.success, true, JSON.stringify(answer));
+  assert.equal(d.signEvents.length, 1);
+  assert.equal(d.node.broadcasts.length, 1);
+});
+
+test('a journal bound for one purchase refuses the CREATE of another before anything is read or signed', async (t) => {
+  const d = await createDirectDriver(t);
+  const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim();
+  const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
+  const session = await openTab(t, d);
+  for (const purchaseId of [undefined, null, '', 7]) {
+    assert.throws(() => session.bindCreateJournal(adapter, purchaseId), { code: 'invalid_params' }, String(purchaseId));
+  }
+  const binding = session.bindCreateJournal(adapter, id);
+  adapter.useLane(binding.lane);
+  session.setRelayAccess(claimed.relayAccess.capability);
+  const send = (operationId) => session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId } }, { feeCeilingOs });
+  const refused = await send('pur_another');
+  assert.equal(refused.success, false);
+  assert.equal(refused.error.code, 'not_configured', JSON.stringify(refused));
+  assert.equal(d.journalRequests.length, 0);
+  assert.equal(d.signEvents.length, 0);
+  assert.equal(d.node.broadcasts.length, 0);
+  const answer = await send(id);
+  assert.equal(answer.success, true, JSON.stringify(answer));
+  assert.equal(d.signEvents.length, 1);
+});
+
+test('two tabs that both approved the CREATE on the bound journal give one signature and one send', async (t) => {
+  const d = await createDirectDriver(t);
+  const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim();
+  // The node still answers the nonce from before the send, as a node that lags behind does.
+  Object.defineProperty(d.node, 'nonce', { get: () => 0, set() {} });
+  let approvals = 0, bothApproved;
+  const both = new Promise((resolve) => { bothApproved = resolve; });
+  const approve = async () => { if (++approvals === 2) bothApproved(); await both; return true; };
+  const tabs = await Promise.all([1, 2].map(async () => {
+    const session = await openTab(t, d, { approve });
+    const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
+    adapter.useLane(session.bindCreateJournal(adapter, id).lane);
+    session.setRelayAccess(claimed.relayAccess.capability);
+    return session;
+  }));
+  const signedBefore = d.innerSignCalls.length;
+  const answers = await Promise.all(tabs.map((session) => session.request(
+    { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs })));
+  assert.equal(approvals, 2, 'both tabs passed their opening checks');
+  assert.equal(d.signEvents.length, 1, JSON.stringify(answers));
+  assert.equal(d.innerSignCalls.length - signedBefore, 1);
+  assert.equal(d.node.broadcasts.length, 1);
+  assert.deepEqual(answers.map((a) => a.success).sort(), [false, true]);
+  const refused = answers.find((a) => !a.success);
+  assert.equal(refused.error.code, 'outcome_unknown');
+  assert.equal(refused.error.cause, 'eb_lane_not_empty');
+  assert.equal(refused.data.hash, d.node.broadcasts[0].hash);
+  assert.equal(d.journalRequests.filter((r) => r.op === 'put').length, 2, 'one issued and one accepted put');
+});
+
+test('the largest record whose accepted form fits the journal is sent, and one byte more is refused before signing', async (t) => {
+  const d = await createDirectDriver(t, { directLargeRpc: true });
+  const { id, token, claimed, feeCeilingOs } = await d.seedAndClaim();
+  const run = async (label, shape) => {
+    const bodies = [];
+    let record = null;
+    // Keeps the record in memory: the mounted route holds this purchase to the smaller request that was claimed.
+    const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability,
+      boundedJson: async (_url, { body }) => {
+        const sent = JSON.parse(body);
+        if (sent.op === 'get') return { status: 200, json: { record } };
+        bodies.push(utf8Length(body));
+        record = sent.record;
+        return { status: 200, json: { record, stored: true } };
+      } });
+    const session = await openTab(t, d, { locks: createFakeLocks(), indexedDB: createFakeIndexedDb() });
+    adapter.useLane(session.bindCreateJournal(adapter, id).lane);
+    session.setRelayAccess(claimed.relayAccess.capability);
+    const signed = d.innerSignCalls.length, sent = d.node.broadcasts.length;
+    d.node.nonce = 0;
+    const request = await buildLargeCreateRequest(d, 'TEST-' + label, shape);
+    const answer = await session.request({ method: 'sendTransaction', params: [request], effect: { operationId: id } }, { feeCeilingOs });
+    return { answer, bodies, signed: d.innerSignCalls.length - signed, sent: d.node.broadcasts.length - sent };
+  };
+  const fits = await run('"'.repeat(19_435) + 'x'.repeat(5));
+  assert.equal(fits.answer.success, true, JSON.stringify(fits.answer.error));
+  assert.deepEqual(fits.bodies, [AGREEMENT_CREATE_JOURNAL_MAX_BYTES - 1, AGREEMENT_CREATE_JOURNAL_MAX_BYTES]);
+  assert.deepEqual([fits.signed, fits.sent], [1, 1]);
+  const over = await run('"'.repeat(19_436) + 'x'.repeat(3), { lineBreaks: 1 });
+  assert.deepEqual([over.bodies, over.signed, over.sent], [[], 0, 0], 'its accepted form would be one byte too long');
+  assert.equal(over.answer.success, false);
+  assert.equal(over.answer.error.code, 'journal_envelope_too_large', JSON.stringify(over.answer));
 });
 
 test('pre-sign size check, adapter over-limit check, reply cap, and full installed client bridge finish', async (t) => {
@@ -923,73 +1139,8 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     const { id, token, claimed, feeCeilingOs } = await d.seedAndClaim();
     const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
     const large = await largeAgreement(false);
-    // Build a valid TP-1 CREATE request whose candidate issued record + wrapper crosses the journal limit by 1+ bytes while the record alone fits.
-    const buyerDemos = new Demos();
-    await buyerDemos.connectWallet(d.mnemonic, { algorithm: 'ed25519' });
-    const sellerDemos = new Demos();
-    await sellerDemos.connectWallet(sellerDemos.newMnemonic(256), { algorithm: 'ed25519' });
-    const buyerDid = `did:demos:agent:${d.address.slice(2)}`;
-    const sellerDid = `did:demos:agent:${sellerDemos.getAddress().slice(2)}`;
-    const jobId = '1'.repeat(26);
-    const scope = {
-      payeeBoundAgreementVersion: '1',
-      derivedFromPattern: 'fixed-price',
-      jobId,
-      parties: [
-        { role: 'buyer', primaryClaim: buyerDid },
-        { role: 'seller', primaryClaim: sellerDid },
-      ],
-      terms: {
-        price: { currency: 'DEM' },
-        rail: { railId: 'demos-native:DEM', railVersion: 1 },
-        payoutBindings: [{ payeeAddress: sellerDemos.getAddress(), phaseIndex: 2, railId: 'demos-native:DEM' }],
-      },
-    };
-    const sigPlaceholders = scope.parties.map(({ primaryClaim }) => ({ party: primaryClaim, algorithm: 'ed25519', value: 'x'.repeat(86) }));
-    scope[''] = '';
-    const remArt = 24 * 1024 - utf8Length(canonicalize({ ...scope, signatures: sigPlaceholders }));
-    scope[''] = '"'.repeat(Math.floor(remArt / 2)) + 'x'.repeat(remArt % 2);
-    const chash = sha256Hex(canonicalize(scope));
-    const agreeMsg = `dacs-payee-bound-agreement:v1:${chash}`;
-    const [bs, ss] = await Promise.all([
-      buyerDemos.signMessage(agreeMsg, { algorithm: 'ed25519', raw: true }),
-      sellerDemos.signMessage(agreeMsg, { algorithm: 'ed25519', raw: true }),
-    ]);
-    const overArtifact = {
-      ...scope,
-      signatures: [
-        { party: buyerDid, algorithm: 'ed25519', value: Buffer.from(bs.data.replace(/^0x/, ''), 'hex').toString('base64url') },
-        { party: sellerDid, algorithm: 'ed25519', value: Buffer.from(ss.data.replace(/^0x/, ''), 'hex').toString('base64url') },
-      ],
-    };
-    const logicalAddress = `dacs3:agreement:${jobId}`;
-    const programName = logicalAddress.replaceAll(':', '%3A');
-    const nonce = d.node.nonce + 1;
-    const to = 'stor-' + sha256Hex(`${d.address}:${programName}:${nonce}:`).slice(0, 40);
-    const netBinding = {
-      source: 'devnet-agreement-transport/v1',
-      bindingVersion: 'dacs-demos-network-binding/v1',
-      network: NETWORK,
-      chainIdentity: CHAIN,
-      pinVersion: TP1_APPROVED_IDENTITY_RECORD.pinVersion,
-      endpoint: 'https://node.chain.invalid/',
-      transportAuthority: 'tp1-node',
-      bindingId: d.portalTransportBinding?.bindingId ?? d.h.app.services.switchOn.startupResult.binding.bindingId,
-      // Fill between the portal 64 KiB cap and the wallet's 96 KiB cap with worst-case escaped quotes
-      // so the candidate issued record + wrapper crosses the journal limit while the request passes the 96 KiB wallet check.
-      settlementPublication: {
-        policy: 'dacs-settlement-publication/v1',
-        artifactKind: 'SettlementEvidence',
-        phase: 'pay-dem',
-        railId: 'demos-native:DEM',
-        phaseIndex: 2,
-        authority: 'TEST-' + '"'.repeat(22_000),
-      },
-    };
-    const metadata = { logicalAddress, contentHash: chash, envelopeHash: sha256Hex(canonicalize(overArtifact)), artifactKind: 'Agreement', networkBinding: netBinding };
-    const op = { operation: 'CREATE_STORAGE_PROGRAM', storageAddress: to, programName, encoding: 'json', data: overArtifact, metadata, acl: { mode: 'public' }, salt: '', storageLocation: 'onchain' };
-    const content = { type: 'storageProgram', from: d.address, to, amount: 0, nonce, timestamp: d.clock.now(), network: NETWORK, chainIdentity: CHAIN, data: ['storageProgram', op], transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } };
-    const overReq = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: NETWORK, owner: buyerDid, artifactKind: 'Agreement', jobId, logicalAddress, contentHash: chash, envelopeHash: metadata.envelopeHash, transaction: { content, signature: null, hash: '', status: '', blockNumber: null } };
+    // The candidate issued record + wrapper crosses the journal limit while the request passes the 96 KiB wallet check.
+    const overReq = await buildLargeCreateRequest(d, 'TEST-' + '"'.repeat(22_000));
 
     // Use a session matching the oversized networkBinding (still valid TP-1 pin, real innerSigner, real checkEnvelope).
     const overSession = createSdkWalletSession({
@@ -1003,7 +1154,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     });
     st.after(() => overSession.lock());
     await overSession.importMnemonic(d.mnemonic);
-    const bOver = overSession.bindCreateJournal(adapter);
+    const bOver = overSession.bindCreateJournal(adapter, id);
     adapter.useLane(bOver.lane);
     overSession.setRelayAccess(claimed.relayAccess.capability);
     const beforeInner = d.innerSignCalls.length;
@@ -1212,7 +1363,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     st.after(() => plainSession.lock());
     await plainSession.importMnemonic(d.mnemonic);
     const adapter = createAgreementCreateJournal({ purchaseId: opId, token, journalCapability: claimed.journalCapability, boundedJson });
-    const binding = plainSession.bindCreateJournal(adapter);
+    const binding = plainSession.bindCreateJournal(adapter, opId);
     let passAnswer;
     try {
       adapter.useLane(binding.lane);
@@ -1271,7 +1422,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
 
     // Rule 3: after a restart, recovery stage5 signs nothing and sends nothing.
     const dialogs = [];
-    const recGate = createIntentGate({ approve: async (r) => { dialogs.push(r); return false; }, now: () => d.clock.now() });
+    const recGate = createIntentGate({ approve: async (r) => { dialogs.push(r); r.onShown?.(); return false; }, now: () => d.clock.now() });
     recGate.attach(plainSession);
     const stage5 = createStage5({ descriptors: {}, makeJournal: () => { throw new Error('must not make journal'); }, boundedJson: () => { throw new Error('must not call http'); }, session: {}, now: () => d.clock.now() });
     const recAns = await stage5({
