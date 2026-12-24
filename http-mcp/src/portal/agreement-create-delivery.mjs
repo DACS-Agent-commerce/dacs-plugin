@@ -112,9 +112,10 @@ export function retainedRetirementBinding(row) {
 
 /**
  * Creates the synchronous app store and the client's immediate wallet handoff. Store errors propagate. `signedLane` is
- * the signed relay's lane reader, or null; a recovery pass on a lane it reports signed is refused.
+ * the signed relay's lane reader; without one the call throws TypeError. A recovery pass on a lane it reports signed is refused.
  */
-export function createAgreementCreateDelivery({ db, starts, gates, now = () => Date.now(), random = randomBytes, signedLane = null }) {
+export function createAgreementCreateDelivery({ db, starts, gates, signedLane, now = () => Date.now(), random = randomBytes }) {
+  if (typeof signedLane !== 'function') throw new TypeError('signed_lane_reader_missing');
   const stored = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
   const signedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND wallet = ?
     AND lane_stage = 'signed' AND confirmed_hash = ?`);
@@ -155,8 +156,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     const cause = gates.bindingCause();
     return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
+  const wasFetched = operationId => stored.get(operationId)?.state === 'claimed';
   function signedCreate(operationId) {
-    if (!signedLane) return { provenSigned: false, mayBeSigned: false };
     try { const state = signedLane({ operationId, kind: 'create' }); if (state === 'signed' || state === 'unsigned') return { provenSigned: state === 'signed', mayBeSigned: state === 'signed' }; } catch {}
     return { provenSigned: false, mayBeSigned: true };
   }
@@ -327,7 +328,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       // A lane that signed through the relay is read back only: no pass, no capability.
-      if (signedLane?.({ operationId, kind: 'create' }) === 'signed') fail('signed_relay_recovery_unavailable');
+      if (signedLane({ operationId, kind: 'create' }) === 'signed') fail('signed_relay_recovery_unavailable');
       if (row?.state !== 'claimed') fail('not_claimed');
       if (closed(operation)) fail('closed');
       if (!live(operation, start)) fail('start_not_live');
@@ -355,7 +356,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, gate,
+    forOperation, releaseRecord, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

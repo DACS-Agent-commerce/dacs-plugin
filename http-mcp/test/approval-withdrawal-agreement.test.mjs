@@ -12,6 +12,8 @@ import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 
+const { OperationError } = await import('../src/operations.mjs');
+const { signedGrantRefusal } = await import('../src/portal/signed-grant-refusal.mjs');
 const { openDatabase } = await import('../src/store/database.mjs');
 const { createApprovalWithdrawal } = await import('../src/sdk/approval-withdrawal.mjs');
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
@@ -149,6 +151,19 @@ test('withdrawal before request, bind, claim, pass and grant refuses with approv
     await s.restart();
     await checkRefusedAndReadable(s);
   });
+});
+
+test('a grant refused for a withdrawal or a signed lane becomes a purchase refusal, and any other error stays as it is', () => {
+  const refusedFor = (causeCode) => Object.assign(new RelayAccessError(), { causeCode });
+  const withdrawn = refusedFor('approval_withdrawn'), answer = signedGrantRefusal(withdrawn);
+  assert.ok(answer instanceof OperationError);
+  assert.deepEqual([answer.code, answer.cause], ['approval_withdrawn', withdrawn]);
+  const signed = signedGrantRefusal(refusedFor('signed_relay_recovery_unavailable'));
+  assert.ok(signed instanceof OperationError);
+  assert.equal(signed.code, 'signed_relay_recovery_unavailable');
+  for (const other of [refusedFor('recovery_held'), new RelayAccessError(), Object.create({ causeCode: 'approval_withdrawn' }), new Error('approval_withdrawn'), null, undefined]) {
+    assert.equal(signedGrantRefusal(other), other);
+  }
 });
 
 test('two-connection race of withdrawal and claim: exactly one wins in both orders', async (t) => {

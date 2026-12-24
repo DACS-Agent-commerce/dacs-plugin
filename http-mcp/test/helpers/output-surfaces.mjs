@@ -185,7 +185,7 @@ async function withdrawal(world, path) {
     fixture.signedCreate = true;
     save.run('awaiting_approval', operation.id);
     const withNote = await request(path);
-    assert.equal(withNote.note, 'The order record may still be written and cost its storage and network fees; no payment follows.');
+    assert.equal(withNote.note, 'The order record may still be written and cost its storage and network fees; no payment follows. This purchase cannot go on, and the wallet that fetched its request stays locked for it.');
     classify(discovered, 'portal:POST ' + path, withNote, 'answer');
     reach(world, 'portal:POST ' + path, fixture.answer);
     fixture.signedCreate = false;
@@ -737,7 +737,7 @@ async function compose(env, mounted) {
       next();
     });
     const build = more => createPortalRouter({ ...options, purchases, identityActions, sellerIdentities,
-      createDelivery: { ...(options.createDelivery ?? { forOperation: () => null }), signedCreate: () => ({ provenSigned: fixture.signedCreate, mayBeSigned: fixture.signedCreate }) },
+      createDelivery: { ...(options.createDelivery ?? { forOperation: () => null }), signedCreate: () => ({ provenSigned: fixture.signedCreate, mayBeSigned: fixture.signedCreate }), wasFetched: () => fixture.signedCreate },
       startIntents: options.startIntents && createStartIntents({ ...options, purchases }), ...more });
     const built = [build()];
     // The same router with other switches; relayAccess is present when a server has the payment relay.

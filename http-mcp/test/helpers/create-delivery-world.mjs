@@ -13,6 +13,7 @@ import { createAgreementCreateRouter } from '../../src/portal/agreement-create-r
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createChallengeService } from '../../src/wallet/challenges.mjs';
 import { createRelayAccess } from '../../src/wallet/relay-access.mjs';
+import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { seedPurchase, testClock, recordingLogger, PUBLIC_ORIGIN, HOUR } from './relay-world.mjs';
@@ -77,7 +78,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
   const gateState = { on: true, cause: null, stopped: false, held: false };
   const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane, now: clock.now });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: signedLane ?? createSignedLaneReader({ db }), now: clock.now });
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
   const relayAccess = createRelayAccess({ db, now: clock.now });
   const start = () => starts.issue(load(), wallet.address);

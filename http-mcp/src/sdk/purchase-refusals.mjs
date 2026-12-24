@@ -37,6 +37,8 @@ export const deliveryOpenText = (id, { place = 'on this page', held = false } = 
 
 /** Fixed sentence when a withdrawal follows an Agreement transaction that the relay already admitted as signed, or whose lane state cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
+/** Fixed sentence when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. */
+export const WITHDRAWN_FETCHED_REQUEST_TEXT = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
 export function purchaseEndedText({ state, page }) {

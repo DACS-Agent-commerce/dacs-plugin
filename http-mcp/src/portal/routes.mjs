@@ -31,7 +31,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -496,11 +496,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const withdrawApproval = createApprovalWithdrawal({ db, now });
   router.post('/portal/api/purchase/:id/withdraw-approval', json, api(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token);
-    const mayBeSigned = transaction(db, () => {
+    const note = transaction(db, () => {
       withdrawApproval(operation.id, operation.accountId);
-      return createDelivery?.signedCreate?.(operation.id)?.mayBeSigned === true;
+      // Both sentences are about an Agreement that is not recorded yet.
+      return operation.state?.protocol?.agreement ? '' : [createDelivery?.signedCreate?.(operation.id)?.mayBeSigned && WITHDRAWN_SIGNED_CREATE_TEXT,
+        createDelivery?.wasFetched?.(operation.id) && WITHDRAWN_FETCHED_REQUEST_TEXT].filter(Boolean).join(' ');
     });
-    return { withdrawn: true, ...(mayBeSigned ? { note: WITHDRAWN_SIGNED_CREATE_TEXT } : {}) };
+    return { withdrawn: true, ...(note ? { note } : {}) };
   }));
   // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
   // that already signed gets neither and answers signed_relay_recovery_unavailable.

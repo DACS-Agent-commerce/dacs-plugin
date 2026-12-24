@@ -14,14 +14,16 @@ const { createApprovalWithdrawal, withWithdrawalGuard } = await import('../src/s
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createWalletRpcRouter } = await import('../src/portal/wallet-rpc.mjs');
-const { createSignedRelayAdmission } = await import('../src/wallet/signed-relay-admission.mjs');
+const { createSignedLaneReader, createSignedRelayAdmission } = await import('../src/wallet/signed-relay-admission.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { PUBLIC_ORIGIN, recordingLogger } = await import('./helpers/relay-world.mjs');
-const { approvePayment, broadcast, confirm, createFlow, createRequest, fee, finish, issue, lane, readCreate, signedWorld, storeRecord } = await import('./helpers/signed-relay-world.mjs');
+const { approvePayment, broadcast, confirm, createFlow, createRequest, fee, finish, issue, issuedCreate, lane, readCreate, signedWorld, storeRecord } = await import('./helpers/signed-relay-world.mjs');
 
-const EXPECTED_NOTE = 'The order record may still be written and cost its storage and network fees; no payment follows.';
-const count = (db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
+const MAY_BE_WRITTEN = 'The order record may still be written and cost its storage and network fees; no payment follows.';
+const STAYS_LOCKED = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
+const EXPECTED_NOTE = `${MAY_BE_WRITTEN} ${STAYS_LOCKED}`;
+const count =(db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
 async function withdrawViaRoute(t, s, delivery = s.w.delivery) {
   const { w } = s;
   const server = http.createServer(express().use(createPortalRouter({
@@ -50,8 +52,14 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     const s = await signedWorld(t), f = await createFlow(s);
     assert.equal(s.w.db.prepare('SELECT lane_stage FROM signed_relay_grants').get().lane_stage, 'unsigned');
     const withdrawn = await withdrawViaRoute(t, s);
-    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true }]);
-    assert.equal((await f.steps.bind()).status, 403);
+    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: STAYS_LOCKED }]);
+    // The relay answers with its own code, and its log names the cause.
+    for (const [phase, step] of [['bind', () => f.steps.bind()], ['confirmTx', () => f.steps.confirm(f.tx)]]) {
+      const refused = await step();
+      assert.deepEqual([refused.status, refused.body.error], [403, 'relay_access_denied'], phase);
+      const { event, fields } = JSON.parse(s.logger.lines.at(-1));
+      assert.deepEqual([event, fields], ['native_wallet_signed_refused', { phase, cause: 'approval_withdrawn' }]);
+    }
     assert.deepEqual([s.w.db.prepare('SELECT lane_stage FROM signed_relay_grants').get().lane_stage, s.node.confirms.length, s.node.broadcasts.length], ['unsigned', 0, 0]);
   });
 
@@ -131,6 +139,69 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
       error => error instanceof RelayAccessError && error.causeCode === 'approval_withdrawn');
     assert.equal(count(sPay.w.db, 'signed_relay_grants', "kind='pay'"), 0);
   });
+});
+
+test('the withdrawal answer tells of the order record and the wallet only while no Agreement is recorded', async (t) => {
+  const save = (s, status, protocol) => s.w.db.prepare("UPDATE operations SET status = ?, state = ? WHERE id = 'purchase'").run(status, JSON.stringify({ protocol }));
+  const recorded = { stage: 'agreed', agreement: { contentHash: 'agreement-1' } };
+  for (const status of ['awaiting_approval', 'approved']) {
+    await t.test(`signed lane, ${status}: both sentences without a recorded Agreement, none with one`, async (t) => {
+      for (const [protocol, body] of [[{ stage: 'agreement-signing' }, { withdrawn: true, note: EXPECTED_NOTE }], [recorded, { withdrawn: true }]]) {
+        const s = await signedWorld(t), f = await createFlow(s);
+        f.leaseId = await f.steps.lease();
+        await finish(f);
+        save(s, status, protocol);
+        const withdrawn = await withdrawViaRoute(t, s);
+        assert.deepEqual([withdrawn.status, withdrawn.body], [200, body]);
+        assert.equal(typeof s.w.db.prepare("SELECT withdrawn_at FROM operations WHERE id = 'purchase'").get().withdrawn_at, 'string');
+      }
+    });
+  }
+
+  await t.test('fetched request on an unsigned lane: none once the Agreement is recorded', async (t) => {
+    const s = await signedWorld(t);
+    await createFlow(s);
+    save(s, 'awaiting_approval', recorded);
+    const withdrawn = await withdrawViaRoute(t, s);
+    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true }]);
+  });
+
+  await t.test('a request that no wallet fetched, and a purchase without a request: none', async (t) => {
+    for (const prepare of [issuedCreate, async () => {}]) {
+      const s = await signedWorld(t);
+      await prepare(s);
+      const withdrawn = await withdrawViaRoute(t, s);
+      assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true }]);
+    }
+  });
+});
+
+test('the withdrawal route and the final send check read the lane inside a write transaction', async (t) => {
+  const s = await signedWorld(t), f = await createFlow(s), { w } = s;
+  f.leaseId = await f.steps.lease();
+  // The route reads the lane after the withdrawal is written and before it is committed.
+  const atRoute = [];
+  const signedCreate = (id) => {
+    atRoute.push([w.db.isTransaction, w.db.prepare('SELECT withdrawn_at FROM operations WHERE id = ?').get(id).withdrawn_at !== null]);
+    return w.delivery.signedCreate(id);
+  };
+  assert.equal((await withdrawViaRoute(t, s, { ...w.delivery, signedCreate })).body.note, EXPECTED_NOTE);
+  assert.deepEqual(atRoute, [[true, true]]);
+
+  const readLane = createSignedLaneReader({ db: w.db }), atSend = [];
+  const admission = createSignedRelayAdmission({
+    db: w.db, relayAccess: w.relayAccess, accounts: w.accounts, delivery: w.delivery, registeredNativeTransport: w.nativeTransport,
+    signedLane: (input) => { atSend.push(w.db.isTransaction); return readLane(input); },
+    currentBinding: () => ({ current: true, binding: w.binding }), stopped: () => false,
+    clientNamespace, feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS, now: s.clock.now,
+  });
+  const body = confirm(f.tx), access = w.relayAccess.admit({ presented: f.relay.capability, wallet: s.wallet.address, phase: 'rpc' });
+  const { requestHash } = admission.admitExecute({ access, rawBody: Buffer.from(JSON.stringify(body)), body, headers: s.header() });
+  const mayGo = admission.currentAuthorization({ access, requestHash, nativeTransport: w.nativeTransport });
+  atSend.length = 0;
+  assert.equal(mayGo(), true);
+  assert.deepEqual(atSend, [true]);
+  assert.equal(w.db.isTransaction, false);
 });
 
 test('lost broadcast answer after withdrawal, then restart and read back, with one send in total', async (t) => {

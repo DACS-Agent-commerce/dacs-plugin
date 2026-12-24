@@ -71,7 +71,7 @@ async function claimedFlow(s) {
   };
 }
 
-test('Condition A: refused retire() changes nothing; result event, signed lane, and unreadable lane refuse; signed record still finishes once; null signedLane behaves as before', async (t) => {
+test('Condition A: refused retire() changes nothing; result event, signed lane, and unreadable lane refuse; signed record still finishes once; an unsigned lane is retired', async (t) => {
   await t.test('retire() refuses readback_only when an event of kind result is saved, changing nothing', async (t) => {
     const s = await signedWorld(t), f = await claimedFlow(s);
     s.w.delivery.appendEvent({ deliveryId: f.deliveryId, kind: 'result', body: { state: 'submitted', hash: f.tx.hash } });
@@ -116,18 +116,23 @@ test('Condition A: refused retire() changes nothing; result event, signed lane, 
     }
   });
 
-  await t.test('without a signedLane (null), retire() works as before', async (t) => {
+  await t.test('on an unsigned lane, retire() saves pending-retirement and then retired', async (t) => {
     const s = await signedWorld(t), f = await claimedFlow(s);
-    const nullLaneDelivery = createAgreementCreateDelivery({
-      db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: null,
-      gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
-    });
-    assert.deepEqual(nullLaneDelivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: null }),
+    assert.deepEqual(s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: null }),
       { state: 'pending-retirement' });
-    assert.deepEqual(nullLaneDelivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }),
+    assert.deepEqual(s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }),
       { state: 'retired' });
     assert.equal(f.deliveryId, deliveryRow(s.w.db).delivery_id);
   });
+});
+
+test('a delivery is made only with a lane reader', async (t) => {
+  const s = await signedWorld(t), gates = { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false };
+  const make = (more) => createAgreementCreateDelivery({ db: s.w.db, starts: s.w.starts, now: s.clock.now, gates, ...more });
+  for (const more of [{}, { signedLane: undefined }, { signedLane: null }, { signedLane: 'unsigned' }, { signedLane: {} }]) {
+    assert.throws(() => make(more), { name: 'TypeError', message: 'signed_lane_reader_missing' });
+  }
+  assert.equal(typeof make({ signedLane: () => 'unsigned' }).retire, 'function');
 });
 
 test('Condition B: two-connection races between relay admission and retire() execute check and write in one transaction in both orders', async (t) => {
