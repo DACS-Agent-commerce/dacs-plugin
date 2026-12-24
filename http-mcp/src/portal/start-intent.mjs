@@ -67,8 +67,15 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
   function linked(operation, wallet) {
     return operation.terms.buyer.wallet === wallet && accounts.walletOwner(wallet) === operation.accountId;
   }
+  function revoke(operationId) {
+    arrivals.delete(operationId);
+    const previous = latest.get(operationId);
+    if (previous) { records.delete(previous); latest.delete(operationId); }
+  }
+
   function admit(operationId, token, recordId) {
     const operation = purchases.portalOperation(operationId, token);
+    if (operation.status !== 'agreement_pending') throw refused('this purchase is no longer open');
     const record = typeof recordId === 'string' ? records.get(recordId) : undefined;
     // arrive() drops a purchase's previous record, so a replaced one is unknown.
     if (!record) throw refused('this purchase start is unknown or was replaced');
@@ -97,11 +104,13 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         if (!chain) throw new OperationError('not_configured', 'no chain reader is configured for the wallet write plan');
         plannedNonce = (await chain.getAddressNonce(wallet)) + 1;
       }
-      // No await from here to issue(): still the newest Start, still linked.
+      // No await from here to issue(): still the newest Start, still open, still linked.
       if (arrivals.get(operation.id) !== mine) throw refused('a newer start for this purchase arrived');
-      if (!linked(r.operation, wallet)) throw refused('the wallet is no longer linked to this purchase account');
+      const current = purchases.portalOperation(operation.id, req.body?.token);
+      if (current.status !== 'agreement_pending') throw refused('this purchase is no longer open');
+      if (!linked(current, wallet)) throw refused('the wallet is no longer linked to this purchase account');
       arrivals.delete(operation.id);
-      const record = issue(r.operation, wallet);
+      const record = issue(current, wallet);
       const p = r.operation.state.protocol;
       return purchaseView(r.operation, { start: {
         intent: { id: record.id, expiresAt: new Date(record.expiresAt).toISOString() },
@@ -129,5 +138,5 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }));
   }
 
-  return { mount, issue, admit, current: operationId => records.get(latest.get(operationId)) ?? null, get: recordId => records.get(recordId) ?? null };
+  return { mount, issue, admit, revoke, current: operationId => records.get(latest.get(operationId)) ?? null, get: recordId => records.get(recordId) ?? null };
 }

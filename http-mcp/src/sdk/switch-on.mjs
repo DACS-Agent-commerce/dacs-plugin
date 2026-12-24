@@ -76,6 +76,7 @@ import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
+import { createRestartCancel } from './restart-readback.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -1083,10 +1084,21 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitBuyer('cancel', { accountId, operationId }), ended = end({ accountId, operationId, why });
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
+  async function cancelPurchase(name, args) {
+    if (!held.has(args?.operationId)) return actAndRelease(name, args);
+    let buyer;
+    try { buyer = admitBuyer(name, args); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      assertPurchasePathOpen(name);
+      throw new OperationError('recovery_held', 'the saved purchase state is unreadable, so this purchase was not cancelled',
+        { cause: held.get(args.operationId), reason: 'state_unreadable' });
+    }
+    return cancelHeld({ ...buyer, operationId: args.operationId });
+  }
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
-      const result = await (['cancel', 'prepare'].includes(name) ? actAndRelease : act)(name, args);
+      const result = await (name === 'cancel' ? cancelPurchase : name === 'prepare' ? actAndRelease : act)(name, args);
       // This member needs action admission but returns only a wallet lane read.
       if (name === 'nativePaymentLane') buyerFor(args);
       const answered = result?.operation;
@@ -1109,6 +1121,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf });
   sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
+  const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped, now });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db });

@@ -4,7 +4,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { agreementRequestHash, createCoordinateStore, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
-import { createOperationStore } from '../operations.mjs';
+import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { openDatabase, transaction } from '../store/database.mjs';
 import { createRecoveryRows } from './purchase-recovery.mjs';
@@ -253,4 +253,98 @@ export function startRestartReadback({ due, check, close, drain, logger, now, bo
     .then(close)
     .catch((error) => logger.warn('purchase_restart_readback_close_failed', { cause: error?.code ?? 'unknown' }));
   return () => { control.abort(); return running.then(drain); };
+}
+
+const CANCELLABLE_STATUSES = new Set(['agreement_pending', 'awaiting_approval', 'approved']);
+const CANCELLABLE_STAGES = new Set(['prepared', 'identity', 'agreement-planning', 'agreement-signing']);
+const BLOCKING_EVENTS = new Set(['protocol_wallet_anchor_intent', 'payment_handoff', 'broadcast_reported', 'settled_verified', DELIVERY_STARTED]);
+const CANCELLABLE_CAUSES = new Set(['recovery_readback_only', 'recovery_row_missing']);
+const BLOCKING_PROTOCOL = [
+  ['agreement', 'agreement_present', 'an Agreement is already recorded'],
+  ['signatures', 'signatures_present', 'Agreement signatures are already recorded'],
+  ['walletAnchorClaimed', 'anchor_claimed', 'an Agreement anchor was already claimed'],
+  ['paymentEvidence', 'payment_evidence_present', 'payment evidence is already recorded'],
+  ['delivery', 'delivery_present', 'delivery state is already recorded'],
+  ['bundle', 'bundle_present', 'a completion bundle is already recorded'],
+];
+const BLOCKING_TABLES = [
+  ['write_coordinates', 'payment_coordinates_present', 'payment coordinates exist for this purchase'],
+  ['purchase_wallet_reports', 'wallet_report_present', 'a wallet report exists for this purchase'],
+  ['relay_capabilities', 'relay_capability_present', 'a wallet relay capability was issued for this purchase'],
+  ['signed_relay_grants', 'signed_grant_present', 'a signed relay grant exists for this purchase'],
+];
+const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * Cancels a purchase held after a restart when its saved state, read under the purchase's own SQLite write lock,
+ * proves that nothing was signed, claimed, issued or sent (no Agreement, hold, payment or delivery). Kills any
+ * saved approval (`withdrawn_at`) and marks any recovery row `terminal` in the same transaction.
+ */
+export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now }) {
+  const pausedRow = db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id IN (?, '*') LIMIT 1");
+  const rawOp = db.prepare("SELECT status, terms, state FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
+  const recoveryRow = db.prepare('SELECT account_id, wallet, binding_generation, startup_binding_digest FROM purchase_session_recovery WHERE operation_id = ?');
+  const deliveryRow = db.prepare('SELECT state FROM agreement_create_deliveries WHERE operation_id = ? LIMIT 1');
+  const tableChecks = BLOCKING_TABLES.map(([table, reason, detail]) => [db.prepare(`SELECT 1 FROM ${table} WHERE operation_id = ? LIMIT 1`), reason, detail]);
+  const opEvents = db.prepare('SELECT type FROM operation_events WHERE operation_id = ? ORDER BY seq');
+  const withdraw = db.prepare('UPDATE operations SET withdrawn_at = COALESCE(withdrawn_at, ?) WHERE id = ?');
+  const finishRecovery = db.prepare("UPDATE purchase_session_recovery SET state = 'terminal', revision = revision + 1, updated_at = ? WHERE operation_id = ? AND state <> 'terminal'");
+
+  return async function cancelHeld({ accountId, operationId, wallet }) {
+    if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
+    const cause = held.get(operationId);
+    const refuse = (reason, detail) => { throw new OperationError('recovery_held', `${detail}, so this purchase was not cancelled`, { cause, reason }); };
+    if (!CANCELLABLE_CAUSES.has(cause)) refuse('hold_cause_refused', `purchase hold (${cause ?? 'unknown'}) cannot be cancelled`);
+    const preview = rawOp.get(operationId, accountId);
+    if (!preview) throw new OperationError('not_found', 'operation not found');
+    let previewJobId = null;
+    try { previewJobId = JSON.parse(preview.terms)?.protocol?.jobId ?? null; } catch { refuse('state_unreadable', 'the saved purchase terms are unreadable'); }
+    const journal = journalOf?.();
+    if (journal && previewJobId) {
+      let entries;
+      try { entries = await journal.entries(); } catch { refuse('journal_unreadable', 'the wallet journal is unreadable'); }
+      const target = `dacs3:agreement:${previewJobId}`;
+      if (entries.some(([, value]) => value?.logicalAddress === target || value?.approved?.logicalAddress === target)) {
+        refuse('journal_plan_present', 'a wallet journal record exists for this purchase');
+      }
+    }
+    const result = transaction(db, () => {
+      if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
+      if (pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'writes for this purchase are suspended, so it was not cancelled');
+      if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
+      const row = rawOp.get(operationId, accountId);
+      if (!row) throw new OperationError('not_found', 'operation not found');
+      if (row.status === 'cancelled') return { operation: ops.get(accountId, operationId), cancelled: true };
+      if (!CANCELLABLE_STATUSES.has(row.status)) refuse('status_not_cancellable', `purchase status ${row.status} does not prove nothing was signed, claimed, issued or sent`);
+      let terms, state;
+      try { terms = JSON.parse(row.terms); state = JSON.parse(row.state); } catch { refuse('state_unreadable', 'the saved purchase state is unreadable'); }
+      if (!plainObject(terms) || !plainObject(state) || terms.buyer?.wallet !== wallet || !plainObject(terms.protocol)) {
+        refuse('state_unreadable', 'the saved purchase state is incomplete or unreadable');
+      }
+      const rec = recoveryRow.get(operationId);
+      if (rec && (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)
+        || rec.startup_binding_digest !== currentBindingDigest())) refuse('context_changed', 'the saved recovery context changed');
+      const p = state.protocol;
+      if (p !== undefined && !plainObject(p)) refuse('state_unreadable', 'the saved protocol state is unreadable');
+      for (const [key, reason, detail] of BLOCKING_PROTOCOL) if (p?.[key]) refuse(reason, detail);
+      if (Array.isArray(p?.attempts) && p.attempts.length > 0) refuse('attempts_present', 'a write attempt is already recorded');
+      if (p?.stage && !CANCELLABLE_STAGES.has(p.stage)) refuse('stage_not_cancellable', `protocol stage ${p.stage} does not prove nothing was signed or sent`);
+      const del = deliveryRow.get(operationId);
+      if (del) refuse('delivery_row_present', `an Agreement CREATE delivery (${del.state}) exists for this purchase`);
+      for (const [stmt, reason, detail] of tableChecks) if (stmt.get(operationId)) refuse(reason, detail);
+      if (opEvents.all(operationId).some(({ type }) => BLOCKING_EVENTS.has(type))) {
+        refuse('effect_event_present', 'a wallet hold, payment or delivery event exists for this purchase');
+      }
+      const at = now();
+      if (!Number.isSafeInteger(at)) refuse('clock_unreadable', 'the server clock is unreadable');
+      const iso = new Date(at).toISOString();
+      ops.transition(operationId, row.status, 'cancelled', { data: { reason: 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent' } });
+      withdraw.run(iso, operationId);
+      finishRecovery.run(iso, operationId);
+      return { operation: ops.get(accountId, operationId), cancelled: true, message: `Cancelled ${operationId}. Nothing was signed, claimed, issued or sent.` };
+    });
+    held.delete(operationId);
+    starts?.revoke?.(operationId);
+    return result;
+  };
 }
