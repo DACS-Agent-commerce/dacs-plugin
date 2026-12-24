@@ -279,7 +279,8 @@ function changeProof(answer) {
 }
 /** A session answer that the seller signed once more, with these members in its proof. */
 function signAgain(answer, changes) {
-  const { signature: _, ...own } = JSON.parse(answer.headers[SESSION_PROOF]), proof = { ...own, ...changes };
+  const proof = { ...JSON.parse(answer.headers[SESSION_PROOF]), ...changes };
+  delete proof.signature;
   const signature = SELLER.sign(`dacs-session-answer:v1:${canonicalize(proof)}`).toString('base64url');
   return { ...answer, headers: { ...answer.headers, [SESSION_PROOF]: canonicalize({ ...proof, signature }) } };
 }

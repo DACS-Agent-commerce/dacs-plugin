@@ -1448,6 +1448,7 @@ test('invalid enrollment or saved job evidence stops at its first failed check',
     asked.chain(message);
     if (!hasWrongKey || message !== PROOF) return undefined;
     const { version, ...request } = data;
+    assert.equal(version, 1);
     return Response.json(signEnrollmentAnswer({ request, block: { height: 1200, blockHash: 'c'.repeat(64) }, wrongKey: true }));
   } });
   const effects = () => effectsOf(w, { entry: openerEntry, asked }), before = effects(), files = filesUnder(w.dir), spent = { ...before, nodeRequests: undefined, directoryRequests: undefined };
