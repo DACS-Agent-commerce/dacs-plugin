@@ -11,7 +11,7 @@ import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-cli
 import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
 import * as installedReceipts from '@kynesyslabs/dacs-client/dacs/sr2-receipts';
 import { PURCHASE_LIMITS } from '../src/config.mjs';
-import { NATIVE_SESSION_PARTS, PURCHASE_SERVICE_ACTIVE, readActivationSeams } from '../src/sdk/activation-seams.mjs';
+import { NATIVE_SESSION_PARTS, PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS, readActivationSeams } from '../src/sdk/activation-seams.mjs';
 import { BUYER_MANDATE_CAP_OS, checkNativeInputs, createNativeSessionCapabilities } from '../src/sdk/native-session-capabilities.mjs';
 import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import * as composition from '../src/sdk/switch-on.mjs';
@@ -586,7 +586,13 @@ test('a portal purchase action on a prepared purchase stays held before any list
     const page = await postJson(world.h, `/portal/api/purchase/${prepared.id}/challenge`, { token: args.token, address: wallet });
     assert.deepEqual([page.status, page.body.error], [409, HELD.code]);
     await assert.rejects(purchases.issueApprovalChallenge(args), HELD);
-    await assert.rejects(composition.invokeBuyerBegin(purchases, { accountId, wallet, action: 'agreementBeginRequest', args }), HELD);
+    const saved = databaseRows(world.h.app.db);
+    for (const action of SESSION_BEGIN_ACTIONS) {
+      for (const named of [accountId, 'another']) {
+        await assert.rejects(composition.invokeBuyerBegin(purchases, { accountId: named, wallet, action, args }), HELD, `${action}: the hold answers before the buyer is compared`);
+        assert.deepEqual([recoveryRow(world.h, prepared.id), databaseRows(world.h.app.db)], [undefined, saved], `${action}: nothing was reserved`);
+      }
+    }
   }
   assert.equal(world.verifierCalls.length, verified, 'no Listing was verified');
   assert.deepEqual([...new Set(recorder.calls.filter(({ reader }) => !reader).map(({ name }) => name))], ['prepare'], "no session service was asked for a later action");

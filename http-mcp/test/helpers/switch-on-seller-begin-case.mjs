@@ -1,7 +1,7 @@
 // Isolated child test for per-buyer seller selection, approval reader methods,
 // reader/scope refusals and begin-entry authentication controls with the
-// purchase hold lifted. Positive invokeBuyerBegin dispatch is left out because
-// purchase-recovery omits the two private begin actions from GATED_EFFECTS.
+// purchase hold lifted. Its begin steps go straight to the seller gate; those
+// through invokeBuyerBegin are in begin-admission.test.mjs.
 // No static app, test-world or client-root imports.
 import test from 'node:test';
 import assert from 'node:assert/strict';

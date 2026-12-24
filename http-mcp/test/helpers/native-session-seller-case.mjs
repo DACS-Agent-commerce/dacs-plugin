@@ -1,7 +1,6 @@
 // Isolated child test for signed-offer prepare, internal connector scoping and
-// pre-dispatch resolver isolation with the purchase hold lifted. Positive begin
-// dispatch through invokeBuyerBegin is left out here because purchase-recovery
-// omits the two private begin actions from GATED_EFFECTS (reported separately).
+// pre-dispatch resolver isolation with the purchase hold lifted. The begin
+// steps through invokeBuyerBegin are in begin-admission.test.mjs.
 // No static app, test-world or client-root imports.
 import test from 'node:test';
 import assert from 'node:assert/strict';

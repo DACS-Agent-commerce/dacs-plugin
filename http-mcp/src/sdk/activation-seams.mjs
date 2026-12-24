@@ -44,6 +44,8 @@ export const PURCHASE_SERVICE_PASSIVE = Object.freeze(['status', 'portalOperatio
 export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
   'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan',
   'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', ...SESSION_RENEWALS]);
+// The two private steps that open a seller session. They reserve like a purchase action and are no member of the service.
+export const SESSION_BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
 
 /**
  * The root supplies the fee ceiling and four of the native session functions. Other factories belong to their own subpaths.

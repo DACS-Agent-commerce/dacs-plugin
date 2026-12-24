@@ -67,7 +67,7 @@ import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/si
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
-import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_RENEWALS, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
+import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_BEGIN_ACTIONS, SESSION_RENEWALS, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
@@ -86,10 +86,8 @@ const preparedOwners = new WeakMap();
 const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
 // The two steps that approve or hand out a payment, which a withdrawn purchase refuses.
 const WITHDRAWABLE_ACTIONS = new Set(['approve', 'prepareHandoff']);
-// The two private steps that open a seller session. Neither is a facade member.
-const BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
 // The steps of an order up to its seller commitment, the begin steps and the Start flow's own steps included.
-const ORDER_ACTIONS = new Set([...BEGIN_ACTIONS, 'issueApprovalChallenge', 'agreementIdentity', 'agreementPlan', 'agreementSubmit',
+const ORDER_ACTIONS = new Set([...SESSION_BEGIN_ACTIONS, 'issueApprovalChallenge', 'agreementIdentity', 'agreementPlan', 'agreementSubmit',
   'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept']);
 const COMPLETION_ACTIONS = new Set(['completionRequest', 'completionCountersign']);
 // These continue a paid purchase once its seller commitment is saved; before it, a recheck continues the order.
@@ -559,7 +557,7 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }) 
 }
 
 function assertBeginAction(action) {
-  if (!BEGIN_ACTIONS.includes(action)) throw new TypeError(`${action} does not begin a seller session`);
+  if (!SESSION_BEGIN_ACTIONS.includes(action)) throw new TypeError(`${action} does not begin a seller session`);
 }
 
 const isSyncFunction = (value) => typeof value === 'function' && Object.prototype.toString.call(value) !== '[object AsyncFunction]';
@@ -1082,11 +1080,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const purchases = Object.freeze(facade);
   // A seller session's two begin steps for the buyer `accountId` and `wallet`, behind the same admission as a purchase
-  // action; throws TypeError for any other action and not_found when the purchase is another buyer's.
+  // action; throws TypeError for any other action, and not_found before anything is reserved when the purchase is another
+  // buyer's.
   async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
     assertBeginAction(action);
-    const buyer = admitAction(action, args);
+    const buyer = admitBuyer(action, args);
     if (buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
+    admitEffect({ operationId: args.operationId, accountId, wallet, effect: action });
     return sellerGate.dispatchBuyerBegin({ accountId, wallet, action, args });
   }
   // The slot takes only the verifier and admission of a session this facade opened.
