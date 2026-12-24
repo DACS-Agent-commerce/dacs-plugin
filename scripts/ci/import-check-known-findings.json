@@ -1425,6 +1425,14 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/daily-limit.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/spend.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/directory.mjs",
       "kind": "computed-member-read",
       "detail": "raw.revocation[member]",
