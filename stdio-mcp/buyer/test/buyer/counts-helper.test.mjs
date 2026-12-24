@@ -270,7 +270,7 @@ test('the Listing fixtures keep their bytes without a time and follow a time tha
 const START = {purchaseId: 'test', terms: {listingId: 'fixture-report', version: 1, seller: CLAIM, payee: PAYEE, price: {amount: '1'}}, request: 'one report', feeCeiling: '18',
   capRemaining: '200', termsHash: 'a'.repeat(64), evidenceMode: 'simulated-fixture', intent: {writes: [{kind: 'delegation', payloadHash: 'd'},
     {kind: 'identity-presentation', messageHash: 'i'}, {kind: 'agreement-signature', agreementHash: 'g'}, {kind: 'agreement-anchor', createPayloadHash: 'c'}]}};
-const cards = {1: ['<b>BUY fixture-report</b>', '<td>Approval</td><td>Start</td>']}, unavailable = {message: 'approval unavailable'};
+const cards = {1: ['<b>BUY fixture-report</b>', '<td>Approval</td><td>Start</td>'], create: ['create'], 2: ['pay'], payment: ['payment']}, unavailable = {message: 'approval unavailable'};
 
 test('the page driver approves a page once and never twice', async t => {
   const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url)), pageChild = fileURLToPath(new URL('../helpers/page-child.mjs', import.meta.url));
@@ -348,7 +348,7 @@ test('the second press sends the same form to the same page, and only a refusal 
   assert.equal(closed.requests.length, 2);
 });
 
-test('the page driver submits nothing for a wrong card, an extra link or a purchase that is over', async t => {
+test('the page driver submits nothing for a wrong card, an extra link, a second selection or a purchase that is over', async t => {
   const posts = ({requests}) => requests.filter(([method]) => method === 'POST').length;
   const wrong = await pageDouble(t, [200], '<b>BUY another-report</b>');
   await assert.rejects(driverFor([wrong.link]).approve(1), {message: 'the page shows another card'});
@@ -358,6 +358,19 @@ test('the page driver submits nothing for a wrong card, an extra link or a purch
   const refusing = await pageDouble(t, [410]), once = driverFor([refusing.link]);
   await assert.rejects(once.approve(1), {message: 'the approval was refused'});
   assert.deepEqual([posts(wrong), posts(extra), posts(refusing), two.approved, once.approved], [0, 0, 1, [], []]);
+  const late = await pageDouble(t, [200]), ended = driverFor([late.link], Promise.resolve());
+  await new Promise(setImmediate);
+  await assert.rejects(ended.approve(1), unavailable);
+  assert.deepEqual([ended.seen, late.requests], [1, []]);
+  const single = await pageDouble(t, [200]), shown = Promise.withResolvers(), errors = [];
+  const one = createPageDriver({links: (async function* () { yield await shown.promise; })(), pending: new Promise(() => {}), cards});
+  const first = one.approve(1);
+  one.approve(1).catch(({message}) => errors.push(message));
+  await new Promise(setImmediate);
+  assert.deepEqual(errors, ['approval unavailable'], 'the second selection is refused while the first one waits');
+  shown.resolve(single.link);
+  await first;
+  assert.deepEqual([posts(single), one.approved], [1, [1]]);
   const other = 'http://localhost:1/a/secret';
   await assert.rejects(driverFor([other]).approve(1), error => error.message === 'not an approval link' && !inspect(error).includes('secret'));
   await assert.rejects(driverFor([]).approve(1), unavailable, 'no link can come');
