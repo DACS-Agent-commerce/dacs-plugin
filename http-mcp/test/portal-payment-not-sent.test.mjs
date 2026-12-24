@@ -16,11 +16,11 @@ const native = (more = {}) => ({ evidence: { protocol: { stage: 'agreement-ancho
 const NOT_SENT = { paymentNotSent: true, paymentStatus: STATUS, verification: { outcome: 'no_transaction_reported' } };
 const times = (text, part) => text.split(part).length - 1;
 
-/** Opens `page` on the purchase `initial`. A payment is answered by `wallet`, and its report by the view `reported`. */
-async function open(page, initial, { shared = tabStorage(), wallet, reported } = {}) {
+/** Opens `page` on the purchase `initial`. A payment is answered by `wallet`, its report by the view `reported`, and a re-check by `rechecked`. */
+async function open(page, initial, { shared = tabStorage(), wallet, reported, rechecked = initial } = {}) {
   const h = portalHarness(initial, async (path, _body, enrich) => {
     if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...native() }), payload: enrich.payment({ nonce: 7 }) } };
-    return { ok: true, data: enrich(path.endsWith('/report') ? reported : initial) };
+    return { ok: true, data: enrich(path.endsWith('/report') ? reported : path.endsWith('/recheck') ? rechecked : initial) };
   }, { page, auto: page === 'auto-advance', pageSdk: true, domain: DOMAIN, profile: PROFILE, shared });
   h.context.fakeProvider.request = async (request) => { h.wallet.push(request); return wallet(request); };
   const flow = h.document.getElementById('flow');
@@ -77,6 +77,18 @@ for (const page of PAGES) {
       assert.deepEqual([times(text, OWN), /may have been sent/.test(text)], own ? [1, false] : [0, true], text);
       assert.equal(h.wallet.filter(({ method }) => method === 'sendTransaction').length, 1);
     }
+  });
+
+  test(`${page} page: after its own message stopped holding, the page shows the warning alone`, async () => {
+    const h = await open(page, { status: 'approved', ...native() }, { reported: { status: 'payment_handoff', ...native(), ...NOT_SENT, writesSuspended: true },
+      rechecked: { status: 'payment_uncertain', ...native(), ...NOT_SENT },
+      wallet: ({ method }) => (method === 'readEffectHistory' ? { success: true, data: { lane: '["pay","TEST",7]', hash: null, records: [] } }
+        : { success: false, data: null, error: { code: 'user_rejected', message: 'TEST declined' } }) });
+    await h.click('Send payment from wallet');
+    assert.equal(times(h.text(), OWN), 1, h.text());
+    await h.click('Re-check DACS steps');
+    const text = h.text();
+    assert.deepEqual([text.includes('payment_uncertain'), text.includes('Nothing was paid'), times(text, STATUS)], [true, false, 1], text);
   });
 
   test(`${page} page: each re-check button is followed by the line that says what a press may do, and no other page has that line`, async () => {

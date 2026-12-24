@@ -69,6 +69,12 @@ test('a reported hash that the client does not know keeps the member away', asyn
   assert.deepEqual([shown(kept), kept.walletReports.length, w.coordinates(order).reportedTxHash, await read(w, order)], ['absent', 1, null, 'absent']);
   w.h.app.db.prepare('DELETE FROM purchase_wallet_reports WHERE operation_id = ?').run(order.id);
   assert.equal(await read(w, order), true, 'only that kept report kept the member away');
+  // The client's own record of the payment names a hash too, also where no event tells of it.
+  const name = (hash) => w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run(hash, order.id);
+  name('c'.repeat(64));
+  assert.equal(await read(w, order), 'absent');
+  name(null);
+  assert.equal(await read(w, order), true);
 });
 
 test('a reported hash that cannot be read keeps the member away', async (t) => {
