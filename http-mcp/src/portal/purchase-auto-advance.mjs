@@ -106,7 +106,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       if(disposed)return null;
       if(refused(error))refuse(error);
       else if(!recoverable(error)){stopped=true;clear();end();notice(error.message,'bad');}
-      else{recovering=true;delay=Math.min(delay*2,8000);checking(error);}
+      else{recovering=!stopped;delay=Math.min(delay*2,8000);checking(error);}
       return null;
     }).finally(()=>{inflight=null;schedule();});
     return inflight;
@@ -122,7 +122,9 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       if(disposed)return true;
       if(refused(error)){refuse(error);return true;}
       if(!recoverable(error))return false;
-      conflict(error);recovering=true;delay=500;
+      // Once the automatic checks have ended, no later one would clear the lock: the error is shown and the buttons stay usable.
+      conflict(error);if(stopped)return false;
+      recovering=true;delay=500;
       checking(error);schedule();return true;
     },
     get recovering(){return recovering;},

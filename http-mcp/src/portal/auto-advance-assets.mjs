@@ -25,7 +25,7 @@ export function autoAdvancePortalSource(source){
   replace("for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = false;", "for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = purchaseAuto?.recovering===true;");
   // An action that waited for a read during teardown does not start.
   replace("    const all = [...document.querySelectorAll(LOCKABLE)];", "    await purchaseAuto?.pause();\n    if(purchaseAuto?.disposed)return;\n    const all = [...document.querySelectorAll(LOCKABLE)];");
-  replace("      await fn();\n    } catch (error) {\n      log(error.message, 'bad');", "      await fn();\n    } catch (error) {\n      if(!purchaseAuto?.recover(error))log(error.message, 'bad');");
+  replace("      await fn();\n    } catch (error) {\n      log(error.message, 'bad');", "      await fn();\n    } catch (error) {\n      if(!purchaseAuto?.recover(error)||error.outcomeUnknown)log(error.message, 'bad');");
   replace("      busy = false;\n      // Re-enable", "      busy = false;\n      purchaseAuto?.resume();\n      // Re-enable");
   replace("    await embedded.ready;", "    await embedded.ready;\n    if(!embedded.getPublicState().locked)purchaseIdle?.unlocked();");
   replace("  provider = embeddedProvider;", "  if(purchaseIdle?.unlocked()===false)return;\n  provider = embeddedProvider;");

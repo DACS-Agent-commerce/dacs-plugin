@@ -729,6 +729,75 @@ test('auto-advance page: Re-check DACS steps stays enabled and works after a pen
   }
 });
 
+// A settled purchase in a stage where the automatic checks stop.
+const SETTLED_DEFERRED = { nativePayment: {}, layers: LAYERS, stage: 'delivery-ready', delivery: { evidencePublication: 'deferred-to-explicit-sdk-finaliser' } };
+const settleDeferred = (world, id) => world.db.prepare("UPDATE operations SET status = 'settled_verified', state = json_set(state, '$.reportedTxHash', ?, '$.protocol', json(?)) WHERE id = ?")
+  .run(HASH_1, JSON.stringify(SETTLED_DEFERRED), id);
+
+for (const answered of ['not found yet', 'settled']) {
+  test(`auto-advance page: a report answered at once (${answered}) keeps the warning not to pay again and its hash in the log, and Re-check DACS steps works`, async (t) => {
+    let w;
+    w = await pageWorld(t, 'on', 'auto-advance', {
+      activeReport: async (args) => {
+        if (answered === 'settled') settleDeferred(w.world, args.operationId);
+        else w.world.db.prepare("UPDATE operations SET status = 'broadcast_reported', state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
+        return { operation: w.world.purchases.portalOperation(args.operationId, args.token), verification: { outcome: answered === 'settled' ? 'verified' : 'unavailable' } };
+      },
+    });
+    const p = w.seed('auto-answered-at-once', 'approved');
+    const { h, sent, text, labels, button, click } = await w.open(p, {
+      reply: { success: false, data: { hash: HASH_1, nonce: 7 }, error: { code: 'outcome_unknown', message: 'TEST unknown' } },
+    });
+    const logText = () => h.document.getElementById('log').text, checks = () => sent.filter(([route]) => route === 'auto/recheck').length;
+    const warned = () => logText().includes(HASH_1) && logText().includes('Do not start another payment');
+    await click('Send payment from wallet');
+    assert.equal(sent.at(-1)[0], 'report');
+    assert.ok(warned(), logText());
+
+    if (answered === 'settled') {
+      assert.ok(text().includes('settled_verified') && text().includes(HASH_1), text());
+      assert.equal(h.clock.timers.size, 0);
+    } else {
+      assert.ok(logText().includes('Checking purchase state. Nothing is signed or resent.'), logText());
+      await h.clock.advance(500);
+      for (let i = 0; i < 200 && !text().includes('settled_verified'); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(checks(), 1);
+      assert.ok(warned(), logText());
+    }
+    assert.deepEqual(labels(), [RECHECK]);
+    assert.notEqual(button(RECHECK).disabled, true, 'Re-check button must stay enabled');
+    const before = checks();
+    await click(RECHECK);
+    assert.equal(checks(), before + 1);
+    assert.doesNotMatch(text(), /Send payment from wallet|Approve exact terms/);
+    assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length, 1);
+  });
+}
+
+test('auto-advance page: after a check of a settled purchase is dropped, Re-check DACS steps works again', async (t) => {
+  const w = await pageWorld(t, 'on', 'auto-advance'), p = w.seed('auto-dropped-check', 'settled_verified');
+  settleDeferred(w.world, p.id);
+  let down = false;
+  const { h, sent, text, labels, button, click } = await w.open(p, { onRoute: () => (down ? Promise.reject(new Error('TEST connection down')) : undefined) });
+  const shown = text();
+  assert.ok(shown.includes('settled_verified') && shown.includes(HASH_1), shown);
+  assert.deepEqual(labels(), [RECHECK]);
+
+  down = true;
+  await click(RECHECK);
+  assert.deepEqual(sent.slice(-2).map(([route]) => route), ['auto/recheck', 'view']);
+  assert.equal(text(), shown);
+  assert.notEqual(button(RECHECK).disabled, true, 'Re-check button must stay enabled');
+  assert.ok(h.document.getElementById('log').text.includes('TEST connection down'), h.document.getElementById('log').text);
+
+  down = false;
+  await click(RECHECK);
+  assert.equal(sent.at(-1)[0], 'auto/recheck');
+  assert.equal(text(), shown);
+  assert.notEqual(button(RECHECK).disabled, true);
+  assert.deepEqual(h.wallet, []);
+});
+
 for (const [page, portalAutoAdvance] of PAGES) {
   test(`${page} page: a /report refused with payment_recovery_uncertain ends the unsent proof so Nothing was sent never stands beside It is not known`, async (t) => {
     const w = await pageWorld(t, portalAutoAdvance, page, {
