@@ -11,6 +11,8 @@ function encodeValue(value, ancestors) {
   ancestors.delete(value);
   return text;
 }
+/** Returns the UTF-8 byte count of text. */
+export const utf8Length = (text) => new TextEncoder().encode(text).byteLength;
 /** Returns the lowercase SHA-256 of UTF-8 text. Rejects on a WebCrypto failure. */
 export async function sha256Hex(text) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
