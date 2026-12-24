@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { paidPurchase } from './helpers/paid-readback-world.mjs';
+import { postJson } from './helpers/switch-on-world.mjs';
 
 test('while the path is held, a restart saves the verified payment and ends its restart hold, and starts no delivery', async (t) => {
   const p = await paidPurchase(t), sessions = p.w.captured.protocols.length;
@@ -12,6 +13,8 @@ test('while the path is held, a restart saves the verified payment and ends its 
   assert.equal((await purchases.status(p.accountId, p.operationId)).recoveryHeld, false);
   assert.equal(ops.history(p.operationId).some(({ type }) => type === 'restart_delivery_started'), false, 'a later start with the path open still has its one delivery');
   assert.deepEqual([p.deliveries, p.node.sent, p.w.captured.walletRequests, p.w.captured.protocols.length], [[], [], [], sessions]);
+  const { body } = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/view`, { token: ops.handoffTokenFor(p.operationId) });
+  assert.match(body.evidence.protocol.next, /^Paid: .* The delivery is still open\. Do not pay again\. .* This server has paused deliveries\.$/);
   await assert.rejects(purchases.completionRequest(args), { code: 'purchase_path_held' });
   await assert.rejects(purchases.protocolRecheck(args), { code: 'purchase_path_held' });
 });

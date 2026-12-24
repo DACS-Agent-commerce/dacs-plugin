@@ -9,6 +9,8 @@ const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { RESTART_BOUNDS, createRestartCheck, startRestartReadback } = await import('../src/sdk/restart-readback.mjs');
 const { openDatabase } = await import('../src/store/database.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { toolRaw } = await import('./helpers/flows.mjs');
+const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { includedAnswers, paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
 const { outsideRecovery, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 
@@ -47,6 +49,48 @@ for (const [name, reported] of [['whose hash was reported', true], ['whose broad
     nothingAsked(p);
   });
 }
+
+test("a delivery that stops with the server, or meets a seller who is offline, is not started again by a later start; the page and the chat say paid with the delivery open, and the page's check goes on with it", async (t) => {
+  let seller = 'offline';
+  const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' }, delivery: async () => {
+    if (seller === 'offline') throw Object.assign(new Error('TEST seller offline'), { code: 'upstream_unavailable' });
+  } });
+  const { ops } = p.services(), { db } = p.w.h.app, { state } = ops.get(p.accountId, p.operationId);
+  db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...state, protocol: { ...state.protocol, stage: 'seller-committed' } }), p.operationId);
+  const token = ops.handoffTokenFor(p.operationId), post = (path) => postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${path}`, { token });
+  const open = (text, place) => {
+    assert.match(text, /^Paid: one node shows your payment on the chain\. The delivery is still open\. Do not pay again\./);
+    assert.ok(text.includes(p.operationId) && text.includes(`Check again ${place} to go on with the delivery.`), text);
+    assert.doesNotMatch(text, /approve/i);
+  };
+  const told = async () => {
+    const page = await post('view');
+    assert.deepEqual([page.status, page.body.status], [200, 'settled_verified']);
+    open(page.body.evidence.protocol.next, 'on this page');
+    for (const name of ['get_purchase_status', 'verify_deal']) open((await toolRaw(p.w.h, p.buyer.user, name, { operationId: p.operationId })).structuredContent.next, 'on the purchase page');
+  };
+
+  assert.equal(await p.restart(), 'verified');
+  await until(() => p.deliveries.length === 1);
+  await told();
+  assert.deepEqual([p.deliveries.length, started(p)], [1, 1], 'the chat only reads');
+  assert.equal(await p.restart(), 'verified');
+  await wait(300);
+  assert.deepEqual([p.deliveries.length, started(p)], [1, 1], 'a later start begins no second delivery');
+  await told();
+
+  for (const [index, path] of ['auto/recheck', 'protocol/recheck'].entries()) {
+    assert.notEqual((await post(path)).status, 200, `${path}: the seller is still offline`);
+    assert.equal(p.deliveries.length, 2 + index, `${path} goes on with the delivery`);
+  }
+  await told();
+  seller = 'online';
+  for (const [index, path] of ['auto/recheck', 'protocol/recheck'].entries()) {
+    const { status, body } = await post(path);
+    assert.deepEqual([status, body.error, body.status, p.deliveries.length], [200, undefined, 'settled_verified', 4 + index]);
+  }
+  nothingAsked(p);
+});
 
 const failing = () => { throw new TypeError('fetch failed'); };
 // Each row is a restart with another answer of the node; `after` rows change it once the server is up.
