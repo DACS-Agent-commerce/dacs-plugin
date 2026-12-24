@@ -200,6 +200,15 @@ test('a deadline that passes inside agreementBeginRequest still ends the purchas
   assert.deepEqual([first, again, touched, last, cards, effects], [ended, { ...ended, ...NOT_GIVEN }, { byKey: 1 }, 'expired', 0, 0]);
 });
 
+test('a first page whose time runs out before its link works ends the purchase and answers with its number', async t => {
+  for (const [how, status, shown] of [['latePage', 'expired', 0], ['lateLink', 'cancelled', 1]]) await t.test(how, async t => {
+    const { first, again, touched, last, cards, effects } = await only(t, 'unanswered', { how }), { purchaseId } = first;
+    assert.match(String(purchaseId), /^pur_/);
+    const ended = { purchaseId, status, class: 'refused', code: 'approval_expired', retry: 'explicit-new', transportInvoked: false, next: 'none', message: plainRefusal('approval_expired') };
+    assert.deepEqual([first, again, touched, last, cards, effects], [ended, { ...ended, ...NOT_GIVEN }, { byKey: 1 }, status, shown, 0]);
+  });
+});
+
 test('a cancel refused because time ran out still ends the purchase', async t => {
   const [late, noAccess, moved, settled] = [await only(t, 'unanswered', { how: 'lateNo' }), ...await Promise.all(['noAccess', 'moved'].map(how => only(t, 'unanswered', { how }))), await only(t, 'unanswered', { how: 'settled' })];
   // The answer was no, so the first answer says that. The saved purchase knows only that its time ran out.

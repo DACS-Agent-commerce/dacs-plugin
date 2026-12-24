@@ -22,7 +22,7 @@ const needFunctions = (...members) => demand(areFunctions(...members), 'buyer_op
 /** The saved history of a purchase, or null when it cannot be read. */
 const historyOf = (readers, purchaseId) => { try { const history = readers.history(purchaseId); return Array.isArray(history) ? history : null; } catch { return null; } };
 
-/** A deadline refused here, before any page. Only this ends the purchase it belongs to: a page that fails does not. */
+/** A deadline that passed before the first page could be answered. Only this ends the purchase it belongs to: a page that fails for another reason does not. */
 class DeadlineRefused extends OperationError {}
 function decisionDeadlineMs(expiresAt, clock) {
   if (!Number.isSafeInteger(expiresAt) || expiresAt < 0) throw new DeadlineRefused('approval_expiry_invalid', 'approval_expiry_invalid');
@@ -676,7 +676,11 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       };
     } catch (error) { throw beforeApproval(error); }
     let answer;
-    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw error instanceof DeadlineRefused ? error : beforeSigning(error); }
+    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) {
+      if (error instanceof DeadlineRefused) throw error;
+      // The page has the same code when its time runs out before its link works.
+      throw error?.code === 'approval_expired' ? new DeadlineRefused(error.code, error.code) : beforeSigning(error);
+    }
     if (answer === 'approved') {
       try { assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage); }
       catch (error) { throw beforeSigning(error); }
