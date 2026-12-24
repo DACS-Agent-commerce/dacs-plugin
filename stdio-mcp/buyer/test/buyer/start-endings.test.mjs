@@ -11,7 +11,7 @@ import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, LISTING_ID, SELLER, START } from '../helpers/start-world.mjs';
 import { connectTools } from '../helpers/tool-client.mjs';
 
-const { OperationError } = await import('@kynesyslabs/dacs-client'), { createStartResume } = await import('../../src/start-resume.mjs');
+const { OperationError, SellerTlsUnusableError } = await import('@kynesyslabs/dacs-client'), { createStartResume } = await import('../../src/start-resume.mjs');
 const { createBuyerServer } = await import('../../src/server.mjs');
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
@@ -256,6 +256,16 @@ test('a Start that fails after its reservation and before its wallet opens names
     assert.deepEqual([again.value?.purchaseId, again.value?.next], [run.id, 'none'], again.message);
     assertSaysKept(again.value);
   }])));
+});
+
+test('a first request that does not start the purchase at the seller leaves it pending, names the kept amount and offers no new purchase', async t => {
+  const answered = answerClass => Object.assign(new OperationError('seller_busy', 'seller_busy'), { answerClass });
+  await each(t, Object.fromEntries([['the TLS of the seller cannot be used', () => new SellerTlsUnusableError('private words'), 'seller_tls_unusable'], ['the seller says that nothing started', () => answered('not-started'), 'seller_busy']]
+    .map(([name, made, code]) => [name, async t => {
+      const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', () => { throw made(); }); } });
+      assert.deepEqual([run.answer.code, run.view?.outcome.class, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message], [null, 'not-started', code, 'none', 'none', KEPT], run.answer.message);
+      assert.deepEqual([run.operation.status, run.saved.held, run.world.count('service.cancel'), sentOf(run.effects)], ['agreement_pending', BOTH, 0, NOTHING]);
+    }])));
 });
 
 test('the fixed texts of a Start and the wallet codes reach the client as our own, and the same words of a seller do not', async t => {

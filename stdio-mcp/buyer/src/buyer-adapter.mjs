@@ -175,7 +175,9 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const isUnmatched = answered.class === 'held' && answered.code === 'purchase_held_unmatched' && answered.transportInvoked === null;
     const ending = isUnmatched || (clientResult && answered.code === 'writes_stopped') ? null : endingOf(operation, history);
     const meant = isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
-    const outcome = CAN_CONTINUE || meant.retry !== 'resume' ? meant : Object.freeze({ ...meant, retry: 'none' });
+    // Continuing is offered only where it is built, and a new purchase only once this one has ended for good.
+    const isOffered = meant.retry === 'resume' ? CAN_CONTINUE : meant.retry !== 'explicit-new' || [...ENDED, 'terms_changed'].includes(status);
+    const outcome = isOffered ? meant : Object.freeze({ ...meant, retry: 'none' });
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
     const approval1Approved = Boolean(protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned);
