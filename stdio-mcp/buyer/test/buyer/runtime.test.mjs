@@ -1326,20 +1326,25 @@ async function clientLeaves(h, { early = false, fails = false, display = false }
     { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 }).then(({ stdout, stderr }) => ({ exit: 0, stdout, stderr }), ({ code, stdout, stderr }) => ({ exit: code, stdout, stderr }));
 }
 
-test('a factory made for a client that has left is closed at once, and a close that fails leaves only its code and the exit code', async t => {
-  const h = setup(t);
-  for (const early of [false, true]) {
-    const good = await clientLeaves(h, { early }), bad = await clientLeaves(h, { early, fails: true }), name = early ? 'left while the call was loading' : 'left after the call';
-    const seen = { creates: 1, closes: 1, answer: early ? 'gone' : 'writes_stopped', before: early ? 0 : 1 };
-    assert.equal(good.exit, 0, `${name}: ${good.stderr}`);
-    assert.deepEqual(JSON.parse(good.stdout), seen, name);
-    assert.doesNotMatch(good.stderr, /purchase_close_incomplete/, name);
-
-    assert.equal(bad.stderr.includes('PRIVATE'), false, `${name}: ${bad.stderr}`);
-    assert.deepEqual(bad.stderr.split('\n').filter(line => line.includes('close')).filter(line => !line.includes('dacs_buy')), ['dacs-buyer close: purchase_close_incomplete'], name);
-    assert.equal(bad.exit, 1, name);
-    assert.deepEqual(JSON.parse(bad.stdout), seen, name);
+test('a client that leaves while a purchase is loading leaves no factory behind, and a close that fails leaves only its code and the exit code', async t => {
+  const h = setup(t), closeLines = stderr => stderr.split('\n').filter(line => line.includes('close')).filter(line => !line.includes('dacs_buy'));
+  // Nothing is made for a client that left while the call was loading, so there is nothing that could fail to close.
+  for (const fails of [false, true]) {
+    const early = await clientLeaves(h, { early: true, fails });
+    assert.equal(early.exit, 0, early.stderr);
+    assert.deepEqual(JSON.parse(early.stdout), { creates: 0, closes: 0, answer: 'gone', before: 0 });
+    assert.deepEqual(closeLines(early.stderr), []);
   }
+
+  const good = await clientLeaves(h), bad = await clientLeaves(h, { fails: true }), seen = { creates: 1, closes: 1, answer: 'writes_stopped', before: 1 };
+  assert.equal(good.exit, 0, good.stderr);
+  assert.deepEqual(JSON.parse(good.stdout), seen);
+  assert.doesNotMatch(good.stderr, /purchase_close_incomplete/);
+
+  assert.equal(bad.stderr.includes('PRIVATE'), false, bad.stderr);
+  assert.deepEqual(closeLines(bad.stderr), ['dacs-buyer close: purchase_close_incomplete']);
+  assert.equal(bad.exit, 1);
+  assert.deepEqual(JSON.parse(bad.stdout), seen);
 });
 
 test('a checker of shown Listings is closed when the client leaves, and a close that fails leaves only its code and the exit code', async t => {

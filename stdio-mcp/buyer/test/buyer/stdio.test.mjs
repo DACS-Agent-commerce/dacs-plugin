@@ -345,7 +345,7 @@ async function withoutWallet(t, setting) {
   assert.equal(child.status, 0, child.stderr);
   const { own, before, fetched, replies: [listing, buy, status, search] } = JSON.parse(child.stdout);
   // Neither the buyer nor the runtime, a page, a wallet or a journal is ever loaded.
-  assert.deepEqual(own, ['approval-terminal.mjs', 'directory.mjs', 'seller-data.mjs', 'seller-output.mjs', 'server.mjs', 'tools-discovery.mjs']);
+  assert.deepEqual(own, ['approval-terminal.mjs', 'directory.mjs', 'entry-events.mjs', 'seller-data.mjs', 'seller-output.mjs', 'server.mjs', 'tools-discovery.mjs']);
   expectResult(listing, closed, true);
   for (const reply of [buy, status]) expectResult(reply, walletRequired, true);
   assert.deepEqual([search.isError, search.structuredContent.listings], [false, []]);
