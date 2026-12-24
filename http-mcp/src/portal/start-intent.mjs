@@ -22,7 +22,8 @@
 // newer Start, expired, at another step, or when the purchase, its account,
 // wallet or terms changed; the same is checked again when its client call
 // returns, so a late result moves nothing. The newest Start to arrive wins, but
-// none is taken while a `sign` request of the purchase runs. One
+// none is taken while a `begin`, `delegation` or `sign` request of the purchase
+// runs, unless the purchase is over: ended, or its CREATE with the wallet. One
 // staged request runs per purchase at a time, and none is sent again by itself:
 // the saved purchase decides what a new request still has to do.
 //
@@ -316,8 +317,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
       if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
-      // The older `sign` request may still save its signature, and until it ends the server takes no other one. So this Start asks the wallet for nothing and replaces no Start.
-      if (!over && flights.get(id)?.record.stage === 'sign') throw new OperationError('intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.');
+      // The older request may still save its signature, and until it ends the server takes no other one. So this Start asks the wallet for nothing and replaces no Start.
+      if (!over && ['begin', 'delegation', 'sign'].includes(flights.get(id)?.record.stage)) throw new OperationError('intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.');
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {

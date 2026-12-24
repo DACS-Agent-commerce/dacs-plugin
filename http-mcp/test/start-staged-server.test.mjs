@@ -550,7 +550,11 @@ test('a restart cannot authorize a different seller key', async (t) => {
 });
 
 test('a late begin failure cannot advance a replaced Start', async (t) => {
-  const changes = { replacement: async (world) => { delete world.points['agreementBeginAccept:entry']; await world.start(); }, expiry: async (world) => { world.clock.at += 11 * MINUTE; }, unlink: async (world) => world.unlink() };
+  // Only a Start of a purchase that is over replaces one whose begin request runs.
+  const over = { status: 'agreement_rejected', protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } };
+  const changes = { replacement: async (world) => { world.write(over); assert.equal((await world.start()).status, 200); },
+    'a refused Start': async (world) => { const record = world.record(); assert.deepEqual(refused(await world.start()), REFUSED); assert.equal(world.record(), record); },
+    expiry: async (world) => { world.clock.at += 11 * MINUTE; }, unlink: async (world) => world.unlink() };
   for (const [name, change] of Object.entries(changes)) {
     const world = await stagedWorld(t);
     await world.openStage('begin');
@@ -561,8 +565,9 @@ test('a late begin failure cannot advance a replaced Start', async (t) => {
     await change(world);
     const current = world.record();
     gate.release();
-    assert.deepEqual(refused(await late), REFUSED, name);
+    assert.deepEqual(refused(await late), name === 'a refused Start' ? [409, 'session_refused'] : REFUSED, name);
     assert.deepEqual([world.actions(), world.record(), world.protocol().sessionDelegation], [['agreementBeginAccept'], current, undefined], name);
+    if (name === 'a refused Start') continue;
 
     const other = await stagedWorld(t), held = other.hold('agreementBeginRequest:entry'), wait = other.points['agreementBeginRequest:entry'];
     other.points['agreementBeginRequest:entry'] = async () => { await wait(); throw refusal('session_refused'); };
