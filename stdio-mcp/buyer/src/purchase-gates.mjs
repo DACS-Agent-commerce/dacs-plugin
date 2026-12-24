@@ -58,11 +58,12 @@ export function purchaseInput(args, flag) {
 
 /** What a person reads when an earlier paid write of purchase `id` blocks the wallet. `paying` is true in a payment step. */
 export function walletBlockedText(id, stage, paying) {
-  const [blocked, freed] = stage === 'payment'
-    ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet.`, 'that it was paid']
-    : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet.`, 'what happened to it'];
+  const [blocked, freed, unsent] = stage === 'payment'
+    ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet.`, 'that it was paid', 'this version cannot free the wallet.']
+    : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet.`, 'what happened to it',
+      'restart this server and try again: the wallet is free if the saved records prove that.'];
   return `This wallet is blocked by ${blocked} Check it with dacs_purchase_status and that purchase ID. If the network shows ${freed}, the wallet is free again. `
-    + 'If it was never sent, this version cannot free the wallet. You can buy with another wallet. '
+    + `If it was never sent, ${unsent} You can buy with another wallet. `
     + (paying ? "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent." : 'Nothing was signed or paid for this new request.');
 }
 
