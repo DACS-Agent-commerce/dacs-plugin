@@ -124,7 +124,7 @@ test('a record that the purchase client would not take for this request is only 
     'another approved transaction': { approved: { ...approved, transaction: { content: { ...approved.transaction.content, timestamp: 1 } } } },
     'nothing approved': { approved: undefined },
     'no transaction': { signedTransaction: undefined },
-    'another hash': { hash: '0'.repeat(64) },
+    'another hash': { signedTransaction: { ...signed, hash: '0'.repeat(64) } },
     'another content': { signedTransaction: { ...signed, content: { ...signed.content, timestamp: 1 } } },
     'another kind of signature': { signedTransaction: { ...signed, signature: { ...signed.signature, type: 'falcon' } } },
     'the signature of another wallet': { signedTransaction: { ...signed, signature: { type: 'ed25519', data: w.seller.wallet.signHex(signed.hash) } } },
@@ -165,13 +165,27 @@ test('a request that is proven never signed may end as rejected', async t => {
   assert.deepEqual([w.saved()[0].state, w.sent()], ['claimed', [0, 0]]);
 });
 
+test('an ended purchase whose request was fetched is left to the purchase client, and is not called ended', async t => {
+  const w = await installedStart(t);
+  await fetched(w);
+  w.ops.transition(w.purchase.id, 'agreement_pending', 'expired');
+  const calls = asked(w), { message } = await w.post('intent/sign', { intent: w.record().id });
+  assert.equal(message, 'the purchase ended or moved on. Start again to go on from the saved steps.');
+  await w.recheck({ resume: true });
+  assert.deepEqual([asked(w), w.purchase.status(), await w.planStage()], [calls + 1, 'expired', 'handoff-issued']);
+});
+
 test('a fetched request whose time is over is shown as unknown, and the wallet stays held', async t => {
   const w = await installedStart(t);
   await fetched(w);
   const over = Date.parse(w.purchase.read().expiresAt);
   // The purchase link stays open longer than the time to approve.
   w.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(new Date(over + 3600_000).toISOString(), w.purchase.id);
+  const answer = () => w.delivery.askClient({ operationId: w.purchase.id, journal: w.opened.journal, ask: () => 'asked', readBack: () => 'read' });
+  w.clock.at = over - 1;
+  assert.equal(await answer(), 'read');
   w.clock.at = over;
+  assert.equal(await answer(), 'asked', 'the purchase client saves that the time is over');
   const view = await w.recheck({ resume: true });
   assert.deepEqual([view.status, view.evidence.outcomeUnknown, view.evidence.next], ['agreement_pending', true,
     `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${w.purchase.id}. This page shows the result once the server finds it on the chain.`]);

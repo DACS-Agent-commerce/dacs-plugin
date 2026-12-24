@@ -257,6 +257,7 @@ test("the enabled CREATE mount receives the descriptor's Start, delivery and rel
   assert.ok(create.starts === switchOn.starts, 'the descriptor\'s Start');
   assert.ok(create.delivery === switchOn.delivery, 'the descriptor\'s delivery');
   assert.ok(create.relayAccess === switchOn.relayAccess, 'the descriptor\'s relay');
+  assert.ok(portal.journal && portal.journal === h.app.services.clientJournal, 'the portal reads the one wallet journal');
   assertShared(portal, create);
   assertSubstitutesRefused(portal, create);
 });
