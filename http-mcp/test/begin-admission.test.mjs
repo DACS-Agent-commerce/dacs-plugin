@@ -178,8 +178,10 @@ test('the begin step of a purchase Start', async (t) => {
       }
       assert.equal((await refusalOf(own.request({ accountId: 'another' }))).code, 'not_found', 'another buyer does not learn that it is held');
     }
-    const page = await begun.post('start', { address: begun.wallet });
-    assert.deepEqual([page.status, page.body.error], [409, 'intent_refused'], 'and the page gets no new Start');
+    for (const [own, error] of [[untouched, 'recovery_held'], [begun, 'intent_refused'], [done, 'intent_refused']]) {
+      const page = await own.post('start', { address: own.wallet });
+      assert.deepEqual([page.status, page.body.error, h.app.services.switchOn.starts.current(own.id)], [409, error, null], 'and the page gets no new Start');
+    }
     assert.deepEqual([saves(), asked(before), await everything()], [kept, NOTHING, saved]);
   });
 
