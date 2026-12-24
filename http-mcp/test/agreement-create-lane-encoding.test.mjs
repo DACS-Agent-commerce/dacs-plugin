@@ -100,7 +100,7 @@ test('a value without a canonical form is refused inside and beside a signed con
   const cycle = {}; cycle.self = cycle;
   const refused = [
     ['a number over the safe range', Number.MAX_SAFE_INTEGER + 1], ['a number that is not finite', Number.NaN], ['a big integer', 1n],
-    ['half of a character pair', '\ud800'], ['a date', new Date(0)], ['a function', () => 1], ['a list with a gap', [, 1]], ['a value that holds itself', cycle],
+    ['half of a character pair', '\ud800'], ['a date', new Date(0)], ['a function', () => 1], ['a list with a gap', Array(1)], ['a value that holds itself', cycle],
   ];
   for (const [label, value] of refused) for (const [form, bodyOf] of forms) {
     const inside = bodyOf({ ...laneRecord(walletContent()), signedTransaction: { content: walletContent({ value }) } });
