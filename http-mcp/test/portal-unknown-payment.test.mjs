@@ -334,7 +334,7 @@ for (const auto of [false, true]) {
   });
 
   test(`${entry} page: a locked wallet, a changed payload or a failed save keeps the warning, whatever the server answers`, async () => {
-    const neverProves = ['locked', 'payload_mismatch', 'eb_persist_failed', 'eb_durability_unavailable', 'eb_indexeddb_unavailable', 'eb_web_locks_unavailable'];
+    const neverProves = ['locked', 'payload_mismatch', 'tp1_fence_timeout', 'eb_persist_failed', 'eb_durability_unavailable', 'eb_indexeddb_unavailable', 'eb_web_locks_unavailable'];
     for (const code of neverProves) {
       for (const historyReply of [() => emptyHistory(), ...(code === 'locked' ? [() => refusal('locked')] : [])]) {
         for (const report of [DIRECT_NO_TX, reportView('payment_handoff', { verification: null }), UNCERTAIN]) {
@@ -646,17 +646,19 @@ for (const auto of [false, true]) {
         assert.ok(!ended.text().includes(PAYMENT_UNKNOWN_SHORT), `dropped at ${terminal}: ${ended.text()}`);
       }
 
-      // An answer that the time to approve is over with an unknown outcome ends the proof: only that text stands, and nothing is offered to sign or pay.
+      // An answer that the time to approve is over with an unknown outcome ends the proof (whether the status changes or stays at handoff): only that text stands, and nothing is offered to sign or pay.
       const RAN_OUT = 'The time to approve this purchase is over. TEST outcome not known.';
-      const ranOut = open({ auto, shared: tabStorage(), evidence: NATIVE_NEXT, report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
-        recheck: autoView('awaiting_approval', null, { evidence: { evidence: { ...NATIVE_NEXT.evidence, outcomeUnknown: true, next: RAN_OUT } } }) });
-      await ranOut.start();
-      await ranOut.click('Send payment from wallet');
-      checkProven(ranOut, auto, NOT_SENT);
-      await ranOut.click('Re-check DACS steps');
-      assert.ok(ranOut.text().includes(RAN_OUT), ranOut.text());
-      assert.doesNotMatch(ranOut.text(), /Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/);
-      assert.ok(!ranOut.text().includes(PROTOCOL_NEXT), ranOut.text());
+      for (const ranOutStatus of ['awaiting_approval', 'payment_handoff']) {
+        const ranOut = open({ auto, shared: tabStorage(), evidence: NATIVE_NEXT, report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
+          recheck: autoView(ranOutStatus, null, { evidence: { evidence: { ...NATIVE_NEXT.evidence, outcomeUnknown: true, next: RAN_OUT } } }) });
+        await ranOut.start();
+        await ranOut.click('Send payment from wallet');
+        checkProven(ranOut, auto, NOT_SENT);
+        await ranOut.click('Re-check DACS steps');
+        assert.ok(ranOut.text().includes(RAN_OUT), ranOut.text());
+        assert.doesNotMatch(ranOut.text(), /Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/);
+        assert.ok(!ranOut.text().includes(PROTOCOL_NEXT), ranOut.text());
+      }
 
       // Moving from payment_handoff to cancelled keeps the proof and shows the cancelled text.
       const cancelled = open({ auto, shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
@@ -820,4 +822,33 @@ test('an unknown Agreement CREATE outcome reaches the page as the wallet states 
   await h.document.getElementById('flow').querySelectorAll('button').find((button) => button.text === 'Sign the DACS Agreement').fire('click');
   assert.ok(h.document.getElementById('log').text.includes(message));
   assert.doesNotMatch(h.document.getElementById('log').text, /refused|rejected|not sent/);
+});
+
+test('staged Start hooked page keeps the same proven-unsent, unclear-refusal and unknown-outcome rules for native payments', async () => {
+  const proven = open({ auto: false, page: 'hooked', shared: tabStorage(), report: DIRECT_NO_TX,
+    wallet: walletWithHistory(refusal('user_rejected', 'TEST user_rejected', { lane: LANE, state: 'held' })) });
+  await proven.start();
+  await proven.click('Send payment from wallet');
+  checkProven(proven, false, NOT_SENT, { raw: 'TEST user_rejected' });
+
+  for (const [label, sendReply, historyReply] of [
+    ['fence timeout', refusal('tp1_fence_timeout', 'TEST timeout', { lane: LANE, state: 'held' }), () => emptyHistory()],
+    ['unreadable history', refusal('user_rejected', 'TEST user_rejected', { lane: LANE, state: 'held' }), () => refusal('locked')],
+  ]) {
+    const unclear = open({ auto: false, page: 'hooked', shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(sendReply, historyReply) });
+    await unclear.start();
+    await unclear.click('Send payment from wallet');
+    checkUnclear(unclear, false, { paymentStatus: true });
+    assert.ok(label);
+  }
+
+  const hashlessUnknown = open({ auto: false, page: 'hooked', shared: tabStorage(), report: DIRECT_NO_TX,
+    wallet: () => ({ success: false, data: { lane: LANE, state: 'unknown' }, error: { code: 'outcome_unknown', cause: 'tp1_fence_timeout', message: 'TEST unknown' } }) });
+  await hashlessUnknown.start();
+  await hashlessUnknown.click('Send payment from wallet');
+  assert.match(hashlessUnknown.text(), /This payment may have been sent/);
+  assert.ok(hashlessUnknown.text().includes(PAYMENT_UNKNOWN), hashlessUnknown.text());
+  assert.doesNotMatch(hashlessUnknown.text() + hashlessUnknown.log(), /Nothing was sent|Nothing was paid|Send payment from wallet/);
+  assert.deepEqual(hashlessUnknown.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps']);
+  assert.deepEqual(JSON.parse(hashlessUnknown.shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
 });

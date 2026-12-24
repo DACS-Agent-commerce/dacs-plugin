@@ -141,6 +141,13 @@ test('a day whose total was removed takes no new debit when the clock steps back
   assert.deepEqual(stored().days, { [next]: '39' });
 });
 
+test('removing a day removes its send count and keeps another day', (t) => {
+  const { at, stored } = fixture(t);
+  at(first).release(at(first).reserve(parts(1n), 'spend'));
+  at(later).reserve(parts(1n), 'spend');
+  assert.deepEqual(stored().sends, { [later]: 1 });
+});
+
 test('a damaged record of the removed days blocks writes', (t) => {
   const { at, path, stored, refuses } = fixture(t);
   at(first).reserve(parts(1n), 'spend');

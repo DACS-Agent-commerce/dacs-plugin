@@ -1,6 +1,7 @@
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
+import { WritesStopped } from '../stop-guard.mjs';
 import { ChallengeError, PURPOSES } from '../wallet/challenges.mjs';
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
 import { CREATE_JOURNAL_HEADER } from './agreement-create-delivery.mjs';
@@ -31,34 +32,46 @@ export function authenticate(readOperation, accounts, id, token) {
  * Returns the standalone challenge, one-use claim and recovery-pass router. No request bytes or capabilities are logged.
  * With `signedAdmission`, the claim's relay capability carries the CREATE grant inside the claim transaction.
  */
-export function createAgreementCreateRouter({ delivery, challenges, purchases, accounts, relayAccess, starts, signedAdmission = null, logger = null, now = () => Date.now() }) {
+export function createAgreementCreateRouter({ delivery, challenges, purchases, accounts, relayAccess, starts, signedAdmission = null, stopGuard = null, logger = null, now = () => Date.now() }) {
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const raw = express.raw({ type: () => true, limit: BODY_LIMIT, inflate: false });
+  const authorizeStop = (req, token) => {
+    try { return authenticate(purchases.portalOperation, accounts, req.params.id, token).id; }
+    catch { return null; }
+  };
+  const stopMiddleware = stopGuard ? stopGuard.middleware({ authorize: authorizeStop }) : (_req, _res, next) => next();
   const binding = (operation, start, retained) => ({ operation: operation.id, 'terms-hash': operation.termsHash,
     'agreement-hash': operation.state.protocol.planned.plan.agreementHash, start: start.id, delivery: retained.id,
     'request-hash': retained.requestHash, 'delivery-expires': String(Math.min(start.expiresAt, Date.parse(operation.expiresAt))) });
   function route(action, members, handler) {
-    router.post(`${prefix}/${action}`, raw, (req, res) => {
+    router.post(`${prefix}/${action}`, stopMiddleware, raw, (req, res) => {
+      let operation = null;
       try {
         const body = readCanonicalBody(req, members);
         if (members.some(key => key !== 'history' && typeof body[key] !== 'string')) fail('invalid_request');
         req.body = body;
         const refusal = delivery.gate();
         // The purchase hold and a failed startup TP-1 binding answer their own codes; any other binding cause stays profile_not_admitted.
-        if (['sdk_purchases_off', 'writes_stopped', 'purchase_path_held'].includes(refusal) || refusal?.startsWith('tp1_')) fail(refusal);
+        if (refusal === 'writes_stopped') throw new WritesStopped('writes_stopped');
+        if (['sdk_purchases_off', 'purchase_path_held'].includes(refusal) || refusal?.startsWith('tp1_')) fail(refusal);
         if (refusal) {
           const error = new OperationError('profile_not_admitted', 'profile_not_admitted'); error.cause = { code: refusal }; throw error;
         }
-        const operation = authenticate(purchases.portalOperation, accounts, req.params.id, body.token), answer = handler(req, operation);
+        operation = authenticate(purchases.portalOperation, accounts, req.params.id, body.token);
+        const answer = handler(req, operation);
         const status = ['closed', 'expired'].includes(answer.delivery?.state) ? 409 : 200;
         res.status(status).json(answer);
       } catch (thrown) {
         const error = signedGrantRefusal(thrown);
+        if (error.code === 'writes_stopped') {
+          const ownerId = operation?.id ?? (typeof req.body?.token === 'string' ? authorizeStop(req, req.body.token) : null);
+          if (ownerId) stopGuard?.commitObservation({ operationId: ownerId, route: `agreement-create/${action}`, cause: 'stopped' });
+        }
         // not_configured: the passive purchase reader that authenticates the purchase is not in the installed client.
         const status = error.code === 'not_found' ? 404 : error.code === 'invalid_request' || error instanceof ChallengeError ? 400
           : error.code === 'not_configured' ? 503 : error instanceof RelayAccessError ? 403 : error instanceof OperationError ? 409 : 500;
         if (status === 500) logger?.error('agreement_create_error', { path: req.path, message: error.message });
-        res.status(status).json({ error: status === 500 ? 'server_error' : error.code, message: status === 500 ? 'internal error' : error.code,
+        res.status(status).json({ error: status === 500 ? 'server_error' : error.code, message: status === 500 ? 'internal error' : error instanceof WritesStopped ? error.message : error.code,
           ...(error.code === 'profile_not_admitted' && /^[a-z0-9_]{1,64}$/.test(error.cause?.code) ? { cause: error.cause.code } : {}) });
       }
     });
@@ -72,9 +85,13 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, a
   route('challenge', ['token', 'start'], (req, operation) => {
     const start = current(operation, req.body.start), retained = delivery.forOperation(operation.id);
     if (!retained) fail('delivery_missing');
-    if (retained.state === 'issued' && !delivery.bindStart({ operationId: operation.id, start })) fail('start_not_live');
+    const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/challenge' });
+    if (retained.state === 'issued') {
+      if (!delivery.bindStart({ operationId: operation.id, start, beforeBind: () => stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/challenge', automatic: false }) })) fail('start_not_live');
+    }
     const issued = challenges.issue({ purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, address: start.wallet, accountId: operation.accountId,
       binding: binding(operation, start, retained) });
+    if (!['closed', 'expired'].includes(retained.state)) resume?.taken();
     return { challengeId: issued.challengeId, message: issued.message, expiresAt: issued.expiresAt, delivery: retained };
   });
   const mint = (operation, start) => relayAccess.mint({ operationId: operation.id, phases: RELAY_PHASES, expiresAt: start.expiresAt });
@@ -88,17 +105,31 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, a
   route('claim', ['token', 'challengeId', 'signature', 'feeCeilingOs'], (req, operation) => {
     const retained = delivery.forOperation(operation.id), start = starts.current(operation.id);
     if (retained && req.body.feeCeilingOs !== retained.feeCeilingOs) fail('fee_limit_changed');
-    return delivery.claim({ operationId: operation.id, start,
+    const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/claim' });
+    const answer = delivery.claim({ operationId: operation.id, start,
       consume: () => challenges.verifyAndConsume({ challengeId: req.body.challengeId, signature: req.body.signature,
-        purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, expectedBinding: { ...binding(operation, start, retained), account: operation.accountId, address: start.wallet }, consumedBy: operation.id }),
+        purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, expectedBinding: { ...binding(operation, start, retained), account: operation.accountId, address: start.wallet }, consumedBy: operation.id,
+        beforeConsume: () => stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/claim', automatic: false }) }),
       mintRelay: () => claimRelay(operation, start) });
+    if (answer.journalCapability) resume?.taken();
+    return answer;
   });
   route('pass', ['token', 'start', 'hash', 'history'], (req, operation) => {
     const retained = delivery.admitJournal({ operationId: operation.id, presented: req.get(CREATE_JOURNAL_HEADER) });
     const start = current(operation, req.body.start);
     const pass = delivery.appendPass({ operationId: operation.id, start, hash: req.body.hash, history: req.body.history,
+      beforeAppend: () => stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/pass', automatic: true }),
       mintRelay: () => { relayAccess.revokeOperation(operation.id); return mint(operation, start); } });
     return { delivery: { id: retained.id, state: retained.state }, pass: { seq: pass.seq, expiresAt: pass.expiresAt }, relayAccess: pass.relayAccess };
+  });
+  route('resume', ['token', 'start'], (req, operation) => {
+    const start = current(operation, req.body.start);
+    if (start.recovery !== true) fail('start_not_recovery');
+    const retained = delivery.forOperation(operation.id);
+    if (retained?.state !== 'claimed') fail('not_claimed');
+    delivery.admitJournal({ operationId: operation.id, presented: req.get(CREATE_JOURNAL_HEADER) });
+    stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/resume' }).taken();
+    return { resumed: true };
   });
   router.use(prefix, (error, _req, res, next) => error ? res.status(400).json({ error: 'invalid_request', message: 'invalid_request' }) : next());
   return router;

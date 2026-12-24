@@ -3,7 +3,7 @@
 // is a scripted double on an .invalid origin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OperationError } from '@kynesyslabs/dacs-client';
+import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { createReadOnlyListingVerifier } from '@kynesyslabs/dacs-client/listing/read-only';
 import { canonicalize } from '@kynesyslabs/dacs';
 import './helpers/lift-purchase-hold.mjs';
@@ -11,7 +11,9 @@ import './helpers/lift-purchase-hold.mjs';
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
-const { DEVNET_SOURCE, FIXTURE_PROFILE } = await import('../public/portal-intent/intent.mjs');
+const { createStartIntents } = await import('../src/portal/start-intent.mjs');
+const { DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
+const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
 const { PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { fixtureListing } = await import('./fixtures/listings.mjs');
@@ -112,17 +114,15 @@ test('with the switch on, the Start response for a verified Listing carries exac
 test('the real service refuses an indeterminate DEM rail, and the Start route returns exactly the display-verified Listing of a purchase the test supplies', async (t) => {
   // The node names another network once the Listing is read, so the DEM rail
   // is indeterminate and nothing can be prepared. The Start route gets this test's own
-  // operation and purchase methods, so it shows how the route copies a
+  // operation, whose begin has ended, so it shows how the route copies a
   // Listing, not that the service can prepare or start this purchase.
   let operation;
-  const token = 'fixture-token';
+  const token = 'fixture-token', unused = () => assert.fail('a Start of an ended begin calls no client step');
+  const started = { portalOperation(id, presented) { assert.deepEqual([id, presented], [operation.id, token]); return operation; },
+    ...Object.fromEntries(['agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit'].map(name => [name, unused])) };
   const routerFactories = { agreementCreate: createAgreementCreateRouter, portal: options => createPortalRouter({
     // The purchase below is not in the store, where the shown status is looked up.
-    ...options, startIntents: undefined, shownPurchase: undefined, purchases: {
-      portalOperation(id, presented) { assert.deepEqual([id, presented], [operation.id, token]); return operation; },
-      async agreementIdentity(args) { assert.equal(args.address, operation.terms.buyer.wallet); return { operation }; },
-      portalEvidence: () => ({}),
-    },
+    ...options, shownPurchase: undefined, startIntents: createStartIntents({ ...options, purchases: started, readPurchase: started.portalOperation, admittedBindingFor: unused, paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS }), purchases: started,
   }) };
   const { h, node, user, service } = await agreementModeServer(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { routerFactories } });
   const seller = createEphemeralWallet();
@@ -146,14 +146,16 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
   Object.assign(node, { chainIdentity: approved, identityAfterListing: undefined });
-  operation = { id: 'pur_AAAAAAAAAAAAAAAA', accountId, status: 'agreement_pending', expiresAt: new Date(Date.now() + 60000).toISOString(),
-    terms: { buyer: { wallet: user.wallet.address }, seller: { claim: seller.claim }, domain: { mode: 'simulated-fixture' },
-      protocol: { profile: FIXTURE_PROFILE, jobId: '1'.repeat(26) } },
-    state: { protocol: { listing: verified.listing, identity: { bundle: {} } } } };
+  const open = new Date(Date.now() + 60000).toISOString();
+  operation = { id: 'pur_AAAAAAAAAAAAAAAA', accountId, status: 'agreement_rejected', expiresAt: open, handoffExpiresAt: open,
+    terms: { buyer: { wallet: user.wallet.address }, seller: { claim: seller.claim }, protocol: { jobId: '1'.repeat(26), wireProfile: tp1WireProfile(), sellerTransport: { delegation: 'TEST' } } },
+    state: { protocol: { listing: verified.listing, bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } } };
   const response = await fetch(`${h.origin}/portal/api/purchase/${operation.id}/intent/start`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, address: user.wallet.address }) });
   assert.equal(response.status, 200);
-  assert.equal(canonicalize((await response.json()).start.listing), canonicalize(listing));
+  const { start } = await response.json();
+  assert.equal(JSON.stringify(start.listing), JSON.stringify(verified.listing));
+  assert.equal(canonicalize(start.listing), canonicalize(listing));
 });
 
 /** The captured client whose process reader is built by `reader(service)`; buyer sessions keep the installed service. */
@@ -248,12 +250,16 @@ for (const present of [true, false]) test(`prepare replays a retained purchase a
   }
   assert.equal(switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
-  // Start is a new order step: the seller gate's fresh check of the saved Listing refuses it before the client. No Start is issued and nothing is saved.
-  const others = outsideRecovery(h);
+  // This purchase has another protocol profile, so a Start refuses it before any order step: nothing is saved.
   const answer = await postJson(h, '/portal/api/purchase/' + operation.id + '/intent/start', { token, address: wallet });
-  assert.deepEqual([answer.status, answer.body.error], [409, 'listing_not_transactable']);
+  assert.deepEqual([answer.status, answer.body.error], [409, 'intent_unsupported']);
   assert.equal(answer.body.start, undefined);
+  assert.equal(databaseRows(h.app.db), rows);
+  // The identity step is a new order step: the seller gate's fresh check of the saved Listing refuses it before the client. Its recovery row was saved with it, so nothing is saved.
+  const others = outsideRecovery(h);
+  await assert.rejects(purchases.agreementIdentity({ operationId: operation.id, token, address: wallet }), { code: 'listing_not_transactable' });
   assert.deepEqual(outsideRecovery(h), others);
+  assert.equal(databaseRows(h.app.db), rows);
 });
 
 // This session's client gets its protocol inputs from the test. Its Listing check is the session's own.

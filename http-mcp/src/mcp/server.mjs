@@ -559,9 +559,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         out.next = HELD_PAYMENT_TEXT;
       }
       out.next += lockedText(r.operation);
-      let held = false;
-      try { held = services.purchases.status?.(account.id, id)?.recoveryHeld === true; } catch { /* passive status unavailable */ }
-      const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome, held });
+      const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome, held: shown.held === true });
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
       const verification = out.verification;
       const unsaved = verification.outcome === 'readback_only' && verification.observation?.status === 'included'

@@ -39,4 +39,15 @@ test('Node 20 loads the purchase store and refuses to open one before any path, 
   assert.equal(calls, 0);
   assert.deepEqual(readdirSync(dir), []);
   for (const suffix of ['.purchases.sqlite', '.purchases.json']) assert.equal(existsSync(keystoreRealPath + suffix), false);
+
+  // The saved view of a purchase refuses the same way, for a valid ID and before it looks at the ID, the keystore or a file.
+  const {assertPurchaseRuntime, openSavedPurchases} = await import('../../src/purchase-store.mjs'), {createColdStatus} = await import('../../src/cold-status.mjs');
+  assert.throws(assertPurchaseRuntime, refused);
+  const status = createColdStatus({get keystorePath() { return unexpected(); }, get chainRpcUrl() { return unexpected(); }}, unexpected);
+  for (const id of [`pur_${'0'.repeat(16)}`, 'not an ID']) await assert.rejects(status(id), refused);
+  await assert.rejects(openSavedPurchases({journal: {read: unexpected}, keystoreRealPath}), refused);
+  await assert.rejects(openSavedPurchases(), refused);
+  const later = asked();
+  assert.ok(later.includes('../../src/cold-status.mjs'));
+  assert.deepEqual([later.filter(name => /sqlite$/.test(name)), calls, readdirSync(dir)], [[], 0, []]);
 });

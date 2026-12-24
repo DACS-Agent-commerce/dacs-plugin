@@ -67,7 +67,7 @@ import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/si
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
-import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
+import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_BEGIN_ACTIONS, SESSION_RENEWALS, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 import { SIMULATED, SIMULATION_HEADER, createDemosChainReader } from './chain-reader.mjs';
@@ -90,10 +90,8 @@ const simulatedOwners = new WeakSet();
 const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
 // The two steps that approve or hand out a payment, which a withdrawn purchase refuses.
 const WITHDRAWABLE_ACTIONS = new Set(['approve', 'prepareHandoff']);
-// The two private steps that open a seller session. Neither is a facade member.
-const BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
 // The steps of an order up to its seller commitment, the begin steps and the Start flow's own steps included.
-const ORDER_ACTIONS = new Set([...BEGIN_ACTIONS, 'issueApprovalChallenge', 'agreementIdentity', 'agreementPlan', 'agreementSubmit',
+const ORDER_ACTIONS = new Set([...SESSION_BEGIN_ACTIONS, 'issueApprovalChallenge', 'agreementIdentity', 'agreementPlan', 'agreementSubmit',
   'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept']);
 const COMPLETION_ACTIONS = new Set(['completionRequest', 'completionCountersign']);
 // These continue a paid purchase once its seller commitment is saved; before it, a recheck continues the order.
@@ -579,7 +577,7 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }) 
 }
 
 function assertBeginAction(action) {
-  if (!BEGIN_ACTIONS.includes(action)) throw new TypeError(`${action} does not begin a seller session`);
+  if (!SESSION_BEGIN_ACTIONS.includes(action)) throw new TypeError(`${action} does not begin a seller session`);
 }
 
 const isSyncFunction = (value) => typeof value === 'function' && Object.prototype.toString.call(value) !== '[object AsyncFunction]';
@@ -864,7 +862,7 @@ export function clientLaneReader(signedLane) {
  * getTransactionFees. Never rejects for a failed binding; otherwise rejects
  * only with a database error.
  */
-export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
+export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, stoppedNow = null, preflight,
   held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, nodeWalletNamespace, receiptsNamespace, listingVerifierFactory = createListingVerifier }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
@@ -1071,6 +1069,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     }
     // Behind the hold, so a held server reserves nothing.
     if (name !== 'prepare') {
+      if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
       admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
     }
     return { accountId, wallet };
@@ -1082,7 +1081,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
@@ -1111,6 +1110,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
+      if (SESSION_RENEWALS.includes(name)) {
+        admitAction(name, args);
+        throw new OperationError('session_gone_reapprove', 'a seller session is never renewed under an earlier approval; prepare the purchase again');
+      }
       const result = await (name === 'cancel' ? cancelPurchase : name === 'prepare' ? actAndRelease : act)(name, args);
       // This member needs action admission but returns only a wallet lane read.
       if (name === 'nativePaymentLane') buyerFor(args);
@@ -1123,18 +1126,23 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const purchases = Object.freeze(facade);
   // A seller session's two begin steps for the buyer `accountId` and `wallet`, behind the same admission as a purchase
-  // action; throws TypeError for any other action and not_found when the purchase is another buyer's.
+  // action; throws TypeError for any other action, not_found when the purchase is another buyer's, and writes_stopped when
+  // the stop check answers true, all before anything is reserved.
   async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
     assertBeginAction(action);
-    const buyer = admitAction(action, args);
+    const buyer = admitBuyer(action, args);
     if (buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
+    if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
+    admitEffect({ operationId: args.operationId, accountId, wallet, effect: action });
     return sellerGate.dispatchBuyerBegin({ accountId, wallet, action, args });
   }
   // The slot takes only the verifier and admission of a session this facade opened.
   const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf });
   sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
-  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
-  const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped, now });
+  // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
+  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
+    readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs });
+  const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db });
@@ -1318,9 +1326,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
     endPurchase,
-    // `earlierVersion` marks a purchase held for its missing recovery row, except one whose payment is known.
+    // `held` says whether the purchase is on hold, `earlierVersion` that it is so for its missing recovery row, except one whose payment is known.
     shownPurchase({ accountId, operationId, status }) {
-      const shown = shownPurchase({ ops, delivery, accountId, operationId, status, now });
+      const shown = { ...shownPurchase({ ops, delivery, accountId, operationId, status, now }), held: held.has(operationId) };
       return held.get(operationId) === 'recovery_row_missing' && !shown.deliveryOpen ? { ...shown, earlierVersion: true } : shown;
     },
     /**

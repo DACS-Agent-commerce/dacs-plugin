@@ -28,6 +28,15 @@ const [first, second, third, fourth] = delivery;
 const start = owned.find(row => row.file === 'test/start-listing-verified.test.mjs');
 const transition = rows.find(row => row.file === 'test/agreement-create-evidence.test.mjs');
 const retirement = rows.find(row => row.file === first.file && !has(delivery, row));
+const BROWSER_GROUP_1_KEYS = new Set([
+  ['test/browser/embedded-wallet-portal.browser.test.mjs', 'opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]'],
+  ['test/browser/overnight-core-identity.browser.test.mjs', 'P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, purchase approval and status pages are headed and labelled SIMULATED; nothing says testnet without "not"'],
+  ['test/browser/overnight-core-identity.browser.test.mjs', 'D1 [browser-real, accepting control] default profile: the existing wording is unchanged'],
+  ['test/browser/portal.browser.test.mjs', 'OAuth account linking through the portal with a simulated wallet'],
+  ['test/browser/portal.browser.test.mjs', 'embedded wallet without writes: the payment refusal does not point to an installed extension, which cannot pay either'],
+].map(pair => JSON.stringify(pair)));
+const browserGroup1 = rows.filter(row => BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
+const browserHeld = rows.filter(row => row.file.startsWith('test/browser/') && !BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
 
 function checkLines(row, registry, text) {
   const name = '`' + row.file + '` — ' + row.test + ' — ';
@@ -85,8 +94,12 @@ const outcome = counts => counts && Object.keys(fail).every(key => counts[key] =
   counts && Object.keys(pass).every(key => counts[key] === pass[key]) ? 'passed' : 'unproved';
 
 function syntheticRegistry(passed) {
-  const others = list => list.filter(row => !has(owned, row));
+  const others = list => list.filter(row => !has(owned, row) && !has(browserGroup1, row));
   const registry = committed.filter(row => !has(passed, row)).map(row => ({ ...row }));
+  for (const row of browserGroup1) {
+    assert.equal(has(committed, row), false, row.test);
+    registry.push({ ...row });
+  }
   for (const row of owned) if (!has(passed, row) && !has(registry, row)) registry.push({ ...row });
   assert.deepEqual(others(registry), others(committed));
   for (const row of rows) assert.equal(has(registry, row), !has(passed, row), row.test);
@@ -253,12 +266,11 @@ test('a mixed file with a changed closed failure cause needs the matching expect
 });
 
 test('a browser row that was skipped, is todo, was cancelled, passed, ran twice, is missing or whose file did not exit is refused under its exact title, and a failure without its recorded cause is a new failure', t => {
-  const browser = rows.filter(row => row.file.startsWith('test/browser/'));
-  assert.equal(browser.length, 19);
+  assert.deepEqual([browserGroup1.length, browserHeld.length], [5, 14]);
   const w = example(t, [fourth]);
   w.accepted('B');
   const expected = readExpected(w.paths.registryPath);
-  for (const row of browser) {
+  for (const row of browserHeld) {
     const line = w.lines.get(row.file);
     for (const counts of [null, pass, { ...fail, fail: 2 }, ...['skip', 'todo', 'cancel'].map(key => ({ ...fail, fail: 0, [key]: 1 }))]) {
       setEvent(line, row, counts);
@@ -272,7 +284,14 @@ test('a browser row that was skipped, is todo, was cancelled, passed, ran twice,
     assert.deepEqual(verdict(row, 'failed running before hook', expected).newFailures, [row.test]);
     assert.ok(verdict(row, null, expected).expectedNowPassing.includes(row.test));
   }
-  for (const row of browser) {
+  for (const row of browserGroup1) {
+    w.registry.splice(w.registry.findIndex(entry => same(entry, row)), 1);
+    const line = w.lines.get(row.file);
+    setEvent(line, row, pass);
+    if (!Object.values(line.events).some(event => event.fail)) line.exit = 0;
+  }
+  assert.deepEqual(w.audit(), { state: 'B', absent: [fourth, ...browserGroup1].map(identity), problems: [] });
+  for (const row of browserHeld) {
     w.registry.splice(w.registry.findIndex(entry => same(entry, row)), 1);
     const line = w.lines.get(row.file);
     setEvent(line, row, pass);

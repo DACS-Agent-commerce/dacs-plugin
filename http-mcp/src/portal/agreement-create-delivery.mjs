@@ -164,11 +164,12 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };
   }
-  function bindStart({ operationId, start }) {
+  function bindStart({ operationId, start, beforeBind = null }) {
     try {
       return transaction(db, () => {
         const row = stored.get(operationId), operation = purchase.get(operationId);
         if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
+        beforeBind?.();
         if (!rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes) return false;
         gates.followStart?.(operationId, start.id);
         return true;
@@ -308,7 +309,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     });
   }
 
-  function appendPass({ operationId, start, hash, history, mintRelay }) {
+  function appendPass({ operationId, start, hash, history, mintRelay, beforeAppend = null }) {
     requireOpen(operationId);
     return transaction(db, () => {
       // A lane that signed through the relay is read back only: no pass, no capability.
@@ -325,6 +326,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (retainedAttemptOpen(retained, hash)) fail('broadcast_unproven');
       if (unknownConfirmation(retained) || !safeSignedHistory(history)) fail('readback_only');
       if (retained.filter(event => event.kind === 'pass').length >= CREATE_PASS_LIMIT) fail('pass_limit');
+      beforeAppend?.();
       const expiresAt = expiry(operation, start);
       const seq = append(row.delivery_id, 'pass', { startRecordId: start.id, expiresAt, hash, withheldDigest: sha256Hex(canonicalize(history)) });
       return { seq, expiresAt, relayAccess: mintRelay() };

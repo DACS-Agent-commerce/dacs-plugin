@@ -258,7 +258,7 @@ for (const kind of KINDS) {
     assert.deepEqual([w.inputs, extras(w)], [[], []]);
   });
 
-  test(`${kind}: a transaction takes the wallet's lock, then its lane's, and frees them in reverse`, async (t) => {
+  test(`${kind}: a transaction takes its lane's lock, then the wallet's, and frees them in reverse`, async (t) => {
     const w = await transactionWallet(t, kind), order = [], { request } = w.locks, names = { [walletLock(w)]: 'wallet', [laneLock(w)]: 'lane' };
     w.onConsent = () => order.push('consent');
     w.phase = (phase) => { order.push(phase); };
@@ -269,7 +269,7 @@ for (const kind of KINDS) {
     });
     checkSent(w, await w.send());
     const steps = order.slice(order.indexOf('consent')).filter((step) => /consent|taken|freed|bind|broadcast/.test(step));
-    assert.deepEqual(steps, ['consent', 'wallet taken', 'lane taken', 'bind', 'broadcast', 'lane freed', 'wallet freed']);
+    assert.deepEqual(steps, ['consent', 'lane taken', 'wallet taken', 'bind', 'broadcast', 'wallet freed', 'lane freed']);
   });
 
   test(`${kind}: a wait for the wallet that runs out answers unknown, also when no tab works on this lane`, async (t) => {
@@ -329,5 +329,186 @@ for (const kind of KINDS) {
     checkSent(w, await first);
     assert.deepEqual([resumed.success, resumed.error.code, resumed.data],
       [false, 'signed_relay_recovery_unavailable', { lane: w.lane, hash: w.signed.hash, state: 'unknown' }]);
+  });
+
+  test(`${kind}: a second tab answers unknown while the first tab waits for the wallet held by another step, and the first tab signs once`, async (t) => {
+    const w = await transactionWallet(t, kind), posting = createHold(), waiting = Promise.withResolvers();
+    assert.equal((await decline(w)).error.code, 'user_rejected');
+    const secondTab = await separateTab(w);
+    w.onConsent = refuseConsent;
+    assert.equal((await w.send(w.effect, secondTab.session)).error.code, 'user_rejected');
+    w.onConsent = undefined;
+    const { session: holder } = await separateTab(w);
+    const held = holder.request({ method: 'sign', params: ['approve the displayed terms'], effect: { ...w.effect, approval: () => true,
+      operationId: 'other', purpose: 'completion', approvalRevision: 'revision', submit() { posting.reached.resolve(); return posting.go.promise; } } });
+    let first;
+    try {
+      await Promise.race([posting.reached.promise, held.then((answer) => assert.fail(JSON.stringify(answer)))]);
+      assert.deepEqual([await isHeld(w, walletLock(w)), await isHeld(w, laneLock(w))], [true, false]);
+      const { request } = w.locks;
+      w.locks.request = (name, options, callback) => {
+        if (name === walletLock(w) && !options?.ifAvailable) waiting.resolve();
+        return request(name, options, callback);
+      };
+      first = w.send();
+      await waiting.promise;
+      await turn();
+      assert.deepEqual(w.rows(), []);
+      w.onConsent = refuseConsent;
+      const answer = await w.send(w.effect, secondTab.session);
+      w.onConsent = undefined;
+      posting.go.resolve('accepted');
+      assert.equal((await held).success, true);
+      checkSent(w, await first);
+      assert.equal(w.inputs.length, 2);
+      assert.equal(kindsOf(w).filter((name) => name === 'signing-started').length, 1);
+      checkUnknown(answer, 'user_rejected');
+    } finally {
+      posting.go.resolve('accepted');
+      await Promise.allSettled([held, first]);
+    }
+  });
+
+  test(`${kind}: a tab answers unknown while the first tab waits on pre-checks before the wallet lock, and the first tab signs once`, async (t) => {
+    const w = await transactionWallet(t, kind), stopHold = createHold(), { fetch } = globalThis;
+    assert.equal((await decline(w)).error.code, 'user_rejected');
+    let heldStop = false;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url === '/portal/api/stop-state' && !heldStop) { heldStop = true; stopHold.reached.resolve(); await stopHold.go.promise; }
+      return fetch(url, init);
+    });
+    const firstTab = await separateTab(w);
+    w.onConsent = refuseConsent;
+    assert.equal((await w.send(w.effect, firstTab.session)).error.code, 'user_rejected');
+    w.onConsent = undefined;
+    let first;
+    try {
+      first = w.send(w.effect, firstTab.session);
+      await stopHold.reached.promise;
+      assert.deepEqual([w.rows(), await isHeld(w, walletLock(w))], [[], false]);
+      const answer = await decline(w);
+      stopHold.go.resolve();
+      checkSent(w, await first);
+      assert.equal(w.inputs.length, 1);
+      checkUnknown(answer, 'user_rejected');
+    } finally {
+      stopHold.go.resolve();
+      await first?.catch(() => {});
+    }
+  });
+
+  test(`${kind}: a tab answers unknown when records appear and the lane becomes free between its lock check and history read`, async (t) => {
+    const w = await transactionWallet(t, kind);
+    assert.equal((await decline(w)).error.code, 'user_rejected');
+    const { bind } = holdPhases(w, 'bind'), { session } = await separateTab(w);
+    const first = w.send(w.effect, session);
+    try {
+      await bind.reached.promise;
+      assert.deepEqual(w.rows(), []);
+      const { request } = w.locks;
+      let firstSent;
+      w.locks.request = async (name, options, callback) => {
+        if (options?.ifAvailable && name === laneLock(w) && !firstSent) {
+          bind.go.resolve();
+          firstSent = await first;
+        }
+        return request(name, options, callback);
+      };
+      const answer = await decline(w);
+      checkSent(w, firstSent);
+      assert.equal(await isHeld(w, laneLock(w)), false);
+      checkUnknown(answer, 'user_rejected', w.signed.hash);
+    } finally {
+      bind.go.resolve();
+      await first.catch(() => {});
+    }
+  });
+
+  test(`${kind}: two tabs with two different purchases finish without blocking each other, each signs once, and a refusal on the second lane stays held`, async (t) => {
+    const w = await transactionWallet(t, kind);
+    assert.equal((await decline(w)).error.code, 'user_rejected');
+    const secondTab = await separateTab(w), otherEffect = { ...w.effect, operationId: 'other' };
+    w.onConsent = refuseConsent;
+    assert.equal((await w.send(otherEffect, secondTab.session)).error.code, 'user_rejected');
+    w.onConsent = undefined;
+    const { bind } = holdPhases(w, 'bind');
+    const first = w.send();
+    let second;
+    try {
+      await bind.reached.promise;
+      w.onConsent = refuseConsent;
+      const refused = await w.send(otherEffect, secondTab.session);
+      w.onConsent = undefined;
+      const otherLane = JSON.stringify(kind === 'create' ? [kind, 'other'] : [kind, 'other', 1]);
+      assert.deepEqual([refused.success, refused.data, refused.error.code], [false, { lane: otherLane, state: 'held' }, 'user_rejected'], refused.error.message);
+      second = w.send(otherEffect, secondTab.session);
+      for (let i = 0; i < 1000 && !(await isHeld(w, `${walletLock(w)}:${otherLane}`)); i += 1) await turn();
+      assert.equal(await isHeld(w, `${walletLock(w)}:${otherLane}`), true);
+      w.phase = undefined;
+      bind.go.resolve();
+      const [a, b] = await Promise.all([first, second]);
+      assert.deepEqual([a.success, b.success], [true, true]);
+      assert.equal(w.inputs.length, 2);
+      assert.deepEqual(extras(w), ['confirmTx', 'broadcastTx', 'confirmTx', 'broadcastTx']);
+      assert.deepEqual([await isHeld(w, walletLock(w)), await isHeld(w, laneLock(w)), await isHeld(w, `${walletLock(w)}:${otherLane}`)], [false, false, false]);
+    } finally {
+      w.phase = undefined;
+      bind.go.resolve();
+      await Promise.allSettled([first, second]);
+    }
+  });
+
+  test(`${kind}: a wait ended by timeout, wallet lock or tab closure releases the lane lock`, async (t) => {
+    for (const reason of ['timeout', 'lock', 'close']) {
+      const w = await transactionWallet(t, kind), { bind, signature } = holdPhases(w, 'bind', 'signature');
+      const own = await separateTab(w);
+      w.onConsent = refuseConsent;
+      assert.equal((await w.send(w.effect, own.session)).error.code, 'user_rejected');
+      w.onConsent = undefined;
+      const { session: holder } = await separateTab(w);
+      const held = w.send({ ...w.effect, operationId: 'other' }, holder);
+      let pending;
+      try {
+        await bind.reached.promise;
+        const requests = w.locks.requests;
+        pending = w.send(w.effect, own.session);
+        for (let i = 0; i < 1000 && w.locks.requests < requests + 2; i += 1) await turn();
+        assert.equal(await isHeld(w, laneLock(w)), true, reason);
+        if (reason === 'timeout') {
+          w.clock.advance(FENCE_TIMEOUT_MS - 3000);
+          bind.go.resolve();
+          await signature.reached.promise;
+          w.clock.advance(3000);
+          const answer = await pending;
+          assert.equal(await isHeld(w, laneLock(w)), false);
+          checkUnknown(answer, 'tp1_fence_timeout');
+          signature.go.resolve();
+          checkSent(w, await held);
+        } else if (reason === 'lock') {
+          own.session.lock();
+          bind.go.resolve();
+          signature.go.resolve();
+          checkSent(w, await held);
+          const answer = await pending;
+          assert.equal(await isHeld(w, laneLock(w)), false);
+          assert.deepEqual([answer.success, answer.data, answer.error.code], [false, { lane: w.lane, state: 'held' }, 'locked'], answer.error.message);
+        } else {
+          own.close();
+          assert.equal(await isHeld(w, laneLock(w)), false);
+          bind.go.resolve();
+          signature.go.resolve();
+          checkSent(w, await held);
+          w.phase = undefined;
+          assert.equal((await w.send()).success, true);
+        }
+      } finally {
+        w.phase = undefined;
+        bind.go.resolve();
+        signature.go.resolve();
+        await held.catch(() => {});
+        if (reason !== 'close') await pending?.catch(() => {});
+        w.restore();
+      }
+    }
   });
 }

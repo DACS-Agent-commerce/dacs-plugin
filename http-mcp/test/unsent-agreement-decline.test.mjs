@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
+import * as installedClient from '@kynesyslabs/dacs-client';
 import './helpers/lift-purchase-hold.mjs';
 
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
@@ -13,7 +16,6 @@ const { toolRaw } = await import('./helpers/flows.mjs');
 const { sha256Hex } = await import('../src/util/ids.mjs');
 
 const PAST = -1;
-const NOTHING_SIGNED = 'Nothing was signed and nothing was paid. This purchase has ended.';
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
 const STARTED = 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.';
 const FETCHED = 'The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again.';
@@ -34,7 +36,7 @@ const sign = (w, { operationId, token, signature }) => clientOf(w).agreementSubm
 
 test('saying No on the start page or on the Agreement page ends the purchase and frees the wallet when nobody fetched the request', async t => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer();
-  const legs = [['start', NOTHING_SIGNED, () => openPurchase(w, buyer, { planned: false })], ['start', NOTHING_SIGNED, () => openPurchase(w, buyer, { signed: false })],
+  const legs = [['start', NO_TRANSACTION, () => openPurchase(w, buyer, { planned: false })], ['start', NO_TRANSACTION, () => openPurchase(w, buyer, { signed: false })],
     ['agreement', NO_TRANSACTION, () => strandedAgreement(w, buyer)], ['agreement', NO_TRANSACTION, () => strandedAgreement(w, buyer, { read: null })]];
   for (const [page, text, seed] of legs) {
     const purchase = await seed(), before = await w.saved();
@@ -65,7 +67,7 @@ test('a yes that comes after No is refused for good, also after a restart', asyn
     assert.equal(w.counters.sellerRequests, 0);
   }
   const closed = () => assert.deepEqual(fetchRequest(w, buyer, unfetched, start), { delivery: { id: w.delivered(unfetched).delivery_id, state: 'closed' } });
-  // The recovery row that the purchase's first action writes, so a late request is refused for its purchase alone.
+  // The purchase has its recovery row, so a late request is refused for its purchase alone.
   w.h.app.services.switchOn.reserveEffectIds({ operationId: signing.operationId, accountId: buyer.accountId, wallet: buyer.wallet, effect: 'agreementSubmit' });
   assert.equal((await decline(w, signing, 'start')).ended.state, 'ended');
   w.faults.retire = stopAfterEnd;
@@ -197,6 +199,37 @@ test('an Agreement page that ran out before the fetch ends and frees the wallet 
   assert.deepEqual([locked.http, locked.ended], [200, { state: 'already-started', text: FETCHED }]);
   assert.equal(await w.saved(), before);
   assert.deepEqual(await at(fetched.expiresAt, () => w.nextPrepare(buyer)), released('may-have-been-sent', fetched));
+});
+
+test('a stop file that appears while a pass ends older purchases leaves the next one as it was, and a later pass ends it', async t => {
+  let afterRetire = null;
+  const base = { ...installedClient, createPurchaseService(options) {
+    const service = installedClient.createPurchaseService(options);
+    return { ...service, async retireUnsentAgreementPlan(args) { try { return await service.retireUnsentAgreementPlan(args); } finally { afterRetire?.(args); } } };
+  } };
+  const w = await releaseWorld(t, { base, settings: { intentApproval: 'on' } }), { db } = w.h.app, kill = join(w.h.config.dataDir, 'KILL');
+  const text = ({ operationId }) => JSON.stringify(['operations', 'purchase_session_recovery'].map(table => db.prepare(`SELECT * FROM ${table} WHERE ${table === 'operations' ? 'id' : 'operation_id'} = ?`).get(operationId)));
+  const past = { expiresAt: Date.now() + PAST };
+  t.afterEach(() => { afterRetire = null; rmSync(kill, { force: true }); });
+  for (const [route, open] of [['view', true], ['intent/start', true], ['view', false], ['intent/start', false]]) await t.test(`${route}, the older purchase is ${open ? 'open' : 'ended'}`, async () => {
+    // The newer purchase made no plan, so the pass goes on to the older one, which holds the wallet.
+    const buyer = await w.linkBuyer(), order = await openPurchase(w, buyer, past), newer = await strandedAgreement(w, buyer, { read: 'plan', ...past }), older = await strandedAgreement(w, buyer, { purchase: order });
+    if (!open) w.end(buyer, older, 'cancelled');
+    const before = text(older), row = w.row(older), asked = w.asked.length;
+    assert.ok(row, 'the older purchase was saved with its recovery row');
+    afterRetire = ({ operationId }) => { if (operationId === newer.operationId) writeFileSync(kill, ''); };
+    const answer = await post(w, newer, route, route === 'view' ? {} : { address: buyer.wallet, buyerClick: true });
+    afterRetire = null;
+    assert.deepEqual(w.asked.slice(asked), [newer.operationId], 'the client is not asked about the older purchase');
+    assert.equal(w.stored(buyer, newer).status, 'expired', 'the write before the stop stays');
+    assert.deepEqual([w.stored(buyer, older).status, w.row(older), text(older) === before, await stageOf(older)], [open ? 'agreement_pending' : 'cancelled', row, true, 'prepared'], 'the older purchase stays as it was');
+    if (route === 'view') assert.deepEqual([answer.http, answer.status, answer.walletRelease], [200, 'expired', released(open ? 'try-again' : 'uncertain', older)], 'the read answers, and says that the wallet is not free yet');
+    else assert.deepEqual([answer.http, answer.error], [409, 'writes_stopped']);
+
+    rmSync(kill, { force: true });
+    assert.deepEqual(await w.nextPrepare(buyer), released('free', older));
+    assert.deepEqual([w.stored(buyer, older).status, await stageOf(older)], [open ? 'expired' : 'cancelled', 'denied-unsigned']);
+  });
 });
 
 test('a page that ran out shows one outcome: its end when nobody fetched the stored request, and only the unknown outcome when that record is gone', async t => {

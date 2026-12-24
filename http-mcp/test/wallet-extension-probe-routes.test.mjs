@@ -44,7 +44,7 @@ const legacy = {
   // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
   // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
   // The default page offers Re-check DACS steps for open native payments, shows pause/limit wait times, and directs buyers to the click.
-  'portal.js': '87eeb0246db4435a52e9c2c1474bb67855bd8bf0b20b1f8bb2ab45ef029a5c07',
+  'portal.js': '67000da36a3e935d0ecdcc532486b0c8300ed8cfd27bb91f1e71b23d0b316652',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

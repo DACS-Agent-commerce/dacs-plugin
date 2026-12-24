@@ -82,6 +82,7 @@ const HEX64 = 'ab'.repeat(32), PURCHASE_FIELDS = {
   'agreement-create/challenge': { start: 'start' },
   'agreement-create/claim': { challengeId: 'chl_unknown', signature: '00'.repeat(64), feeCeilingOs: '1' },
   'agreement-create/pass': { start: 'start', hash: HEX64, history: [] },
+  'agreement-create/resume': { start: 'start' },
   'agreement-create/journal': { op: 'get', lane: 'lane' },
   'agreement-create/result': { hash: HEX64, nonce: 1, state: 'submitted' },
   'agreement-create/retire': { hash: null, history: [] },

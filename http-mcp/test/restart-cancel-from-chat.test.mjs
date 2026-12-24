@@ -427,39 +427,34 @@ test('cancel against a Start click at the same moment: exactly one wins', async 
   assert.equal(c.services().switchOn.starts.current(c.id), null);
   assert.equal(c.services().ops.get(c.accountId, c.id).status, 'cancelled');
 
-  // Leg 2: intent/start pauses on getAddressNonce while cancel commits -> intent/start re-reads DB and refuses before issuing.
+  // Leg 2: intent/start waits for the buyer's session while cancel commits -> it reads the purchase again and refuses before any step.
   const c2 = await preparedAndRestarted(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
   const { ops, accounts } = c2.services();
-  const terms = structuredClone(c2.prepared.terms);
-  delete terms.protocol.agreementContext;
-  c2.db().prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify(terms), c2.id);
-  let nonceArrived, releaseNonce;
-  const nonceHit = new Promise((resolve) => { nonceArrived = resolve; });
-  const nonceGate = new Promise((resolve) => { releaseNonce = resolve; });
-  const startPurchases = {
-    portalOperation: (id, tok) => ops.getByHandoff(id, tok),
-    agreementIdentity: async ({ operationId, token }) => {
-      const op = ops.getByHandoff(operationId, token);
-      return { operation: { ...op, state: { ...op.state, protocol: { ...op.state.protocol, listing: {}, identity: { bundle: {} } } } } };
-    },
-  };
-  const starts = createStartIntents({ purchases: startPurchases, accounts, chain: { getAddressNonce: async () => { nonceArrived(); await nonceGate; return 0; } } });
+  let sessionAsked, releaseSession, steps = 0;
+  const sessionHit = new Promise((resolve) => { sessionAsked = resolve; });
+  const sessionGate = new Promise((resolve) => { releaseSession = resolve; });
+  const step = async () => { steps += 1; throw new Error('TEST no step may run'); };
+  const startPurchases = Object.fromEntries(['agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit'].map((name) => [name, step]));
+  const starts = createStartIntents({ purchases: startPurchases, accounts, readPurchase: (id, tok) => ops.getByHandoff(id, tok), paidWriteFeeCeilingOs: TEST_FEE_LIMIT.feeCeilingOs,
+    admittedBindingFor: async () => { sessionAsked(); await sessionGate; return {}; }, chain: { getAddressNonce: step } });
   const mini = express();
-  const api = (fn) => async (req, res) => { try { res.json(await fn(req, res)); } catch (err) { res.status(409).json({ error: err.code ?? 'error', message: err.message }); } };
-  starts.mount(mini, { api, json: express.json(), purchaseView: (op, extra) => ({ id: op.id, status: op.status, ...extra }), address: (v) => v });
+  const api = (fn, { beforeRead } = {}) => async (req, res) => { try { beforeRead?.(req); res.json(await fn(req, res)); } catch (err) { res.status(409).json({ error: err.code ?? 'error', message: err.message }); } };
+  starts.mount(mini, { api, json: express.json(), answerView: (op, extra) => ({ id: op.id, status: op.status, ...extra }), address: (v) => v });
   const srv = http.createServer(mini);
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => { srv.close(() => resolve()); srv.closeAllConnections?.(); }));
   const miniH = { origin: `http://127.0.0.1:${srv.address().port}` };
 
   const startPromise = postJson(miniH, `/portal/api/purchase/${c2.id}/intent/start`, { token: c2.token, address: c2.wallet });
-  const raced = await Promise.race([nonceHit.then(() => 'nonce'), startPromise.then((res) => `early:${res.status}:${JSON.stringify(res.body)}`)]);
-  assert.equal(raced, 'nonce');
+  const raced = await Promise.race([sessionHit.then(() => 'session'), startPromise.then((res) => `early:${res.status}:${JSON.stringify(res.body)}`)]);
+  assert.equal(raced, 'session');
   const cancelRes = await CANCEL(c2.w.h, c2.buyer, c2.id);
-  releaseNonce();
+  releaseSession();
   const startRes = await startPromise;
   assert.equal(cancelRes.cancelled, true);
   assert.deepEqual([startRes.status, startRes.body.error], [409, 'intent_refused']);
+  assert.match(startRes.body.message, /ended or moved on/);
+  assert.equal(steps, 0);
   assert.equal(starts.current(c2.id), null);
   assert.equal(ops.get(c2.accountId, c2.id).status, 'cancelled');
 });
