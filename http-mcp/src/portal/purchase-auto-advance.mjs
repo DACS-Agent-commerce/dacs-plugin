@@ -105,7 +105,8 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       conflict(error);
       if(disposed)return null;
       if(refused(error))refuse(error);
-      else if(!recoverable(error)){stopped=true;clear();end();lock(true);notice(error.message,'bad');}
+      // The purchase is still open: the wallet is locked once, and the buyer may unlock it again.
+      else if(!recoverable(error)){if(!stopped)end(false);stopped=recovering=true;clear();lock(true);notice(error.message,'bad');}
       else{recovering||=!stopped;delay=Math.min(delay*2,8000);checking(error);}
       return null;
     }).finally(()=>{inflight=null;schedule();});
@@ -122,7 +123,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       if(disposed)return true;
       if(refused(error)){refuse(error);return true;}
       if(!recoverable(error))return false;
-      // Once the automatic checks have ended, no later one would clear the lock: the error is shown and the buttons stay usable.
+      // Once the automatic checks have ended, no later one would clear the lock: the error is shown and locks no button.
       conflict(error);if(stopped)return false;
       recovering=true;delay=500;
       checking(error);schedule();return true;
@@ -163,7 +164,8 @@ export function createPurchaseWalletIdle({wallet=()=>null,document=globalThis.do
   document.addEventListener('visibilitychange',visibility);
   return{
     unlocked(){if(!active){lock();return false;}last=now();schedule();return !wallet()?.getPublicState().locked;},
-    end(){active=false;lock();},
+    // Only a final end keeps the wallet locked; after any other the idle rule goes on.
+    end(final=true){if(final)active=false;lock();},
     destroy(){active=false;lock();document.removeEventListener('pointerdown',activity);document.removeEventListener('keydown',activity);document.removeEventListener('visibilitychange',visibility);},
   };
 }
