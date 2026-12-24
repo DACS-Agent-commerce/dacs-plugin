@@ -248,6 +248,15 @@ test('a check that is ended after the client decided on its copy saves nothing',
   assert.deepEqual([[...holds.keys()], deliver], [[p.operationId], []]);
 });
 
+test('a pause met when a verified payment ends its hold can be saved, and starts no delivery', async (t) => {
+  const p = await paidPurchase(t), { db, services } = p.w.h.app, holds = new Map([[p.operationId, HELD]]), deliver = [], asked = [];
+  const paused = (id) => { db.exec('BEGIN IMMEDIATE'); db.exec('COMMIT'); asked.push(id); return true; };
+  const { check, due, close } = createRestartCheck({ parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal, held: holds, deliver: (args) => deliver.push(args), now: Date.now, paused });
+  assert.equal(await check(due()[0], new AbortController().signal), 'verified');
+  await close();
+  assert.deepEqual([asked, [...holds.keys()], deliver, started(p)], [[p.operationId], [], [], 0]);
+});
+
 /** Runs the check over `found` purchases with a clock that only its pauses and its reads move; a read takes `readMs`. */
 async function bounded(found, readMs) {
   const logs = [], pauses = [], read = [];

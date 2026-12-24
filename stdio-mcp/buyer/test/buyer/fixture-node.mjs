@@ -44,7 +44,8 @@ export function readFixtureCounts(countsPath) {
   return {artifactSignatures, transactionSignatures, rpcSignatures, dispatches: node.dispatches};
 }
 
-function blockAt(number, chainIdentity) {
+/** The node's answer to a read of one block. */
+export function blockAt(number, chainIdentity) {
   // A live node refuses the number zero and answers the text "0" with the genesis hash, block one's predecessor.
   if (number === 0) return {result: 400, response: 'error', require_reply: false, extra: 'Block number not provided'};
   if (number === '0') return accepted({number: 0, hash: chainIdentity});
