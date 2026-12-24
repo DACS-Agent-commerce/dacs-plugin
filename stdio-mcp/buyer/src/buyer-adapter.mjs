@@ -515,9 +515,11 @@ const beforeSigning = error => error instanceof OperationError && plainRefusal(e
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
  * approved network record. An approved `buy` goes on until the order record is verified on the network. It never asks for the payment.
+ * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
+ * anything is reserved. It returns nothing: the wallet reads the password again.
  */
-export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding }) {
-  needFunctions(getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase,
+export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, requirePassword = () => {} }) {
+  needFunctions(requirePassword, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed });
@@ -583,6 +585,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
       const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : `stdio-first:${createHash('sha256').update(JSON.stringify([listingId, version, seller])).digest('hex')}`;
       const isKnown = !newPurchase && readers.operationByKey(idempotencyKey) !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       if (!isKnown) {
+        requirePassword();
         await gates.beforeNew();
         requireLimit(0n);
         await requirePurchasable(request);

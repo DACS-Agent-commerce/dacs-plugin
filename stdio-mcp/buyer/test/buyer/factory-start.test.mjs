@@ -650,6 +650,21 @@ test('a password that cannot be read refuses before any approval and before anyt
   });
 });
 
+test('only a new purchase needs the password, and a stop file is answered first', async t => {
+  let file;
+  const w = await createFactoryWorld(t, { password: folders => { putFile(file = named.fileOf(folders), PASSPHRASE); return named.settings(file); } });
+  const { adapter } = await w.factory.get(), first = await settle(adapter.buy(w.request)), another = { ...w.request, newPurchase: true };
+  await Promise.allSettled(w.visits);
+  assert.equal(first.value?.status, 'awaiting_approval', inspect(first));
+  rmSync(file);
+  const repeat = await settle(adapter.buy(w.request));
+  assert.deepEqual([repeat.code, repeat.value?.purchaseId, repeat.value?.status], [null, first.value.purchaseId, 'awaiting_approval'], 'the saved purchase is only read');
+  assert.equal((await settle(adapter.buy(another))).code, NO_PASSWORD.code);
+  writeFileSync(join(w.stateDir, 'STOP'), '');
+  assert.equal((await settle(adapter.buy(another))).code, 'writes_stopped');
+  assert.equal(w.links.length, 2, 'nobody was asked again');
+});
+
 test('runtime wires stopWithClient onto the approval page so a client disconnect ends an open page without approval', async t => {
   let stopWithClientCalls = 0, wrappedPrepareCalls = 0, seenSignal = null;
   const w = await createFactoryWorld(t, {
