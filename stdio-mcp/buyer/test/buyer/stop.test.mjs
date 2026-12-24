@@ -354,7 +354,7 @@ test('malformed, thrown, rejected and late stop checks fail closed at their resp
       const w = await createFactoryWorld(t, { answer: () => 'deny' }), { adapter } = await w.factory.get(), tools = createPurchaseTools(adapter, () => {});
       let result;
       assert.deepEqual(await unhandledIn(async () => { result = await tools.buy(w.request); }), []);
-      assert.deepEqual([met.length, met[0].code, met[0].cause], [1, code, name === 'throws' ? thrown : undefined], 'the client refuses at once and by itself');
+      assert.deepEqual([met.length, met[0]?.code, met[0]?.cause], [1, code, name === 'throws' ? thrown : undefined], 'the client refuses at once and by itself');
       assert.deepEqual(result, { result: { code }, isError: true });
       assert.deepEqual([w.links.length, w.effects(), w.reserved()], [0, NOTHING, []]);
       doubles.change = change;

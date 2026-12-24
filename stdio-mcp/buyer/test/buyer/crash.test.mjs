@@ -86,7 +86,7 @@ describe('nine crash cuts of an order retain exact signed and dispatch evidence 
         purchaseId ??= again.purchaseId;
         const views = [...isStopped ? [] : [again], ...purchaseId ? [read(await call('dacs_purchase_status', { purchaseId }))] : []];
         if (isStopped) assert.equal(again.code, 'writes_stopped', when);
-        for (const { purchaseId: id, status, outcome } of views) assert.deepEqual([id, status, outcome.class, outcome.code, outcome.transportInvoked], [purchaseId, ...cut.view, null], when);
+        for (const { purchaseId: id, status, outcome } of views) assert.deepEqual([id, status, outcome?.class, outcome?.code, outcome?.transportInvoked], [purchaseId, ...cut.view, null], when);
         if (purchaseId) assert.equal((await call('dacs_buy', { purchaseId })).isError, true, 'a purchase cannot be continued by its ID');
       }
       await later();
