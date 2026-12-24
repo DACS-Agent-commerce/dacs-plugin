@@ -3,23 +3,29 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 
 const { admittedSessionWorld, measureBodies, postBrowserStage } = await import('./helpers/admitted-session.mjs');
 const { claimEvidence, finishedRecord, largeAgreement } = await import('./helpers/create-evidence-world.mjs');
+const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
+const { RPC_PATH, nodeRead } = await import('./helpers/relay-world.mjs');
+const { buyerRequests } = await import('./helpers/signed-relay-world.mjs');
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
-const { FIXTURE_CHAIN } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, routedFetch, switchedOn } = await import('./helpers/switch-on-world.mjs');
+const { createApp } = await import('../src/app.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { PURCHASE_SERVICE_ACTIVE, SESSION_RENEWALS } = await import('../src/sdk/activation-seams.mjs');
 const { AGREEMENT_PROFILE } = await import('../src/sdk/purchase-hold.mjs');
+const { RELAY_PHASES, RelayAccessError } = await import('../src/wallet/relay-access.mjs');
 const { AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom, AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum } = await import('../public/portal/agreement-create-limits.mjs');
 
 /** A purchase in `world` whose wallet has fetched a CREATE request of the largest supported size, with the wallet's own record of it. */
@@ -170,6 +176,93 @@ test('lifting the hold keeps the startup binding, wallet ownership and stop refu
   assert.deepEqual([ok, /^tp1_/.test(failureCode)], [false, true], failureCode);
   await assert.rejects(challenge(third), { code: failureCode });
   assert.deepEqual([entered.length, effects(), orders.map(({ stored }) => stored())], [1, before, rows], 'only the first challenge reached the client, and nothing was asked, sent or changed');
+});
+
+test('a paid prepare through the enabled app returns prepared terms with the four native declarations and moves no money', async (t) => {
+  const world = await admittedSessionWorld(t), buyer = await world.linkBuyer(), { ops, coordinates } = world.h.app.services;
+  const { prepared: { id, status, terms, state } } = await world.openSession(buyer), { protocol } = terms;
+  assert.deepEqual([status, protocol.profile, state.protocol.stage], ['agreement_pending', AGREEMENT_PROFILE, 'identity']);
+  const { sellerCommitment, nativePayment, nativePaymentEvidence, sellerTransport, agreementContext, nativeDelivery } = protocol;
+  assert.deepEqual({ sellerCommitment, nativePayment, nativePaymentEvidence, agreementContext, nativeDelivery }, {
+    sellerCommitment: 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1', nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment',
+    nativePaymentEvidence: 'sdk-pay-dem-intake-native-evidence/loopback-v1', agreementContext: 'dacs-chatgpt-plugin/dem-delivery-context/v1', nativeDelivery: 'dacs-chatgpt-plugin/native-dem-delivery/v1' });
+  assert.deepEqual([sellerTransport.profile, sellerTransport.durability], ['dacs-seller-http/v1', 'seller-intent-journal']);
+  assert.deepEqual([ops.get(buyer.accountId, id).terms, coordinates.get(id) ?? null], [terms, null], 'the terms are saved and no payment is');
+  assert.deepEqual([world.counters.writes, world.counters.walletRequests, world.counters.sellerRequests], [{}, 0, 0], 'preparing writes nothing to the node and asks no wallet and no seller');
+});
+
+test('a relay capability admits only the buyer\'s own purchase and wallet in the enabled app', async (t) => {
+  const a = await declinedPaymentWorld(t), b = await declinedPaymentWorld(t, { beside: a }), { relayAccess } = a.h.app.services.switchOn, minted = [];
+  for (const { buyer: { accountId, wallet }, prepare } of [a, b]) {
+    const { operation: { id: operationId } } = await prepare('first');
+    minted.push({ operationId, accountId, wallet, presented: relayAccess.mint({ operationId, phases: RELAY_PHASES }).capability });
+  }
+  for (const [own, other] of [minted, minted.toReversed()]) {
+    const { operationId, accountId, wallet, presented } = own, admitted = relayAccess.admit({ presented, wallet, phase: 'rpc' });
+    assert.ok(Object.isFrozen(admitted));
+    assert.deepEqual([admitted.live, admitted.operationId, admitted.accountId, admitted.wallet], [true, operationId, accountId, wallet]);
+    for (const given of [{ wallet: other.wallet }, { presented: 'x'.repeat(presented.length) }, { phase: 'settle' }]) {
+      assert.throws(() => relayAccess.admit({ presented, wallet, phase: 'rpc', ...given }), (error) => error instanceof RelayAccessError && error.code === 'relay_access_denied', Object.keys(given)[0]);
+    }
+  }
+});
+
+test('the enabled app refuses unauthorised native execute with no node write', async (t) => {
+  const w = await startToDeliveryWorld(t), { h, node, buyer } = w, { id, content } = await w.issued('first'), { publicOrigin } = h.config;
+  const page = buyerRequests({ wallet: () => buyer.user.wallet, clock: Date, origin: () => h.origin, publicOrigin });
+  const { capability } = h.app.services.switchOn.relayAccess.mint({ operationId: id, phases: RELAY_PHASES }), headers = () => ({ ...page.header(), cookie: buyer.user.jar.header(new URL(publicOrigin)) });
+  const { status, body } = await page.post(RPC_PATH, nodeRead, { capability, headers: headers() });
+  assert.equal(status, 200, `the same capability reads the node: ${JSON.stringify(body)}`);
+  const calls = node.calls.length;
+  for (const extra of ['confirmTx', 'broadcastTx']) {
+    const answer = await page.post(RPC_PATH, { method: 'execute', params: [{ message: '', sender: buyer.wallet, receiver: buyer.wallet, timestamp: Date.now(), data: page.signTx(content), extra }] }, { capability, headers: headers() });
+    assert.deepEqual(answer, { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } }, extra);
+    assert.doesNotMatch(JSON.stringify(answer), /tp1_/);
+  }
+  assert.deepEqual([node.calls.length - calls, node.applied.size], [0, 0], 'the node is not asked and takes nothing');
+});
+
+test('two restarts from on to off keep one journal opened at the stored-value bound and never recreate a missing journal file', async (t) => {
+  const evidence = [], boot = { purchases: 'on', before() {} }, copy = mkdtempSync(join(tmpdir(), 'no-journal-'));
+  t.after(() => rmSync(copy, { recursive: true }));
+  const routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter, evidence(options) { evidence.push(options.journal); return createAgreementCreateEvidenceRouter(options); } };
+  const world = await admittedSessionWorld(t, { appOptions: { routerFactories }, configure(config) {
+    boot.before(config);
+    return switchedOn({ intentApproval: 'on', sdkPurchases: boot.purchases })(config);
+  } });
+  const { claimed: { key }, record, seed } = await claimedLargest(world), { lane } = record, bound = maximum + headroom;
+  assert.equal((await postBrowserStage(world, seed, { lane, record })).status, 200);
+  const kept = async () => JSON.stringify([await world.h.app.services.clientJournal.get(key), world.h.app.db.prepare('SELECT * FROM agreement_create_deliveries').all(), world.h.app.db.prepare('SELECT * FROM agreement_create_events').all()]);
+  const before = await kept();
+  async function checkBoot(number) {
+    const { switchOn, clientJournal: journal, clientJournalOpens } = world.h.app.services, value = 'x'.repeat(bound - 2), put = (text) => journal.withWalletLock(`bound-${number}`, () => journal.put(`bound-${number}`, text));
+    assert.deepEqual([evidence.length, clientJournalOpens, evidence.at(-1) === journal], [number, 1, true], `boot ${number}`);
+    if (boot.purchases === 'on') assert.equal(switchOn.createSwitchOnEvidencePorts({ journal }).journal, journal);
+    else assert.equal(switchOn, null);
+    await put(value);
+    await assert.rejects(put(`${value}x`), { code: 'journal-capacity' });
+    assert.equal(await journal.get(`bound-${number}`), value);
+    assert.equal(await kept(), before, `boot ${number} reads the retained record back`);
+  }
+  await checkBoot(1);
+  for (const [index, purchases] of ['off', 'on', 'off'].entries()) {
+    boot.purchases = purchases;
+    await world.restart();
+    await checkBoot(index + 2);
+  }
+  // The same files, copied while no app has them open, without the journal file.
+  let given;
+  const isJournal = (path) => basename(path).startsWith(basename(world.journalPath));
+  boot.before = (config) => {
+    given = { ...config, dataDir: copy, databasePath: join(copy, basename(config.databasePath)) };
+    cpSync(config.dataDir, copy, { recursive: true, filter: (from) => !isJournal(from) });
+  };
+  await world.restart();
+  await checkBoot(5);
+  for (const sdkPurchases of ['off', 'on']) {
+    await assert.rejects(createApp({ config: switchedOn({ intentApproval: 'on', sdkPurchases })(given), fetchImpl: routedFetch(world.node) }), { code: 'journal-absent' }, sdkPurchases);
+    assert.deepEqual(readdirSync(copy).filter(isJournal), [], 'no journal file is made');
+  }
 });
 
 test('both browser stages of the largest wallet record are stored once through the mounted journal route, and only with the capability of the claim', async (t) => {
