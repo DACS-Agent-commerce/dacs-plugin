@@ -85,3 +85,48 @@ test('a malformed daily limit stops construction before any key, approval or sel
     await t.test(name, async t => expectNoLimit(await worldWithoutLimit(t), { dailyCapOs }));
   }
 });
+
+test("the purchase adapter gets the service's own key reader, not a wrapper or a scan", async t => {
+  const w = await worldWithoutLimit(t, { env: {} }), only = name => { const calls = construction.named(name); assert.equal(calls.length, 1, name); return calls[0]; };
+  const payee = `0x${'c'.repeat(64)}`, READERS = ['history', 'operation', 'operationByKey', 'token'];
+  assert.equal(w.factory.built(), false);
+  const built = await w.factory.get();
+  assert.equal(w.factory.built(), true);
+  // The builder has returned and one reconciliation has run over the empty journal before the one adapter is made and handed out.
+  const service = only('buildPurchaseService'), run = only('run'), adapter = only('createBuyerAdapter'), { value: savedStore } = only('openPurchaseStore'), [given] = service.args, [options] = adapter.args;
+  for (const name of ['openPurchaseStore', 'createAnchorPermitPort']) assert.ok(service.after.includes(name), name);
+  assert.ok(run.after.includes('buildPurchaseService'));
+  assert.ok(adapter.after.includes('run') && run.error === undefined);
+  assert.deepEqual([built.adapter === adapter.value, built.readers === service.value.readers], [true, true]);
+
+  assert.deepEqual([Object.keys(options.readers).sort(), Object.keys(service.readers).sort()], [READERS, READERS]);
+  for (const name of READERS) assert.ok(typeof options.readers[name] === 'function' && options.readers[name] === service.value.readers[name] && options.readers[name] === service.readers[name], name);
+  assert.deepEqual([options.anchorPermit === only('createAnchorPermitPort').value, options.savedPurchases === savedStore.savedPurchases, options.service === service.value.service], [true, true, true]);
+  assert.equal(options.assertPayeeAllowed(payee), undefined);
+
+  // The builder gets the fixed text service, the checker of this factory's own Listing port and the protocol parts, and no seller endpoint.
+  const { dacsProtocol } = given, { walletAgreement } = dacsProtocol;
+  assert.deepEqual([given.service, Object.isFrozen(given.service), given.verifier === (await w.port.ready()).verifier, given.verifier === options.verifier], [{ kind: 'fixed-text' }, true, true, true]);
+  assert.deepEqual([Object.keys(walletAgreement).sort(), dacsProtocol.nativeAgreementPayment === walletAgreement.sourceCapability], [['bridgeFor', 'journal', 'network', 'rpcUrl', 'sourceCapability'], true]);
+  for (const name of ['nativePaymentEvidence', 'nativeSellerCommitment']) assert.ok(dacsProtocol[name], name);
+  assert.equal('sellerEndpoint' in dacsProtocol, false);
+  assert.equal(given.buyerMandateCapOs, String(1_000n * DEM));
+
+  const isIdle = db => {
+    const { openings, pages, messageSignatures, transactionSignatures, sellerRequests, broadcasts, feeQuestions } = w.seen();
+    assert.deepEqual([openings, pages, messageSignatures, transactionSignatures, sellerRequests, broadcasts, feeQuestions], Array(7).fill(0));
+    assert.deepEqual([db.prepare('SELECT count(*) AS saved FROM operations').get().saved, w.budgetLedger().keyedAll()], [0, []]);
+  };
+  isIdle(given.db);
+  await w.factory.close();
+
+  // An empty list allows nobody, and a limit above the most that a buyer may spend in a day is cut to that.
+  construction.clear();
+  const next = w.start({ recipientAllowlist: [], dailyCapOs: 4_001n * DEM }, { stepFeeCeilings: w.fees.ask });
+  await next.get();
+  const [{ assertPayeeAllowed }] = only('createBuyerAdapter').args, [{ buyerMandateCapOs, db }] = only('buildPurchaseService').args;
+  assert.throws(() => assertPayeeAllowed(payee), { code: 'purchase_payee_not_allowed' });
+  assert.equal(buyerMandateCapOs, '4000000000000');
+  isIdle(db);
+  await next.close();
+});

@@ -74,8 +74,9 @@ const wholeStart = t => started ??= observeStart(t);
 const namesOf = (events, ...kinds) => events.filter(({ what }) => kinds.includes(what)).map(({ what, name, pass }) => [pass, name === undefined ? what : `${what} ${name}`]);
 
 test("the SDK bridge's exact CREATE uses its anchorJournal view for preview and one send, then adopts the signed record as native-read-visible", async t => {
-  const start = await wholeStart(t), { operation, previews: [{ content }] } = start, { anchorReceipt } = operation.state.protocol.agreement;
-  assert.deepEqual([start.view.status, start.view.outcome.class], ['awaiting_approval', 'progress'], JSON.stringify(start.view));
+  const start = await wholeStart(t);
+  assert.deepEqual([start.view?.status, start.view?.outcome.class], ['awaiting_approval', 'progress'], JSON.stringify(start.view ?? start.error?.code));
+  const { operation, previews: [{ content }] } = start, { anchorReceipt } = operation.state.protocol.agreement;
   // The preview and the page come between the two passes. The permit, the send and the one use of the key are in the second.
   assert.deepEqual(namesOf(start.events, 'preview', 'page', 'permit', 'request', 'key').slice(1),
     [[0, 'preview'], [0, 'page anchor'], [2, 'permit'], [2, 'request sendTransaction'], [2, 'key sign'], [2, 'key confirmTx'], [2, 'key broadcastTx']]);

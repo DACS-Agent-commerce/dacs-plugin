@@ -109,7 +109,8 @@ async function countWalletSignatures(t, onMessageSigned) {
  * - With `connector: 'real'` the client keeps its own seller connector. The file has imported seller-connector-hook.mjs first, and the test ends
  *   with none of its faults.
  * `moveClock(ms)` may only run while no page, approval or wallet pass is open, because the approval guard compares two clocks. `start(changes)`
- * makes another factory over the same files with a copy of the settings: close the one before it first.
+ * makes another factory over the same files with a copy of the settings: close the one before it first. Its third argument may be the
+ * `createPurchaseFactory` of another copy of the runtime.
  */
 export async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
@@ -371,8 +372,8 @@ export async function createFactoryWorld(t, {
   };
   const factory = createPurchaseFactory(purchaseConfig, seams);
   t.after(() => factory.close());
-  const start = (changes = {}, moreSeams = {}) => {
-    const next = createPurchaseFactory({ ...purchaseConfig, ...changes }, { ...seams, ...moreSeams });
+  const start = (changes = {}, moreSeams = {}, create = createPurchaseFactory) => {
+    const next = create({ ...purchaseConfig, ...changes }, { ...seams, ...moreSeams });
     t.after(() => next.close());
     return next;
   };

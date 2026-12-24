@@ -32,6 +32,9 @@ const allowed = {
       './purchase-store.mjs', './reconcile.mjs', './runtime.mjs', './wallet-for.mjs', 'buildPurchaseService', 'createAnchorPermitPort', 'createBuyerAdapter',
       'createPurchaseFactory', 'createReconciliation', 'createWalletFor', 'openPurchaseStore', 'openStdioEnrollmentSource', 'readKeystoreAddress', 'src/runtime.mjs',
       'src/server.mjs'], preloads: []},
+  // It loads the runtime a second time, for one refusal. The runtime of every other test keeps the installed client.
+  'test/helpers/enrollment-missing-hook.mjs': {replaces: "the client's enrollment module by one without its reader, for a second copy of the purchase runtime only",
+    names: ['*?without-enrollment-reader', '../../src/runtime.mjs', '../fixtures/no-enrollment-reader.mjs', '@kynesyslabs/dacs-client/host/verified-enrollment-reader'], preloads: []},
   // It keeps the client's connector and scripts the network under it.
   'test/helpers/seller-connector-hook.mjs': {replaces: "the network under the client's seller connector, which runs itself",
     names: ['./dacs/seller-https-connector.mjs', '@kynesyslabs/dacs-client'], preloads: []},
@@ -45,9 +48,10 @@ const allowed = {
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
     names: [], preloads: ['../helpers/activation-hook.mjs']},
   // It loads server.mjs once more to note which port the real runtime.mjs hands out. The hooks of its children are strings, so `names` does not list them.
-  'test/buyer/runtime.test.mjs': {replaces: 'in its children: the purchase factory, the fee limits, the display checker and the Listing reader as server.mjs imports them, observed or stood in for',
+  'test/buyer/runtime.test.mjs': {replaces: 'in its children: the client\'s purchase switch, the purchase factory, the fee limits, the display checker and the Listing reader as server.mjs imports them, observed or stood in for',
     names: ['../../src/runtime.mjs', './runtime.mjs', '/src/server.mjs?noting-ports', '?noting-ports', 'module'],
-    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs']},
+    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs',
+      '../helpers/activation-hook.mjs', '../helpers/client-hold-hook.mjs']},
   'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
     names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/keystore-lock.test.mjs': {replaces: 'nothing itself: it starts the purchase server with its worker loaded first, which answers the admission reads',
