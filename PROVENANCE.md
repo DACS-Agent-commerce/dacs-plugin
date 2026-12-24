@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1048 (verbatim 388, edited 242, changed here 105, added 313).
+Files: 1049 (verbatim 388, edited 242, changed here 105, added 314).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -972,7 +972,8 @@ Files: 1048 (verbatim 388, edited 242, changed here 105, added 313).
 | `stdio-mcp/buyer/test/buyer/settlement.test.mjs` | `b7727a35642a56add59532275f597b65123a5797` | added: tests of saving the result of a paid write; then changed here: version 3 and the SDK's purchase ID; then changed here: a stage settled after it moved to a new day, and the freed storage reserve; then changed here: a process killed between the saved settlement row and the ledger call; then changed here: a new try after a refused reservation; then changed here: a row with only one ID of an unsent release, and one with the key or ID of another stage; then changed here: open and done rows whose release, retained amounts or own key disagree with the ledger; then changed here: allow buyer-adapter.mjs to call releaseUnsentStart while keeping settleStage and reconcileAtOpen restricted |
 | `stdio-mcp/buyer/test/buyer/start.test.mjs` | `b27f083699a4796db1ef6272a0e9993a4718c2e8` | added: tests of the purchase start exchange, refusals, endings, readback verification and payment record saving; then changed here: split endings, readback and Pay-record topics into separate files to keep each file well under 300 s |
 | `stdio-mcp/buyer/test/buyer/start-budget-day.test.mjs` | `e84a80f89b759a45cc96325e45a94def47bf8bf4` | added: tests that a declined or expired order-record reservation stays on its UTC budget day only and tells the buyer it still counts for today without claiming payment |
-| `stdio-mcp/buyer/test/buyer/start-endings.test.mjs` | `d7b1d00f4220a0a36518ab8291b8dbccbebda78a` | added: tests of unsent purchase start endings, closed or expired pages and held stages, split by topic from start.test.mjs |
+| `stdio-mcp/buyer/test/buyer/start-endings.test.mjs` | `761cfa3732f6993408829ff8a16cd9a31634bc42` | added: tests of unsent purchase start endings, closed or expired pages and held stages, split by topic from start.test.mjs; then changed here: move closed-page and page-timeout tests into start-page-timeout.test.mjs so each file stays well under 300 s |
+| `stdio-mcp/buyer/test/buyer/start-page-timeout.test.mjs` | `f9a49a3a138b0321c202a8ea5efe69e4e13b5e03` | added: tests of closed and timed-out anchor pages during a purchase start, split by topic from start-endings.test.mjs |
 | `stdio-mcp/buyer/test/buyer/start-pay-record.test.mjs` | `343cf9b4762c80bebbf1b13918a997f6cef7b735` | added: tests of saving the Pay record after authenticated anchor readback, split by topic from start.test.mjs |
 | `stdio-mcp/buyer/test/buyer/start-readback.test.mjs` | `bc436362cc939829b874cbbdba5d787e1e917521` | added: tests of anchor readback verification and post-send failure states across restarts, split by topic from start.test.mjs |
 | `stdio-mcp/buyer/test/buyer/signer-composition.test.mjs` | `8e33bb3c3f8b719c9e5de3aaa247095e5a1d7c5b` | added: tests of the approval guard inside the installed wallet, with every key call counted; then changed here: the two paid writes; then changed here: each send names the limit of its own write |
