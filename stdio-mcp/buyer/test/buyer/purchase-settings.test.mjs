@@ -421,6 +421,8 @@ test('checkTrustedNode accepts only a valid reviewed pin and refuses every inval
     await assert.rejects(() => checkTrustedNode(pin, chain), error => {
       assert.equal(error.code, 'purchase_composition_invalid');
       assert.deepEqual(error.details, {field: 'trustedNode'});
+      // The settings refuse a foreign chain themselves. A refusal of the client's own parser would be the cause.
+      if (chain === FOREIGN_CHAIN) assert.equal('cause' in error, false);
       assertNoLeak(error, [trustedNode.publicKey, noncanonicalTrailing, 'A'.repeat(43), FOREIGN_CHAIN, '${user_config.trusted_node_public_key}']);
       return true;
     });

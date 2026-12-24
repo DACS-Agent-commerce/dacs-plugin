@@ -840,14 +840,15 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     for (const [suffix, fault] of Object.entries(faults)) {
       const path = w.keystorePath + suffix, kept = readFileSync(path);
       writeFileSync(path, 'x');
-      for (const [code, text] of Object.values(limits)) for (const args of repeats) {
-        put(limitsFile, text);
-        const before = files(), written = output.stderr.length;
-        expectResult(await call('dacs_buy', args), { code }, true);
-        assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${fault} at call\ndacs-buyer dacs_buy: ${code} at call\n`);
-        assert.deepEqual([files(), effects().slice(0, -1)], [before, done.slice(0, -1)], `${suffix} ${code}`);
-      }
-      writeFileSync(path, kept);
+      try {
+        for (const [code, text] of Object.values(limits)) for (const args of repeats) {
+          put(limitsFile, text);
+          const before = files(), written = output.stderr.length;
+          expectResult(await call('dacs_buy', args), { code }, true);
+          assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${fault} at call\ndacs-buyer dacs_buy: ${code} at call\n`);
+          assert.deepEqual([files(), effects()], [before, done], `${suffix} ${code}`);
+        }
+      } finally { writeFileSync(path, kept); }
     }
   });
 
