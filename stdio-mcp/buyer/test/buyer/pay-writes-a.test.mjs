@@ -89,8 +89,12 @@ test('33w-4: ordered payment flow, digest swap refusal, and lane/guard verificat
   });
 });
 
-test('33w-5 & 33w-6: stale block height refreshes up to 3 pages and cancels on 3rd stale', async t => {
-  await t.test('33w-5: height moves once between preview and authorize -> 2 pages, 1 send', async t => {
+/** What the buyer saw on the page: the first recorded preview, without its block height. */
+const withoutHeight = preview => { const copy = structuredClone(preview); delete copy.content.referenceBlock; return copy; };
+const recordedPreviews = world => ['guard.recordPreparedWrite', 'guard.refreshPreparedWrite'].flatMap(name => world.argsOf(name)).map(([, input]) => input).filter(input => input.kind === 'payment').map(input => input.content);
+
+test('33w-5: a new block alone takes a fresh permit for the approved payment without another page', async t => {
+  await t.test('one new block before the answer -> 1 page, 1 refresh, 1 send, and the record keeps what was approved', async t => {
     let bumped = false;
     const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
       answer(page, w) {
@@ -101,26 +105,119 @@ test('33w-5 & 33w-6: stale block height refreshes up to 3 pages and cancels on 3
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.status, 'settled_verified');
-    assert.equal(payPages(world).length, 2);
+    assert.equal(payPages(world).length, 1, 'the approved page is the only payment page');
     assert.equal(world.count('guard.refreshPreparedWrite'), 1);
     assert.equal(world.count('guard.claimPreparedWrite'), 1);
     assert.equal(world.node.broadcasts, 1);
-    const slots = (await world.saved(anchored.id)).slots;
+    const { slots } = await world.saved(anchored.id), [approved, used] = recordedPreviews(world);
     assert.equal(slots['2:payment#1'].closed, true);
     assert.equal(slots['2:payment#1'].writeState, 'approved');
+    const kept = JSON.parse(slots['2:payment'].request).content;
+    assert.deepEqual(kept, used);
+    assert.equal(kept.content.referenceBlock, approved.content.referenceBlock + 1, 'the record names the height that was used');
+    assert.deepEqual(withoutHeight(kept), withoutHeight(approved), 'everything else is what the buyer approved');
   });
 
-  await t.test('33w-6: height moves 3 times -> exactly 3 pages, close, cancel, payment release and paid_approval_stale cause', async t => {
+  await t.test('a new block before every permit -> 5 tries, then a page that says nothing was sent, with the purchase and Approval 2 open', async t => {
+    let isFast = true, owner = null, atPage = null;
     const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
-      answer(page, w) { if (page.kind === 'payment') w.node.height++; return 'approve'; },
+      answer(page, w) {
+        if (page.kind === 'payment' && page.number === 2) {
+          atPage = {
+            permits: w.count('wallet.authorizePaidWrite'), cancels: w.count('service.cancel'), claims: w.count('guard.claimPreparedWrite'), broadcasts: w.node.broadcasts,
+            isClosed: w.journal.approvalView(owner).approvals[anchored.id][2].closed, status: w.readers.operation(anchored.id).status,
+          };
+          isFast = false;
+        }
+        return 'approve';
+      },
     });
+    world.on('guard.recordPreparedWrite', (run, given) => { owner = given; return run(); });
+    world.on('wallet.authorizePaidWrite', run => { if (isFast) world.node.height++; return run(); });
+    const res = await world.pay(anchored);
+    assert.equal(res.code, null, res.message);
+    assert.deepEqual(atPage, { permits: 5, cancels: 0, claims: 0, broadcasts: 0, isClosed: false, status: 'payment_handoff' });
+    const [, again] = payPages(world);
+    assert.match(again.card.rows.find(([label]) => label === 'Why this page opened again')[1], /The network moved on .* Nothing was signed or sent\./);
+    assert.equal(res.value.status, 'settled_verified', 'the buyer goes on from that page');
+    assert.equal(payPages(world).length, 2);
+    assert.equal(world.node.broadcasts, 1);
+  });
+});
+
+test('33w-5: a changed fee, payee, price, nonce or network with the new block never pays on the earlier yes', async t => {
+  const changes = {
+    fee: { change: (_, w) => { w.node.networkFee = 2; }, pages: 2, cause: 'approval_declined' },
+    payee: { change: content => { content.to = '0x' + 'd'.repeat(64); }, pages: 1, cause: 'approval_material_invalid' },
+    price: { change: content => { content.amountOs = String(BigInt(content.amountOs) + 1n); }, pages: 1, cause: 'approval_material_invalid' },
+    nonce: { change: content => { content.nonce++; content.observedNonce++; }, pages: 1, cause: 'approval_write_spent' },
+    network: { change: content => { content.network = 'other'; }, pages: 1, cause: 'approval_write_spent' },
+    'chain identity': { change: content => { content.networkBinding.chainIdentity = 'f'.repeat(64); }, pages: 1, cause: 'approval_write_spent' },
+  };
+  for (const [name, { change, pages, cause }] of Object.entries(changes)) {
+    await t.test(name, async t => {
+      const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
+        answer(page, w) {
+          if (page.kind !== 'payment') return 'approve';
+          w.node.height++;
+          return page.number === 1 ? 'approve' : 'deny';
+        },
+      });
+      let previews = 0;
+      world.on('wallet.preparePaidWrite', async run => {
+        if (++previews === 1) return run();
+        if (name === 'fee') change(null, world);
+        const out = await run(), content = structuredClone(out.content);
+        if (name !== 'fee') change(content.content);
+        return { ...out, content };
+      });
+      const res = await world.pay(anchored);
+      assert.equal(res.value.outcome.cause, cause);
+      assert.equal(payPages(world).length, pages);
+      assert.equal(world.count('wallet.authorizePaidWrite'), 1, 'the earlier yes gets no second permit');
+      assert.equal(world.count('guard.claimPreparedWrite'), 0);
+      assert.equal(world.node.broadcasts, 0);
+    });
+  }
+});
+
+test('33w-5: a stop, a lost owner, an ended purchase and the deadline end the repeats at once', async t => {
+  const causes = {
+    stop: w => w.stop('kill'),
+    'lost owner': w => w.on('journal.isLive', () => false),
+    'ended purchase': (w, id) => { w.ops.transition(id, 'payment_handoff', 'cancelled', { data: { reason: 'test' } }); },
+    deadline: w => w.advance(10 * 3_600_000),
+  };
+  for (const [name, trigger] of Object.entries(causes)) {
+    await t.test(name, async t => {
+      const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+      world.on('wallet.authorizePaidWrite', async run => {
+        world.node.height++;
+        try { return await run(); } finally { trigger(world, anchored.id); }
+      });
+      const res = await world.pay(anchored);
+      world.on('journal.isLive', null);
+      assert.notEqual(res.value?.status, 'settled_verified');
+      assert.equal(world.count('wallet.authorizePaidWrite'), 1);
+      assert.equal(world.count('wallet.preparePaidWrite'), 1, 'no preview after the end');
+      assert.equal(world.count('guard.claimPreparedWrite'), 0);
+      assert.equal(payPages(world).length, 1);
+      assert.equal(world.node.broadcasts, 0);
+    });
+  }
+});
+
+test('33w-6: a network fee that changes with three pages ends the purchase', async t => {
+  const feeRises = { answer(page, w) { if (page.kind === 'payment') { w.node.height++; w.node.networkFee++; } return 'approve'; } };
+  await t.test('the fee changes 3 times -> exactly 3 pages, close, cancel, payment release and paid_approval_stale cause', async t => {
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t), feeRises);
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.equal(payPages(world).length, 3);
     assert.equal(res.value.status, 'order_recorded_never_paid');
     assert.equal(res.value.outcome.code, 'order_recorded_never_paid');
     assert.equal(res.value.outcome.cause, 'paid_approval_stale');
-    assert.match(res.value.message, /moved on before your approval arrived three times/);
+    assert.match(res.value.message, /The network fee changed three times before the payment was sent\./);
     assert.equal(world.count('guard.claimPreparedWrite'), 0);
     assert.equal(world.count('service.nativePaymentLane'), 0);
     assert.equal(world.node.broadcasts, 0);
@@ -130,9 +227,7 @@ test('33w-5 & 33w-6: stale block height refreshes up to 3 pages and cancels on 3
   });
 
   await t.test('33w-6 unproved cancel keeps paid_approval_stale cause and unresolved text', async t => {
-    const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
-      answer(page, w) { if (page.kind === 'payment') w.node.height++; return 'approve'; },
-    });
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t), feeRises);
     world.on('service.cancel', () => { throw coded('cancel_lost'); });
     const res = await world.pay(anchored);
     assert.equal(res.value.outcome.code, 'cancel_lost');

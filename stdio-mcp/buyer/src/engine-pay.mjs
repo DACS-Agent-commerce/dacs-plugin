@@ -1,15 +1,17 @@
 // The payment step of an approved purchase: receipt and budget checks, Approval 2, one-time payment handoff and binding,
-// exact-content payment preview and decision (at most three pages), single-claim wallet send and SDK report/readback.
+// exact-content payment preview and decision, single-claim wallet send and SDK report/readback. A yes covers the shown payment at any later
+// block height: only the height may differ when a fresh permit is taken for it. Anything else that changed opens a new page or refuses.
 import { canonicalize, OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs, purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { osToDem } from '../dist/amount.js';
-import { approvalBinding, repeatsPreview } from './approval-records.mjs';
+import { approvalBinding, operationIsOver, repeatsPreview } from './approval-records.mjs';
 import { endingOf } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
-const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3;
+/** How many pages may show a changed payment, and how many permits are asked for on one yes: the first and the four fresh previews the journal has room for. */
+const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
-const STALE_TEXT = 'The network moved on before your approval arrived three times.', UNRESOLVED_TEXT = 'Payment is unresolved. The wallet remains blocked.';
+const STALE_TEXT = 'The network fee changed three times before the payment was sent.', UNRESOLVED_TEXT = 'Payment is unresolved. The wallet remains blocked.';
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
 const demand = (condition, code, message, details) => { if (!condition) refuse(code, message, details); };
@@ -24,6 +26,12 @@ const deepFreeze = value => {
 };
 const withCause = (view, cause, message) => Object.freeze({ ...view, outcome: Object.freeze({ ...view.outcome, cause }), ...(message !== undefined ? { message } : {}) });
 class ShortCircuit { constructor(view) { this.view = view; } }
+
+/** Whether a fresh preview is the approved one at the same or a later block height. Every other value must be equal, also each fee and the total. */
+function onlyHeightMoved(approved, fresh) {
+  const [before, after] = [approved, fresh].map(preview => { const { referenceBlock: height, ...content } = preview.content; return { height, rest: canonicalize({ ...preview, content }) }; });
+  return Number.isSafeInteger(before.height) && Number.isSafeInteger(after.height) && after.height >= before.height && after.rest === before.rest;
+}
 
 function agreementDeadlineMs(operation) {
   const p = operation?.state?.protocol;
@@ -269,33 +277,41 @@ export function createPayDriver({
           const request = deepFreeze({ method: 'sendTransaction', params: [pass1.payload] });
           const chargedOs = await savedPurchases.getCharge(purchaseId, { owner });
           let permit, approvedPreview;
-          for (let round = 1, previousCard = null, previousContent = null; ; round++) {
+          // `yes` is what the buyer last approved, `kept` the text of the saved preview.
+          for (let yes = null, kept = null, tries = 0, changes = 0; !permit;) {
             try {
-              requireLive(owner, purchaseId, capped, isStopped);
-              if (round > 1 && journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT]?.writeState !== 'approved') return mapPurchaseView(readers.operation(purchaseId));
+              const live = requireLive(owner, purchaseId, capped, isStopped);
+              if (yes && (operationIsOver(live) || journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT]?.writeState !== 'approved')) return mapPurchaseView(live);
               const preview = await wallet.preparePaidWrite(request, { feeCeilingOs: limitOs }), current = readers.operation(purchaseId), details = preview?.content?.content;
               demand(details?.amountOs === current.terms.price.amountOs && details?.to === current.terms.seller.payee, 'approval_material_invalid');
-              if (round > 1) {
-                let sameWrite = false;
-                try { sameWrite = repeatsPreview('payment', previousContent, preview.content); } catch { sameWrite = false; }
-                demand(sameWrite, 'approval_write_spent');
-              }
-              const baseCard = paymentWriteCard({ purchaseId, operationId, content: preview.content, feeCeilingOs: limitOs, chargedOs });
-              const shownCard = previousCard ? renewedApprovalCard(previousCard, baseCard) : baseCard;
-              const answer = await page.showDecisionPage({ card: shownCard, expiresAt: capped });
-              demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
-              assertShownText(shownCard, canonicalize(preview.content));
-              requireLive(owner, purchaseId, capped, isStopped);
-              const material = { transactionSummary: { from: details.from, to: details.to, amountOs: details.amountOs, network: details.network, networkBinding: details.networkBinding }, feeCeilingOs: limitOs };
-              const writeInput = { purchaseId, ...PAY_WRITE, operationId, content: preview.content, material, originalRequest: request };
-              await (round === 1 ? guard.recordPreparedWrite(owner, writeInput) : guard.refreshPreparedWrite(owner, writeInput));
-              requireLive(owner, purchaseId, capped, isStopped);
-              try { permit = await wallet.authorizePaidWrite(preview.prepared, preview.content); approvedPreview = preview; break; } catch (authErr) {
-                if (authErr?.code === 'paid_approval_stale' && round < MAX_PAYMENT_PAGES) {
-                  if (journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT]?.writeState !== 'approved') return mapPurchaseView(readers.operation(purchaseId));
-                  previousCard = shownCard; previousContent = preview.content; continue;
+              const isApproved = yes !== null && current.termsHash === yes.termsHash && onlyHeightMoved(yes.content, preview.content);
+              if (!isApproved || tries >= MAX_PERMIT_TRIES) {
+                if (yes && !isApproved) {
+                  let sameWrite = false;
+                  try { sameWrite = repeatsPreview('payment', yes.content, preview.content); } catch { sameWrite = false; }
+                  demand(sameWrite, 'approval_write_spent');
+                  demand(++changes < MAX_PAYMENT_PAGES, 'paid_approval_stale');
                 }
-                throw authErr;
+                const baseCard = paymentWriteCard({ purchaseId, operationId, content: preview.content, feeCeilingOs: limitOs, chargedOs });
+                const card = yes ? renewedApprovalCard(yes.card, baseCard) : baseCard;
+                const answer = await page.showDecisionPage({ card, expiresAt: capped });
+                demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
+                assertShownText(card, canonicalize(preview.content));
+                yes = { card, content: preview.content, termsHash: current.termsHash };
+                tries = 0;
+              }
+              requireLive(owner, purchaseId, capped, isStopped);
+              const text = canonicalize(preview.content);
+              if (text !== kept) {
+                const material = { transactionSummary: { from: details.from, to: details.to, amountOs: details.amountOs, network: details.network, networkBinding: details.networkBinding }, feeCeilingOs: limitOs };
+                const writeInput = { purchaseId, ...PAY_WRITE, operationId, content: preview.content, material, originalRequest: request };
+                await (kept === null ? guard.recordPreparedWrite(owner, writeInput) : guard.refreshPreparedWrite(owner, writeInput));
+                kept = text;
+              }
+              requireLive(owner, purchaseId, capped, isStopped);
+              tries++;
+              try { permit = await wallet.authorizePaidWrite(preview.prepared, preview.content); approvedPreview = preview; } catch (authErr) {
+                if (authErr?.code !== 'paid_approval_stale') throw authErr;
               }
             } catch (error) { return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory); }
           }
