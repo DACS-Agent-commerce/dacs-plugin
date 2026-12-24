@@ -714,9 +714,11 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
   /**
    * End a purchase whose saved time is over, each only on saved proof: a Start that sent nothing with its cleanup, which frees its amounts,
-   * and one that was never approved or whose recorded order was never paid with a cancel, which frees none. Every other one stays as it is.
+   * and one that was never approved or whose recorded order was never paid with a cancel, which frees none. Every other one stays as it is,
+   * and so does one whose reservations do not match.
    */
   async function endOverdue({ id, state: { protocol } }) {
+    if (reconciliation.heldStep(id) === 'unmatched-reservation') return;
     if (!protocol.agreement?.anchorReceipt && (await resumeStartStage({ purchaseId: id, operationId: id, stage: 'cleanup' })).diagnostics) return;
     if (UNPAID.includes(readers.operation(id).status)) await journal.withLock(async owner => {
       const { approvals, useIntents } = journal.approvalView(owner), operation = readers.operation(id);

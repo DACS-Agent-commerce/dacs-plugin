@@ -168,6 +168,24 @@ test('a repeat after the saved time shows an unmatched purchase as held and chan
   assert.deepEqual([saved.held, saved.approval1.closed === true, world.count('service.cancel'), world.readers.operation(id).status], [BOTH, false, 0, 'agreement_pending']);
 });
 
+test('a repeat after the saved time leaves a recorded order as it is while its reservations do not match', async t => {
+  for (const [name, more] of [['a repeat', undefined], ['a call that starts a new purchase', NEW]]) await t.test(name, async t => {
+    const run = await begun(t), { world, id } = run;
+    assert.deepEqual([run.first.view.status, run.first.saved.held], ['awaiting_approval', BOTH]);
+    world.on('reconciliation.heldStep', (check, purchaseId) => purchaseId === id ? 'unmatched-reservation' : check());
+    const before = world.history(id);
+    if (more) {
+      tooLate(world, id);
+      world.on('host.getListing', () => { throw coded('directory_unavailable'); });
+      await world.buy(undefined, more);
+    } else {
+      const { view } = await repeated(run);
+      assert.deepEqual([view.status, view.outcome.class, view.outcome.code, view.next], ['awaiting_approval', 'held', 'purchase_held_unmatched', 'none']);
+    }
+    assert.deepEqual([world.readers.operation(id).status, world.history(id), world.count('service.cancel'), (await world.saved(id)).held], ['awaiting_approval', before, 0, BOTH]);
+  });
+});
+
 test('a repeat before the saved time or with a stop file ends nothing', async t => {
   const run = await begun(t, { before: lostAnswer }), { world, id } = run;
   world.advance(Date.parse(run.first.operation.expiresAt) - world.clock.now() - HOUR / 60);
