@@ -236,7 +236,7 @@ export function createPaidWrites({
     // The move comes before every check of this claim, because it can take seconds and changes the revision.
     if (kind === 'payment') await makeRoom(owner, purchaseId);
     const paid = unclaimed(scope);
-    // A claim is tried once. After a refused or uncertain one the write is only read back.
+    // A claim is tried once. After a refused or uncertain one the write is only read back in this step, or on this connection.
     paid.claimTried = true;
     const {revision: before} = journal.liveView();
     await checkNetwork(step);

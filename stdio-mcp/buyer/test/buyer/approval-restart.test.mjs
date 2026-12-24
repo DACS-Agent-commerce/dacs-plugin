@@ -100,12 +100,13 @@ const PHASES = {
       // The kept preview belongs to a connection that is gone, so no way leads from it to a claim.
       for (const call of [w.claim, w.refresh]) await refuses(w, SPENT, () => call(owner, old));
       const run = await refreshed(w, owner, input, height);
+      assert.match(renewedApprovalCard(cardOf(run.kept), cardOf(run.shown)).headline, /^New approval needed: PAY 1 DEM/);
       assert.equal(run.shown.content.content.networkBinding.connectionId, ownConnection(w));
       if (stopAfter === 'refresh') await stop(savedSlots(w));
       const sent = await claimed(w, owner, run);
       if (stopAfter === 'claim') await stop(run.shown);
       await sendsOnce(w, sent);
-      return {shown: run.shown, slots: savedSlots(w)};
+      return {shown: run.shown, slots: savedSlots(w), claims: w.trace.filter(step => step === 'claim').length, decisions: w.decisions};
     });
   },
   /** A write that may be out is only read back. */
@@ -113,6 +114,7 @@ const PHASES = {
     const {operationId, content, originalRequest} = shown;
     assert.deepEqual(await w.guard.retained(PAYMENT), {operationId, content, originalRequest, writeState: 'issued'});
     await refusesAgain(w);
+    return {claims: w.trace.filter(step => step === 'claim').length};
   },
   /** Refuse every other payment than the approved one, on the page too, and then take the approved one. */
   async compare(w) {
@@ -194,6 +196,31 @@ const PHASES = {
       w.onView = null;
     });
     return paymentStates(savedSlots(w));
+  },
+  /** A claim refused before its save leaves the payment approved; in this step or on this connection it cannot refresh or claim again. */
+  async claimRefused(w) {
+    await pay(w, async (owner, input) => {
+      const run = await refreshed(w, owner, input, 2);
+      await w.permit(run.view);
+      w.onFence = () => { throw Object.assign(new Error('fence_failed'), {code: 'fence_failed'}); };
+      await refuses(w, 'fence_failed', () => w.claim(owner, run.shown));
+      w.onFence = null;
+      assert.throws(() => w.guard.finalCheck({phase: 'sign'}), {code: 'approval_write_unclaimed'});
+      await refuses(w, 'approval_write_issued', () => w.claim(owner, run.shown));
+      w.node({height: 3});
+      const sameStepFresh = w.decide(await w.preview({...input, originalRequest: run.kept.originalRequest}));
+      await refuses(w, 'approval_write_issued', () => w.refresh(owner, sameStepFresh));
+    });
+    await pay(w, async (owner, input) => {
+      const kept = await w.guard.retained(input);
+      assert.equal(kept.writeState, 'approved');
+      assert.equal(kept.content.content.networkBinding.connectionId, ownConnection(w));
+      w.node({height: 4});
+      const sameConnFresh = w.decide(await w.preview({...input, originalRequest: kept.originalRequest}));
+      await refuses(w, SPENT, () => w.refresh(owner, sameConnFresh));
+      await refuses(w, SPENT, () => w.claim(owner, sameConnFresh));
+    });
+    return {claims: w.trace.filter(step => step === 'claim').length, slots: savedSlots(w)};
   },
 };
 
@@ -304,5 +331,21 @@ if (process.argv[2] === 'phase') {
     const before = sends();
     assert.deepEqual(await phase('claimTried', restarted('claim-tried')), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
     assert.equal(sends(), before);
+  });
+
+  test('a claim refused before its save gets a new approval in a new process and is paid once', async () => {
+    const dir = restarted('claim-refused'), before = sends();
+    const first = await phase('claimRefused', dir);
+    assert.equal(first.claims, 0);
+    assert.deepEqual(paymentStates(first.slots), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
+    assert.equal(sends(), before);
+    const second = await phase('pay', dir, {height: 5});
+    assert.equal(second.claims, 1);
+    assert.equal(second.decisions, 1);
+    assert.deepEqual(paymentStates(second.slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
+    assert.equal(sends(), before + 1);
+    const third = await phase('readBack', dir, {shown: second.shown});
+    assert.equal(first.claims + second.claims + third.claims, 1);
+    assert.equal(sends(), before + 1);
   });
 }
