@@ -19,6 +19,7 @@ import { createChallengeService } from '../src/wallet/challenges.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
 import { createStopGuard } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
 import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
@@ -79,7 +80,7 @@ function collectPurchaseRoutes(router) {
   return found;
 }
 
-function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off', purchasesOverride = {}, withRecorder = true, stopCallback, endPurchase = null } = {}) {
+function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off', purchasesOverride = {}, withRecorder = true, stopCallback, endPurchase = null, routerOptions = {} } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-portal-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const db = openDatabase(join(dataDir, 'state.db'));
@@ -154,7 +155,7 @@ function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off
     identityActions: {}, sellerIdentities: null, linkSecret: 'l'.repeat(40),
     logger: SILENT_LOGGER, authenticateProbeBearer: null, chain: null, now,
     stopped: createStopFileCheck({ dataDir, logger: SILENT_LOGGER }),
-    stopSync, stopGuard, purchaseReportRecorder, endPurchase,
+    stopSync, stopGuard, purchaseReportRecorder, endPurchase, ...routerOptions,
   });
   const app = express();
   app.use(router);
@@ -781,7 +782,10 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
     return fn();
   };
   const world = makeMountedPortal(t, {
-    endPurchase: async (args) => checkRefusal(() => ({ ended: { state: 'ended', page: args.why, buyerSigned: false }, walletRelease: null })),
+    endPurchase: async (args) => checkRefusal(() => {
+      if (world.ops.get(args.accountId, args.operationId).status !== 'cancelled') world.ops.transition(args.operationId, 'awaiting_approval', 'cancelled', { data: { reason: 'TEST' } });
+      return { ended: { state: 'ended', page: args.why, buyerSigned: false }, walletRelease: null };
+    }),
     purchasesOverride: {
       async issueApprovalChallenge(args) { return checkRefusal(() => ({ challengeId: 'c1', message: 'm', address: args.address, expiresAt: new Date(Date.now() + HOUR).toISOString() })); },
       async approve(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token), payload: null })); },
@@ -856,5 +860,55 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
     const ok = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
     assert.equal(ok.status, 200, `${route} accepted`);
     assert.equal(world.stopGuard.isSuspended(p.id), false, `${route} accepted removes pause row`);
+  }
+});
+
+test('an approval or a handoff lifts a pause with a payment or without a refusal, and one that the client refuses leaves it', async (t) => {
+  let given = null;
+  const answer = async ({ operationId, token }) => ({ operation: world.purchases.portalOperation(operationId, token), ...given });
+  const world = makeMountedPortal(t, { purchasesOverride: { approve: answer, prepareHandoff: answer } });
+  const server = await listenApp(world.app), p = world.seed('client-refusal', { status: 'approved' });
+  t.after(() => server.close());
+  for (const [route, more] of [['approve', { challengeId: 'c1', signature: 'sig' }], ['handoff', {}]]) {
+    for (const [label, result, stays] of [
+      ['a refusal', { payload: null, refused: 'node_build_unreviewed' }, true],
+      ['a payment that was handed out before', { payload: null, refused: 'native_payment_already_issued' }, true],
+      ['a payment', { payload: { TEST: 'payment' } }, false],
+      ['no payment and no refusal', { payload: null }, false],
+    ]) {
+      world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+      given = result;
+      const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...more });
+      assert.deepEqual([res.status, Boolean(res.body.refusal), res.body.writesSuspended], [200, 'refused' in result, stays], `${route}, ${label}`);
+      assert.equal(world.stopGuard.isSuspended(p.id), stays, `${route}, ${label}`);
+    }
+  }
+});
+
+test('a No lifts a pause only when the purchase is saved as ended with a known outcome', async (t) => {
+  let record = null;
+  const delivery = { releaseRecord: () => record }, stored = (state) => ({ complete: true, delivery: state && { state } });
+  const world = makeMountedPortal(t, {
+    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, now: Date.now }), walletRelease: null }),
+    routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, now: Date.now }) },
+  });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  const signing = { stage: 'agreement-signing' };
+  for (const [label, status, protocol, kept, ended, after, stays] of [
+    ['nobody fetched the request', 'agreement_pending', signing, stored('issued'), 'ended', 'cancelled', false],
+    ['it ended before', 'cancelled', signing, stored('issued'), 'ended', 'cancelled', false],
+    ['a wallet fetched the request', 'agreement_pending', signing, stored('claimed'), 'already-started', 'agreement_pending', true],
+    ['the delivery record cannot be read', 'agreement_pending', signing, { complete: false }, 'record-unreadable', 'agreement_pending', true],
+    ['the payment is with the wallet', 'payment_handoff', { stage: 'agreement-anchored', agreement: {} }, stored('claimed'), undefined, 'payment_handoff', true],
+    ['the payment is verified and the delivery is open', 'settled_verified', { stage: 'delivery-waiting', agreement: {} }, stored('claimed'), undefined, 'settled_verified', true],
+    ['it ran out with an unknown outcome', 'expired', { ...signing, walletAnchorClaimed: true }, stored(null), undefined, 'expired', true],
+  ]) {
+    const p = world.seed(label, { status, state: { protocol } });
+    record = kept;
+    world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+    const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'agreement' });
+    assert.deepEqual([res.status, res.body.ended?.state, world.ops.get(p.accountId, p.id).status], [200, ended, after], label);
+    assert.deepEqual([world.stopGuard.isSuspended(p.id), res.body.writesSuspended], [stays, stays], label);
   }
 });

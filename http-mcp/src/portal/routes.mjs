@@ -32,7 +32,7 @@ import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { EARLIER_VERSION_TEXT, WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
-import { hasRunOut } from '../sdk/unsent-agreement.mjs';
+import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
@@ -490,9 +490,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const read = () => purchases.portalOperation(req.params.id, req.body?.token), operation = read(), page = req.body?.page;
     if (page !== 'start' && page !== 'agreement') throw new OperationError('invalid_request', 'page is start or agreement');
     const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'decline' });
-    const answer = await endBy(operation, page);
-    if (answer.ended?.state !== 'already-started') resume?.taken();
-    return purchaseView(read(), answer);
+    const answer = await endBy(operation, page), after = read();
+    // The saved purchase decides, not the answer: a No that ended nothing or whose outcome is unknown leaves the pause.
+    if (hasEnded(after) && !shownAs(after, after.status).outcomeUnknown) resume?.taken();
+    return purchaseView(after, answer);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {
     const resume = resumeExplicit(req, 'challenge');
@@ -532,18 +533,20 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(result.payload && relayAccess ? { relayAccess: paymentRelay(req.params.id) } : {}),
     ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
   });
+  // The client refuses a handoff in its answer too, without a throw: nothing was offered then, and the pause stays.
+  const wasTaken = ({ payload, refused }) => Boolean(payload || !refused);
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {
     const resume = resumeExplicit(req, 'approve');
     const result = await purchases.approve({ operationId: req.params.id, token: req.body?.token, challengeId: String(req.body?.challengeId ?? ''), signature: String(req.body?.signature ?? '') });
     const extra = handoffAnswer(req, result);
-    resume?.taken();
+    if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/handoff', json, api(async (req) => {
     const resume = resumeExplicit(req, 'handoff');
     const result = await purchases.prepareHandoff({ operationId: req.params.id, token: req.body?.token });
     const extra = handoffAnswer(req, result);
-    resume?.taken();
+    if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/native-payment/lane', json, readApi(async (req) => {

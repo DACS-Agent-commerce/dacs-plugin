@@ -14,8 +14,10 @@ const REFUSED = new Map([['agreement_handoff_issued', 'may-have-been-sent'], ['a
 
 const isPast = ({ expiresAt }, now) => Date.parse(expiresAt) <= Math.max(now(), Date.now());
 const elapsed = (operation, now) => operation.status === 'agreement_pending' && isPast(operation, now);
+/** Whether a purchase is saved as ended unpaid. */
+export const hasEnded = ({ status }) => ENDED.has(status);
 /** Whether a purchase has ended unpaid, or its time has passed and nobody saved that yet. */
-export const hasRunOut = (operation, now) => ENDED.has(operation.status) || elapsed(operation, now);
+export const hasRunOut = (operation, now) => hasEnded(operation) || elapsed(operation, now);
 const isAnchored = operation => Boolean(operation.state.protocol?.agreement);
 // A paid purchase's stages with nothing more to ask the seller for; the client's own text stands for them.
 const DELIVERY_OVER = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed']);
