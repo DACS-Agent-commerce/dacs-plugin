@@ -213,8 +213,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     // The body and the purchase hold come before any read of the purchase.
     const checks = (action) => ({ beforeRead(req) { req.startBody = readBody(action, req.body); if (readPurchase) assertPurchasePathOpen(); } });
 
-    /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. */
-    async function prepareStart(first, token, operation, automatic) {
+    /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. `resume` is the click's. */
+    async function prepareStart(first, token, operation, automatic, resume) {
+      // A click lifts an older pause; one saved while it waits refuses it like a Start without a click.
+      const unpaused = () => { guard(first.operationId, 'start', automatic); resume?.still(); };
       const fresh = () => {
         const read = unsuspended(stillOpen(recordChecks(first.operationId, token, first.id, undefined, () => guard(first.operationId, 'start', false)).operation));
         if (read.status !== operation.status) throw refused('the purchase ended or moved on');
@@ -223,18 +225,18 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       let binding = null, nonce = null;
       try { binding = await admittedBindingFor(operation); } catch { /* A failed selection admits nobody. */ }
       const checked = fresh();
-      guard(first.operationId, 'start', automatic);
+      unpaused();
       if (!binding) throw notConfigured('an admitted buyer session');
       if (!stepsSaved(saved(checked))) {
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet }))
-          .catch((error) => { fresh(); guard(first.operationId, 'start', automatic); throw error; });
+          .catch((error) => { fresh(); unpaused(); throw error; });
         const afterBegin = fresh();
-        guard(first.operationId, 'start', automatic);
+        unpaused();
         if (result.message !== saved(afterBegin).sessionBegin?.buyerProofMessage) throw refused('the begin message is not the saved one');
       }
       try { nonce = await chain.getAddressNonce(first.wallet); } catch { /* Refused below. */ }
       const row = fresh();
-      guard(first.operationId, 'start', automatic);
+      unpaused();
       if (!Number.isSafeInteger(nonce) || nonce < 0 || !Number.isSafeInteger(nonce + 1)) throw notConfigured('the wallet nonce');
       return { row, plannedNonce: nonce + 1 };
     }
@@ -306,7 +308,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {
-        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true), plan = planOf(row), p = saved(row);
+        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true, resume), plan = planOf(row), p = saved(row);
         const next = { stage: plan === null ? 'delegation' : plan.next ?? OPENS[plan.kind], resume: plan?.kind ?? null, ...(plan?.kind === 'create-recovery' ? { recovery: true } : {}) };
         const answer = advance(first, next, answerView(row, { start: {
           intent: { id: first.id, expiresAt: new Date(first.expiresAt).toISOString() },

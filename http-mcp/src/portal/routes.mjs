@@ -19,20 +19,20 @@ import { OperationError } from '../operations.mjs';
 import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
 import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
-import { RELAY_PHASES, RelayAccessError, handoffExpiry } from '../wallet/relay-access.mjs';
+import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
 import { savedEvidenceView, savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
 import { createStopStateRouter } from './stop-state.mjs';
-import { WritesStopped } from '../stop-guard.mjs';
+import { WritesStopped, createStopOwner } from '../stop-guard.mjs';
 import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { EARLIER_VERSION_TEXT, WITHDRAWN_FETCHED_REQUEST_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
-import { hasRunOut } from '../sdk/unsent-agreement.mjs';
+import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
@@ -212,6 +212,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       }
       res.json(result);
     } catch (error) {
+      // A click whose client call met the stop saves the pause, like a Start. A seller's own refusal with such a code is no stop of this server.
+      if (req.clicked && SDK_STOP_CODES.has(error?.code) && !(error instanceof SellerRefusedError)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
       const status = errorStatus(error);
       if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
       const body = errorBody(error, status);
@@ -227,27 +229,16 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     body.message = savedField(body.message);
     return { status, body };
   };
-  const authorizeStop = (req, token) => {
-    try {
-      let operation = null;
-      try { operation = purchases.portalOperation(req.params.id, token); }
-      catch (error) {
-        if (error?.code !== 'not_configured' || !operations) return null;
-        operation = operations.getByHandoff(req.params.id, token);
-        if (!operation || operation.kind !== 'purchase' || !(handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now()))) return null;
-      }
-      if (!operation || operation.id !== req.params.id) return null;
-      if (accounts && accounts.walletOwner(operation.terms?.buyer?.wallet) !== operation.accountId) return null;
-      return operation.id;
-    } catch { return null; }
-  };
-  const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError, authorize: authorizeStop }) : (_req, _res, next) => next();
+  const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError, authorize: createStopOwner({ purchases, operations, accounts, now }) }) : (_req, _res, next) => next();
   if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, stopMiddleware);
   if (stopGuard && startIntents) router.post(GUARDED_START_ROUTES, stopMiddleware);
   const resumeExplicit = (req, route) => {
     if (!stopGuard) return null;
     const operation = actionPurchase(req);
-    return operation ? stopGuard.beginResume({ operationId: operation.id, route }) : null;
+    if (!operation) return null;
+    const clicked = { operationId: operation.id, route }, resume = stopGuard.beginResume(clicked);
+    req.clicked = clicked;
+    return resume;
   };
   async function observeSdkSuspension(operationId, tok, route, work) {
     const inspect = () => {
@@ -490,9 +481,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const read = () => purchases.portalOperation(req.params.id, req.body?.token), operation = read(), page = req.body?.page;
     if (page !== 'start' && page !== 'agreement') throw new OperationError('invalid_request', 'page is start or agreement');
     const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'decline' });
-    const answer = await endBy(operation, page);
-    if (answer.ended?.state !== 'already-started') resume?.taken();
-    return purchaseView(read(), answer);
+    const answer = await endBy(operation, page), after = read();
+    // The saved purchase decides, not the answer: a No that ended nothing or whose outcome is unknown leaves the pause.
+    if (hasEnded(after) && !shownAs(after, after.status).outcomeUnknown) resume?.taken();
+    return purchaseView(after, answer);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {
     const resume = resumeExplicit(req, 'challenge');
@@ -532,18 +524,20 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(result.payload && relayAccess ? { relayAccess: paymentRelay(req.params.id) } : {}),
     ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
   });
+  // The client refuses a handoff in its answer too, without a throw: nothing was offered then, and the pause stays.
+  const wasTaken = ({ payload, refused }) => Boolean(payload || !refused);
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {
     const resume = resumeExplicit(req, 'approve');
     const result = await purchases.approve({ operationId: req.params.id, token: req.body?.token, challengeId: String(req.body?.challengeId ?? ''), signature: String(req.body?.signature ?? '') });
     const extra = handoffAnswer(req, result);
-    resume?.taken();
+    if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/handoff', json, api(async (req) => {
     const resume = resumeExplicit(req, 'handoff');
     const result = await purchases.prepareHandoff({ operationId: req.params.id, token: req.body?.token });
     const extra = handoffAnswer(req, result);
-    resume?.taken();
+    if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/native-payment/lane', json, readApi(async (req) => {

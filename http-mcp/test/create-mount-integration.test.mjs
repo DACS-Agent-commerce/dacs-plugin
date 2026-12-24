@@ -5,7 +5,7 @@
 // the mounts and their refusals, not that an admitted purchase runs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -433,4 +433,33 @@ test('the shipped enabled construction passes no client namespace and each buyer
   assert.equal(journalRows(), journal, 'selecting again writes no journal record');
   assert.equal(purchaseRows(), rows, 'no purchase or event row changes');
   assert.deepEqual([world.counters.sellerRequests, world.counters.walletRequests, world.counters.writes, signatures.callCount(), relayCapabilities(world.h)], [0, 0, {}, 0, 0]);
+});
+
+test('with purchases off a CREATE request that meets the stop file saves a pause for the open token of the purchase only', async (t) => {
+  const { h } = await boot(t, OFF_ON), user = await linkedUser(h), accountId = accountOf(h, user), { db } = h.app;
+  const { id, token } = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address });
+  const other = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'other', jobId: 'job-other' });
+  assert.notEqual(other.id, id);
+  const paused = () => db.prepare('SELECT operation_id FROM stop_suspensions ORDER BY operation_id').all().map((row) => row.operation_id);
+  const expires = db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?'), open = db.prepare('SELECT handoff_expires_at AS at FROM operations WHERE id = ?').get(id).at;
+  const stranger = accountOf(h, await linkedUser(h)), move = db.prepare('UPDATE wallets SET account_id = ? WHERE address = ?');
+  writeFileSync(join(h.config.dataDir, 'KILL'), '');
+  for (const path of CREATE_ROUTES) {
+    db.prepare('DELETE FROM stop_suspensions').run();
+    const send = (body, to = id) => postJson(h, at(path, to), body);
+    const first = await send({});
+    assert.deepEqual([first.status, first.body.error], [409, 'writes_stopped'], path);
+    assert.deepEqual(await send({ token: other.token }), first, `${path}: the token of another purchase`);
+    assert.deepEqual(await send({ token: 'x'.repeat(43) }), first, `${path}: a wrong token`);
+    assert.deepEqual(await send({ token }, 'some-purchase'), first, `${path}: an unknown purchase`);
+    expires.run(new Date(Date.now() - 1).toISOString(), id);
+    assert.deepEqual(await send({ token }), first, `${path}: an expired token`);
+    expires.run(open, id);
+    move.run(stranger, user.wallet.address);
+    assert.deepEqual(await send({ token }), first, `${path}: a wallet of another account`);
+    move.run(accountId, user.wallet.address);
+    assert.deepEqual(paused(), [], `${path}: nothing is saved`);
+    assert.deepEqual(await send({ token }), first, `${path}: the open token`);
+    assert.deepEqual(paused(), [id], `${path}: one pause`);
+  }
 });

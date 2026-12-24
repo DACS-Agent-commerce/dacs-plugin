@@ -628,3 +628,27 @@ test('T13-T16: SDK paid-send stop barrier refuses active steps via raw stop call
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('a CREATE claim or challenge that finds the delivery closed or expired leaves the pause', async (t) => {
+  for (const state of ['closed', 'expired']) {
+    const dir = mkdtempSync(join(tmpdir(), 'dacs-kill-create-')), w = deliveryWorld({ path: join(dir, 'state.db') });
+    t.after(() => { w.close(); rmSync(dir, { recursive: true, force: true }); });
+    let told = null;
+    const forOperation = (id) => ({ ...w.delivery.forOperation(id), ...(told ? { state: told } : {}) });
+    const c = await serveCreateWithStop(t, { world: { dir, w: { ...w, delivery: { ...w.delivery, forOperation } } } });
+    await w.send();
+    const issued = await c.post('challenge', { token: 'purchase', start: w.start().id });
+    assert.equal(issued.status, 200, JSON.stringify(issued));
+    c.stopGuard.commitObservation({ operationId: 'purchase', route: 'view' });
+
+    if (state === 'closed') w.db.prepare("UPDATE operations SET status = 'cancelled' WHERE id = 'purchase'").run();
+    // A newer Start is current, and the delivery is bound to the older one.
+    const start = w.start(), signature = Buffer.from(w.wallet.signBytes(issued.body.message)).toString('base64url');
+    const claimed = await c.post('claim', { token: 'purchase', challengeId: issued.body.challengeId, signature, feeCeilingOs: issued.body.delivery.feeCeilingOs });
+    assert.deepEqual([claimed.status, claimed.body.delivery?.state, c.rows().length], [409, state, 1], `claim, ${state}`);
+
+    told = state;
+    const asked = await c.post('challenge', { token: 'purchase', start: start.id });
+    assert.deepEqual([asked.status, asked.body.delivery?.state, c.rows().length], [409, state, 1], `challenge, ${state}`);
+  }
+});

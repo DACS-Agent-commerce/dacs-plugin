@@ -1,7 +1,7 @@
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
-import { WritesStopped } from '../stop-guard.mjs';
+import { WritesStopped, createStopOwner } from '../stop-guard.mjs';
 import { ChallengeError, PURPOSES } from '../wallet/challenges.mjs';
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
 import { CREATE_JOURNAL_HEADER } from './agreement-create-delivery.mjs';
@@ -34,13 +34,10 @@ export function authenticate(readOperation, accounts, id, token) {
  * Returns the standalone challenge, one-use claim and recovery-pass router. No request bytes or capabilities are logged.
  * With `signedAdmission`, the claim's relay capability carries the CREATE grant inside the claim transaction.
  */
-export function createAgreementCreateRouter({ delivery, challenges, purchases, accounts, relayAccess, starts, signedAdmission = null, stopGuard = null, logger = null, now = () => Date.now() }) {
+export function createAgreementCreateRouter({ delivery, challenges, purchases, operations = null, accounts, relayAccess, starts, signedAdmission = null, stopGuard = null, logger = null, now = () => Date.now() }) {
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const raw = express.raw({ type: () => true, limit: BODY_LIMIT, inflate: false });
-  const authorizeStop = (req, token) => {
-    try { return authenticate(purchases.portalOperation, accounts, req.params.id, token).id; }
-    catch { return null; }
-  };
+  const authorizeStop = createStopOwner({ purchases, operations, accounts, now });
   const stopMiddleware = stopGuard ? stopGuard.middleware({ authorize: authorizeStop }) : (_req, _res, next) => next();
   const binding = (operation, start, retained) => ({ operation: operation.id, 'terms-hash': operation.termsHash,
     'agreement-hash': operation.state.protocol.planned.plan.agreementHash, start: start.id, delivery: retained.id,

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { OperationError } from '@kynesyslabs/dacs-client';
+import { OperationError, SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { contentHash } from '@kynesyslabs/dacs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
@@ -19,6 +19,7 @@ import { createChallengeService } from '../src/wallet/challenges.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
 import { createStopGuard } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
 import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
@@ -79,7 +80,7 @@ function collectPurchaseRoutes(router) {
   return found;
 }
 
-function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off', purchasesOverride = {}, withRecorder = true, stopCallback, endPurchase = null } = {}) {
+function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off', purchasesOverride = {}, withRecorder = true, stopCallback, endPurchase = null, routerOptions = {} } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-portal-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const db = openDatabase(join(dataDir, 'state.db'));
@@ -154,7 +155,7 @@ function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off
     identityActions: {}, sellerIdentities: null, linkSecret: 'l'.repeat(40),
     logger: SILENT_LOGGER, authenticateProbeBearer: null, chain: null, now,
     stopped: createStopFileCheck({ dataDir, logger: SILENT_LOGGER }),
-    stopSync, stopGuard, purchaseReportRecorder, endPurchase,
+    stopSync, stopGuard, purchaseReportRecorder, endPurchase, ...routerOptions,
   });
   const app = express();
   app.use(router);
@@ -781,7 +782,10 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
     return fn();
   };
   const world = makeMountedPortal(t, {
-    endPurchase: async (args) => checkRefusal(() => ({ ended: { state: 'ended', page: args.why, buyerSigned: false }, walletRelease: null })),
+    endPurchase: async (args) => checkRefusal(() => {
+      if (world.ops.get(args.accountId, args.operationId).status !== 'cancelled') world.ops.transition(args.operationId, 'awaiting_approval', 'cancelled', { data: { reason: 'TEST' } });
+      return { ended: { state: 'ended', page: args.why, buyerSigned: false }, walletRelease: null };
+    }),
     purchasesOverride: {
       async issueApprovalChallenge(args) { return checkRefusal(() => ({ challengeId: 'c1', message: 'm', address: args.address, expiresAt: new Date(Date.now() + HOUR).toISOString() })); },
       async approve(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token), payload: null })); },
@@ -857,4 +861,147 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
     assert.equal(ok.status, 200, `${route} accepted`);
     assert.equal(world.stopGuard.isSuspended(p.id), false, `${route} accepted removes pause row`);
   }
+});
+
+test('an approval or a handoff lifts a pause with a payment or without a refusal, and one that the client refuses leaves it', async (t) => {
+  let given = null;
+  const answer = async ({ operationId, token }) => ({ operation: world.purchases.portalOperation(operationId, token), ...given });
+  const world = makeMountedPortal(t, { purchasesOverride: { approve: answer, prepareHandoff: answer } });
+  const server = await listenApp(world.app), p = world.seed('client-refusal', { status: 'approved' });
+  t.after(() => server.close());
+  for (const [route, more] of [['approve', { challengeId: 'c1', signature: 'sig' }], ['handoff', {}]]) {
+    for (const [label, result, stays] of [
+      ['a refusal', { payload: null, refused: 'node_build_unreviewed' }, true],
+      ['a payment that was handed out before', { payload: null, refused: 'native_payment_already_issued' }, true],
+      ['a payment', { payload: { TEST: 'payment' } }, false],
+      ['no payment and no refusal', { payload: null }, false],
+    ]) {
+      world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+      given = result;
+      const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...more });
+      assert.deepEqual([res.status, Boolean(res.body.refusal), res.body.writesSuspended], [200, 'refused' in result, stays], `${route}, ${label}`);
+      assert.equal(world.stopGuard.isSuspended(p.id), stays, `${route}, ${label}`);
+    }
+  }
+});
+
+test('a No lifts a pause only when the purchase is saved as ended with a known outcome', async (t) => {
+  let record = null;
+  const delivery = { releaseRecord: () => record }, stored = (state) => ({ complete: true, delivery: state && { state } });
+  const world = makeMountedPortal(t, {
+    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, now: Date.now }), walletRelease: null }),
+    routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, now: Date.now }) },
+  });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  const signing = { stage: 'agreement-signing' };
+  for (const [label, status, protocol, kept, ended, after, stays] of [
+    ['nobody fetched the request', 'agreement_pending', signing, stored('issued'), 'ended', 'cancelled', false],
+    ['it ended before', 'cancelled', signing, stored('issued'), 'ended', 'cancelled', false],
+    ['a wallet fetched the request', 'agreement_pending', signing, stored('claimed'), 'already-started', 'agreement_pending', true],
+    ['the delivery record cannot be read', 'agreement_pending', signing, { complete: false }, 'record-unreadable', 'agreement_pending', true],
+    ['the payment is with the wallet', 'payment_handoff', { stage: 'agreement-anchored', agreement: {} }, stored('claimed'), undefined, 'payment_handoff', true],
+    ['the payment is verified and the delivery is open', 'settled_verified', { stage: 'delivery-waiting', agreement: {} }, stored('claimed'), undefined, 'settled_verified', true],
+    ['it ran out with an unknown outcome', 'expired', { ...signing, walletAnchorClaimed: true }, stored(null), undefined, 'expired', true],
+  ]) {
+    const p = world.seed(label, { status, state: { protocol } });
+    record = kept;
+    world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+    const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'agreement' });
+    assert.deepEqual([res.status, res.body.ended?.state, world.ops.get(p.accountId, p.id).status], [200, ended, after], label);
+    assert.deepEqual([world.stopGuard.isSuspended(p.id), res.body.writesSuspended], [stays, stays], label);
+  }
+});
+
+// Each explicit route with a body it accepts and the client method it calls.
+const CLIENT_CALLS = [
+  ['challenge', 'issueApprovalChallenge', { address: BUYER }], ['approve', 'approve', { challengeId: 'c1', signature: 'sig' }], ['handoff', 'prepareHandoff', {}],
+  ['native-payment/lane', 'nativePaymentLane', { key: 'lane' }],
+  ['agreement/identity', 'agreementIdentity', { address: BUYER }], ['agreement/plan', 'agreementPlan', { signature: 'sig' }], ['agreement/sign', 'agreementSubmit', { agreementSignature: 'sig' }],
+  ['completion/request', 'completionRequest', {}], ['completion/countersign', 'completionCountersign', { bundleSignature: 'sig' }],
+];
+
+test('a request of the buyer whose client call meets the stop saves the pause on each explicit route, and no other refusal or token does', async (t) => {
+  let thrown = null;
+  const refuse = async () => { throw thrown; };
+  const world = makeMountedPortal(t, { purchasesOverride: Object.fromEntries(CLIENT_CALLS.map(([, method]) => [method, refuse])) });
+  const server = await listenApp(world.app), p = world.seed('stop-in-the-call');
+  t.after(() => server.close());
+  const rows = () => world.db.prepare('SELECT operation_id, route, cause FROM stop_suspensions').all().map((row) => ({ ...row }));
+  for (const [route, , body] of CLIENT_CALLS) {
+    const send = (token) => postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token, ...body }, { origin: PUBLIC_ORIGIN });
+    for (const code of ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']) {
+      world.db.prepare('DELETE FROM stop_suspensions').run();
+      thrown = new OperationError(code, 'TEST');
+      assert.deepEqual([(await send('x'.repeat(43))).status, rows()], [404, []], `${route} ${code}: a foreign token`);
+      const res = await send(p.token);
+      assert.deepEqual([res.status, res.body.error], [409, code], `${route} ${code}`);
+      assert.deepEqual(rows(), [{ operation_id: p.id, route, cause: code }], `${route} ${code}: one pause`);
+    }
+    const auto = await postRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token });
+    assert.deepEqual([auto.status, auto.body.error], [409, 'writes_suspended'], `${route}: an automatic check waits for a click`);
+
+    // Another refusal, also a seller's own with the same code, is no stop of this server.
+    world.db.prepare('DELETE FROM stop_suspensions').run();
+    for (const [error, answered] of [[new OperationError('purchase_path_held', 'TEST'), 'purchase_path_held'], [new SellerRefusedError('writes_stopped', 'TEST', 409), 'seller_refused']]) {
+      thrown = error;
+      const res = await send(p.token);
+      assert.deepEqual([res.status, res.body.error, rows()], [409, answered, []], `${route}: ${answered}`);
+    }
+  }
+});
+
+test('a guarded route under the stop file reads a body of up to 65,536 bytes for its token and saves no pause for a larger one', async (t) => {
+  const world = makeMountedPortal(t), server = await listenApp(world.app), p = world.seed('body-size');
+  t.after(() => server.close());
+  const sized = (bytes) => { const body = JSON.stringify({ token: p.token, pad: '' }); return body.replace('"pad":"', `"pad":"${'a'.repeat(bytes - body.length)}`); };
+  writeFileSync(join(world.dataDir, 'KILL'), '');
+  for (const [bytes, rows] of [[65_537, 0], [65_536, 1]]) {
+    const body = sized(bytes);
+    assert.equal(Buffer.byteLength(body), bytes);
+    const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, body);
+    assert.deepEqual([res.status, res.body.error], [409, 'writes_stopped'], `${bytes} bytes`);
+    assert.equal(world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(p.id).length, rows, `${bytes} bytes`);
+  }
+});
+
+test('a pause that another request saves for the same purchase while a click runs outlives that click, and one of another purchase does not count', async (t) => {
+  let during = null;
+  const world = makeMountedPortal(t, { purchasesOverride: { async prepareHandoff({ operationId, token }) {
+    world.stopGuard.commitObservation({ operationId: during.id, route: 'view' });
+    return { operation: world.purchases.portalOperation(operationId, token), payload: { TEST: 'payment' } };
+  } } });
+  const server = await listenApp(world.app), own = world.seed('own'), other = world.seed('other');
+  t.after(() => server.close());
+  for (const [saved, stays] of [[own, true], [other, false]]) {
+    world.stopGuard.commitObservation({ operationId: own.id, route: 'view' });
+    during = saved;
+    assert.equal((await postRaw(server.origin, `/portal/api/purchase/${own.id}/handoff`, { token: own.token })).status, 200);
+    assert.equal(world.stopGuard.isSuspended(own.id), stays, saved === own ? 'the same purchase' : 'another purchase');
+  }
+});
+
+test('without a configured purchase service a guarded route saves the pause for an open token of the purchase and for no other', async (t) => {
+  const world = makeMountedPortal(t, {
+    purchasesOverride: { portalOperation() { throw new OperationError('not_configured', 'TEST'); } },
+    routerOptions: { operations: { getByHandoff: (id, token) => world.ops.getByHandoff(id, token) } },
+  });
+  const server = await listenApp(world.app), p = world.seed('no-service'), other = world.seed('no-service-other');
+  t.after(() => server.close());
+  const rows = () => world.db.prepare('SELECT operation_id FROM stop_suspensions').all().map((row) => row.operation_id);
+  const send = (token) => postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, { token });
+  const set = (column, value) => world.db.prepare(`UPDATE operations SET ${column} = ? WHERE id = ?`).run(value, p.id);
+  const { handoff_expires_at: open } = world.db.prepare('SELECT handoff_expires_at FROM operations WHERE id = ?').get(p.id);
+  writeFileSync(join(world.dataDir, 'KILL'), '');
+
+  const first = await send('x'.repeat(43));
+  assert.deepEqual([first.status, first.body.error], [409, 'writes_stopped']);
+  assert.deepEqual([await send(other.token), rows()], [first, []], 'the token of another purchase');
+  set('handoff_expires_at', new Date(Date.now() - 1).toISOString());
+  assert.deepEqual([await send(p.token), rows()], [first, []], 'an expired token');
+  set('handoff_expires_at', open);
+  set('kind', 'identity');
+  assert.deepEqual([await send(p.token), rows()], [first, []], 'an operation that is no purchase');
+  set('kind', 'purchase');
+  assert.deepEqual([await send(p.token), rows()], [first, [p.id]], 'the open token');
 });
