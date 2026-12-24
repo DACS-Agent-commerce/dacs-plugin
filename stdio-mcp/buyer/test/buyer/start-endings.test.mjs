@@ -292,7 +292,7 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
   const isStuck = world => world.on('service.cancel', () => { throw coded('store_busy'); }), isUnfreed = world => world.on('lane.releaseUnsentStart', () => { throw coded('store_busy'); });
   const ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
   await each(t, {
-    async 'a wallet that does not open, by each of its codes'(t) {
+    async 'a wallet that does not open, by each of its codes'() {
       for (const code of ['keystore_unlock_failed', 'keystore_unreadable', 'keystore_address_mismatch']) await assertOwn((await unopened(code)).view, code, ENDED);
       await assertOwn((await unopened(CLOSED, isUnfreed)).view, CLOSED, `${ENDED} ${KEPT}`);
       await assertOwn((await unopened(CLOSED, isStuck)).view, CLOSED, KEPT, { anyState: true });
