@@ -364,7 +364,7 @@ function scan(found) {
       unresolved(expr);
     }
     visit(file, node => {
-      if (ts.isVariableDeclaration(node) && ['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(node.name.text)) {
+      if (ts.isVariableDeclaration(node) && ['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES', 'GUARDED_START_ROUTES'].includes(node.name.text)) {
         const map = node.initializer, fn = map.arguments[0];
         for (const action of paths(map.expression.expression)) found.add('POST ' + paths(fn.body, new Map([[fn.parameters[0].name.text, action]]))[0]);
       }
@@ -372,7 +372,7 @@ function scan(found) {
       const match = /^(?:app|router)\.(get|post|put|delete|all|use)$/.exec(node.expression.getText());
       if (!match) return;
       const [first] = node.arguments, method = match[1].toUpperCase();
-      if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(first.getText())) return;
+      if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES', 'GUARDED_START_ROUTES'].includes(first.getText())) return;
       if (method === 'USE') {
         if (first.getText().includes('res.status(404).json')) found.add('USE *');
         if (node.arguments.length === 1 || ['limiter', 'WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(node.arguments[1].getText()) || ['WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(first.getText())) return;

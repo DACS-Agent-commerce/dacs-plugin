@@ -57,11 +57,11 @@ const ROUTES = [
   ...rows('purchase action', EVERY, ['challenge', 'approve', 'handoff', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign', 'completion/request', 'completion/countersign'].map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('purchase action', [ON], [`POST ${PURCHASE}/decline`]),
   ...rows('start', APPROVAL, START_ROUTES.map((action) => `POST ${PURCHASE}/${action}`)),
-  ...rows('create', [ON], ['challenge', 'claim', 'pass'].map((action) => `POST ${CREATE}/${action}`)),
+  ...rows('create', APPROVAL, ['challenge', 'claim', 'pass', 'resume'].map((action) => `POST ${CREATE}/${action}`)),
   ...rows('evidence', EVERY, ['journal', 'result', 'retire'].map((action) => `POST ${CREATE}/${action}`)),
   // The error answers of the two CREATE routers.
   ...rows('public', EVERY, [`USE ${CREATE}`]),
-  ...rows('public', [ON], [`USE ${CREATE}`]),
+  ...rows('public', APPROVAL, [`USE ${CREATE}`]),
 ];
 const routesOf = (cell) => ROUTES.filter(([, , cells]) => cells.includes(cell)).map(([line]) => line).sort();
 const actionsOf = (cell, kinds) => ROUTES.filter(([line, kind, cells]) => kinds.includes(kind) && cells.includes(cell) && line.startsWith('POST ')).map(([line]) => line.slice(`POST ${PURCHASE}/`.length));
@@ -80,7 +80,7 @@ test('the tenant matrix matches each purchase and intent composition', async (t)
       assert.deepEqual(found, table, `${cell}: each route is mounted as often as the table says`);
       const count = (prefix, own) => found.filter((line) => line.startsWith(`POST ${prefix}/`) && own.some((action) => line.endsWith(`/${action}`))).length;
       assert.equal(count(`${PURCHASE}/intent`, START_ROUTES.map((action) => action.slice(7))), APPROVAL.includes(cell) ? 6 : 0, `${cell}: Start routes`);
-      assert.equal(count(CREATE, ['challenge', 'claim', 'pass']), cell === ON ? 3 : 0, `${cell}: CREATE routes`);
+      assert.equal(count(CREATE, ['challenge', 'claim', 'pass', 'resume']), APPROVAL.includes(cell) ? 4 : 0, `${cell}: CREATE routes`);
       for (const line of [`GET ${RPC_PATH}`, `POST ${RPC_PATH}`, `POST ${BINDING_PATH}`]) assert.equal(found.filter((mounted) => mounted === line).length, cell === ON ? 1 : 0, `${cell}: ${line}`);
 
       const { a, b } = await twoTenants(h);

@@ -75,8 +75,8 @@ const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/begin'
 // Purchase effect routes guarded before body parsing and authentication while writes are stopped.
 const GUARDED_EFFECT_ROUTES = ['challenge', 'approve', 'handoff', 'native-payment/lane',
   'agreement/identity', 'agreement/plan', 'agreement/sign',
-  'completion/request', 'completion/countersign', 'protocol/recheck',
-  'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
+  'completion/request', 'completion/countersign', 'protocol/recheck'].map((route) => `/portal/api/purchase/:id/${route}`);
+const GUARDED_START_ROUTES = ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 const REPORTABLE_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
 const SDK_STOP_CODES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
 // Refusals under which nothing records a wallet report: purchases off, the client's purchase hold, or a TP-1 binding failure.
@@ -227,7 +227,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return { status, body };
   };
   const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError }) : (_req, _res, next) => next();
-  if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, (req, res, next) => (!startIntents && req.path.includes('/intent/') ? next() : stopMiddleware(req, res, next)));
+  if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, stopMiddleware);
+  if (stopGuard && startIntents) router.post(GUARDED_START_ROUTES, stopMiddleware);
   const guardAfterAuth = (req, route, { automatic = false } = {}) => {
     if (!stopGuard) return null;
     const operation = actionPurchase(req);

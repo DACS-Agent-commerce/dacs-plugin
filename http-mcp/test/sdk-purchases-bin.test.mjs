@@ -204,7 +204,7 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
   const user = await linkedUser(bin);
   const store = childStore(t, bin);
   const purchase = store.seed(user, { key: 'kill' });
-  const rows = databaseRows(store.db);
+  const others = () => JSON.parse(databaseRows(store.db)).filter(([name]) => name !== 'stop_suspensions'), rows = others();
   const readsBefore = node.requests.length;
   for (const [route, body] of Object.entries(CREATE_ROUTES(purchase.token))) {
     const answer = await postJson(bin, `/portal/api/purchase/${purchase.id}/agreement-create/${route}`, body);
@@ -216,7 +216,8 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
   // evidence source. The client then checks the stop before its own binding read.
   assert.deepEqual(node.requests.slice(readsBefore), Array(5).fill('getBlockByNumber'));
   assert.deepEqual(node.unexpected, [], 'no write reached the node');
-  assert.equal(databaseRows(store.db), rows, 'no purchase or journal row');
+  assert.deepEqual(others(), rows, 'no purchase or journal row');
+  assert.deepEqual(store.db.prepare('SELECT operation_id FROM stop_suspensions ORDER BY operation_id').all().map((row) => row.operation_id), ['*', purchase.id], 'the stopped purchase is saved as paused');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
 });
 
