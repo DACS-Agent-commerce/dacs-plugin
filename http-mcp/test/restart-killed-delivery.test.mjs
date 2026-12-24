@@ -1,6 +1,8 @@
 // A process killed with SIGKILL after `restart_delivery_started` is saved and before the seller's answer is saved:
-// after the restart the startup readback begins no second delivery, and the purchase page's check goes on with the same
-// delivery request once.
+// proves that after the restart, startup readback ends the hold without starting a second automatic delivery, and
+// the purchase page's check runs the delivery step once. Both compared request objects below are constructed by
+// this test's own delivery callbacks, so this test does not prove that the real SDK client emits identical wire
+// seller requests across retries.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -34,7 +36,7 @@ test('a process killed after restart_delivery_started and before the seller answ
 
   // The in-process delivery callback for the restarted app after SIGKILL.
   const p = await paidPurchase(t, {
-    settings: { portalAutoAdvance: 'on', intentApproval: 'off' },
+    settings: { intentApproval: 'on', portalAutoAdvance: 'off' },
     delivery: async (operation) => {
       const { services, db: currentDb } = p.w.h.app;
       const txHash = services.coordinates.get(operation.id)?.reportedTxHash ?? null;
@@ -137,7 +139,7 @@ test('a process killed after restart_delivery_started and before the seller answ
   const recheck = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token });
   assert.deepEqual([recheck.status, recheck.body.status, recheck.body.evidence.protocol.stage], [200, 'settled_verified', 'delivered']);
   assert.equal(sellerRequests.length, 2, 'the page check sends the delivery request once');
-  assert.deepEqual(sellerRequests[1], sellerRequests[0], 'the page check sends the same delivery request');
+  assert.deepEqual(sellerRequests[1], sellerRequests[0], 'the test delivery callbacks record the same purchase identifiers');
 
   const viewAfter = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/view`, { token });
   assert.equal(viewAfter.status, 200);

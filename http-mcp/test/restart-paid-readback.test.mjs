@@ -54,7 +54,7 @@ for (const [name, reported] of [['whose hash was reported', true], ['whose broad
 
 test("a delivery that stops with the server, or meets a seller who is offline, is not started again by a later start; the page and the chat say paid with the delivery open, and the page's check goes on with it", async (t) => {
   let seller = 'offline';
-  const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' }, delivery: async () => {
+  const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' }, delivery: async () => {
     if (seller === 'offline') throw Object.assign(new Error('TEST seller offline'), { code: 'upstream_unavailable' });
   } });
   const { ops } = p.services(), { db } = p.w.h.app, { state } = ops.get(p.accountId, p.operationId);
@@ -81,16 +81,12 @@ test("a delivery that stops with the server, or meets a seller who is offline, i
   assert.deepEqual([p.deliveries.length, started(p)], [1, 1], 'a later start begins no second delivery');
   await told();
 
-  for (const [index, path] of ['auto/recheck', 'protocol/recheck'].entries()) {
-    assert.notEqual((await post(path)).status, 200, `${path}: the seller is still offline`);
-    assert.equal(p.deliveries.length, 2 + index, `${path} goes on with the delivery`);
-  }
+  assert.notEqual((await post('protocol/recheck')).status, 200, 'protocol/recheck: the seller is still offline');
+  assert.equal(p.deliveries.length, 2, 'protocol/recheck goes on with the delivery');
   await told();
   seller = 'online';
-  for (const [index, path] of ['auto/recheck', 'protocol/recheck'].entries()) {
-    const { status, body } = await post(path);
-    assert.deepEqual([status, body.error, body.status, p.deliveries.length], [200, undefined, 'settled_verified', 4 + index]);
-  }
+  const { status, body } = await post('protocol/recheck');
+  assert.deepEqual([status, body.error, body.status, p.deliveries.length], [200, undefined, 'settled_verified', 3]);
   nothingAsked(p);
 });
 
@@ -178,7 +174,7 @@ test('with the client package held as a whole the purchase stays held after a re
 });
 
 test('a restart under the stop file changes nothing; once the file is gone, a restart verifies the paused purchase but starts no delivery, and the click goes on with it once', async (t) => {
-  const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' } }), kill = join(p.w.h.config.dataDir, 'KILL');
+  const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } }), kill = join(p.w.h.config.dataDir, 'KILL');
   const token = p.services().ops.handoffTokenFor(p.operationId), post = (path, body = {}) => postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${path}`, { token, ...body });
   const paused = () => p.w.h.app.db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(p.operationId) !== undefined;
   writeFileSync(kill, '');
@@ -191,7 +187,7 @@ test('a restart under the stop file changes nothing; once the file is gone, a re
   await wait(300);
   assert.deepEqual(await told(), { status: 'settled_verified', verified: true, held: false });
   assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'the file is gone, the pause is not');
-  for (const path of ['auto/recheck', 'protocol/recheck']) assert.deepEqual([(await post(path)).body.error, p.deliveries.length], ['writes_suspended', 0], path);
+  assert.deepEqual([(await post('protocol/recheck')).body.error, p.deliveries.length], ['writes_suspended', 0], 'protocol/recheck');
   assert.equal((await post('protocol/recheck', { resume: true })).status, 200);
   assert.deepEqual([p.deliveries, paused()], [[p.operationId], false]);
   nothingAsked(p);

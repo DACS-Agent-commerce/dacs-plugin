@@ -2,6 +2,7 @@
 // paid and verified. The client compares and saves, through a purchase service without a protocol: nothing here can sign, send,
 // free a wallet or say that a purchase is unpaid. Every outcome other than `verified` leaves the purchase as it was, held.
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { agreementRequestHash, createCoordinateStore, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 import { createOperationStore, OperationError } from '../operations.mjs';
@@ -11,7 +12,7 @@ import { createRecoveryRows } from './purchase-recovery.mjs';
 
 /** For one start: how many purchases are read, the pause before each, and the time after which no further one is begun. */
 export const RESTART_BOUNDS = Object.freeze({ purchases: 20, pauseMs: 1_000, totalMs: 60_000 });
-/** Per-purchase limits for the page's read-only recheck after a restart: max attempts and growing pause. */
+/** Per-purchase limits for the page's read-only recheck after a restart: growing pause up to maxPauseMs, then one try per maxPauseMs. */
 export const RECHECK_BOUNDS = Object.freeze({ limit: 8, basePauseMs: 2_000, maxPauseMs: 60_000 });
 /** The event that says a delivery was started after a restart; a purchase gets it at most once. */
 export const DELIVERY_STARTED = 'restart_delivery_started';
@@ -32,14 +33,20 @@ function copyOf(db, id) {
 // In-memory copy of the wallet journal: an Agreement CREATE probe that is not found leaves the real journal untouched.
 function memoryJournal(entries) {
   const map = new Map(entries.map(([key, value]) => [key, structuredClone(value)])), locks = new Map();
+  const withWalletLock = async (key, work) => {
+    const next = (locks.get(key) ?? Promise.resolve()).catch(() => {}).then(() => work({ key }));
+    locks.set(key, next);
+    try { return await next; } finally { if (locks.get(key) === next) locks.delete(key); }
+  };
   return {
     get: async (key) => structuredClone(map.get(key)),
     put: async (key, value) => { map.set(key, structuredClone(value)); },
     entries: async () => [...map.entries()].map(([key, value]) => [key, structuredClone(value)]),
-    withWalletLock: async (key, work) => {
-      const next = (locks.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
-      locks.set(key, next);
-      try { return await next; } finally { if (locks.get(key) === next) locks.delete(key); }
+    withWalletLock,
+    withOwnedOrAcquiredLane: (key, work, { owner } = {}) => (owner?.key === key ? Promise.resolve().then(() => work(owner)) : withWalletLock(key, work)),
+    appendUnderLock: async (_lane, key, value) => {
+      if (map.has(key)) throw Object.assign(new Error('journal key exists'), { code: 'journal-key-exists' });
+      map.set(key, structuredClone(value));
     },
   };
 }
@@ -50,7 +57,7 @@ function memoryJournal(entries) {
  * was called unless the purchase path is held, `paused(id)` is true (the stop file) or a start already called it. `close()` closes the source, `drain()` waits a
  * bounded time for the started deliveries. `parts` is the composition's `restartParts`, `held` the holds of this process.
  */
-export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge }, db, ops, coordinates, journal, held, deliver, now, paused = () => false }) {
+export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge }, db, ops, coordinates, journal, held, deliver, now, paused = () => false, stopped = () => false }) {
   const rows = createRecoveryRows({ db, now });
   const paymentOut = db.prepare(`SELECT o.id AS operationId, o.account_id AS accountId, json_extract(o.terms, '$.buyer.wallet') AS wallet
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
@@ -91,7 +98,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
 
   // Ends this hold. True for the one start, of all servers on this database, that is to start the delivery.
-  const release = (operationId) => { const pausedNow = paused(operationId); return transaction(db, () => {
+  const release = (operationId) => { const pausedNow = paused(operationId) || stopped(operationId); return transaction(db, () => {
     const { state, revision } = rows.get(operationId);
     if (!['recovered', 'active'].includes(state)) return null;
     if (state === 'recovered') rows.advance(operationId, 'active', revision);
@@ -139,8 +146,11 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
 
   const isHeld = (operationId) => held.get(operationId) === 'recovery_readback_only';
+  // Explicit resume skips a saved pause, never a live stop file.
+  const blockedByStop = (operationId, resume = false) => (resume ? stopped(operationId) : (paused(operationId) || stopped(operationId)));
 
-  // Read-only check of a claimed Agreement CREATE after a restart: reads it back on a copy first, then finishes the journal record.
+  // Read-only check of a claimed Agreement CREATE after a restart: reads it back on a copy once, then writes the finished
+  // copy records into the real journal under the wallet lock only if the real records are unchanged.
   async function runCreateCheck({ operationId, accountId, wallet }, signal, { resume = false } = {}) {
     const row = claimedCreate.get(operationId), operation = ops.get(accountId, operationId);
     if (!row || !operation || row.account_id !== accountId || row.wallet !== wallet || operation.terms?.buyer?.wallet !== wallet) return 'no_signed_copy';
@@ -149,12 +159,13 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (agreementRequestHash(request) !== row.request_hash || request.artifactKind !== 'Agreement' || request.network !== operation.terms.network
       || request.jobId !== operation.terms.protocol?.jobId || request.owner !== `did:demos:agent:${wallet.slice(2)}`) return 'no_signed_copy';
     const lane = walletLane({ network: request.network, chainIdentity: request.transaction?.content?.chainIdentity, address: wallet });
-    const entries = await journal.entries(), walletRecord = entries.find(([key]) => key === `sr2/wallet/${lane}`)?.[1];
+    const walletKey = `sr2/wallet/${lane}`;
+    const entries = await journal.entries(), walletRecord = entries.find(([key]) => key === walletKey)?.[1];
     if (!walletRecord?.signedTransaction) return 'no_signed_copy';
-    if (walletRecord.stage === 'broadcast-accepted' && walletRecord.anchorReceipt && walletRecord.observation === 'native-read-visible') return 'verified';
     if (walletRecord.approved?.logicalAddress !== request.logicalAddress || walletRecord.approved?.contentHash !== request.contentHash
       || walletRecord.approved?.envelopeHash !== request.envelopeHash || walletRecord.nonce !== request.transaction.content.nonce
       || walletRecord.signedTransaction.hash !== walletRecord.hash) return 'no_signed_copy';
+    if (walletRecord.stage === 'broadcast-accepted' && walletRecord.anchorReceipt && walletRecord.observation === 'native-read-visible') return 'verified';
     const plan = entries.find(([key, value]) => key.startsWith('sr2/adapter/') && value?.logicalAddress === request.logicalAddress
       && value?.writer === request.owner && value?.artifactKind === 'Agreement' && value?.hash === request.contentHash
       && value?.envelopeHash === request.envelopeHash && value?.stage !== 'prepared' && value?.artifact)?.[1];
@@ -163,17 +174,33 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     const readOnlyWallet = () => ({ getPublicAccount: () => ({ address: wallet }),
       getWriteProfile: () => ({ profile: DEVNET_AGREEMENT_PROFILE, network: request.network, transactionKinds: [DEVNET_AGREEMENT_KIND] }),
       request: () => { throw new Error('read-only CREATE recheck never asks a wallet'); } });
-    if (!resume && paused(operationId)) return 'readback_only';
-    const createSource = await openCreateSource();
+    if (blockedByStop(operationId, resume)) return 'readback_only';
+    const copy = memoryJournal(entries);
+    let createSource;
+    try { createSource = await openCreateSource(copy); } catch { return 'chain_unavailable'; }
     try {
       const bridgeOver = (targetJournal) => createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl: createSource.pins.endpoint,
         network: createSource.pins.network, journal: targetJournal, sourceCapability: createSource, requestWallet: readOnlyWallet }) });
-      const probe = await bridgeOver(memoryJournal(entries)).resume(input);
+      const probe = await bridgeOver(copy).resume(input);
       if (probe.status !== 'native-read-visible') return probe.status;
       if (signal.aborted) return 'stopped';
-      if (!resume && paused(operationId)) return 'readback_only';
-      const finished = await bridgeOver(journal).resume(input);
-      return finished.status === 'native-read-visible' ? 'verified' : finished.status;
+      if (blockedByStop(operationId, resume)) return 'readback_only';
+      const initial = new Map(entries);
+      const changed = (await copy.entries()).filter(([key, value]) => !initial.has(key) || !isDeepStrictEqual(initial.get(key), value));
+      if (changed.length === 0) return 'verified';
+      const nativeLane = nativeWalletLaneKey({ network: request.network, chainIdentity: request.transaction?.content?.chainIdentity }, wallet);
+      const commit = () => journal.withWalletLock(walletKey, async () => {
+        for (const [key] of changed) {
+          const current = await journal.get(key);
+          if (initial.has(key) ? !isDeepStrictEqual(current, initial.get(key)) : current !== undefined) return false;
+        }
+        for (const [key, value] of changed) await journal.put(key, value);
+        return true;
+      });
+      const committed = changed.some(([key]) => key === nativeLane || key.startsWith('devnet/native-transfer/'))
+        ? await journal.withWalletLock(nativeLane, commit)
+        : await commit();
+      return committed ? 'verified' : 'journal_changed';
     } finally { await createSource.close(); }
   }
 
@@ -204,21 +231,30 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     }
     const state = recheckState.get(operation.id) ?? { attempts: 0, nextAt: 0 };
     const at = now();
-    if (state.attempts >= bounds.limit) return { outcome: 'recheck_limit', retryAfterMs: null };
-    if (at < state.nextAt) return { outcome: 'recheck_paused', retryAfterMs: state.nextAt - at };
+    if (at < state.nextAt) {
+      return { outcome: state.attempts >= bounds.limit ? 'recheck_limit' : 'recheck_paused', retryAfterMs: state.nextAt - at };
+    }
     state.attempts += 1;
-    const pauseMs = Math.min(bounds.maxPauseMs, bounds.basePauseMs * (2 ** (state.attempts - 1)));
+    const pauseMs = state.attempts >= bounds.limit
+      ? bounds.maxPauseMs
+      : Math.min(bounds.maxPauseMs, bounds.basePauseMs * (2 ** (state.attempts - 1)));
     state.nextAt = at + pauseMs;
     recheckState.set(operation.id, state);
     const target = { operationId: operation.id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet };
-    const outcome = await (hasPayment ? check(target, signal) : checkCreate(target, signal, { resume }));
+    let outcome;
+    try {
+      outcome = await (hasPayment ? check(target, signal) : checkCreate(target, signal, { resume }));
+    } catch (error) {
+      state.nextAt = now() + pauseMs;
+      throw error;
+    }
     if (outcome === 'verified') {
       recheckState.delete(operation.id);
       if (activeDeliveries.has(operation.id)) await activeDeliveries.get(operation.id);
       return { outcome, retryAfterMs: null };
     }
     state.nextAt = now() + pauseMs;
-    return { outcome, retryAfterMs: state.attempts >= bounds.limit ? null : pauseMs };
+    return { outcome, retryAfterMs: pauseMs };
   }
 
   async function close() {

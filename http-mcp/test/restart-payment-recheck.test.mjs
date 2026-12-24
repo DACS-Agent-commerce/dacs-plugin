@@ -8,8 +8,11 @@ import { join } from 'node:path';
 import './helpers/lift-purchase-hold.mjs';
 
 const { DELIVERY_STARTED, RECHECK_BOUNDS, createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
+const { paymentStatusText } = await import('../src/sdk/purchase-refusals.mjs');
 const { includedAnswers, paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
-const { outsideRecovery, postJson } = await import('./helpers/switch-on-world.mjs');
+const { loadedOn, outsideRecovery, postJson } = await import('./helpers/switch-on-world.mjs');
+const { toolRaw } = await import('./helpers/flows.mjs');
+const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 
 const HASH_OTHER = 'd'.repeat(64);
 const HELD = 'recovery_readback_only';
@@ -71,9 +74,9 @@ test('reporting after a restart on a purchase held for another reason is refused
   assert.deepEqual(reports(p), []);
 });
 
-test('the page recheck enforces a per-purchase limit and a growing pause without asking the node during a pause or past the limit', async (t) => {
+test('the page recheck enforces a growing pause, keeps one try per maxPauseMs after the limit, counts an unanswered node, and reports retryAfterMs', async (t) => {
   assert.ok(RECHECK_BOUNDS.limit >= 1 && RECHECK_BOUNDS.basePauseMs > 0 && RECHECK_BOUNDS.maxPauseMs >= RECHECK_BOUNDS.basePauseMs);
-  const p = await paidPurchase(t);
+  const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
   p.node.status = { state: 'pending' };
   p.node.tx.status = 'pending';
   const { db, services } = p.w.h.app, holds = new Map([[p.operationId, HELD]]);
@@ -91,71 +94,115 @@ test('the page recheck enforces a per-purchase limit and a growing pause without
     const res = await rc.recheck(operation);
     assert.equal(res.outcome, 'awaiting_inclusion', `attempt ${attempt} reads the node`);
     assert.ok(p.node.asked.length > askedBefore, `attempt ${attempt} asked the node`);
-    const pauseMs = Math.min(RECHECK_BOUNDS.maxPauseMs, RECHECK_BOUNDS.basePauseMs * (2 ** (attempt - 1)));
+    const pauseMs = attempt >= RECHECK_BOUNDS.limit
+      ? RECHECK_BOUNDS.maxPauseMs
+      : Math.min(RECHECK_BOUNDS.maxPauseMs, RECHECK_BOUNDS.basePauseMs * (2 ** (attempt - 1)));
     expectedPauses.push(pauseMs);
+    assert.equal(res.retryAfterMs, pauseMs);
 
-    if (attempt < RECHECK_BOUNDS.limit) {
-      assert.equal(res.retryAfterMs, pauseMs);
-      // Calling before the pause expires asks the node nothing.
-      clock += pauseMs - 1;
-      const askedPaused = p.node.asked.length;
-      const paused = await rc.recheck(operation);
-      assert.equal(paused.outcome, 'recheck_paused', `paused after attempt ${attempt}`);
-      assert.equal(paused.retryAfterMs, 1);
-      assert.equal(p.node.asked.length, askedPaused, 'no node read while paused');
-      clock += 1;
-    } else {
-      assert.equal(res.retryAfterMs, null);
-    }
+    // Calling before the pause expires asks the node nothing and reports the remaining wait.
+    clock += pauseMs - 1;
+    const askedPaused = p.node.asked.length;
+    const paused = await rc.recheck(operation);
+    assert.equal(paused.outcome, attempt >= RECHECK_BOUNDS.limit ? 'recheck_limit' : 'recheck_paused', `paused after attempt ${attempt}`);
+    assert.equal(paused.retryAfterMs, 1);
+    assert.equal(p.node.asked.length, askedPaused, 'no node read while paused');
+    clock += 1;
   }
   assert.ok(expectedPauses[1] > expectedPauses[0] && expectedPauses[2] > expectedPauses[1], 'pause grows between attempts');
 
-  // Past the per-purchase limit, even long afterwards, no node read runs.
-  clock += RECHECK_BOUNDS.maxPauseMs * 10;
-  const askedAtLimit = p.node.asked.length;
+  // After the limit, one try per maxPauseMs stays possible; a node that does not answer still counts.
+  const askedUnreachable = p.node.asked.length;
+  p.node.during = () => { throw new TypeError('fetch failed'); };
+  const unanswered = await rc.recheck(operation);
+  assert.equal(unanswered.outcome, 'chain_unavailable');
+  assert.equal(unanswered.retryAfterMs, RECHECK_BOUNDS.maxPauseMs);
+  assert.ok(p.node.asked.length > askedUnreachable, 'one try runs after maxPauseMs past the limit');
+
+  // Immediately after the unanswered try, the limit pause still holds with retryAfterMs.
+  clock += 1000;
+  const askedLimited = p.node.asked.length;
   const limited = await rc.recheck(operation);
-  assert.deepEqual(limited, { outcome: 'recheck_limit', retryAfterMs: null });
-  assert.equal(p.node.asked.length, askedAtLimit);
+  assert.deepEqual(limited, { outcome: 'recheck_limit', retryAfterMs: RECHECK_BOUNDS.maxPauseMs - 1000 });
+  assert.equal(p.node.asked.length, askedLimited);
   assert.equal(holds.get(p.operationId), HELD);
+
+  // Once maxPauseMs passes and the payment is included, the next try verifies and ends the hold.
+  clock += RECHECK_BOUNDS.maxPauseMs - 1000;
+  p.node.during = undefined;
+  Object.assign(p.node, includedAnswers(p.signed));
+  const settled = await rc.recheck(operation);
+  assert.deepEqual(settled, { outcome: 'verified', retryAfterMs: null });
+  assert.equal(holds.has(p.operationId), false);
   assert.deepEqual(p.node.sent, []);
 });
 
-test('two simultaneous page recheck clicks run one check and start one delivery, and auto/recheck uses the same check', async (t) => {
-  for (const route of ['protocol/recheck', 'auto/recheck']) {
-    await t.test(route, async (t) => {
-      const p = await paidPurchase(t, { settings: route === 'auto/recheck' ? { portalAutoAdvance: 'on', intentApproval: 'off' } : undefined });
-      p.node.status = { state: 'pending' };
-      p.node.tx.status = 'pending';
-      assert.notEqual(await p.restart(), 'verified');
-      const token = p.services().ops.handoffTokenFor(p.operationId);
+test('two simultaneous page recheck clicks run one check and start one delivery', async (t) => {
+  const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
+  p.node.status = { state: 'pending' };
+  p.node.tx.status = 'pending';
+  assert.notEqual(await p.restart(), 'verified');
+  const token = p.services().ops.handoffTokenFor(p.operationId);
 
-      let release;
-      const gate = new Promise((resolve) => { release = resolve; });
-      Object.assign(p.node, includedAnswers(p.signed));
-      const askedBefore = p.node.asked.length;
-      p.node.during = () => gate;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  Object.assign(p.node, includedAnswers(p.signed));
+  const askedBefore = p.node.asked.length;
+  p.node.during = () => gate;
 
-      const clicks = Promise.all([
-        postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${route}`, { token }),
-        postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${route}`, { token }),
-      ]);
-      await until(() => p.node.asked.length > askedBefore);
-      await new Promise((resolve) => { setTimeout(resolve, 40); });
-      release();
-      const [a, b] = await clicks;
-      assert.deepEqual([a.status, b.status], [200, 200]);
-      // Wait if poll returned pending while the single check settled.
-      await until(() => p.deliveries.length === 1);
-      assert.equal(await held(p), false);
-      assert.equal((await p.state()).status, 'settled_verified');
-      assert.equal(p.node.asked.length - askedBefore, 4, 'exactly one chain verification pass for two simultaneous clicks');
-      assert.deepEqual([p.deliveries, started(p), p.node.sent], [[p.operationId], 1, []]);
-    });
-  }
+  const clicks = Promise.all([
+    postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token }),
+    postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token }),
+  ]);
+  await until(() => p.node.asked.length > askedBefore);
+  await new Promise((resolve) => { setTimeout(resolve, 40); });
+  release();
+  const [a, b] = await clicks;
+  assert.deepEqual([a.status, b.status], [200, 200]);
+  await until(() => p.deliveries.length === 1);
+  assert.equal(await held(p), false);
+  assert.equal((await p.state()).status, 'settled_verified');
+  assert.equal(p.node.asked.length - askedBefore, 4, 'exactly one chain verification pass for two simultaneous clicks');
+  assert.deepEqual([p.deliveries, started(p), p.node.sent], [[p.operationId], 1, []]);
+});
+
+test('settings loaded through loadConfig with SDK purchases on keep auto-advance off and serve manual recheck with wait times', async (t) => {
+  const p = await paidPurchase(t, { configure: loadedOn(), reported: false });
+  assert.deepEqual([p.w.h.config.sdkPurchases, p.w.h.config.intentApproval, p.w.h.config.portalAutoAdvance], ['on', 'on', 'off']);
+  p.node.status = { state: 'pending' };
+  p.node.tx.status = 'pending';
+  assert.notEqual(await p.restart(), 'verified');
+  const token = p.services().ops.handoffTokenFor(p.operationId);
+
+  // auto/recheck is not mounted when SDK purchases are configured through loadConfig.
+  const autoRes = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/auto/recheck`, { token });
+  assert.equal(autoRes.status, 404);
+
+  // protocol/recheck returns verification with retryAfterMs, and a held payment does not invite cancellation.
+  const first = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.verification?.outcome, 'awaiting_inclusion');
+  assert.equal(first.body.verification?.retryAfterMs, RECHECK_BOUNDS.basePauseMs);
+  assert.equal(first.body.paymentStatus, 'Payment status: unknown. Do not pay again.');
+  assert.doesNotMatch(first.body.paymentStatus, /cancel/i);
+
+  // A second immediate click during the pause reports recheck_paused and remaining wait time.
+  const second = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.verification?.outcome, 'recheck_paused');
+  assert.ok(Number.isInteger(second.body.verification?.retryAfterMs) && second.body.verification.retryAfterMs > 0);
+  assert.equal(second.body.paymentStatus, 'Payment status: unknown. Do not pay again.');
+
+  // Chat verify_deal on a held payment also omits the cancel suggestion, while a non-held payment keeps it.
+  const chat = await toolRaw(p.w.h, p.buyer.user, 'verify_deal', { operationId: p.operationId });
+  assert.doesNotMatch(chat.content[0].text, /You can ask to cancel/);
+  assert.match(paymentStatusText({ status: 'payment_handoff', outcome: 'pending' }), /You can ask to cancel/);
+  assert.equal(paymentStatusText({ status: 'payment_handoff', outcome: 'pending', held: true }), 'Payment status: unknown. Do not pay again.');
+  assert.equal(paymentStatusText({ status: 'payment_uncertain', outcome: 'pending', held: true }), 'Payment status: unknown. Do not pay again.');
 });
 
 test('stop file, paused purchase, and a missing wallet lane row keep their rules on the page recheck', async (t) => {
-  const p = await paidPurchase(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' } });
+  const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
   const kill = join(p.w.h.config.dataDir, 'KILL');
   const token = p.services().ops.handoffTokenFor(p.operationId);
   const paused = () => p.w.h.app.db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(p.operationId) !== undefined;
@@ -164,17 +211,14 @@ test('stop file, paused purchase, and a missing wallet lane row keep their rules
   writeFileSync(kill, '');
   assert.equal(await p.restart(), 'readback_only');
 
-  // Under KILL file: protocol/recheck refuses writes_stopped, auto/recheck changes nothing.
+  // Under KILL file: protocol/recheck refuses writes_stopped and keeps the purchase held and paused.
   Object.assign(p.node, includedAnswers(p.signed));
   assert.equal((await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token })).body.error, 'writes_stopped');
-  const autoStopped = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/auto/recheck`, { token });
-  assert.equal(autoStopped.status, 200);
   assert.deepEqual([(await p.state()).status, await held(p), paused()], ['broadcast_reported', true, true]);
 
   // Remove KILL file: purchase is still paused; automatic recheck refuses writes_suspended.
   unlinkSync(kill);
   assert.equal((await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token })).body.error, 'writes_suspended');
-  assert.equal((await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/auto/recheck`, { token })).body.error, 'writes_suspended');
 
   // Explicit resume while not found keeps the pause and leaves the purchase held.
   p.node.status = { state: 'not_found' };
@@ -183,7 +227,7 @@ test('stop file, paused purchase, and a missing wallet lane row keep their rules
   assert.deepEqual([notFound.status, notFound.body.status, await held(p), paused()], [200, 'broadcast_reported', true, true]);
 
   // A payment with only a dispatch history record and no wallet lane row (stopped between confirmTx and broadcastTx) stays held.
-  const q = await paidPurchase(t, { reported: false, retained: false });
+  const q = await paidPurchase(t, { reported: false, retained: false, settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
   await q.services().clientJournal.put(`devnet/native-dispatch-history/${q.lane}`, [{ kind: 'signed', hash: q.signed.hash }]);
   assert.equal(await q.restart(), 'no_signed_copy');
   const qToken = q.services().ops.handoffTokenFor(q.operationId);
@@ -192,8 +236,30 @@ test('stop file, paused purchase, and a missing wallet lane row keep their rules
   assert.deepEqual([q.deliveries, q.node.sent], [[], []]);
 });
 
-test('portal payment texts say the payment may be out, not to pay again, and that checking goes on without promising it will appear', () => {
+test('default portal page offers Re-check DACS steps for held native payments without a pause, shows next check wait time, and directs buyers to the click', async () => {
   const portal = readFileSync(new URL('../public/portal/portal.js', import.meta.url), 'utf8');
   assert.doesNotMatch(portal, /shows the payment once the server finds it/);
-  assert.equal((portal.match(/The check goes on\./g) ?? []).length, 2);
+  assert.doesNotMatch(portal, /The check goes on\./);
+  assert.equal((portal.match(/Use “Re-check DACS steps” to check again\./g) ?? []).length, 2);
+
+  const native = { protocol: { stage: 'agreement-anchored', nativePayment: {} } };
+  for (const status of ['payment_handoff', 'broadcast_reported', 'payment_uncertain']) {
+    const page = portalHarness({ status, writesSuspended: false, evidence: native }, async (path, _body, enrich) => {
+      if (path.endsWith('/protocol/recheck')) {
+        return { ok: true, data: enrich({ status, writesSuspended: false, evidence: native, verification: { outcome: 'recheck_paused', retryAfterMs: 12_000 }, poll: { pending: false, afterMs: 1000 } }) };
+      }
+      return { ok: true, data: enrich({ status, writesSuspended: false, evidence: native }) };
+    }, { auto: false });
+    await page.start();
+    const flow = page.document.getElementById('flow');
+    assert.deepEqual(flow.querySelectorAll('button').map((b) => b.text), ['Re-check DACS steps'], status);
+    assert.doesNotMatch(flow.text, /was paused while writes were stopped/, status);
+    await flow.querySelectorAll('button')[0].fire('click');
+    assert.match(flow.text, /12 seconds/, `${status} shows pause wait`);
+  }
+
+  // Limit wait time is also shown on the page.
+  const limited = portalHarness({ status: 'payment_handoff', writesSuspended: false, evidence: native, verification: { outcome: 'recheck_limit', retryAfterMs: 60_000 } }, null, { auto: false });
+  await limited.start();
+  assert.match(limited.document.getElementById('flow').text, /60 seconds/);
 });

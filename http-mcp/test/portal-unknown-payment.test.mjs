@@ -11,7 +11,7 @@ const HASH = 'a'.repeat(64);
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
 const DOMAIN = { mode: 'public-chain-read', network: PINNED.network, chainIdentity: PINNED.chainIdentity };
 const NATIVE = { evidence: { protocol: { stage: 'agreement-anchored', nativePayment: {} } } };
-const UNKNOWN = `Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Do not start another payment. Keep your order number: TEST. The check goes on.`;
+const UNKNOWN = `Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Do not start another payment. Keep your order number: TEST. Use “Re-check DACS steps” to check again.`;
 const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
 const PAYMENT_UNKNOWN_SHORT = 'Payment status: unknown. Do not pay again.';
 const NOT_SENT = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.';
@@ -76,7 +76,7 @@ function checkProven(h, auto, expected, { buttons = recheck(auto), raw, readCoun
   if (readCount === 1) assert.equal(reads[0].params[0].lane, LANE);
   assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length, 1);
 }
-function checkUnclear(h, auto, { buttons = ['Check this payment in your wallet', ...recheck(auto)], note = { nonce: 7, txHash: null }, paymentStatus = false } = {}) {
+function checkUnclear(h, auto, { buttons = ['Check this payment in your wallet', 'Re-check DACS steps'], note = { nonce: 7, txHash: null }, paymentStatus = false } = {}) {
   const text = h.text(), log = h.log();
   assert.match(text, /This payment may have been sent/);
   if (paymentStatus) assert.ok(text.includes(PAYMENT_UNKNOWN), text);
@@ -94,7 +94,7 @@ for (const auto of [false, true]) {
       const h = open({ auto, status, evidence, wallet: () => unknownOutcome });
       await h.start();
       await h.click('Send payment from wallet');
-      checkWarning(h, auto && status !== 'cancelled');
+      checkWarning(h, (auto && status !== 'cancelled') || (evidence === NATIVE && status === 'payment_handoff'));
       const native = evidence === NATIVE;
       assert.deepEqual(h.reports(), [...(native ? [] : [{ token: 'TEST', txHash: HASH }]),
         { token: 'TEST', walletError: UNKNOWN, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) }]);
@@ -113,12 +113,12 @@ for (const auto of [false, true]) {
       const [pay] = h.document.getElementById('flow').querySelectorAll('button').filter((button) => button.text === 'Send payment from wallet');
       await pay.fire('click');
       const { hash } = w.signed, posts = w.posts.length;
-      checkWarning(h, auto, hash);
+      checkWarning(h, true, hash);
       assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: hash }, name);
       await pay.fire('click');
       const later = open({ auto, shared, initial: 'payment_handoff', wallet });
       await later.start();
-      checkWarning(later, auto, hash);
+      checkWarning(later, true, hash);
       assert.deepEqual(methods, ['sendTransaction'], name);
       // The wallet itself holds the payment too, whoever asks.
       w.indexedDB.failReads(Infinity);
@@ -132,7 +132,7 @@ for (const auto of [false, true]) {
     const h = open({ auto, wallet: () => unknownOutcome, report: () => { throw new TypeError('TEST dropped'); } });
     await h.start();
     await h.click('Send payment from wallet');
-    checkWarning(h, auto);
+    checkWarning(h, true);
     assert.match(h.log(), /The wallet result could not be reported to the server\./);
   });
 
@@ -159,7 +159,7 @@ for (const auto of [false, true]) {
       await h.start();
       assert.ok(h.text().includes(UNKNOWN));
       assert.doesNotMatch(h.text(), FORBIDDEN);
-      assert.deepEqual(h.buttons(), recheck(auto && initial === 'payment_handoff'), initial);
+      assert.deepEqual(h.buttons(), recheck((auto || evidence === NATIVE) && initial === 'payment_handoff'), initial);
     }
     const uncertain = open({ auto, shared, initial: 'payment_uncertain', evidence: {} });
     await uncertain.start();
@@ -247,7 +247,7 @@ for (const auto of [false, true]) {
       await h.click('Send payment from wallet');
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
       assert.match(h.text(), /This payment may have been sent/, code);
-      assert.deepEqual(h.buttons(), ['Check this payment in your wallet', ...recheck(auto)], code);
+      assert.deepEqual(h.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps'], code);
       assert.doesNotMatch(h.log(), /refused this attempt|not sent/, code);
       assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
     }
@@ -413,11 +413,11 @@ for (const auto of [false, true]) {
       await h.click('Send payment from wallet');
       const expectedHash = reply.data.hash ?? 'unknown';
       const expectedText = UNKNOWN.replace(HASH, expectedHash);
-      if (reply.data.hash) checkWarning(h, auto, HASH);
+      if (reply.data.hash) checkWarning(h, true, HASH);
       else {
         assert.match(h.text(), /This payment may have been sent/);
         assert.ok(h.text().includes(PAYMENT_UNKNOWN), h.text());
-        assert.deepEqual(h.buttons(), ['Check this payment in your wallet', ...recheck(auto)]);
+        assert.deepEqual(h.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps']);
         if (!auto) assert.ok(h.log().includes(expectedText), h.log());
       }
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: expectedText, ...(reply.data.hash && { txHash: HASH }), ...(auto && { walletErrorCode: 'outcome_unknown' }) }]);
@@ -436,7 +436,7 @@ for (const auto of [false, true]) {
     await h.click('Send payment from wallet');
     assert.equal(h.wallet.length, 1);
     assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
-    checkWarning(h, auto);
+    checkWarning(h, true);
   });
 
   test(`${entry} page: a later outcome or recheck proves nothing`, async () => {
@@ -749,7 +749,7 @@ test('once the wallet was asked, a lock manager that fails leaves the payment no
   assert.equal(h.wallet.length, 1);
   assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: 'TEST lock lost' }]);
   assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
-  checkWarning(h, false);
+  checkWarning(h, true);
 });
 
 test('the check for a payment note leaves nothing behind and does not hold up another tab', async () => {
@@ -786,7 +786,7 @@ test('a tab opened before an earlier payment does not ask any wallet again', asy
     assert.equal(sent.wallet.length, 1);
     await stale.click('Send payment from wallet');
     assert.deepEqual([stale.wallet, stale.reports()], [[], []]);
-    checkWarning(stale, false);
+    checkWarning(stale, evidence === NATIVE);
     assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
   }
 });

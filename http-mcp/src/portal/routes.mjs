@@ -431,7 +431,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
     const recheckWork = async () => {
       const held = !readOnly && restartCheck ? await restartCheck.recheck(operation) : null;
-      if (held) return { operation: purchases.portalOperation(operation.id, req.body?.token), verification: { outcome: held.outcome } };
+      if (held) return { operation: purchases.portalOperation(operation.id, req.body?.token),
+        verification: { outcome: held.outcome, ...(held.retryAfterMs != null ? { retryAfterMs: held.retryAfterMs } : {}) } };
       return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, ...(readOnly ? {} : { txHash: req.body?.txHash, attachOnly: true }) });
     };
     const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',recheckWork),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
@@ -528,8 +529,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     throw new OperationError('not_configured', 'the wallet report is not recorded on this server', { reason: error.code });
   };
   // The text of a payment that a check did not prove. A result without an outcome has none.
+  const isRecoveryHeld = (operation) => {
+    if (restartCheck?.isHeld(operation.id)) return true;
+    try { return purchases.status?.(operation.accountId, operation.id)?.recoveryHeld === true; } catch { return false; }
+  };
   const paymentStatus = ({ operation, verification }) => {
-    const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome });
+    const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome, held: isRecoveryHeld(operation) });
     return text ? { paymentStatus: text } : {};
   };
   const recordPassiveReport = (operation, req) => {
@@ -615,7 +620,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
     const check = async () => {
       const held = restartCheck ? await restartCheck.recheck(operation, { resume: isResume }) : null;
-      if (held) return { operation: purchases.portalOperation(operation.id, token(req)), verification: { outcome: held.outcome } };
+      if (held) return { operation: purchases.portalOperation(operation.id, token(req)),
+        verification: { outcome: held.outcome, ...(held.retryAfterMs != null ? { retryAfterMs: held.retryAfterMs } : {}) }, recheckHeld: true };
       if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
       return purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) });
     };
@@ -638,7 +644,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // The client still works on the click's call, so it took it, except for a purchase that is held for readback.
     if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) resume?.taken();
     purchases.portalOperation(id(req), token(req));
-    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
+    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
   }));
 
   // ---- identity add/remove (offline candidate; held unless fixture-only) ----

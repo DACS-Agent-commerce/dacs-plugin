@@ -1302,7 +1302,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         chainReads: { ...chain, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } } }),
       pathHeld: purchasePathHeld,
       openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
-      openCreateSource: keylessPurchaseSource && (async () => (await keylessPurchaseSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).sourceCapability),
+      openCreateSource: keylessPurchaseSource && (async (targetJournal = boundJournal) => (await keylessPurchaseSource({ admission: atStartup.admission, owner, journal: targetJournal, stopped, feeCeilingOs })).sourceCapability),
       createPurchaseWalletBridge,
       verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },

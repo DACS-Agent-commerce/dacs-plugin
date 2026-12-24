@@ -360,14 +360,12 @@ for (const [page, portalAutoAdvance] of PAGES) {
     const w = await pageWorld(t, portalAutoAdvance, page), auto = page === 'auto-advance';
     for (const status of ['payment_handoff', 'payment_uncertain', 'broadcast_reported']) for (const noted of [false, true]) {
       const label = `${status} noted=${noted}`, open = w.seed(`open-${label}`, status), paused = w.seed(`paused-${label}`, status);
-      // Without a row the default page has no click, and the automatic page keeps its Re-check, which only reads.
+      // Without a row both pages offer Re-check without paused text and without sending resume: true.
       const plain = await w.open(open, { noted });
-      assert.deepEqual(plain.labels(), auto ? [RECHECK] : [], label);
+      assert.deepEqual(plain.labels(), [RECHECK], label);
       assert.ok(!plain.text().includes('was paused while writes were stopped'), label);
-      if (auto) {
-        await plain.click(RECHECK);
-        assert.deepEqual(plain.sent.at(-1), ['auto/recheck', { token: open.token }], label);
-      }
+      await plain.click(RECHECK);
+      assert.deepEqual(plain.sent.at(-1), [auto ? 'auto/recheck' : 'protocol/recheck', { token: open.token }], label);
       w.stop();
       assert.equal((await w.post(paused, 'report', { txHash: HASH_2 })).status, 200, label);
       w.go();

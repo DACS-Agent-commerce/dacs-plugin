@@ -209,3 +209,222 @@ test('two simultaneous recheck clicks on an included Agreement CREATE finish the
   assert.equal(laneRow.observation, 'native-read-visible');
   assert.deepEqual(c.node.sent, []);
 });
+
+test('a CREATE found on the first read finishes the real journal without a second node read even if the node later answers not found or fails', async (t) => {
+  for (const mode of ['not_found', 'fail']) {
+    await t.test(mode, async (t) => {
+      const c = await claimedCreateWorld(t);
+      c.node.storage.include(c.signedCreate);
+      const { db, services } = c.w.h.app;
+      let resumeCalls = 0, afterFirstPass = false, readsAfterFirstPass = 0;
+      const origFetch = c.node.fetch;
+      c.node.fetch = async (input, init = {}) => {
+        if (afterFirstPass) {
+          readsAfterFirstPass += 1;
+          if (mode === 'fail') throw new TypeError('TEST second pass node failure');
+          return Response.json({ result: 200, response: { state: 'not_found' } });
+        }
+        return origFetch(input, init);
+      };
+      const baseParts = services.switchOn.restartParts;
+      const rc = createRestartCheck({
+        parts: {
+          ...baseParts,
+          createPurchaseWalletBridge(options) {
+            const bridge = baseParts.createPurchaseWalletBridge(options);
+            return {
+              ...bridge,
+              async resume(input) {
+                resumeCalls += 1;
+                const out = await bridge.resume(input);
+                if (resumeCalls === 1 && out.status === 'native-read-visible') afterFirstPass = true;
+                return out;
+              },
+            };
+          },
+        },
+        db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+        held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now,
+      });
+      t.after(() => rc.close());
+
+      const op = services.ops.get(c.accountId, c.operationId);
+      const res = await rc.recheck(op);
+      assert.equal(res.outcome, 'verified');
+      assert.deepEqual([resumeCalls, readsAfterFirstPass], [1, 0], 'no second pass or second node read after the copy probe');
+      const laneRow = await createLaneView({ journal: services.clientJournal }).get(c.lane);
+      assert.equal(laneRow.stage, 'broadcast-accepted');
+      assert.equal(laneRow.observation, 'native-read-visible');
+      assert.equal(laneRow.anchorReceipt?.transactionRef?.value, c.signedCreate.hash);
+      assert.deepEqual(c.node.sent, []);
+    });
+  }
+
+  // If the real journal changed while the copy probe was reading the node, the real journal is left untouched.
+  const c = await claimedCreateWorld(t);
+  c.node.storage.include(c.signedCreate);
+  const { db, services } = c.w.h.app;
+  const laneView = createLaneView({ journal: services.clientJournal });
+  const original = await laneView.get(c.lane);
+  const concurrent = { ...structuredClone(original), observation: 'concurrent-write' };
+  let mutated = false;
+  c.node.during = async (target) => {
+    if (!mutated && target.startsWith('/storage-program/')) {
+      mutated = true;
+      await services.clientJournal.put(`sr2/wallet/${c.lane}`, concurrent);
+    }
+  };
+  const rc = createRestartCheck({
+    parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
+    journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now,
+  });
+  t.after(() => rc.close());
+  const out = await rc.recheck(services.ops.get(c.accountId, c.operationId));
+  assert.equal(out.outcome, 'journal_changed');
+  assert.deepEqual(await services.clientJournal.get(`sr2/wallet/${c.lane}`), concurrent, 'concurrent real journal record is preserved');
+});
+
+test('an explicit resume of the CREATE check still stops and saves a pause when KILL appears while reading the node', async (t) => {
+  const c = await claimedCreateWorld(t);
+  c.node.storage.include(c.signedCreate);
+  const kill = join(c.w.h.config.dataDir, 'KILL');
+  const journalBefore = await c.services().clientJournal.entries();
+  const paused = () => c.w.h.app.db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(c.operationId) !== undefined;
+
+  let wroteKill = false;
+  c.node.during = (target) => {
+    if (!wroteKill && target.startsWith('/storage-program/')) {
+      wroteKill = true;
+      writeFileSync(kill, '');
+    }
+  };
+  const res = await postJson(c.w.h, `/portal/api/purchase/${c.operationId}/protocol/recheck`, { token: c.token, resume: true });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.verification?.outcome, 'readback_only');
+  assert.deepEqual(await c.services().clientJournal.entries(), journalBefore, 'real journal is untouched when KILL appears during read');
+  assert.equal(paused(), true, 'live stop is recorded as a pause');
+  assert.deepEqual(c.node.sent, []);
+  unlinkSync(kill);
+
+  // Also prove the live stop check runs outside any SQLite transaction.
+  const { db, services } = c.w.h.app;
+  const holds = new Map([[c.operationId, HELD]]);
+  let stopChecks = 0;
+  const rc = createRestartCheck({
+    parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
+    journal: services.clientJournal, held: holds, deliver: async () => {}, now: c.clock.now,
+    stopped: () => {
+      db.exec('BEGIN IMMEDIATE');
+      db.exec('COMMIT');
+      stopChecks += 1;
+      return stopChecks >= 2;
+    },
+  });
+  t.after(() => rc.close());
+  c.node.during = null;
+  const op = services.ops.get(c.accountId, c.operationId);
+  const direct = await rc.recheck(op, { resume: true });
+  assert.equal(direct.outcome, 'readback_only');
+  assert.equal(stopChecks, 2);
+  assert.deepEqual(await c.services().clientJournal.entries(), journalBefore);
+});
+
+test('a pause before opening the CREATE source or between the node read and real journal write leaves the journal untouched', async (t) => {
+  const c = await claimedCreateWorld(t);
+  c.node.storage.include(c.signedCreate);
+  const { db, services } = c.w.h.app;
+  const journalBefore = await services.clientJournal.entries();
+  const op = services.ops.get(c.accountId, c.operationId);
+
+  // Pause before openCreateSource: source is never opened.
+  let opens = 0;
+  const rcBefore = createRestartCheck({
+    parts: { ...services.switchOn.restartParts, openCreateSource: async (...args) => { opens += 1; return services.switchOn.restartParts.openCreateSource(...args); } },
+    db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now, paused: () => true,
+  });
+  t.after(() => rcBefore.close());
+  assert.equal((await rcBefore.recheck(op)).outcome, 'readback_only');
+  assert.equal(opens, 0);
+  assert.deepEqual(await services.clientJournal.entries(), journalBefore);
+
+  // Pause appearing while the node is read (with resume: false): journal is untouched.
+  let pausedNow = false;
+  c.node.during = (target) => { if (target.startsWith('/storage-program/')) pausedNow = true; };
+  const rcBetween = createRestartCheck({
+    parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
+    journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {},
+    now: c.clock.now, paused: () => pausedNow,
+  });
+  t.after(() => rcBetween.close());
+  assert.equal((await rcBetween.recheck(op)).outcome, 'readback_only');
+  assert.equal(pausedNow, true);
+  assert.deepEqual(await services.clientJournal.entries(), journalBefore);
+});
+
+test('a finished lane record of an earlier purchase of the same wallet, or any lane record mismatch, returns no_signed_copy without reading the node', async (t) => {
+  const c = await claimedCreateWorld(t);
+  c.node.storage.include(c.signedCreate);
+  const laneView = createLaneView({ journal: c.services().clientJournal });
+  const original = await laneView.get(c.lane);
+
+  // Finished record of an earlier purchase of the same wallet.
+  const earlierFinished = {
+    ...structuredClone(original),
+    stage: 'broadcast-accepted',
+    observation: 'native-read-visible',
+    anchorReceipt: { transactionRef: { value: 'e'.repeat(64) }, logicalAddress: 'dacs3:agreement:earlier-job', contentHash: 'f'.repeat(64) },
+    approved: { ...original.approved, logicalAddress: 'dacs3:agreement:earlier-job' },
+  };
+  await c.services().clientJournal.put(`sr2/wallet/${c.lane}`, earlierFinished);
+  assert.equal((await c.services().clientJournal.get(`sr2/wallet/${c.lane}`)).stage, 'broadcast-accepted');
+  const readsBefore = c.node.storageReads;
+  const res = await postJson(c.w.h, `/portal/api/purchase/${c.operationId}/protocol/recheck`, { token: c.token });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.verification?.outcome, 'no_signed_copy');
+  assert.equal(c.node.storageReads, readsBefore, 'earlier finished lane record triggers no node read');
+  assert.equal((await c.services().purchases.status(c.accountId, c.operationId)).recoveryHeld, true);
+
+  // Unfinished lane record with each compared field mismatched one at a time.
+  const mismatches = [
+    ['logicalAddress', (r) => { r.approved.logicalAddress = 'dacs3:agreement:other'; }],
+    ['contentHash', (r) => { r.approved.contentHash = '1'.repeat(64); }],
+    ['envelopeHash', (r) => { r.approved.envelopeHash = '2'.repeat(64); }],
+    ['nonce', (r) => { r.nonce += 1; }],
+    ['hash', (r) => { r.hash = '3'.repeat(64); }],
+  ];
+  const { db, services } = c.w.h.app;
+  const op = services.ops.get(c.accountId, c.operationId);
+  for (const [label, mutate] of mismatches) {
+    const mutated = structuredClone(original);
+    mutate(mutated);
+    await laneView.put(c.lane, mutated);
+    const rc = createRestartCheck({
+      parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
+      journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now,
+    });
+    const out = await rc.recheck(op);
+    await rc.close();
+    assert.equal(out.outcome, 'no_signed_copy', `mismatch on ${label}`);
+    assert.equal(c.node.storageReads, readsBefore, `no node read on ${label} mismatch`);
+  }
+});
+
+test('a failure opening the CREATE source returns chain_unavailable instead of throwing and still counts toward the pause', async (t) => {
+  const c = await claimedCreateWorld(t);
+  const { db, services } = c.w.h.app;
+  let opens = 0, clock = 1_000_000;
+  const rc = createRestartCheck({
+    parts: { ...services.switchOn.restartParts, openCreateSource: async () => { opens += 1; throw new Error('TEST create source refused'); } },
+    db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: () => clock,
+  });
+  t.after(() => rc.close());
+  const op = services.ops.get(c.accountId, c.operationId);
+  const first = await rc.recheck(op);
+  assert.equal(first.outcome, 'chain_unavailable');
+  assert.ok(Number.isInteger(first.retryAfterMs) && first.retryAfterMs > 0);
+  const second = await rc.recheck(op);
+  assert.equal(second.outcome, 'recheck_paused');
+  assert.equal(opens, 1, 'second click during pause does not reopen the source');
+});

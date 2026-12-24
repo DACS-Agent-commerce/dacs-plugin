@@ -388,7 +388,12 @@ async function assembleApp(options, cleanup) {
       const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
         .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
       restartCheck = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-        paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }) });
+        paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
+        stopped: (id) => {
+          if (!stopGuard.stoppedNow()) return false;
+          stopGuard.commitObservation({ operationId: id, route: 'restart-readback', cause: 'stopped' });
+          return true;
+        } });
       cleanup.closeRestartSource = () => restartCheck.close();
     }
     let native, signedAdmission = null;

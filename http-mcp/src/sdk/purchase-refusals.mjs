@@ -24,9 +24,9 @@ export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFU
 export const walletReleaseText = release => (release && RELEASES[release.state]?.(release.purchaseId)) ?? null;
 
 /** Returns the text of a payment that is not proven, or null when it is verified or the purchase has no open payment. */
-export function paymentStatusText({ status, outcome }) {
+export function paymentStatusText({ status, outcome, held = false }) {
   if (outcome === 'verified' || !PAYMENT_OPEN_STATUSES.includes(status)) return null;
-  return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
+  return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' || held ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
 }
 
 /** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */

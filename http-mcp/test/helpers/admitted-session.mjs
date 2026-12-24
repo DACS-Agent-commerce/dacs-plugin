@@ -124,7 +124,7 @@ const countBy = (list) => list.reduce((counts, name) => ({ ...counts, [name]: (c
  * `nodeWalletNamespace`, when given, replaces the installed node-wallet namespace; null or one without the keyless
  * source constructor is passed on as it is. Closed after the test.
  */
-export async function admittedSessionWorld(t, { node = tp1Node(), settings = {}, appOptions = {}, nodeWalletNamespace = installedNodeWallet } = {}) {
+export async function admittedSessionWorld(t, { node = tp1Node(), settings = {}, configure, appOptions = {}, nodeWalletNamespace = installedNodeWallet } = {}) {
   const captured = { protocols: [], passive: [], services: new Map(), serviceOptions: [], bridgeFors: [], sources: [], bridges: [], walletRequests: [], relays: [], recorders: [], native: [] };
   const hooks = {};
   const verifierCalls = [];
@@ -187,7 +187,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
   } };
   const origins = [];
   worldNode(node);
-  const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: switchedOn(settings), appOptions: { ...rest, purchaseClientNamespace: client,
+  const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: configure ?? switchedOn(settings), appOptions: { ...rest, purchaseClientNamespace: client,
     nodeWalletNamespace: nodeWallet, receiptsNamespace: recordedParts(receiptsNamespace, NATIVE_FUNCTIONS.receipts, captured, hooks), walletBridgeNamespace, recorderNamespace, ...listingVerifierOption(listingVerifierFactory, verifierCalls) } });
   const extraHandles = [];
   let closed = false;
