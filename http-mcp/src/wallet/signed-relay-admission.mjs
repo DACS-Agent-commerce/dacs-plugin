@@ -293,6 +293,10 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     } catch { return false; }
   }
 
+  // Passive read-only lookup: whether a handoff of this purchase's payment was ever granted here, also after that grant ran out.
+  const paymentGrant = db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND issuer='handoff' LIMIT 1");
+  const hasPaymentGrant = operationId => Boolean(paymentGrant.get(operationId));
+
   function admit({ access, rawBody, body, headers }, execute) {
     const initial = grantByHash.get(access.capabilityHash);
     const rawBodyLimit = execute && initial?.kind === 'create' ? CREATE_RPC_MAX_BYTES : undefined;
@@ -345,12 +349,12 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     });
   }
 
-  return Object.defineProperty({
+  return Object.defineProperties({
     grantPayment: guarded(({ operationId, relay }) => grant(operationId, relay, 'pay', 'handoff')),
     grantCreate: guarded(({ operationId, relay, issuer }) => grant(operationId, relay, 'create', issuer)),
     admitBinding: guarded(input => admit(input, false)),
     admitExecute: guarded(input => admit(input, true)),
     recordLease: guarded(recordLease),
     currentAuthorization,
-  }, 'hasLiveCreateGrant', { value: hasLiveCreateGrant });
+  }, { hasLiveCreateGrant: { value: hasLiveCreateGrant }, hasPaymentGrant: { value: hasPaymentGrant } });
 }

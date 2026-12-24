@@ -440,7 +440,6 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
   });
-  const payGrant = db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND issuer = 'handoff' LIMIT 1");
   // Says that a native payment was not sent, from saved facts only: signed admission runs and granted this handoff, the wallet's error
   // came after the handoff, no event or kept report names a hash, and the relay took no signed step for it. It is worked out on each
   // read and never saved. A fact that is missing or cannot be read leaves the member out.
@@ -451,7 +450,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const handoff = history.findLastIndex(({ type }) => type === 'payment_handoff'), since = history.slice(handoff + 1);
       return handoff >= 0 && protocol?.nativePayment && ['payment_handoff', 'payment_uncertain'].includes(operation.status)
         && since.some(({ type }) => type === 'wallet_error') && !coordinates?.reportedTxHash && !since.some(({ data }) => data?.txHash || data?.hashNamed)
-        && !latestRecordedHash.get(operationId) && payGrant.get(operationId) && signedLane({ operationId, kind: 'pay' }) === 'unsigned' ? { paymentNotSent: true } : {};
+        && !latestRecordedHash.get(operationId) && signedAdmission.hasPaymentGrant(operationId) && signedLane({ operationId, kind: 'pay' }) === 'unsigned' ? { paymentNotSent: true } : {};
     } catch { return {}; }
   };
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
