@@ -86,7 +86,7 @@ const OUTCOME_KEYS = words('class code cause reason retry transportInvoked'), LA
 export const OUTPUT_FIELDS = Object.freeze({
   dacs_search: Object.freeze(['evidenceMode', 'discoveryOnly', 'verified', 'rejected', 'total', 'cursor', 'listings[].listingId', 'listings[].version', 'listings[].contentHash', 'listings[].status', 'listings[].catalogObservedAt', 'listings[].contractProblem', 'listings[].seller.primaryClaim', 'listings[].transactionReadiness.disposition']),
   dacs_get_listing: Object.freeze(['reason', 'purchaseReason', 'purchasable', 'fundedPurchaseAvailable', 'checks[].check', 'checks[].decision', 'directoryCause', 'directoryStatus', 'listing.*']),
-  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable']),
+  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable']),
   dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable']),
 });
 

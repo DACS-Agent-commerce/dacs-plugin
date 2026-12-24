@@ -169,8 +169,9 @@ function savedObject(text) {
 const SAVED_PURCHASE = `SELECT id, account_id AS accountId, kind, idempotency_key AS idempotencyKey, request_hash AS requestHash, status, subject_id AS subjectId,
   terms, terms_hash AS termsHash, state, expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt
   FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'`;
+const SAVED_ID = "SELECT id FROM operations WHERE account_id = ? AND kind = 'purchase' AND (id = ? OR idempotency_key = ?)";
 /** Open the saved purchases of one keystore to read them, without the wallet lock and without the handoff secret. The handle cannot write.
- * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), close()}`, or null when neither the journal nor the
+ * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), idOf(accountId, purchaseId, key), close()}`, or null when neither the journal nor the
  * directory has a store. The caller ends a non-null handle with `close()`. Refuses runtime_unsupported first, then
  * purchase_store_option_invalid with the `option`, then with the journal's own refusal, then like openPurchaseStore for a file and a journal
  * that do not belong together, and purchase_store_unavailable for a failed read. */
@@ -194,6 +195,8 @@ export async function openSavedPurchases({journal, keystoreRealPath} = {}) {
         return row ? {...row, terms: savedObject(row.terms), state: savedObject(row.state)} : null;
       }),
       history: purchaseId => readSaved(() => events.all(purchaseId).map(row => ({...row, data: JSON.parse(row.data)}))),
+      // The ID of the purchase saved under this ID or this request key, or null. A null in either place finds nothing.
+      idOf: (accountId, purchaseId, key) => readSaved(() => db.prepare(SAVED_ID).get(accountId, purchaseId, key)?.id ?? null),
       close() { db.close(); },
     });
   } catch (error) { db.close(); throw error; }

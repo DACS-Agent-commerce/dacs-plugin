@@ -409,7 +409,7 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools, inChild };
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild };
 }
 
 const NO_PASSWORD = {
@@ -795,6 +795,74 @@ test('through the real server a limit of 4000 DEM lets a purchase reach its firs
     assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.budgetLedger().keyedAll()], [{ messages: 0, transactions: 0 }, 0, 0, [], []], String(cap));
     t.mock.restoreAll();
   }
+});
+
+test('while the daily limit refuses, a repeated dacs_buy answers the saved view of a started purchase and changes nothing', async t => {
+  const w = await createFactoryWorld(t), { purchaseId } = await (await w.factory.get()).adapter.buy(w.request), limitsFile = join(w.stateDir, 'limits.json');
+  await Promise.allSettled(w.visits);
+  await w.factory.close();
+  assert.ok(w.budgetLedger().spentToday() > 10n * DEM, 'the Start is debited');
+  const saved = readFileSync(limitsFile, 'utf8'), limitOf = dailyCapOs => JSON.stringify({ ...JSON.parse(saved), dailyCapOs: String(dailyCapOs) }) + '\n';
+  const missing = 'purchase_limit_missing', damaged = 'purchase_limit_damaged', used = 'purchase_budget_cap_exceeded', invalid = 'purchase_limit_invalid';
+  const limits = { lowered: [used, limitOf(10n * DEM)], zero: [used, limitOf(0n)], missing: [missing, null], damaged: [damaged, '{broken'] };
+  const put = (file, text) => { if (text === null) rmSync(file, { force: true }); else writeFileSync(file, text); };
+  const refusal = code => ({ code, message: OUTWARD_REFUSALS[code] });
+  // SQLite's own shared index is left out, and so is a log of it that holds nothing.
+  const files = () => Object.fromEntries(Object.entries(filesOf(w.dir)).filter(([path, bytes]) => !path.endsWith('-shm') && !(path.endsWith('-wal') && bytes === '')));
+  const effects = () => [w.links.length, { ...w.sigs }, w.node.confirms, w.node.broadcasts, w.seller.requests.length, w.budgetLedger().keyedAll()];
+  const { verified, ...view } = (await (await w.serverTools())('dacs_purchase_status', { purchaseId })).structuredContent, done = effects();
+  assert.deepEqual([verified, view.purchaseId, view.status, view.outcome.class, view.approvals, view.labels.verification], [false, purchaseId, 'awaiting_approval', 'unknown', { 1: 'approved', 2: 'open' }, 'Saved record only. Not verified.']);
+  assert.doesNotMatch(JSON.stringify(view), /Nothing was signed/);
+  const repeats = [w.request, { purchaseId }];
+
+  await t.test('in a new process', async () => {
+    const others = [{ ...w.request, version: 2 }, { purchaseId: 'pur_' + 'a'.repeat(16) }, { ...w.request, new_purchase: true }], cases = Object.entries(limits).map(([name, [code, text]]) => {
+      const stateDir = join(w.dir, name);
+      mkdirSync(stateDir, { mode: 0o700 });
+      put(join(stateDir, 'limits.json'), text);
+      return [name, code, { DEMOS_STATE_DIR: stateDir }];
+    });
+    cases.push(['no limit setting', invalid, { DEMOS_DAILY_CAP_DEM: undefined }]);
+    const before = files(), rows = await w.inChild({ jobs: cases.map(([, , settings]) => ({ env: { ...w.env, ...settings }, calls: [...repeats, ...others].map(args => ['dacs_buy', args]) })) });
+    for (const [index, [name, code]] of cases.entries()) for (const [at, { answer, databases, requests, links, opened }] of rows[index].entries()) {
+      const isRepeat = at < repeats.length, isNew = at === rows[index].length - 1;
+      expectResult(answer, isRepeat ? view : refusal(code), !isRepeat);
+      assert.deepEqual([databases, requests, links], [isNew ? [] : [w.keystorePath + '.purchases.sqlite'], 0, 0], `${name} ${at}`);
+      assert.deepEqual(opened.filter(path => /lock|wallet-journal/.test(path)), [], `${name} ${at}`);
+    }
+    assert.deepEqual([files(), effects()], [before, done]);
+  });
+
+  await t.test('and with records that cannot be read it only names the limit', async t => {
+    const call = await w.serverTools(), output = watchOutput(t);
+    const faults = { '.purchases.sqlite': 'purchase_store_unavailable', '.purchases.json': 'purchase_journal_unreadable', '': 'keystore_address_unavailable' };
+    t.after(() => writeFileSync(limitsFile, saved));
+    for (const [suffix, fault] of Object.entries(faults)) {
+      const path = w.keystorePath + suffix, kept = readFileSync(path);
+      writeFileSync(path, 'x');
+      for (const [code, text] of Object.values(limits)) for (const args of repeats) {
+        put(limitsFile, text);
+        const before = files(), written = output.stderr.length;
+        expectResult(await call('dacs_buy', args), { code }, true);
+        assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${fault} at call\ndacs-buyer dacs_buy: ${code} at call\n`);
+        assert.deepEqual([files(), effects().slice(0, -1)], [before, done.slice(0, -1)], `${suffix} ${code}`);
+      }
+      writeFileSync(path, kept);
+    }
+  });
+
+  await t.test('in the server that has shown it before', async t => {
+    const call = await w.serverTools(), shown = await call('dacs_buy', w.request), output = watchOutput(t);
+    assert.deepEqual([shown.structuredContent.purchaseId, shown.structuredContent.status], [purchaseId, 'awaiting_approval']);
+    t.after(() => writeFileSync(limitsFile, saved));
+    for (const [name, [code, text]] of Object.entries(limits)) for (const args of repeats) {
+      put(limitsFile, text);
+      const before = files(), written = output.stderr.length;
+      expectResult(await call('dacs_buy', args), view);
+      assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
+      assert.deepEqual([files(), effects()], [before, done], name);
+    }
+  });
 });
 
 test('with a count of zero purchases a day nobody is asked, and a count that becomes zero on the open page refuses the approved Start at its debit', async t => {

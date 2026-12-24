@@ -1201,7 +1201,10 @@ test('registered status follows live heldStep before publication, on unmatched h
         const [ga, gb] = InMemoryTransport.createLinkedPair(), gc = new Client({ name: 'g', version: '1' });
         await gs.connect(ga); await gc.connect(gb);
         assert.equal((await gc.callTool({ name: 'dacs_buy', arguments: coords })).structuredContent.code, expectedCode);
-        assert.equal((await gc.callTool({ name: 'dacs_buy', arguments: { purchaseId: heldId } })).structuredContent.code, expectedCode);
+        const saved = (await gc.callTool({ name: 'dacs_buy', arguments: { purchaseId: heldId } })).structuredContent;
+        // While the limit refuses, a saved purchase is shown as it is saved. Every other gate gives its refusal.
+        if (expectedCode === 'purchase_limit_invalid') assert.deepEqual([saved.code, saved.purchaseId, saved.labels.verification], [undefined, heldId, 'Saved record only. Not verified.']);
+        else assert.equal(saved.code, expectedCode);
         assert.equal(factoryCreates, 0, expectedCode + ' must not call createPurchaseFactory');
         await gc.close(); await gs.close();
       } finally { if (stopFile) rmSync(join(env.DEMOS_STATE_DIR, 'STOP')); }

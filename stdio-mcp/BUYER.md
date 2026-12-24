@@ -177,6 +177,10 @@ purpose). It is built around two separate local approvals, **Start** and **Pay**
 - **Pay** is not built. Nothing asks for the payment, and nothing is paid.
 - Continuing a purchase is not built. A `dacs_buy` with a `purchaseId` refuses with
   `resume_unbuilt`, and no purchase view offers it.
+- While the daily limit refuses, a `dacs_buy` that names a saved purchase, by its
+  `purchaseId` or by its Listing, answers the saved view of that purchase, as
+  `dacs_purchase_status` does. If the saved records cannot be read, the answer is
+  the code of the limit.
 
 When the wallet does not open after the first approval, for example because the
 password is wrong, nothing is signed or sent. The purchase ends and the amounts it
