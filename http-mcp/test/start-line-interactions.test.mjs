@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import vm from 'node:vm';
 import { registerHooks } from 'node:module';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -34,6 +34,8 @@ const { runStart } = await import('../public/portal-intent/start-flow.mjs');
 const { createOperationStore, OperationError } = await import('../src/operations.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
+const { createStopFileCheckSync } = await import('../src/stop-file.mjs');
+const { createStopGuard } = await import('../src/stop-guard.mjs');
 const { PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { endAgreement, shownPurchase } = await import('../src/sdk/unsent-agreement.mjs');
 const { openDatabase } = await import('../src/store/database.mjs');
@@ -51,7 +53,7 @@ const later = () => { let resolve; const promise = new Promise((done) => { resol
 const hexOf = (bytes) => Buffer.from(bytes).toString('hex');
 const emptyHistory = (lane) => ({ success: true, data: { lane, identity: null, hash: null, records: [] } });
 
-async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
+async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dacs-start-line-'));
   const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
   const wallet = fx.input.wallet;
@@ -60,9 +62,9 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
   t.mock.method(Date, 'now', () => clock.at);
 
   const w = {
-    fx, wallet, accountId, clock,
-    delivery: null, beginCalls: 0, stopped: stopBeforeBegin,
-    origin: null, starts: null, id: null, token: null,
+    fx, wallet, accountId, clock, dir, killPath: join(dir, 'KILL'),
+    delivery: null, beginCalls: 0, submitCalls: 0, stopped: stopBeforeBegin,
+    origin: null, starts: null, stopGuard: null, id: null, token: null, onStep: null,
   };
   let db, ops, server;
 
@@ -74,6 +76,9 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
   };
   w.write = write;
   w.row = row;
+  w.suspendRows = () => db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(w.id);
+  w.installKill = () => writeFileSync(w.killPath, '');
+  w.removeKill = () => rmSync(w.killPath, { force: true });
 
   const challengeScope = {
     buyer: fx.scope.buyer, seller: fx.scope.seller, jobId: fx.scope.jobId,
@@ -122,8 +127,11 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
       return { operation: row(), request: { kind: 'agreement' } };
     },
     async agreementSubmit({ agreementSignature }) {
+      w.submitCalls += 1;
+      await w.onStep?.('agreementSubmit:entry');
       if (!proto().signatures) write({ protocol: { signatures: { agreement: agreementSignature } } });
       w.delivery ??= { id: fx.delivery.id, state: 'issued' };
+      await w.onStep?.('agreementSubmit:end');
       return { operation: row() };
     },
   };
@@ -158,10 +166,14 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
       admittedBindingFor: async (op) => (proven.has(op) ? Object.freeze({ state: 'admitted', wallet }) : null),
     });
     const deliveryPort = { releaseRecord: () => ({ complete: true, delivery: w.delivery }) };
+    const logger = createLogger({ level: 'error', sink: () => {} });
+    const stopSync = withStopGuard ? createStopFileCheckSync({ dataDir: dir, logger }) : null;
+    w.stopGuard = withStopGuard ? createStopGuard({ stopped: stopSync, db, dataDir: dir, now: () => clock.at, logger }) : null;
+    w.stopGuard?.start();
     const router = createPortalRouter({
       config: { publicOrigin: 'https://portal.example', intentApproval: 'on', portalAutoAdvance: 'off' },
       db, accounts, purchases, now: () => clock.at,
-      logger: createLogger({ level: 'error', sink: () => {} }),
+      logger, stopSync, stopGuard: w.stopGuard,
       createDelivery: { forOperation: () => w.delivery },
       shownPurchase: ({ accountId: a, operationId, status }) => shownPurchase({
         ops,
@@ -211,7 +223,7 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
   return w;
 }
 
-function attachBrowserToLiveWorld(w, { dialog = () => true } = {}) {
+function attachBrowserToLiveWorld(w, { dialog = () => true, stopBeforeAgreementSign = false } = {}) {
   const b = { dialogs: [], signed: [], logs: [] };
   b.gate = createIntentGate({
     approve: async (request) => { b.dialogs.push(request); return dialog(request, b.dialogs.length); },
@@ -226,6 +238,9 @@ function attachBrowserToLiveWorld(w, { dialog = () => true } = {}) {
     request: async ({ method, params, effect }) => {
       if (method === 'readEffectHistory') return emptyHistory(params[0].lane);
       if (method !== 'sign') return { success: false, error: { code: 'unexpected_method' } };
+      if (stopBeforeAgreementSign && effect.purpose === 'agreement' && existsSync(w.killPath)) {
+        return { success: false, error: { code: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' } };
+      }
       const message = params[0];
       const ok = await b.gate.approve({ method: 'sign', address: w.wallet, message });
       if (ok !== true) return { success: false, error: { code: 'user_rejected' } };
@@ -499,5 +514,186 @@ test('4: follow one Start from the first page through all six routes to the sign
     assert.deepEqual([lateNo.status, lateNo.body.status, lateNo.body.ended.state], [200, 'agreement_pending', 'already-started']);
     assert.equal(lateNo.body.walletRelease, undefined);
     h.destroy?.();
+  }
+});
+
+test('5: stop file followed to its end at sign, once before and once after the wallet signed', async (t) => {
+  const postRoute = async (w, action, body = {}) => {
+    const res = await fetch(`${w.origin}/portal/api/purchase/${w.id}/${action}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: w.token, ...body }),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  // Case A: stop file appears at sign BEFORE the wallet signs -> nothing signed or sent, after stop lifted buyer can go on or end.
+  for (const follow of ['go-on', 'end']) {
+    const w = await makeLiveRestartWorld(t, { withStopGuard: true });
+    let stopBeforeSign = true;
+    const b = attachBrowserToLiveWorld(w, { stopBeforeAgreementSign: true });
+    const wrappedRun = () => runStart({
+      id: w.id, token: w.token, address: w.wallet, gate: b.gate,
+      api: async () => { throw new Error('unexpected passive api call'); },
+      origin: w.origin, sdk: true,
+      boundedJson: async (url, opts) => {
+        if (stopBeforeSign && url.endsWith('/intent/context')) {
+          const reply = await boundedJson(`${w.origin}${url}`, opts);
+          w.installKill();
+          return reply;
+        }
+        return boundedJson(`${w.origin}${url}`, opts);
+      },
+      sellerTextLine, stage5: async ({ view }) => view,
+      log: (text, cls) => b.logs.push({ text, cls }),
+      now: () => w.clock.at, wait: async () => {},
+    });
+    await assert.rejects(wrappedRun(), (err) => err?.code === 'writes_stopped' || /writes_stopped/i.test(err?.message ?? ''));
+    assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 0, `${follow}: wallet did not sign Agreement while stopped`);
+    // A direct /intent/sign request while still stopped refuses writes_stopped and records the pause.
+    const stoppedSign = await postRoute(w, 'intent/sign', { intent: w.starts.current(w.id).id, agreementSignature: 'ab'.repeat(64) });
+    assert.deepEqual([stoppedSign.status, stoppedSign.body.error], [409, 'writes_stopped']);
+    assert.equal(w.submitCalls, 0, `${follow}: nothing sent while stopped before sign`);
+    assert.equal(w.row().state.protocol.signatures, undefined);
+    assert.equal(w.suspendRows().length, 1, `${follow}: pause row saved`);
+    const viewStopped = await postRoute(w, 'view');
+    assert.deepEqual([viewStopped.status, viewStopped.body.status, viewStopped.body.writesSuspended], [200, 'agreement_pending', true]);
+
+    // Lift stop: automatic start stays refused until explicit buyer action.
+    w.removeKill();
+    stopBeforeSign = false;
+    assert.deepEqual([(await w.postStart()).status, (await w.postStart()).body.error], [409, 'writes_suspended']);
+
+    if (follow === 'go-on') {
+      const finished = await b.run();
+      assert.equal(finished.id, w.id);
+      assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 1, 'Agreement signed once after stop lifted');
+      assert.equal(w.submitCalls, 1, 'agreementSubmit called once after stop lifted');
+      assert.equal(w.delivery?.state, 'issued');
+      assert.equal(w.suspendRows().length, 0, 'pause row cleared after continuing');
+    } else {
+      const ended = await postRoute(w, 'decline', { page: 'agreement' });
+      assert.deepEqual([ended.status, ended.body.status, ended.body.ended.state], [200, 'cancelled', 'ended']);
+      assert.equal(w.submitCalls, 0, 'nothing sent when ended');
+      assert.equal(w.suspendRows().length, 0, 'pause row cleared after ending');
+    }
+  }
+
+  // Case B: stop file appears at sign AFTER the wallet signed and agreementSubmit saved the signed Agreement.
+  for (const follow of ['go-on', 'end']) {
+    const w = await makeLiveRestartWorld(t, { withStopGuard: true });
+    const b = attachBrowserToLiveWorld(w);
+    let injectAtEnd = true;
+    w.onStep = async (point) => {
+      if (point === 'agreementSubmit:end' && injectAtEnd) { injectAtEnd = false; w.installKill(); }
+    };
+    await assert.rejects(b.run(), (err) => err?.code === 'writes_stopped');
+    assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 1, `${follow}: wallet signed Agreement once`);
+    assert.equal(w.submitCalls, 1, `${follow}: agreementSubmit ran once`);
+    assert.ok(w.row().state.protocol.signatures?.agreement, `${follow}: signed Agreement persisted`);
+    assert.equal(w.suspendRows().length, 1, `${follow}: pause row saved on late stop`);
+
+    // Signed Agreement is never shown as "nothing happened" / "nothing was signed".
+    const viewStopped = await postRoute(w, 'view');
+    assert.deepEqual([viewStopped.status, viewStopped.body.status, viewStopped.body.writesSuspended], [200, 'agreement_pending', true]);
+    assert.ok(viewStopped.body.evidence.protocol.signatures?.agreement, `${follow}: view shows signed Agreement`);
+
+    w.removeKill();
+    const startDecline = await postRoute(w, 'decline', { page: 'start' });
+    assert.deepEqual([startDecline.status, startDecline.body.status, startDecline.body.ended.state], [200, 'agreement_pending', 'already-started']);
+    assert.doesNotMatch(startDecline.body.ended.text, /nothing was signed/i, `${follow}: start decline never claims nothing was signed`);
+    assert.equal(w.suspendRows().length, 1, `${follow}: refused start decline keeps pause row`);
+
+    if (follow === 'go-on') {
+      const finished = await b.run();
+      assert.equal(finished.id, w.id);
+      assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 1, 'wallet never signs Agreement a second time');
+      assert.equal(w.delivery?.state, 'issued');
+      assert.equal(w.suspendRows().length, 0, 'pause row cleared after continuing');
+    } else {
+      const ended = await postRoute(w, 'decline', { page: 'agreement' });
+      assert.deepEqual([ended.status, ended.body.status, ended.body.ended.state], [200, 'cancelled', 'ended']);
+      assert.doesNotMatch(ended.body.ended.text, /nothing was signed/i, 'signed Agreement decline never claims nothing was signed');
+      assert.match(ended.body.ended.text, /no transaction was signed/i);
+      assert.deepEqual(ended.body.walletRelease, { state: 'free', purchaseId: w.id });
+      assert.equal(w.suspendRows().length, 0, 'pause row cleared after ending');
+    }
+  }
+});
+
+test('6: a purchase paused mid-staged-step by an older version either goes on after buyer click or the page explains in a plain sentence why it cannot', async (t) => {
+  // Case A: paused in the middle of a staged step before restart -> buyer click on hooked page goes on and completes.
+  {
+    const w = await makeLiveRestartWorld(t, { withStopGuard: true });
+    const b = attachBrowserToLiveWorld(w);
+    const first = await w.postStart();
+    assert.equal(first.status, 200);
+    w.installKill();
+    const paused = await fetch(`${w.origin}/portal/api/purchase/${w.id}/intent/begin`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: w.token, intent: first.body.start.intent.id }),
+    });
+    assert.equal(paused.status, 409);
+    assert.equal(w.suspendRows().length, 1);
+    w.removeKill();
+
+    const h = mountOpenStartPage(w, b);
+    await h.start();
+    await h.document.getElementById('flow').querySelector('button[id="dacs-sign-agreement"]').fire('click');
+    await flush();
+    assert.equal(w.delivery?.state, 'issued', 'in-process paused purchase completes after buyer click');
+    assert.equal(w.suspendRows().length, 0, 'pause cleared after buyer click completed');
+    h.destroy?.();
+  }
+
+  // Case B: paused in the middle of a staged step by an older version (persisted stop_suspensions row + saved sessionBegin across restart) ->
+  // hooked page shows a plain sentence explaining why it cannot be started again here, and signs nothing.
+  {
+    const w = await makeLiveRestartWorld(t, { withStopGuard: true });
+    const b = attachBrowserToLiveWorld(w);
+    const first = await w.postStart();
+    assert.equal(first.status, 200);
+    w.installKill();
+    await fetch(`${w.origin}/portal/api/purchase/${w.id}/intent/begin`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: w.token, intent: first.body.start.intent.id }),
+    });
+    w.removeKill();
+    assert.equal(w.suspendRows().length, 1);
+
+    await w.restart();
+    assert.equal(w.suspendRows().length, 1, 'pause row persists across version restart');
+    const h = mountOpenStartPage(w, b);
+    await h.start();
+    await h.document.getElementById('flow').querySelector('button[id="dacs-sign-agreement"]').fire('click');
+    await flush();
+
+    assert.equal(b.dialogs.length, 0, 'no approval dialog opened');
+    assert.equal(b.signed.length, 0, 'nothing signed');
+    assert.match(h.document.getElementById('log').text, /The plugin restarted during this purchase, so it cannot be started again here\./);
+    assert.equal(w.suspendRows().length, 1, 'refused Start leaves pause row intact');
+    h.destroy?.();
+  }
+
+  // Case C: paused after Agreement CREATE was already claimed across restart -> buyer click goes on into create-recovery.
+  {
+    const w = await makeLiveRestartWorld(t, { withStopGuard: true });
+    const b = attachBrowserToLiveWorld(w);
+    await b.run();
+    w.delivery = { ...w.delivery, state: 'claimed' };
+    w.installKill();
+    await w.postStart();
+    w.removeKill();
+    assert.equal(w.suspendRows().length, 1);
+
+    await w.restart();
+    const res = await fetch(`${w.origin}/portal/api/purchase/${w.id}/intent/start`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: w.token, address: w.wallet, buyerClick: true }),
+    });
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.start.resume.kind, 'create-recovery');
+    assert.equal(w.suspendRows().length, 0, 'pause cleared once create-recovery Start was accepted');
   }
 });
