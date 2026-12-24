@@ -566,3 +566,21 @@ test('a throwing timer cancellation during lock rejection preserves the lock err
   assertRefusal(outcome.error, 'eb_fence_failed');
   assert.equal(outcome.error.cause, cause);
 });
+
+test('held probes the wallet lock with ifAvailable without waiting or holding a lock, and fails closed on error', async () => {
+  const tab = createTab(), seen = [], { request } = tab.locks;
+  tab.locks.request = (name, options, callback) => { seen.push({ name, options }); return request(name, options, callback); };
+  assert.equal(await tab.fence.held(), false);
+  assert.deepEqual(seen, [{ name: 'dacs-wallet-effects:wallet-1', options: { mode: 'exclusive', ifAvailable: true } }]);
+  assert.equal(await tab.isFree(), true);
+  const hold = tab.hold('op-1');
+  await settle();
+  const probed = tab.fence.held();
+  assert.equal(await hasSettled(probed), true);
+  assert.equal(await probed, true);
+  hold.release();
+  await Promise.all(tab.background);
+  assert.equal(await tab.fence.held(), false);
+  tab.locks.failWith = new Error('locks unavailable');
+  assert.equal(await tab.fence.held(), true);
+});

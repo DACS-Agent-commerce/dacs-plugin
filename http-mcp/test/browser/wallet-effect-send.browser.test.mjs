@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { checkAuthentication, clockRows, transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
+import { nodeTook } from '../helpers/node-broadcast-answer.mjs';
 import { settle, within } from '../helpers/wallet-fence-doubles.mjs';
 import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
 import { EFFECT_REPLY_MAX_BYTES, installEffectTransport } from '../../public/portal/embedded-wallet/effect-transport.mjs';
@@ -32,7 +33,7 @@ async function receiver(t, w, faults) {
     for await (const chunk of req) body += chunk;
     const { extra, data } = JSON.parse(body).params[0];
     received.push({ extra, body, headers: req.headers });
-    const accepted = extra === 'confirmTx' ? { result: 200, response: { data: { valid: true, transaction: data } } } : { result: 200, response: '{"message":"accepted"}' };
+    const accepted = extra === 'confirmTx' ? { result: 200, response: { data: { valid: true, transaction: data } } } : nodeTook(data.response.data.transaction);
     const reply = (status = 200, headers = {}, text = JSON.stringify(accepted)) => { res.writeHead(status, headers); res.end(text); };
     if (faults[extra]) faults[extra]({ res, reply });
     else reply();

@@ -6,7 +6,7 @@
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
-import { CREATE_JOURNAL_HEADER, retainedRetirementBinding } from './agreement-create-delivery.mjs';
+import { CREATE_JOURNAL_HEADER, onlySigningStarted, retainedRetirementBinding, retirementStarted } from './agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from './agreement-create-lane.mjs';
 import { authenticate, readCanonicalBody } from './agreement-create-routes.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as journalLimit, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit,
@@ -36,7 +36,7 @@ function parse(req, result) {
 function parseRetirement(req) {
   const body = readCanonicalBody(req, ['token', 'hash', 'history']);
   if (typeof body.token !== 'string' || !Array.isArray(body.history)
-    || (body.hash === null ? body.history.length !== 0 : !hashValid(body.hash))) fail('invalid_request');
+    || (body.hash === null ? body.history.length !== 0 && !onlySigningStarted(body.history) : !hashValid(body.hash))) fail('invalid_request');
   return body;
 }
 
@@ -56,10 +56,11 @@ async function retireRequest(delivery, row, { hash, history }, readRetirementNon
   const { network, chainIdentity, wallet } = binding;
   const lane = walletLane({ network, chainIdentity, address: wallet });
   let nonceProof = null;
-  if (hash === null && typeof readRetirementNonce === 'function') {
+  // A nonce proof releases only a request whose signing never started; any other stays pending without a read.
+  if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function') {
     const retained = delivery.events(row.delivery_id);
     const latest = retained.findLast(event => event.kind === 'retirement');
-    if (latest?.body.state !== 'retired' && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+    if (latest?.body.state !== 'retired' && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
       nonceProof = await readProof(readRetirementNonce, binding);
     }
   }

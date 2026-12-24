@@ -408,6 +408,71 @@ test('the real protocol factory receives every held session input and the matchi
   assert.deepEqual([world.counters.sellerRequests, world.node.writes, captured.walletRequests, signatures.map((mock) => mock.callCount())], [0, [], [], [0, 0]]);
 });
 
+test("called directly with complete inputs, each session's own service holds all 14 purchase actions, and the client's service under that hold reaches no seller, node or wallet", async (t) => {
+  const world = await sessionWorld(t), { ops } = world.h.app.services;
+  const buyers = [await world.linkBuyer(), await world.linkBuyer()], signatures = buyers.map(({ user }) => t.mock.method(user.wallet, 'signHex').mock);
+  const lookups = t.mock.method(dns, 'lookup', async () => { throw new Error('TEST-no-network'); }).mock;
+  syncBuiltinESMExports();
+  const effects = () => [world.counters.sellerRequests, lookups.callCount(), world.node.writes, world.captured.walletRequests, signatures.map((mock) => mock.callCount())], NONE = [0, 0, [], [], [0, 0]];
+
+  assert.equal(PURCHASE_SERVICE_ACTIVE.length, 14);
+  const expectedHeld = Object.fromEntries(PURCHASE_SERVICE_ACTIVE.map((action) => [action, action === 'prepare' ? 'resolved:agreement_pending' : 'refused:purchase_path_held']));
+  const expectedDirect = {
+    prepare: 'resolved:agreement_pending',
+    issueApprovalChallenge: 'refused:agreement_payment_held',
+    approve: 'refused:agreement_payment_held',
+    prepareHandoff: 'refused:agreement_payment_held',
+    nativePaymentLane: 'refused:native_payment_lane_held',
+    reportWalletResult: 'refused:agreement_payment_held',
+    cancel: 'resolved:cancelled',
+    agreementIdentity: 'refused:network_identity_mismatch',
+    agreementPlan: 'refused:network_identity_mismatch',
+    agreementSubmit: 'refused:network_identity_mismatch',
+    completionRequest: 'refused:invalid_state',
+    completionCountersign: 'refused:invalid_state',
+    protocolRecheck: 'resolved:agreement_pending',
+    retireUnsentAgreementPlan: 'refused:dacs_protocol_unavailable',
+  };
+  for (const buyer of buyers) {
+    // The purchase to prepare again comes first: an account may hold only a few unpaid ones.
+    const { prepared } = await world.openSession(buyer);
+    const record = world.recordOf(buyer), probe = world.save(buyer), cancellable = world.save(buyer);
+    for (const [service, expected] of [[record.service, expectedHeld], [world.captured.services.get(record.protocol), expectedDirect]]) {
+      const answers = {};
+      for (const action of PURCHASE_SERVICE_ACTIVE) {
+        const { operation: { id }, handoffToken: token } = action === 'cancel' ? cancellable : probe;
+        const args = {
+          prepare: world.prepareArgs(buyer),
+          issueApprovalChallenge: { operationId: id, token, address: buyer.wallet },
+          approve: { operationId: id, token, challengeId: 'chg-test', signature: '00'.repeat(64) },
+          prepareHandoff: { operationId: id, token },
+          nativePaymentLane: { operationId: id, token, key: 'lane' },
+          reportWalletResult: { operationId: id, token, walletError: 'declined' },
+          cancel: { accountId: buyer.accountId, operationId: id },
+          agreementIdentity: { operationId: id, token, address: buyer.wallet },
+          agreementPlan: { operationId: id, token, signature: '00'.repeat(64), intentGeneratedAt: new Date().toISOString() },
+          agreementSubmit: { operationId: id, token, agreementSignature: '00'.repeat(64), anchorSignature: '00'.repeat(64) },
+          completionRequest: { operationId: id, token },
+          completionCountersign: { operationId: id, token, bundleSignature: '00'.repeat(64), anchorSignature: '00'.repeat(64) },
+          protocolRecheck: { operationId: id, token },
+          retireUnsentAgreementPlan: { accountId: buyer.accountId, operationId: id },
+        }[action];
+        try {
+          const value = await service[action](args);
+          answers[action] = `resolved:${value?.operation?.status ?? typeof value}`;
+        } catch (error) {
+          answers[action] = `refused:${error?.code ?? error?.name}`;
+        }
+        assert.deepEqual(effects(), NONE, action);
+        // Once the client has answered, its purchase is ended, so that no later step is refused only for the number of unpaid ones.
+        if (action === 'prepare' && service !== record.service) await service.cancel({ accountId: buyer.accountId, operationId: prepared.id });
+      }
+      assert.deepEqual(answers, expected);
+      assert.equal(ops.get(buyer.accountId, probe.operation.id).status, 'agreement_pending');
+    }
+  }
+});
+
 test('off and refused startup expose no delegated transport', async (t) => {
   const seen = globalThis.testSellerSessions = { registry() { throw new Error('the composition is not built'); } };
   const off = await startHarness();
@@ -821,4 +886,60 @@ test("one buyer never receives another buyer's delegated transport", async (t) =
     crossed(freshA, freshB, world.row(rowA), world.row(rowB));
     assertRetired(recordB, rowB);
   });
+});
+
+test('replacing the session local reader gives no binding', async (t) => {
+  const world = await sessionWorld(t), { seen } = world, { switchOn } = world.h.app.services;
+  const buyer = await world.linkBuyer(), saved = world.save(buyer, { commitment: COMMITMENT });
+  const operation = world.readPurchase(saved.operation.id, saved.handoffToken);
+  seen.faults = { publication(record) { record.admission.currentLocal = () => record.admitted.currentLocal(); } };
+  assert.equal(await switchOn.admittedBindingFor(operation), null, 'a replaced local reader gives no binding');
+  assert.equal(world.recordOf(buyer), null, 'no record is kept for a replaced local reader');
+  seen.faults = {};
+
+  const binding = await switchOn.admittedBindingFor(operation), record = world.recordOf(buyer);
+  assert.equal(binding, record.admission.binding);
+  seen.recovering = true;
+  selects(record, saved.operation);
+  record.admission.currentLocal = () => record.admitted.currentLocal();
+  assert.equal(record.transport.delegatedCommandsFor(saved.operation), undefined, 'the retired resolver answers nothing');
+  assert.equal(world.recordOf(buyer), null, 'the session is retired');
+  assertRetired(record, saved.operation);
+});
+
+test('an ended session resolver answers nothing and reads no row', async (t) => {
+  for (const recovering of [false, true]) {
+    for (const [name, end] of Object.entries(LATE_CHANGES)) {
+      const world = resolverOver({ recovering });
+      world.control();
+      for (const list of Object.values(world.calls)) list.length = 0;
+      end(world);
+      assert.equal(world.ask(), undefined, `${name} (recovering=${recovering})`);
+      assert.deepEqual(world.calls.rows, [], `${name} (recovering=${recovering}): no row was read`);
+      assert.deepEqual([world.calls.recoveries.length, world.calls.captures.length, world.calls.approvals.length], [0, 0, 0]);
+    }
+  }
+  const { world, a, recordA, rowA } = await twoBuyers(t);
+  const reads = t.mock.method(world.h.app.services.ops, 'get').mock;
+  world.unlink(a);
+  assert.equal(recordA.transport.delegatedCommandsFor(rowA), undefined);
+  assert.equal(reads.callCount(), 0, 'no row was read after the session ended');
+});
+
+test('admittedBindingFor refuses without opening a session after close while the database is still open', async (t) => {
+  const world = await sessionWorld(t), { seen } = world, { switchOn, ops } = world.h.app.services;
+  const buyer = await world.linkBuyer(), saved = world.save(buyer);
+  const operation = world.readPurchase(saved.operation.id, saved.handoffToken);
+  const opened = await switchOn.admittedBindingFor(operation);
+  assert.equal(opened, world.recordOf(buyer).admission.binding);
+
+  const closing = switchOn.close();
+  assert.equal(ops.get(buyer.accountId, saved.operation.id)?.id, saved.operation.id, 'the database is still open');
+  const opensBefore = seen.opens, buildsBefore = seen.builds, readsBefore = world.node.reads.length;
+  assert.equal(await switchOn.admittedBindingFor(operation), null, 'refused while close is in flight');
+  assert.deepEqual([seen.opens, seen.builds, world.node.reads.length], [opensBefore, buildsBefore, readsBefore], 'no session open, build or node read during close');
+  await closing;
+  assert.equal(ops.get(buyer.accountId, saved.operation.id)?.id, saved.operation.id, 'the database stays open after switchOn.close()');
+  assert.equal(await switchOn.admittedBindingFor(operation), null, 'refused after close');
+  assert.deepEqual([seen.opens, seen.builds], [opensBefore, buildsBefore], 'no session open or build after close');
 });

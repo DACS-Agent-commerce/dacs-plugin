@@ -344,7 +344,8 @@ observed at most 10 s earlier, read within 4,096 bytes and 10 s. The server's cl
 sets the observation time, so the wallet also admits a time up to 10 s ahead of the
 device's clock. A later one refuses with `tp1_clock_mismatch` and asks the person to
 check the device's date and time. The wallet reuses a reading for at most 10 s
-from its own read. Pay and CREATE resumes (`signed_relay_recovery_unavailable`), identity writes and proof requests refuse before HTTP.
+from its own read. A payment or an Agreement CREATE reads the route again before its approval
+and before its signature. The node's `getNetworkInfo` answer need not name a chain; one it names must be the record's. Pay and CREATE resumes (`signed_relay_recovery_unavailable`), identity writes and proof requests refuse before HTTP.
 Only local login and link challenges omit `effect`. Consent and fresh authority and stop checks still apply.
 Other messages need `{operationId, approvalRevision, purpose, approval, submit}` plus `approvalRefresh` for purchase approval. Signatures are recorded before `submit`. Unknown outcomes require readback.
 
@@ -391,7 +392,9 @@ bytes of `JSON.stringify(signed.content)`, including non-ASCII text.
 Post-fork amounts are OS
 strings (`getNetworkInfo` `osDenomination.activated`). After `broadcast` has
 started the answer is `broadcast_accepted` or `outcome_unknown` with
-`{hash, nonce}`; nothing retries. A refusal by the node (a 4xx result) is
+`{hash, nonce}`; nothing retries. An acceptance names the hash of the transaction
+that was sent; an answer without it is `outcome_unknown`, and the chain decides.
+A refusal by the node (a 4xx result) is
 `outcome_unknown` too: the node or a relay already had the transaction. After a
 reload the pinned wallet answers `outcome_unknown` again, from its saved record,
 for a payment or CREATE whose broadcast started and was not accepted. The
@@ -417,8 +420,11 @@ its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real
 Demos node, the live testnet or `api.github.com`. Production/live enabling is
 held for the live gates. The external security review is on hold.
-On `testnet-tp1` a payment or CREATE that may have been sent always answers `outcome_unknown` with its hash and nonce.
+On `testnet-tp1` a payment or CREATE that is not proven unsent always answers `outcome_unknown`, with its hash when a signed transaction is known, and its nonce when this tab signed it or found its broadcast already started.
+`resumeEffect` is the exception: it keeps its own code and says `unknown` only in `state`.
 There `confirm_rejected`, `confirm_unknown` and the other known codes appear only as `error.cause`.
+A tab that signs or sends a payment or CREATE there also holds a browser lock named after it. While that lock is held,
+a buyer's refusal of the same payment or CREATE in another tab answers `outcome_unknown`; a tab that works on another purchase does not change the answer.
 
 ## Tests
 

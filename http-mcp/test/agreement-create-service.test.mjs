@@ -226,6 +226,26 @@ test('a submitted wallet result after the accepted CREATE makes the purchase eli
   assert.deepEqual([await reports(), counts(), broadcasts()], [once, [1, 1, 1], 1]);
 });
 
+test('a CREATE whose record stayed at broadcast-started is finished by the client once the chain shows it, and the same wallet lane then takes the next CREATE', async t => {
+  const { clock, counts, broadcasts, purchase } = await payableFlow(t), first = await purchase(JOB), { w } = first;
+  // The browser saved no accepted record: its broadcast ended unknown.
+  await first.store(w.first);
+  await first.recheck();
+  assert.deepEqual([first.read().status, (await w.current()).stage], ['agreement_pending', 'broadcast-started']);
+  await first.issue();
+  await first.becomesPayable();
+  const { stage, hash, anchorReceipt } = await w.current();
+  assert.deepEqual([stage, hash, anchorReceipt.transactionRef.value], ['broadcast-accepted', w.hash, w.hash]);
+  assert.deepEqual(w.events().map(({ record }) => record), [w.first]);
+
+  // The wallet signs its node requests at the current time, and never twice for the same time.
+  clock.at += 1000;
+  const second = await purchase(SECOND_JOB);
+  await second.broadcast();
+  await second.becomesPayable();
+  assert.deepEqual([counts(), broadcasts()], [[2, 2, 2], 2]);
+});
+
 test('a signed Agreement at the 24 KiB limit is anchored through the installed service, its finished record fits the journal limit and survives a restart, and so does a signed envelope over 64 KiB', async t => {
   const { app, purchase } = await payableFlow(t, LARGEST_ARTIFACT), bought = await purchase(SECOND_JOB), { w } = bought;
   const artifact = w.first.signedTransaction.content.data[1].data;

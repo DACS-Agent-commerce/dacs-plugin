@@ -56,6 +56,20 @@ export function confirmationClass(validityOrError) {
   const hash = data.valid === true && isObject(data.transaction) ? data.transaction.hash : undefined;
   return typeof hash === 'string' && HASH.test(hash.toLowerCase().replace(/^0x/, '')) ? 'valid' : 'unknown';
 }
+const reportsFailure = (part) => isObject(part) && (Object.hasOwn(part, 'error') || part.success === false || part.published === false);
+/**
+ * Whether a broadcast answer is the node's acceptance of the transaction sent with `hash`: it names that hash, in
+ * `response` or beside the mempool disposition in `extra`, names no other one, carries no other disposition and reports
+ * no failure.
+ */
+export function broadcastTaken(answer, hash) {
+  const { result, response, extra } = answer ?? {};
+  if (result !== 200 || [answer, response, extra].some(reportsFailure)) return false;
+  if (extra?.disposition !== undefined && extra.disposition !== 'mempool') return false;
+  const named = [response?.hash, response?.txHash, extra?.hash, extra?.txHash].filter((value) => value !== undefined);
+  const fromExtra = extra?.hash !== undefined || extra?.txHash !== undefined;
+  return named.length > 0 && named.every((value) => value === hash) && (!fromExtra || extra.disposition === 'mempool');
+}
 /** Maps a returned pass result or a thrown refusal, with the lane's saved record kinds, to one public answer. */
 export function boundaryAnswer(result, { lane, hash, nonce, kinds, suspended } = {}) {
   const own = isObject(result?.data) ? result.data : {};
