@@ -494,6 +494,9 @@ export function replaceStaleIntent(section, {purchaseId, slot, kept}) {
   const intent = intentFor(slot, kept, current.bindingHash, true);
   if (checked(invalid, () => same(current, intent))) return section;
   if (!checked(spent, () => freshPreview(parseSlot(slot).kind, current, intent))) refuse(spent);
+  const keptHeight = checked(invalid, () => JSON.parse(current.request).content.content.referenceBlock);
+  const freshHeight = checked(invalid, () => JSON.parse(intent.request).content.content.referenceBlock);
+  if (!(uint(keptHeight) && uint(freshHeight) && freshHeight >= keptHeight)) refuse(invalid);
   return commitSection(section, purchaseId, records, {...slots, [nextArchive(slots, slot)]: hashesOnly(current), [slot]: intent});
 }
 

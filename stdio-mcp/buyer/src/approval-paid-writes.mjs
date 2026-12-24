@@ -212,6 +212,11 @@ export function createPaidWrites({
     let preview;
     // A preview that does not match the approval is another write than the recorded one.
     try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }
+    const keptSlot = scope.slots[scope.slot];
+    demand(keptSlot, SPENT);
+    const keptHeight = JSON.parse(keptSlot.request).content.content.referenceBlock;
+    const freshHeight = JSON.parse(preview.kept.request).content.content.referenceBlock;
+    demand(freshHeight >= keptHeight, BAD_RECORD);
     return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent), intent.purchaseId));
   }
 

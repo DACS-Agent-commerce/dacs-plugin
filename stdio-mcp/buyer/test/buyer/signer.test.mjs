@@ -2373,6 +2373,35 @@ row('A changed network fee asks the buyer again and sends once', async t => {
   });
 });
 
+row('refreshPreparedWrite refuses a lower referenceBlock before saving while equal and higher heights pass', async t => {
+  await everyPaid(t, async ({w, owner, input}) => {
+    w.node({height: 5, networkFee: 1});
+    await w.runPaid(owner, input, 'record');
+    const before = w.journal.liveView().revision;
+    const beforeSlot = structuredClone(w.section(owner).useIntents[input.purchaseId][slotOf(input)]);
+    w.node({height: 4, networkFee: 2});
+    const lower = w.decide(await w.preview(input));
+    await refuses(w, BAD_RECORD, () => w.refresh(owner, lower));
+    assert.equal(w.journal.liveView().revision, before, 'nothing saved on lower height');
+    assert.deepEqual(w.section(owner).useIntents[input.purchaseId][slotOf(input)], beforeSlot);
+
+    // Equal height with changed network fee passes.
+    w.node({height: 5, networkFee: 2});
+    const equal = w.decide(await w.preview(input));
+    await w.refresh(owner, equal);
+    assert.equal(JSON.parse(w.section(owner).useIntents[input.purchaseId][slotOf(input)].request).content.content.referenceBlock, 5);
+
+    // Higher height passes.
+    w.node({height: 6, networkFee: 2});
+    const higherView = await w.preview(input), higher = w.decide(higherView);
+    await w.refresh(owner, higher);
+    assert.equal(JSON.parse(w.section(owner).useIntents[input.purchaseId][slotOf(input)].request).content.content.referenceBlock, 6);
+    const permit = await w.permit(higherView);
+    await w.claim(owner, higher);
+    await sendsOnce(w, {shown: higher, permit});
+  });
+});
+
 /** Read one paid write back in a new step and require every way to write it again to refuse with unchanged files, keys and sends. */
 async function onlyReadsBack(w, purchase, shown, writeState) {
   const {content, originalRequest, operationId} = shown;
