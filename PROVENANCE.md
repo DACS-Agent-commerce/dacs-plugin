@@ -1225,10 +1225,10 @@ Files: 1199 (verbatim 366, edited 242, changed here 127, added 464).
 | `test/ci/buyer-delivered-bytes.test.mjs` | `7add69c65467089984abf38539f1bf78c2a2abab` | added: tests which folders the run on delivered archives refuses |
 | `test/ci/carry-state.test.mjs` | `c485c97276f95617ca9aed75ff3bcd58696f1f43` | added: tests of the public-content gate and of the carried-file inventory; then changed here: SDK startup with purchases off |
 | `test/ci/claude-install.test.mjs` | `beae889edc2a3426d946f7929442f24bd25e7b3a` | added: tests of the root marketplace, the plugin manifest and the `/demos-find` command |
-| `test/ci/import-check-capability.test.mjs` | `ee4b6037237c3ee1b50ecdf374893d3c69e8e396` | added: tests of the import checker probe |
+| `test/ci/import-check-capability.test.mjs` | `db70222ac7362d48aaf5cebbbab6d0700a94bf03` | added: tests of the import checker probe; then changed here: tests of the three result labels |
 | `test/ci/import-check-flow.test.mjs` | `93332727613169566179963d0d1c80eff7f680c5` | added: tests of the import-check job with npm replaced |
 | `test/ci/import-check-known.test.mjs` | `824a1b765ce9522ce02f1370843115e377e7e3de` | added: tests of the import-check known-findings list and release refusal; then changed here: entries with the exact code, the count and the reason; then changed here: the counts of the starting list |
-| `test/ci/import-check-real-graph.mjs` | `7ccc02ecc760473507a5cecc196cd7d1b73ee3ff` | added: accepts the finished scan reports of a real import-check run |
+| `test/ci/import-check-real-graph.mjs` | `ca28aae4eebf4126f388a52981b410ab34003219` | added: accepts the finished scan reports of a real import-check run; then changed here: prints the three result labels |
 | `test/ci/root-script.test.mjs` | `1113534311581054298466b4a169d518b8afc40b` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/fixtures/checker-without-argument-positions/check-thin-plugin.mjs` | `3384f9bc717fb0c441e7ffc8658dce6f748310bd` | added: a test copy of the import checker before it read tool names from call positions |
 | `test/fixtures/checker-without-argument-positions/thin-plugin-scan.mjs` | `645d8de90d7fd8bc246b63812109facfe599f4a5` | added: a test copy of the import checker before it read tool names from call positions |
@@ -1243,7 +1243,7 @@ Files: 1199 (verbatim 366, edited 242, changed here 127, added 464).
 | `test/lib/gate-fixtures.mjs` | `209c9dc6605e1c2a3d6d589cb638a34a29e737f0` | added: tests of the public-content gate and of the carried-file inventory; then changed here: isolated Git environment for fixtures; then changed here: a process removes the temporary folders it made when it ends |
 | `test/lib/import-check-flow-fixtures.mjs` | `366210468111cc1e5f22bb0953dbfbfd5f7e5b75` | added: fixtures for the import-check job tests; then changed here: the empty list has the current version |
 | `test/lib/matrix-fixtures.mjs` | `336295a1041f82cd0978f10bf90f7e9bf814476a` | added: fixtures for the tests of `npm run test:all` |
-| `test/lib/real-graph-acceptance.mjs` | `5047f68248a345cebb19e1f1b6d39f08a77cc28f` | added: what a finished scan of the real http-mcp graph must hold |
+| `test/lib/real-graph-acceptance.mjs` | `ea6c5e9cf09e2499225265232b02fe2685c5273e` | added: what a finished scan of the real http-mcp graph must hold; then changed here: the three result labels of a report |
 | `test/public-gate/address.test.mjs` | `01331b1ff1ac776247108462363933d28e9b997f` | added: tests of the public-content gate and of the carried-file inventory; then changed here: the reviewed chunk and its token lines follow the bundle of SDK 4.0.35; then changed here: the committed entries for the host of release downloads and for the redirect test |
 | `test/public-gate/check-report.test.mjs` | `982e2aeedfaf03082be7207e3aadf63d1d13a6c2` | added: tests of the public-content gate and of the carried-file inventory; then changed here: scanner identity in report diagnostics |
 | `test/public-gate/engine.test.mjs` | `bf73b5dc16e223b19bf29d78d69c7c3e7cf14d1b` | added: tests of the public-content gate and of the carried-file inventory; then changed here: `.py` and `.exp` files in the classification test |
