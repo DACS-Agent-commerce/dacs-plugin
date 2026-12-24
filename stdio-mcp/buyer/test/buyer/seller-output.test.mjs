@@ -658,11 +658,12 @@ test('the registered purchase tools show each fixed text of the buyer raw only i
 test('the largest answer that a tool gives fits one message of the stdio transport, and a larger one is refused as a whole', async t => {
   // These letters are not escaped and take four bytes each, twice in every message: in the text and in the structured content.
   const letters = '\u{20000}'.repeat(SELLER_DATA_MAX), page = count => ({ listings: Array.from({ length: count }, () => ({ title: letters, description: letters })) });
-  const show = await registeredTools(t);
-  let count = 1;
-  while (!toToolResult('dacs_search', page(count + 1)).isError) count++;
-  const structuredContent = await show('dacs_search', page(count)), size = [...JSON.stringify(structuredContent)].length;
-  assert.ok(size <= MAX_TOOL_RESULT_CODE_POINTS && size > MAX_TOOL_RESULT_CODE_POINTS * 0.99, String(size));
+  const show = await registeredTools(t), sizeOf = answer => [...JSON.stringify(answer)].length, [none, one, two] = [0, 1, 2].map(rows => sizeOf(projectSellerOutput('dacs_search', page(rows))));
+  // Each further row adds the same number of code points, so the last count of rows that fits is known.
+  const count = 1 + Math.floor((MAX_TOOL_RESULT_CODE_POINTS - one) / (two - one));
+  assert.ok(none < one && count > 1);
+  const structuredContent = await show('dacs_search', page(count)), size = sizeOf(structuredContent);
+  assert.ok(size <= MAX_TOOL_RESULT_CODE_POINTS && size + two - one > MAX_TOOL_RESULT_CODE_POINTS, String(size));
   const message = { jsonrpc: '2.0', id: 1, result: toToolResult('dacs_search', page(count)) }, reader = new ReadBuffer();
   reader.append(Buffer.from(serializeMessage(message)));
   assert.deepEqual(reader.readMessage(), message);
