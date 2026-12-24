@@ -59,7 +59,6 @@ async function requireNoStoredResults(recorder, deliveryId) {
 
 // Serializes the final result check and retirement commit with recorder writes on the same lane.
 async function underResultLock(journal, deliveryId, work) {
-  if (typeof journal?.withWalletLock !== 'function') return work();
   let entered = false;
   try {
     return await journal.withWalletLock(`purchase-evidence/${deliveryId}`, async () => {
@@ -67,7 +66,7 @@ async function underResultLock(journal, deliveryId, work) {
       return work();
     });
   } catch (error) {
-    if (entered) throw error;
+    if (entered || error?.code === 'journal-busy') throw error;
     fail('readback_only');
   }
 }
@@ -75,21 +74,22 @@ async function underResultLock(journal, deliveryId, work) {
 async function retireRequest(delivery, journal, recorder, deliveryId, row, { hash, history }, readRetirementNonce) {
   const binding = retainedRetirementBinding(row);
   if (!binding) fail('evidence_conflict');
-  if (!recorder || typeof recorder.resultHistory !== 'function' || typeof deliveryId !== 'string' || !deliveryId) fail('readback_only');
   const { network, chainIdentity, wallet } = binding;
   const lane = walletLane({ network, chainIdentity, address: wallet });
+  const retained = delivery.events(row.delivery_id);
+  const latest = retained.findLast(event => event.kind === 'retirement');
+  if (latest?.body?.state === 'retired') return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof: null });
   let nonceProof = null;
   // A nonce proof releases only a request whose signing never started; any other stays pending without a read.
-  if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function') {
-    const retained = delivery.events(row.delivery_id);
-    const latest = retained.findLast(event => event.kind === 'retirement');
-    if (latest?.body.state !== 'retired' && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
-      await requireNoStoredResults(recorder, deliveryId);
-      nonceProof = await readProof(readRetirementNonce, binding);
-    }
+  if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function'
+    && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+    await requireNoStoredResults(recorder, deliveryId);
+    nonceProof = await readProof(readRetirementNonce, binding);
   }
   return underResultLock(journal, deliveryId, async () => {
-    await requireNoStoredResults(recorder, deliveryId);
+    if (delivery.events(row.delivery_id).findLast(event => event.kind === 'retirement')?.body?.state !== 'retired') {
+      await requireNoStoredResults(recorder, deliveryId);
+    }
     return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof });
   });
 }
