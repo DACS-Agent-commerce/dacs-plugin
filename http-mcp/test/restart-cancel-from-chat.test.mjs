@@ -406,16 +406,7 @@ test('a journal lock that is released badly after the cancel is saved changes ne
   }
 });
 
-// Opens a write transaction on the app's database, runs `sql` in it and commits only once the cancel has read the journal.
-const CLAIMING = `const { parentPort, workerData: { path, sql, id, flag } } = require('node:worker_threads'), { DatabaseSync } = require('node:sqlite');
-  const db = new DatabaseSync(path);
-  db.exec('BEGIN IMMEDIATE');
-  db.prepare(sql).run(id);
-  parentPort.postMessage('open');
-  Atomics.wait(flag, 0, 0, 10_000);
-  Atomics.wait(flag, 1, 0, 300);
-  db.exec('COMMIT');
-  db.close();`;
+const CLAIMING = new URL('./fixtures/claiming-connection-worker.mjs', import.meta.url);
 test('a claim that another connection is writing at the moment of the cancel is read, and the cancel refuses', async (t) => {
   const CLAIMS = [['the approval challenge', "UPDATE challenges SET consumed_at = 'now', consumed_by = ?1 WHERE id = 'TEST-claimed'", /an approval challenge was already claimed/],
     ['a session signature', `UPDATE operations SET state = json_set(state, '$.protocol.sessionDelegation', json('{"signature":"TEST"}')) WHERE id = ?1`, holds('sessionDelegation')]];
@@ -423,7 +414,7 @@ test('a claim that another connection is writing at the moment of the cancel is 
   c.db().prepare("INSERT INTO challenges (id, nonce, purpose, binding, message, issued_at, expires_at) VALUES ('TEST-claimed', 'TEST-n', 'approve-purchase', '{}', 'TEST', ?, ?)").run(at(), at(60_000));
   for (const [index, [label, sql, reason]] of CLAIMS.entries()) {
     const purchase = c.purchases[index], flag = new Int32Array(new SharedArrayBuffer(8));
-    const worker = new Worker(CLAIMING, { eval: true, workerData: { path: c.w.h.config.databasePath, sql, id: purchase.id, flag } }), ended = once(worker, 'exit');
+    const worker = new Worker(CLAIMING, { workerData: { path: c.w.h.config.databasePath, sql, id: purchase.id, flag } }), ended = once(worker, 'exit');
     await Promise.race([once(worker, 'message'), ended]);
     const read = () => { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); };
     const journal = { withWalletLock: (...args) => own.withWalletLock(...args), async entries() { const entries = await own.entries(); read(); return entries; } };
