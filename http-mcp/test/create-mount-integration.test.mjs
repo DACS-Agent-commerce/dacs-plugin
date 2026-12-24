@@ -183,9 +183,10 @@ async function retainedOffApp(t) {
 test('three purchase and intent compositions mount the specified routes once, and purchases on without intent approval refuses to start', async (t) => {
   const cells = [
     { name: 'off/off', env: OFF_OFF, starts: 0, creates: 0, guards: 0, order: ['portal', 'evidence', '/mcp', 'last handler'] },
-    { name: 'off/on', env: OFF_ON, starts: 6, creates: 3, guards: 0, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
-    // With purchases on, one guard answers a failed startup binding on the six Start paths before their own routes.
-    { name: 'on/on', env: ON_ON, starts: 6, creates: 3, guards: 6, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
+    // The stop file's guard covers the six Start paths wherever they are mounted.
+    { name: 'off/on', env: OFF_ON, starts: 6, creates: 4, guards: 1, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
+    // With purchases on, a second guard answers a failed startup binding on the same paths before their own routes.
+    { name: 'on/on', env: ON_ON, starts: 6, creates: 4, guards: 2, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
   ];
   for (const { name, env, starts, creates, guards, order } of cells) {
     const { h, captured } = await boot(t, env), { app } = h.app, routes = inventory(app);
@@ -196,14 +197,14 @@ test('three purchase and intent compositions mount the specified routes once, an
     assert.deepEqual(mounted(CREATE_ROUTES), creates ? CREATE_ROUTES : [], `${name}: the CREATE routes`);
     assert.equal(count(CREATE_ROUTES), creates, `${name}: each CREATE route is registered once`);
     assert.deepEqual(routes.filter(({ path }) => /\/(?:intent|agreement-create)\//.test(path)).map(({ path }) => path).sort(),
-      [...(starts ? START_ROUTES : []), ...(guards ? START_ROUTES : []), ...(creates ? CREATE_ROUTES : []), ...EVIDENCE_ROUTES].sort(), `${name}: no other route under these paths`);
+      [...(starts ? START_ROUTES : []), ...Array.from({ length: guards }, () => START_ROUTES).flat(), ...(creates ? CREATE_ROUTES : []), ...EVIDENCE_ROUTES].sort(), `${name}: no other route under these paths`);
     for (const path of [...CREATE_ROUTES, ...EVIDENCE_ROUTES]) {
       assert.deepEqual(takers(app, path), creates || EVIDENCE_ROUTES.includes(path) ? [path] : [], `${name}: ${path} reaches its own route and no other`);
     }
     for (const path of START_ROUTES) {
       const asked = takers(app, path);
       assert.deepEqual(asked.filter((taker) => typeof taker === 'string'), starts ? [path] : [], `${name}: ${path} reaches its own route and no other`);
-      assert.equal(asked.length, (starts ? 1 : 0) + (guards ? 1 : 0), `${name}: ${path} is asked by its route and the binding guard only`);
+      assert.equal(asked.length, (starts ? 1 : 0) + guards, `${name}: ${path} is asked by its route and its guards only`);
     }
     assert.deepEqual(mountOrder(app, captured), order, `${name}: the mount order`);
     assert.equal(captured.agreementCreate.length, creates ? 1 : 0, `${name}: one CREATE router`);

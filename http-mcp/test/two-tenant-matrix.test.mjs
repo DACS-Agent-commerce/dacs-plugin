@@ -118,7 +118,7 @@ test('while purchases are off no purchase action tells one buyer about the other
       const h = await startHarness(CELLS[cell]());
       t.after(() => h.close());
       const { a, b } = await twoTenants(h), mine = savedPurchase(h, a), yours = savedPurchase(h, b);
-      const active = new Set(actionsOf(cell, ['purchase action'])), evidence = new Set(actionsOf(cell, ['evidence']));
+      const active = new Set(actionsOf(cell, ['purchase action', 'create'])), evidence = new Set(actionsOf(cell, ['evidence']));
       for (const action of actionsOf(cell, SCOPED)) {
         const asked = (id, token) => withoutEffect(h, undefined, `${cell} ${action}`, async () => said(await act(h, id, action, { token, address: b.address })));
         const foreign = await asked(mine.id, yours.token);
