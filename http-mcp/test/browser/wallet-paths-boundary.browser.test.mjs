@@ -80,9 +80,19 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
       else await window.countersign(t);
     } catch (error) { return error.code ?? error.message; }
   }, { name, ...transport() });
-  // This page knows no profile that signs step by step: each of the three stops before the wallet, and only signAgreement reads the view and saved plan first.
-  for (const site of ['planAgreement', 'signAgreement', 'countersign']) assert.equal(await invoke(site), 'profile_unknown');
-  assert.deepEqual(posts.splice(0), ['view', 'plan']);
+  // This page read the testnet profile, whose purchases are signed over the one Start, and then a page that knows no profile:
+  // each of the three stops before the wallet, and only signAgreement reads the view and saved plan first.
+  const asked = () => page.evaluate(() => window.calls.splice(0).filter((method) => method !== 'connect'));
+  await asked();
+  for (const [pageSdk, code] of [[undefined, 'sdk_purchase_start_only'], [null, 'profile_unknown']]) {
+    if (pageSdk !== undefined) await page.evaluate((value) => window.setPageSdk(value), pageSdk);
+    for (const site of ['planAgreement', 'signAgreement', 'countersign']) assert.equal(await invoke(site), code);
+    assert.deepEqual(posts.splice(0), ['view', 'plan'], code);
+    assert.deepEqual([await asked(), await page.evaluate(() => window.primitives)], [[], 0], `${code}: no wallet request and no signature`);
+    assert.equal(await invoke('broker'), 'tp1_effect_context_required');
+    assert.deepEqual([posts.splice(0), await page.evaluate(() => window.primitives)], [[], 0], `${code}: broker`);
+    await asked();
+  }
   // Past that check the wallet itself still refuses every one of them.
   await page.evaluate(() => window.setPageSdk(false));
   assert.equal(await invoke('countersign'), 'native_completion_held');
@@ -92,6 +102,60 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
   assert.equal(await page.evaluate(() => window.primitives), 0);
 });
 
+test("the page's step-by-step signing sites ask a testnet wallet for nothing on a testnet page or an unknown one, and the wallet itself signs none of their messages without an approved operation", async (t) => {
+  const w = await messages(t), pinModule = await import('../../public/portal/embedded-wallet/tp1-pin.mjs');
+  const { network, chainIdentity } = w.profile, domain = { mode: 'public-chain-read', network, chainIdentity };
+  const terms = { buyer: { wallet: w.address }, listing: { listingId: 'TEST', version: 1, contentHash: 'x' }, seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) },
+    price: { amount: '1', amountOs: '1000000000' }, domain, network, rail: 'demos-native:DEM', approvalExpiresAt: Date.now() + 100_000 };
+  // One message of each form the sites hand to the wallet.
+  const hash = 'a'.repeat(64), forms = { identity: `dacs-bundle-presentation:v1:${hash}`, delegation: 'dacs-seller-http:v1:delegation:{}', agreement: `dacs-payee-bound-agreement:v1:${hash}`,
+    anchor: 'dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:TEST', broker: 'broker authentication', bundle: `dacs-composite:v1:${hash}`, bundleAnchor: `dacs-evidence:v1:${hash}` };
+  const signRequest = { message: forms.identity, agreementMessage: forms.agreement, bundleMessage: forms.bundle, summary: {}, agreementHash: 'TEST', bundleHash: 'TEST' };
+  const SITES = { identity: ['agreement_pending', 'identity', 'dacs-sign-agreement'], agreement: ['agreement_pending', 'agreement-signing', 'dacs-sign-agreement'],
+    completion: ['settled_verified', 'awaiting-countersignature', 'dacs-countersign'] };
+  /** Opens the page at one site, lets it read `profile` as at its start, and answers what the click did. */
+  async function clickAt(site, profile, known) {
+    const [status, stage, button] = SITES[site], methods = [];
+    const h = portalHarness({ status, evidence: { protocol: { stage } } }, async (path, _body, enrich) => (path.endsWith('/embedded-wallet/profile') ? { ok: true, data: profile }
+      : { ok: true, data: /\/(identity|plan|request)$/.test(path) ? { signRequest: { ...signRequest, anchorMessage: site === 'completion' ? forms.bundleAnchor : forms.anchor } } : enrich({ status, evidence: { protocol: { stage } } }) }),
+    { auto: false, pageSdk: 'boot', domain, fixture: { address: w.address, terms } });
+    h.context.location.origin = location.origin;
+    h.context.load = async (path) => { assert.equal(path, '/portal/assets/embedded-wallet/tp1-pin.mjs'); return pinModule; };
+    Object.assign(h.context.fakeProvider, { writeProfile: () => w.session.getWriteProfile(), setRelayAccess() {}, request: (req) => { methods.push(req.method); return w.session.request(req); } });
+    await vm.runInContext('detectSimulatedProfile()', h.context);
+    if (known !== undefined) vm.runInContext(`pageSdk=${known}`, h.context);
+    const learned = vm.runInContext('pageSdk', h.context);
+    await h.start();
+    h.requests.length = 0;
+    await h.document.getElementById('flow').querySelector(`button[id="${button}"]`).fire('click');
+    return { learned, methods, posts: h.requests.map(({ path }) => path.split('/').slice(5).join('/')).filter((path) => path !== 'view'), log: h.document.getElementById('log').text, context: h.context };
+  }
+  const quiet = () => [w.signatures.length, w.consents.length, w.sent.length, w.rows().length];
+  const testnet = { writes: 'testnet-tp1', ...w.profile }, saved = { identity: [], agreement: ['agreement/plan'], completion: [] };
+  for (const [profile, learned, refusal] of [[testnet, true, /needs the one purchase start in the embedded wallet/], [{ ...testnet, extra: 1 }, null, /could not read its wallet profile, so nothing is signed/]]) {
+    for (const site of Object.keys(SITES)) {
+      const seen = await clickAt(site, profile);
+      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, [], saved[site]], `${site}: only a saved plan is read`);
+      assert.match(seen.log, refusal, site);
+      assert.deepEqual(quiet(), [0, 0, 0, 0], site);
+    }
+  }
+  // A page that took the wallet for one without SDK purchases reaches it, and the wallet refuses before it asks its user.
+  const asks = { identity: ['agreement/identity'], agreement: ['agreement/plan'], completion: ['completion/request'] };
+  for (const site of Object.keys(SITES)) {
+    const seen = await clickAt(site, testnet, false);
+    assert.deepEqual([seen.methods, seen.posts], [['sign'], asks[site]], `${site}: no signature is posted`);
+    assert.match(seen.log, /This signature needs an approved operation/, site);
+    assert.deepEqual(quiet(), [0, 0, 0, 0], site);
+    for (const [form, message] of Object.entries(forms)) {
+      seen.context.message = message;
+      await assert.rejects(vm.runInContext('walletSign(message)', seen.context), { code: 'tp1_effect_context_required' }, form);
+    }
+    assert.deepEqual(quiet(), [0, 0, 0, 0], site);
+  }
+});
+
+import vm from 'node:vm';
 import { createSessionBoundary } from '../../public/portal/embedded-wallet/session-boundary.mjs';
 import { createInnerSigner } from '../../public/portal/embedded-wallet/inner-signer.mjs';
 import { createFakeIndexedDb } from '../helpers/indexeddb-double.mjs';
