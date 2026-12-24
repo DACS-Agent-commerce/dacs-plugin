@@ -307,7 +307,7 @@ test('disabled composition: canonical CREATE actions refuse sdk_purchases_off an
   };
 
   const bodies = { challenge: { token, start: 'start' }, claim: { token, challengeId: 'challenge', signature: 'signature', feeCeilingOs: TEST_FEE_LIMIT.feeCeilingOs },
-    pass: { token, start: 'start', hash: 'ab'.repeat(32), history: [] } };
+    pass: { token, start: 'start', hash: 'ab'.repeat(32), history: [] }, resume: { token, start: 'start' } };
   const send = async (path, body) => {
     const response = await fetch(`${h.origin}${at(path, id)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
     return { status: response.status, body: await response.json() };
