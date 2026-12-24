@@ -99,13 +99,13 @@ async function refusalForNotApproved(gate, purchaseId, purpose, message, byBuyer
   const text = empty
     ? `Nothing was sent: ${why} and the purchase will run out on the server.`
     : `Outcome unknown for purchase ${purchaseId}: wallet records could not be confirmed empty for this purchase. Check purchase ${purchaseId} status before starting again (${why}).`;
-  return Object.assign(new Error(text), { code: 'not_approved_in_time', notSent: empty, ...(!empty ? { outcomeUnknown: true } : {}) });
+  return Object.assign(new Error(text), { code: 'not_approved_in_time', field: 'rejected', notSent: empty, ...(!empty ? { outcomeUnknown: true } : {}) });
 }
 
 function refusalForStep2NotApproved(purchaseId) {
   return Object.assign(
     new Error(`Step 2 was not approved. Nothing was paid, but the order record may already exist. Keep the order number ${purchaseId} and check its status before you start again.`),
-    { code: 'not_approved_in_time', notSent: false },
+    { code: 'not_approved_in_time', field: 'rejected', notSent: false },
   );
 }
 
@@ -173,6 +173,16 @@ export async function runStart({
     }
   }
 
+  // Only the buyer's own Reject ends the purchase, not a replaced, locked, escaped, scripted or expired dialog.
+  async function declineStart(error) {
+    if (!error?.byBuyer) return null;
+    const answer = await api(`/portal/api/purchase/${encodeURIComponent(id)}/decline`, { token, page: 'start' })
+      .catch((refused) => { log(`This purchase may still be open: ${sellerTextLine(refused?.message ?? '')}`); return null; });
+    if (!answer?.ended) return null;
+    log(sellerTextLine(answer.ended.text));
+    return answer;
+  }
+
   const started = await postOk('start', { token, address }, acceptStartFor, DEADLINE_SIGNED_MS);
   const fence = gate.beginStart(address);
   try {
@@ -202,6 +212,8 @@ export async function runStart({
         startData = { ...started.start, delegation: beginAnswer.delegation, resume: null };
       } catch (error) {
         if (error?.name === 'IntentMismatch' && error.field === 'rejected') {
+          const declined = await declineStart(error);
+          if (declined) return declined;
           throw resume.needsProof === true ? await refusalForNotApproved(gate, started.id, 'delegation', resume.message, error.byBuyer === true) : refusalForStep2NotApproved(started.id);
         }
         throw error;
@@ -216,7 +228,11 @@ export async function runStart({
     try {
       approved = await gate.open(intent, { start: fence });
     } catch (error) {
-      if (error?.name === 'IntentMismatch' && error.field === 'rejected') throw refusalForStep2NotApproved(started.id);
+      if (error?.name === 'IntentMismatch' && error.field === 'rejected') {
+        const declined = await declineStart(error);
+        if (declined) return declined;
+        throw refusalForStep2NotApproved(started.id);
+      }
       throw error;
     }
     const stillLive = gate.captureLive(), recordId = approved.record;

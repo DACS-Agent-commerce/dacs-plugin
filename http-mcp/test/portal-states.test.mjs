@@ -10,14 +10,16 @@ import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkToken } from '../src/portal/routes.mjs';
 import { OperationError } from '../src/operations.mjs';
 import { purchasePhase, signatureKind } from '../src/portal/purchase-auto-advance.mjs';
-import * as intents from '../public/portal-intent/intent.mjs';
 import { START_ANNOUNCEMENT, createIntentGate } from '../public/portal-intent/gate.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { createApprovalController } from '../public/portal/embedded-wallet/approval.mjs';
+import { boundedJson } from '../public/portal/embedded-wallet/bounded-http.mjs';
+import { sellerTextLine } from '../public/portal/seller-text.mjs';
+import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../public/portal/seller-session-delegation.mjs';
 import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
-import { offlinePurchase } from './helpers/tp1-create-content.mjs';
+import { makeStagedFixture } from './helpers/start-staged-tp1-world.mjs';
 import { readFileSync } from 'node:fs';
 
 let h;
@@ -244,36 +246,69 @@ test('a page left open past the end signs nothing: Sign shows the unknown outcom
 });
 
 test("rejecting the start dialog and the Agreement page's No call the decline route once, and a replaced or expired dialog does not", async t => {
-  const TOLD = 'TEST this purchase has ended', input = offlinePurchase(intents), { wallet, view, start } = input, ended = { ...view, status: 'cancelled', ended: { state: 'ended', text: TOLD } };
+  const TOLD = 'TEST this purchase has ended';
   const globals = { document: globalThis.document, Node: globalThis.Node };
   Object.assign(globalThis, { document: fakeDocument(), Node });
   t.after(() => Object.assign(globalThis, globals));
-  // Runs a Start over the wallet's own approval dialog and lets `act` answer it.
-  async function dialog(act, { timeoutMs, decline = () => ended } = {}) {
-    const host = new Node('section'), controller = createApprovalController(host, { timeoutMs }), gate = createIntentGate({ approve: controller.approve, now: () => input.now }), declines = [], lines = [];
-    gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: wallet }) });
-    const api = async (path, body) => (path.endsWith('/decline') ? (declines.push([path, body]), decline()) : { ...view, start });
-    const run = runStart({ id: view.id, token: 'TEST-token', address: wallet, gate, api, origin: h.origin, now: () => input.now, log: line => lines.push(line) }).then(next => ({ next }), error => ({ error }));
-    while (!controller.pending) await flush();
-    await act({ gate, controller, reject: event => host.querySelector('button[data-approval=reject]').fire('click', event), escape: () => host.querySelector('dialog').fire('cancel') });
-    return { ...await run, declines, lines };
-  }
-  const press = ({ reject }) => reject({ isTrusted: true }), one = [[`/portal/api/purchase/${view.id}/decline`, { token: 'TEST-token', page: 'start' }]];
-  const no = await dialog(press);
-  assert.deepEqual([no.next, no.declines, no.lines.at(-1)], [ended, one, TOLD]);
-  const refused = await dialog(press, { decline: () => { throw new Error('TEST the route refuses'); } });
-  assert.deepEqual([refused.error?.field, refused.declines], ['rejected', one]);
-  assert.match(refused.lines.at(-1), /may still be open.*TEST the route refuses/);
-  for (const [name, field, act, options] of [['a dialog that a newer Start replaced', 'superseded', async asked => { asked.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet }); await press(asked); }],
-    ['a dialog nobody answered', 'rejected', () => {}, { timeoutMs: 1 }], ['a locked wallet', 'rejected', ({ controller }) => controller.cancel()],
-    ['Escape', 'rejected', ({ escape }) => escape()], ['a click by a script', 'rejected', ({ reject }) => reject({ isTrusted: false })]]) {
-    const { error, declines } = await dialog(act, options);
-    assert.deepEqual([error?.field, declines], [field, []], name);
+  let endedView;
+  for (const resumeKind of ['begin', 'draft']) {
+    const fx = await makeStagedFixture({ resumeKind, needsProof: true }), { wallet, view } = fx.input, ended = { ...view, status: 'cancelled', ended: { state: 'ended', text: TOLD } };
+    endedView = ended;
+    // Runs a staged Start over the wallet's own approval dialog and lets `act` answer it.
+    async function dialog(act, { timeoutMs, decline = () => ended } = {}) {
+      const host = new Node('section'), controller = createApprovalController(host, { timeoutMs });
+      const gate = createIntentGate({ approve: controller.approve, checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => fx.input.now });
+      const declines = [], lines = [];
+      gate.attach({
+        isLocked: () => false,
+        getPublicAccount: () => ({ address: wallet }),
+        request: async ({ method, params }) => (method === 'readEffectHistory'
+          ? { success: true, data: { lane: params[0].lane, identity: null, hash: null, records: [] } }
+          : { success: false, error: { code: 'unexpected_method' } }),
+      });
+      const fetchImpl = async (url) => {
+        const stage = String(url).split('/').at(-1);
+        const reply = fx.answers[stage];
+        assert.ok(reply, `unexpected stage request: ${url}`);
+        return new Response(JSON.stringify(reply.json), { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } });
+      };
+      const api = async (path, body) => {
+        assert.ok(path.endsWith('/decline'), `unexpected api path: ${path}`);
+        declines.push([path, body]);
+        return decline();
+      };
+      let settled = null;
+      const run = runStart({
+        id: view.id, token: 'TEST-token', address: wallet, gate, api, origin: h.origin, sdk: true,
+        boundedJson: (url, options) => boundedJson(url, { ...options, fetchImpl }), sellerTextLine,
+        now: () => fx.input.now, log: line => lines.push(line),
+      }).then(next => (settled = { next }), error => (settled = { error }));
+      const deadline = Date.now() + 5_000;
+      for (let i = 0; !controller.pending; i += 1) {
+        if (settled) assert.fail(`${resumeKind}: Start ended before opening a dialog: ${settled.error?.message ?? JSON.stringify(settled.next)}`);
+        assert.ok(i < 500 && Date.now() < deadline, `${resumeKind}: timed out waiting for the Start approval dialog`);
+        await flush();
+      }
+      await act({ gate, controller, reject: event => host.querySelector('button[data-approval=reject]').fire('click', event), escape: () => host.querySelector('dialog').fire('cancel') });
+      return { ...await run, declines, lines };
+    }
+    const press = ({ reject }) => reject({ isTrusted: true }), one = [[`/portal/api/purchase/${view.id}/decline`, { token: 'TEST-token', page: 'start' }]];
+    const no = await dialog(press);
+    assert.deepEqual([no.next, no.declines, no.lines.at(-1)], [ended, one, TOLD], resumeKind);
+    const refused = await dialog(press, { decline: () => { throw new Error('TEST the route refuses'); } });
+    assert.deepEqual([refused.error?.field, refused.declines], ['rejected', one], resumeKind);
+    assert.match(refused.lines.at(-1), /may still be open.*TEST the route refuses/, resumeKind);
+    for (const [name, field, act, options] of [['a dialog that a newer Start replaced', 'superseded', async asked => { asked.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet }); await press(asked); }],
+      ['a dialog nobody answered', 'rejected', () => {}, { timeoutMs: 1 }], ['a locked wallet', 'rejected', ({ controller }) => controller.cancel()],
+      ['Escape', 'rejected', ({ escape }) => escape()], ['a click by a script', 'rejected', ({ reject }) => reject({ isTrusted: false })]]) {
+      const { error, declines } = await dialog(act, options);
+      assert.deepEqual([error?.field, declines], [field, []], `${resumeKind}: ${name}`);
+    }
   }
 
   for (const [stage, page] of [['identity', 'start'], ['agreement-signing', 'agreement']]) {
     const pending = { status: 'agreement_pending', canDecline: true, evidence: { protocol: { stage } } }, button = 'button[id=dacs-decline]';
-    const shown = portalHarness(pending, async (_path, _body, enrich) => ({ ok: true, data: enrich({ status: 'cancelled', ended: ended.ended, evidence: {} }) }), { auto: false });
+    const shown = portalHarness(pending, async (_path, _body, enrich) => ({ ok: true, data: enrich({ status: 'cancelled', ended: endedView.ended, evidence: {} }) }), { auto: false });
     await shown.start();
     assert.equal(flowOf(shown).querySelector(button).text, 'No, end this purchase');
     await flowOf(shown).querySelector(button).fire('click');
