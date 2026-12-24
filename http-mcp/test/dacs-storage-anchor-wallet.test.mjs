@@ -18,6 +18,7 @@ import * as shipped from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { describeRequest } from '../public/portal/embedded-wallet/approval.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
+import { nodeTook } from './helpers/node-broadcast-answer.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, digest, FIXTURE_IDENTITY } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 // Exact installed pin's pure projection helper; the package root does not
 // export it and the substrate barrel eagerly loads its optional demosdk peer.
@@ -164,7 +165,7 @@ async function sendLimitRequest(wide, anchorJournal) {
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
-    broadcast() { return { result: 200 }; }
+    broadcast(validity) { return nodeTook(validity.response.data.transaction); }
   }
   const origin = globalThis.location.origin;
   const savedFetch = globalThis.fetch;

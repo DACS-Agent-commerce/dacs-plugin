@@ -4,11 +4,10 @@ import {createHash} from 'node:crypto';
 import * as fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createBuyer} from '../../src/engine.mjs';
 import {captureIntent, createKeystoreWalletActions} from '../../src/wallet.mjs';
 import {makeIntent} from './wallet-worker.mjs';
-import {createFixtureSeller} from '../helpers/fixture-seller.mjs';
-import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
+import {LISTING} from '../helpers/admitted-inputs.mjs';
+import {heldBuyer} from '../helpers/held-buyer.mjs';
 
 const terms = {price: {kind: 'fixed', currency: 'DEM', amount: '1'}, listingId: 'listing', version: 1,
   payee: '0x' + 'a'.repeat(64), expiresAt: 123456};
@@ -27,20 +26,21 @@ test('funded Start and Pay are shut and every purchase input check holds', async
   // One unit below price plus fee, so a negative anchor cost would make the purchase fit.
   const wallet = await createKeystoreWalletActions({stateDir, config: {keystorePath, network: 'testnet',
     writesEnabled: true, dailyCapOs: 1_299_999_999n}, admitTestnet: async () => { throw Error('admission'); }});
-  const funded = createBuyer({wallet}), simulated = createBuyer({stateDir, wallet: createOfflineWallet(), seller: createFixtureSeller()});
-  const approve = async () => true;
+  const {buyer, calls} = heldBuyer({ledger: wallet.ledger, walletFor: async () => wallet});
 
-  // Every way into a funded Start or Pay: the wallet's own two calls and the engine in keystore mode.
+  // Every way into a funded Start or Pay: the wallet's own two calls and the buyer over that wallet.
   const ways = {
     'wallet start': () => wallet.start(),
     'wallet purchase': () => wallet.purchase(),
-    'engine buy': () => funded.buy({}, approve),
-    'engine resume': () => funded.resume('missing', approve),
+    'buy': () => buyer.buy({...LISTING, newPurchase: false}),
+    'new buy': () => buyer.buy({...LISTING, newPurchase: true}),
   };
   const open = [];
   for (const [name, action] of Object.entries(ways)) {
     if (!await refusal(action, 'funded_purchase_unavailable')) open.push(name);
   }
+  // The later steps of a saved purchase are not built.
+  if (!await refusal(() => buyer.resume({purchaseId: 'missing'}), 'resume_unbuilt')) open.push('resume');
 
   const intent = makeIntent(terms, {data: {agreement: 'agreement', jobId: 'job', signature: 'first'}});
   captureIntent(intent, transport);
@@ -60,7 +60,6 @@ test('funded Start and Pay are shut and every purchase input check holds', async
     'the storage reserve is not negative': () => refusal(budget(-1n), 'purchase_storage_reserve_required'),
     'STOP beside the key stops the wallet': () => stoppedBy(keyDir, budget(1n), 'funded_purchase_unavailable'),
     'STOP in the state folder stops the wallet': () => stoppedBy(stateDir, budget(1n), 'funded_purchase_unavailable'),
-    'STOP stops the engine': () => stoppedBy(stateDir, () => simulated.buy('fixture-report', approve), 'Writes are stopped'),
   };
   const loose = [];
   for (const [name, check] of Object.entries(checks)) if (!await check()) loose.push(name);
@@ -68,4 +67,5 @@ test('funded Start and Pay are shut and every purchase input check holds', async
   // Each list on its own: while buying is shut, a loose check must not go unnoticed.
   assert.deepEqual(loose, [], 'every purchase input check holds');
   assert.deepEqual(open, [], 'every funded way is shut');
+  assert.deepEqual(calls, [], 'a refused buy reaches nothing');
 });

@@ -271,6 +271,31 @@ const roles = {
     signal(join(storeDir, 'claimed'));
     return { claimed: other };
   },
+  /** A process in the middle of a step, until another one has asked for steps of the same purchase. */
+  async holdsStep(world) {
+    const { storeDir } = world.job, { b, operation: { id } } = await start(world), step = openFrame(world, b);
+    const { value, calls } = await step(id, 'start', { async work() { signal(join(storeDir, 'working')); await waitFor(join(storeDir, 'refused')); return 'worked'; } });
+    signal(join(storeDir, 'ended'));
+    return { value, calls };
+  },
+  async asksDuringStep(world) {
+    const { storeDir } = world.job, b = openBuyer(world), step = openFrame(world, b), rows = {};
+    await waitFor(join(storeDir, 'working'));
+    const { id } = newest(world);
+    for (const kind of ['start', 'pay', 'renewal']) { const { code, calls } = await step(id, kind); rows[kind] = { code, calls }; }
+    signal(join(storeDir, 'refused'));
+    await waitFor(join(storeDir, 'ended'));
+    return { rows, after: (await step(id, 'start')).value };
+  },
+  /** Steps whose save fails, or stays uncertain, before a wallet is opened. */
+  async failedSave(world) {
+    const { b, operation: { id } } = await start(world), step = openFrame(world, b), look = async () => said(await b.buyer.status(id)), before = await look(), rows = [];
+    for (const kind of ['start', 'pay']) for (const reason of ['purchase_journal_write_refused', 'purchase_journal_commit_uncertain']) {
+      const { code, calls } = await step(id, kind, { async record() { throw Object.assign(Error(reason), { code: reason }); } });
+      rows.push({ kind, code, calls, view: await look() });
+    }
+    return { id, before, rows, after: (await step(id, 'start')).value, effects: b.effects() };
+  },
 
   async payees(world) {
     const { allowed: given, seller } = world.job, list = { allowed: given === 'own' ? ['0x' + seller.split(':').at(-1)] : given }, b = openBuyer(world, { payees: list }), rows = {}, before = b.totals();

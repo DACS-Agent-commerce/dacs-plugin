@@ -1838,9 +1838,14 @@ row('A fresh guard checks the saved transfer against its preview', async t => {
     later.reset();
     assert.deepEqual(later.effects(), start);
     await later.journal.withLock(fresh => later.step(fresh, purchase, input.approval, async () => {
-      const again = await later.preview(await later.paidInput(fresh, purchase, input.kind));
-      for (const call of [() => later.record(fresh, again.shown), () => later.refresh(fresh, again.shown), () => later.claim(fresh, again.shown)])
+      const again = await later.preview(await later.paidInput(fresh, purchase, input.kind)), isPayment = input.kind === 'payment';
+      for (const call of [() => later.record(fresh, again.shown), ...isPayment ? [] : [() => later.refresh(fresh, again.shown)], () => later.claim(fresh, again.shown)])
         await refuses(later, SPENT, call);
+      // The preview of a CREATE names no connection and is the same in every process. The one of a payment is saved anew before its claim.
+      if (!isPayment) return assert.deepEqual(again.shown, shown);
+      assert.deepEqual(await later.guard.retained(input), expected);
+      await later.refresh(fresh, again.shown);
+      expected.content = again.shown.content;
     }));
     assert.deepEqual(await later.guard.retained(input), expected);
   });

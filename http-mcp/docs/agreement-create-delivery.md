@@ -95,7 +95,9 @@ For a claimed delivery, post canonical JSON with `token`, `hash` and `history` t
 `/portal/api/purchase/:id/agreement-create/retire` with the same journal header
 and linked wallet. The limit is 64 KiB. A possible dispatch requires readback.
 A signed request stays `pending-retirement` because the reader cannot prove
-the transaction absent. For a never-signed request send a null hash and empty
+the transaction absent. A history opens with `signed`, or with `signing-started` and then
+`signed` of the same pass. One that holds only `signing-started` comes with a null hash and
+stays pending too. For a never-signed request send a null hash and empty
 history. With no browser stage or pass, the app reads the wallet nonce on the
 retained request's pinned testnet. Only a nonce above the planned value closes
 the delivery. A failed read leaves it pending. Retry the same request to check again.

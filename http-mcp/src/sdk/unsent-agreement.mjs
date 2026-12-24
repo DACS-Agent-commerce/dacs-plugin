@@ -17,6 +17,10 @@ const elapsed = (operation, now) => operation.status === 'agreement_pending' && 
 /** Whether a purchase has ended unpaid, or its time has passed and nobody saved that yet. */
 export const hasRunOut = (operation, now) => ENDED.has(operation.status) || elapsed(operation, now);
 const isAnchored = operation => Boolean(operation.state.protocol?.agreement);
+// A paid purchase's stages with nothing more to ask the seller for; the client's own text stands for them.
+const DELIVERY_OVER = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed']);
+const deliveryOpen = ({ status, terms, state: { protocol } }) => status === 'settled_verified' && Boolean(terms.protocol)
+  && !protocol?.sellerSuspension && !DELIVERY_OVER.has(protocol?.stage) && !/-(rejected|failed)$/.test(protocol?.stage ?? '');
 /** Returns the last wallet anchor event of a purchase, or undefined. */
 export const lastAnchorEvent = (ops, id) => ops.history(id).findLast(({ type }) => type === ANCHOR_INTENT || type === ANCHOR_NOT_ISSUED);
 /** Whether the last anchor event says that another purchase held the wallet, so this one made no plan. */
@@ -51,10 +55,12 @@ function fetchState(delivery, args) {
 /**
  * Returns how a purchase read as `status` is shown: `{ status }`, or `{ status, outcomeUnknown: true }` with the status it waited in
  * when its time to approve is over and nothing proves that no wallet got its request. The client reads and saves every such
- * purchase as expired; some answers still carry the saved row, so the time is checked here too. Writes nothing.
+ * purchase as expired; some answers still carry the saved row, so the time is checked here too. A paid purchase whose delivery is
+ * not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
  */
 export function shownPurchase({ ops, delivery, accountId, operationId, status, now }) {
   const operation = ops.get(accountId, operationId), { status: saved, state: { protocol } } = operation;
+  if (deliveryOpen(operation)) return { status, deliveryOpen: true };
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) return { status };
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
   if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {

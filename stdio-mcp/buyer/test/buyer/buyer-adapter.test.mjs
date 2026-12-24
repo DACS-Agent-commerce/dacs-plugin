@@ -2,11 +2,10 @@
 // processes; a second child is a restart or a second process of the same wallet. The step frame and the two tool calls run here over
 // recording functions. Nothing in this file can sign, send or reach a seller.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { createBuyerAdapter, createPurchaseTools, createStepFrame, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
-import { createBuyer, KEYSTORE_MODE } from '../../src/engine.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
@@ -60,6 +59,10 @@ test('the step frame runs reconcile, mark, preflight, rollover, record, coverage
   assert.deepEqual({ ...opened, stillCovers: null }, { purchaseId: id, operationId: 'step-1', priceOs: 5n, stages, deadlineAt: 7000, approval: 1, stillCovers: null });
   assert.equal(guarded.stillCovers, opened.stillCovers);
   assert.equal(guarded.deadlineAt, 7000);
+  // A preflight deadline later than the caller's never extends the step's deadline.
+  const later = framePorts();
+  await createStepFrame(later.ports)(later.step({ preflight: ({ deadlineAt }) => ({ deadlineAt: deadlineAt + 1000 }) }));
+  assert.deepEqual([later.of('guard')[0][0].deadlineAt, later.of('wallet')[0][0].deadlineAt], [9000, 9000]);
   assert.deepEqual(Object.keys(worked).sort(), ['historyMark', 'markHistory', 'operation', 'owner', 'token', 'wallet']);
   assert.deepEqual([worked.owner, worked.operation.state, worked.token, worked.historyMark], [f.owner, 'recorded', 'a token', 2]);
 
@@ -237,6 +240,20 @@ test('a write left by another process after the approval stops the next step', a
   }
 });
 
+test('while one process runs a step of a purchase, another process gets no step of it and opens no wallet', async t => {
+  const { run } = await open(t), [held, asked] = await Promise.all(['holdsStep', 'asksDuringStep'].map(role => run(role, { barrier: 2 })));
+  for (const kind of ['start', 'pay', 'renewal']) assert.deepEqual(asked.rows[kind], { code: 'journal_locked', calls: [] }, kind);
+  assert.deepEqual(held, { value: 'worked', calls: ['preflight', 'rollover', 'record', 'coverage', 'register', 'guard', 'wallet', 'close', 'end', 'release'] });
+  assert.equal(asked.after, 'worked');
+});
+
+test('a step whose save fails opens no wallet and leaves the purchase as it was, also after a restart', async t => {
+  const { run } = await open(t), { id: purchaseId, before, rows, after, effects } = await run('failedSave');
+  assert.deepEqual(before, { purchaseId, status: 'agreement_pending', ...IN_PROGRESS });
+  assert.deepEqual(rows, ['start', 'pay'].flatMap(kind => ['purchase_journal_write_refused', 'purchase_journal_commit_uncertain'].map(code => ({ kind, code, calls: ['preflight', 'rollover'], view: before }))));
+  assert.deepEqual([after, effects, await run('statusAgain', { id: purchaseId })], ['worked', 0, before]);
+});
+
 test("a seller whose address is not on the user's list gets no page and no signature", async t => {
   const NOT = 'purchase_payee_not_allowed', BAD = 'purchase_allowlist_invalid', before = { byKey: 1, listing: 1, verifier: 2, fee: 2, operations: 1 }, stopped = code => ({ code, calls: [] });
   const [refused, malformed, allowed] = [await only(t, 'payees', { allowed: ['0x' + '1'.repeat(64)] }), await only(t, 'payees', { allowed: 'malformed' }), await open(t)];
@@ -259,28 +276,19 @@ test('a saved purchase without an Agreement cannot be started, paid or resumed',
   assert.deepEqual(await only(t, 'noAgreement'), { buy: { code: 'agreement_mode_required', touched: { byKey: 1 } }, steps: { start: refused, pay: refused, renewal: refused, page: refused }, control: 'worked', status: true, isUnchanged: true, effects: 0 });
 });
 
-test('the old engine never gets a wallet that can sign', async () => {
-  const touched = [], untouchable = (name, own = {}) => new Proxy(own, { get(target, key) { if (key in target) return target[key]; touched.push(`${name}.${String(key)}`); return undefined; } });
-  const store = Object.fromEntries(['savePurchase', 'getPurchase', 'listPurchases'].map(name => [name, () => { touched.push(name); }]));
-  const old = createBuyer({ wallet: untouchable('wallet', { mode: KEYSTORE_MODE }), store, chain: untouchable('chain'), listing: untouchable('listing'), directory: untouchable('directory'), buyerAddress: '0x' + 'b'.repeat(64), stateDir: '/nowhere' });
-  touched.length = 0;
-  const approve = () => { touched.push('page'); };
-  for (const call of [() => old.buy({ ...LISTING }, approve), () => old.resume(id, approve)]) assert.equal((await settle(call())).message, 'funded_purchase_unavailable');
-  assert.deepEqual(touched, []);
-  for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /engine\.mjs|createBuyer\b|wallet(-seam)?\.mjs/, name);
-});
-
 test('the buyer never creates, stores or uses a session key', async t => {
   const { fixture } = await open(t), counting = new URL('../helpers/key-count-scenario.mjs', import.meta.url).href, codes = [];
-  for (const isRestart of [false, true]) {
-    const { used, files, found, effects, ...rest } = await resultOf(fixture, counting, { isRestart, purchaseLimits: MANY });
+  for (const kind of ['buyer', 'restart', 'server']) {
+    const { used, files, found, effects, ...rest } = await resultOf(fixture, counting, { kind, purchaseLimits: MANY });
     assert.ok(Object.keys(used).length >= 7 && Object.values(used).every(count => count === 0), JSON.stringify(used));
     assert.ok(files >= 2);
     assert.deepEqual([found, effects], [[], 0]);
     codes.push(...rest.codes);
   }
-  assert.deepEqual(codes, ['start_stage_unbuilt', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress']);
-  assert.doesNotMatch(source('buyer-adapter.mjs'), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/);
+  assert.deepEqual(codes, ['start_stage_unbuilt', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'start_stage_unbuilt', 'purchase_in_progress']);
+  for (const name of readdirSync(new URL('../../src/', import.meta.url))) assert.doesNotMatch(source(name), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/, name);
+  // A wallet reaches the buyer only through its port.
+  for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /wallet(-seam)?\.mjs/, name);
 });
 
 test('a held activation refuses buy with funded_purchase_unavailable before any key read, listing read, approval or wallet call', async t => {

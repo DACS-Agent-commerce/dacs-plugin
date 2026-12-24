@@ -1,40 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answer } from './pty-child.test.mjs';
+import { paidWriteLines } from '../../src/page.mjs';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { PAGE, runRole, SEAM } from '../helpers/server-runs.mjs';
-import { createBuyer } from '../../src/engine.mjs';
-import { fixtureOffer } from '../helpers/fixture-seller.mjs';
-import { createOfflineWallet } from '../helpers/simulated-wallet.mjs';
-import { approvalCard, createPageApproval } from '../../src/page.mjs';
 
-async function local(t, drift) {
-  const now = () => 1_800_000_000_000, offer = fixtureOffer(now()), wallet = createOfflineWallet();
-  const buyer = createBuyer({ seller: { quote: () => offer }, wallet, now });
-  const page = createPageApproval({ now }), links = [];
-  t.after(() => page.close());
-  const buy = () => buyer.buy({listingId: offer.listingId, version: 1, seller: offer.seller}, async (step, view) => {
-    const hold = await page.prepare({ card: approvalCard(step, view), expiresAt: view.expiresAt });
-    hold.activate();
-    links.push(hold.url);
-    const response = await fetch(hold.url), html = await response.text();
-    assert.equal(response.headers.get('referrer-policy'), 'same-origin');
-    for (const text of ['fixture-report', 'Fee ceiling', '0.3 DEM', 'Cap left', 'testnet', 'exact request &lt;script&gt;'])
-      assert.ok(html.includes(text), text);
-    for (const line of step === 1 ? ['seller session delegation', 'identity presentation', 'Agreement signature', 'Agreement anchor'] : ['Anchor tx'])
-      assert.ok(html.includes(line), line);
-    assert.equal(wallet.calls.length, step - 1);
-    if (drift && step === 2) offer.price.amount = '2';
-    assert.equal(await answer(hold.url), 200);
-    assert.notEqual(await answer(hold.url), 200);
-    return hold.decision;
-  }, 'exact request <script>');
-  if (drift) await assert.rejects(buy(), /quote_changed/);
-  else assert.equal((await buy()).status, 'simulated_complete');
-  assert.equal(wallet.calls.length, drift ? 1 : 2);
-  assert.equal(new Set(links).size, 2);
-}
-test('actual loopback Start then Pay cards: zero wallet calls before Start, four writes listed, single-use codes', t => local(t, false));
-test('terms changed during real Pay page require a new approval with no wallet call', t => local(t, true));
+test('actual loopback Start card: zero wallet calls, the whole text to sign, a single-use link', async t => {
+  const { answer, reply, again, policy, text, rows, message, price, payee, network, links, before, effects } = await runRole(t, 'browser');
+  assert.deepEqual([answer, reply, links, before, effects], [SEAM, 200, 1, 0, 0]);
+  assert.notEqual(again, 200);
+  assert.equal(policy, 'same-origin');
+  // Every row of the card is on the page, and the rows of the text to sign give the saved text.
+  assert.ok(rows.length > 10);
+  for (const [label, value] of rows) assert.ok(text.includes(label) && text.includes(value), label);
+  const shown = Object.fromEntries(rows.toReversed());
+  assert.deepEqual([shown.Price, shown.Payee, shown.Network, shown.Approval], [`${price} DEM`, payee, network, 'Start']);
+  for (const line of paidWriteLines(PAID_WRITE_FEE_CEILING_OS)) assert.ok(text.includes(line), line);
+  const facts = JSON.parse(message.slice(message.indexOf('{')));
+  for (const part of [facts.seller, facts.listingPin.contentHash]) assert.ok(rows.map(([, value]) => value).join('').includes(part), part);
+});
 test('MCP default uses actual local page, with no elicitation or approval secret in tool results', async t => {
   const { bought, known, replies, events, elicited, effects } = await runRole(t, 'flow');
   assert.deepEqual([bought.answer, replies, events], [SEAM, [200], PAGE]);

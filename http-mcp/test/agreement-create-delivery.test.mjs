@@ -13,7 +13,7 @@ import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { rethrowUnsignedSubmission } from './helpers/unsigned-submission.mjs';
-import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, serviceParts, recordWalletCalls, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, serviceParts, recordWalletCalls, hashOf, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 import { READABLE_FEE_LIMITS, TEST_FEE_LIMIT, UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
@@ -564,17 +564,34 @@ test('a pass whose answer is lost grants no send and no claim, and a retry is bo
 });
 
 test('the server pass verdict equals deriveDispatchHistory for every presented history in the table', async t => {
-  const histories = [signedHistory, ...['dispatch', 'confirm', 'broadcast'].map(stage => [...signedHistory, { seq: 2, kind: 'signed-held', stage, passId: 'held' }]), [], [...signedHistory, { seq: 2, kind: 'observed', passId: 'observation' }],
-    ...['broadcast', 'dispatch', 'confirm'].flatMap(stage => ['withheld', 'unknown', 'acknowledged'].map(phase => [...signedHistory,
-      { seq: 2, kind: `${stage}-started`, stage, passId: 'attempt' }, { seq: 3, kind: `${stage}-${phase}`, stage, passId: 'attempt' }]))];
+  // Every history once behind `signed` alone and once behind the `signing-started` a wallet saves before it.
+  const histories = [[], startedHistory, ...[signedHistory, openedHistory].flatMap(opening => {
+    const behind = (...records) => [...opening, ...records.map((record, index) => ({ seq: opening.length + index + 1, ...record }))];
+    return [opening, ...['dispatch', 'confirm', 'broadcast'].map(stage => behind({ kind: 'signed-held', stage, passId: 'held' })), behind({ kind: 'observed', passId: 'observation' }),
+      ...['broadcast', 'dispatch', 'confirm'].flatMap(stage => ['withheld', 'unknown', 'acknowledged'].map(phase =>
+        behind({ kind: `${stage}-started`, stage, passId: 'attempt' }, { kind: `${stage}-${phase}`, stage, passId: 'attempt' })))];
+  })];
+  let accepted = 0;
   for (const history of histories) {
     const w = worldFor(t);
     const verdict = deriveDispatchHistory(history), allowed = verdict.signed && verdict.neverDispatched && verdict.confirmation !== 'unknown';
     w.db.prepare('DELETE FROM agreement_create_events').run(); w.db.prepare('DELETE FROM agreement_create_deliveries').run();
     await w.send(); claimDirect(w); const body = passBody(w, history);
     const append = () => transaction(w.db, () => w.delivery.appendPass({ operationId: 'purchase', start: w.starts.current('purchase'), hash: body.hash, history, mintRelay: relayMint(w) }));
-    if (allowed) assert.ok(append()); else assert.throws(append);
+    if (allowed) { assert.ok(append(), JSON.stringify(history)); accepted += 1; } else assert.throws(append, { code: 'readback_only' }, JSON.stringify(history));
   }
+  // Each opening alone, with one of three held sends, or with one attempt that sent nothing or a confirmation that was answered.
+  assert.deepEqual([histories.length, accepted], [30, 2 * (1 + 3 + 3 + 1)]);
+});
+
+test('a presented history that starts signing in an order no wallet writes is refused history_invalid and appends nothing', async t => {
+  const { w, post, answer } = await claimedWorld(t);
+  const body = passBody(w), options = { journal: answer.journalCapability }, before = w.delivery.events(answer.delivery.id);
+  for (const history of MISORDERED_HISTORIES) {
+    const refused = await post('pass', { ...body, history }, options);
+    assert.deepEqual([refused.status, refused.body.error], [409, 'history_invalid'], JSON.stringify(history));
+  }
+  assert.deepEqual(w.delivery.events(answer.delivery.id), before);
 });
 
 test('a failed delivery insert propagates its cause and leaves no delivery', async t => {
@@ -868,4 +885,16 @@ test("binding a Start moves the row's Start id with the delivery in one transact
     assert.equal((await post('challenge', { token: 'purchase', start: w.start().id })).body.error, 'start_not_live');
     assert.deepEqual([row(w), rows.get('purchase')], before);
   }
+});
+
+test('delivery.retire called directly with a started history and a nonce proof stays pending-retirement', async t => {
+  const w = worldFor(t);
+  const { lane, planned, deliveryId } = await seedNeverSigned(w);
+  const result = w.delivery.retire({ operationId: 'purchase', hash: null, history: startedHistory, lane,
+    nonceProof: { planned, observed: planned + 1 } });
+  assert.deepEqual(result, { state: 'pending-retirement' });
+  const events = w.delivery.events(deliveryId);
+  assert.equal(events.length, 1);
+  assert.deepEqual([events[0].kind, events[0].body.state, events[0].body.hash, events[0].body.historyDigest],
+    ['retirement', 'pending', null, hashOf(canonicalize(startedHistory))]);
 });

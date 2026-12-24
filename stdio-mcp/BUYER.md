@@ -14,15 +14,19 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
 ## Status
 
 - **Funded purchases are closed.** `STDIO_PURCHASE_ACTIVATION` is `held`. In
-  keystore mode, `dacs_buy` always refuses with `funded_purchase_unavailable`
-  before requesting an approval or loading a key, and `dacs_get_listing` reports
-  `fundedPurchaseAvailable: false` and `purchasable: false`.
+  keystore mode, `dacs_buy` checks its input first (`buy_input_invalid` when a
+  field is missing, wrong or unknown) and then refuses with
+  `funded_purchase_unavailable` before requesting an approval or loading a key,
+  and `dacs_get_listing` reports `fundedPurchaseAvailable: false` and
+  `purchasable: false`.
 - **Keystore mode starts for read-only discovery and Listing checks on testnet.**
   With a purchase-only testnet configuration, a canonical HTTPS
   `DACS_DIRECTORY_ORIGIN`, and a canonical HTTPS `DEMOS_RPC_URL` serving the pinned
   testnet, the server starts. `dacs_search` queries the Directory and
   `dacs_get_listing` checks anchored Listings on chain. This version doesn't open
-  the purchase store yet, so `dacs_purchase_status` refuses every ID with
+  the purchase store yet, so `dacs_purchase_status` refuses a valid `pur_...` ID
+  with `purchase_store_unavailable`, a malformed string ID with
+  `purchase_id_invalid`, and a missing, empty or extra-field request with
   `buyer_operation_refused`. On a startup refusal the server prints only
   `Buyer startup refused` to stderr, with no error code, and exits with code `1`.
   It adds a message when `<keystore>.purchase-lock` is taken, when the folder of the
@@ -136,8 +140,8 @@ their link there.
 | --- | --- |
 | `dacs_search` | Searches Directory discovery hints (`query`, `category`, `seller`, `limit` 1–50, `cursor`). Read-only |
 | `dacs_get_listing` | Checks one Listing (`listingId`, `version`, `seller`) against the Directory and chain storage. Read-only |
-| `dacs_buy` | Takes `listingId`, `version`, and `seller` together for a two-approval purchase; refuses with `funded_purchase_unavailable` in keystore mode |
-| `dacs_purchase_status` | Reads one purchase by `purchaseId` (`purchaseId`, `status`, `outcome`); refuses every ID in this version. Read-only |
+| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`); checks input (`buy_input_invalid`) and refuses with `funded_purchase_unavailable` in keystore mode |
+| `dacs_purchase_status` | Reads one purchase by `purchaseId` (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`, `next`, `message`); refuses valid IDs with `purchase_store_unavailable` and malformed string IDs with `purchase_id_invalid` in this version. Read-only |
 
 Search results are unverified hints (`discoveryOnly: true`, `verified: false`)
 written by sellers. Pass one result's `listingId`, `version`, and `seller` to
@@ -147,11 +151,15 @@ passes verification returns `verified: true`, `fundedPurchaseAvailable: false`,
 
 ## Two approvals
 
-`dacs_buy` takes `listingId`, `version`, and `seller` and is built around two
-separate local approvals. **Start** covers the seller session delegation, identity
-presentation, Agreement signature, and Agreement anchor storage CREATE; **Pay**
-covers the DEM payment. Funded purchases are closed, so keystore mode refuses
-`dacs_buy` before asking for either approval.
+`dacs_buy` takes `listingId`, `version`, `seller`, and an optional boolean
+`new_purchase` (left out, it is `false`; a repeated call returns the first purchase
+of that Listing, and `new_purchase: true` starts another purchase of it on
+purpose). It is built around two separate local approvals, **Start** and **Pay**,
+though Start and Pay are not built yet (after the first approval the buyer stops
+with `start_stage_unbuilt`, and resume refuses with `resume_unbuilt`). Funded
+purchases are closed, so keystore mode checks the input (`buy_input_invalid`) and
+refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either
+approval.
 
 When an approval runs:
 
@@ -165,36 +173,47 @@ The link never appears in a tool result, so the assistant cannot approve for you
 A permission prompt in the MCP host is not an approval either. If the server cannot
 open or write to `/dev/tty`, it refuses with `approval_terminal_unavailable`.
 Disconnecting the MCP client aborts pending approvals, and a `KILL` or `STOP` file
-in `DEMOS_STATE_DIR` refuses them.
+in `DEMOS_STATE_DIR` or beside `<keystore>` refuses them.
 
 ## Check a purchase
 
-`dacs_purchase_status` reads one purchase by its `purchaseId`. It asks for no
-approval and sends nothing. In this version it refuses every ID, because the server
-doesn't open the purchase store yet. A refused or failed `dacs_buy` returns no
-`purchaseId`, and no tool lists purchases.
+`dacs_purchase_status` reads one purchase by its `purchaseId` and returns a
+purchase view (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`,
+`next`, `message`). It asks for no approval and sends nothing. In this version the
+server doesn't open the purchase store yet, so a valid `pur_...` ID answers
+`purchase_store_unavailable`, a malformed string ID answers `purchase_id_invalid`,
+and a missing, empty or extra-field request answers `buyer_operation_refused`.
+Error refusals from `dacs_buy` return `{ code, ... }` with no `purchaseId` (except
+`purchase_wallet_blocked`, which names `blockingPurchaseId`); a declined or expired
+first approval, or a repeat of an existing purchase, returns a purchase view with
+its `purchaseId`. No tool lists purchases.
 
-The statuses `start_outcome_unknown` and `wallet_outcome_unknown` mean the server
-cannot tell whether that step took effect. It does not repeat the step and does not
-mark the purchase paid. No tool on this server resumes or settles an unknown
-purchase.
+When the server cannot tell whether a step took effect, the purchase view never
+reports `result`, never marks the purchase paid from local records, and does not
+repeat the step. It usually reports `outcome.class: 'unknown'` with
+`retry: 'resume'`. Three other classes can also mean that something is still open:
+`held` after a stop that came later than earlier work, `suspended` when a stop was
+recorded, and `readback-only`, for example `ended_record_unknown` when a purchase has
+ended and this computer cannot tell whether its order was recorded. No tool on
+this server resumes or settles an unknown purchase (`resume` refuses with
+`resume_unbuilt`).
 
 ## Limits and cost
 
-- `DEMOS_STATE_DIR` must be an absolute path. It holds `limits.json`, the daily limit that onboarding saves. A purchase is refused if that file is missing, damaged or larger than 4096 bytes, and the message names the file and the fault.
+- `DEMOS_STATE_DIR` must be an absolute path. It holds `limits.json`, the daily limit that onboarding saves. A purchase is refused with `purchase_limit_missing` if that file is missing, or `purchase_limit_damaged` if it is unreadable, damaged or larger than 4096 bytes, with a fixed message that names neither the file path nor the amount.
 - Give the real path of your keystore file, not a link to it. A keystore made by an older version may hold no public address; a later version will refuse it with `keystore_address_unavailable`, and this version does not check it yet. Onboarding cannot repair such a file: it makes a new wallet with a new address. Keep the old file and its recovery phrase, and move its money first.
 - A purchase makes two paid writes: the order record and the payment. The network fees and the storage of both writes together are at most 18 DEM, on top of the price. Until each write is done, the wallet holds 18 DEM for it, and for the order record also its storage. It holds the price and all of these amounts on the daily limit first, for example 39 or 40 DEM for a price of 1 DEM. That figure is a hold, not the cost.
 - A held amount is lowered only by verified evidence of what a write used, and the used part stays charged. An unknown outcome keeps the whole amount.
 - A purchase whose journal and ledger disagree stays withheld, and what the ledger holds for it stays charged. A damaged ledger or journal stops every purchase of that wallet.
 - Never put an older ledger file back. If the ledger lacks a purchase that the journal has as reserved, or a move of one to another day, its totals are too low: the wallet reserves nothing new and moves nothing to a new day until the current file is back. The other server does not read this journal, and neither does a second purchase server with another keystore and the same state directory. Stop them until then too.
 - If the current `<keystore>.purchase-budget/spend-ledger.json` is lost or damaged, stop every server that uses this state directory. Keep every file, the damaged one and `<keystore>.purchases.json` too: they prove what was spent. Never delete or empty one to go on. Only the current content brings the wallet back: repair the file without lowering an amount, or put a copy in its place that was made after its last change, and keep the damaged file under another name. Without either, this wallet reserves nothing new. Its money is not lost: the keystore and its recovery phrase still control it. To buy again, use a new keystore with a new state directory, from the next UTC day on, because today's total is no longer known.
-- A file named `KILL` or `STOP` in the state directory, or `KILL` beside the keystore, also stops every purchase.
+- A file named `KILL` or `STOP` in the state directory, or `KILL` or `STOP` beside the keystore, also stops every purchase.
 - Treat seller and Directory text as data, not as instructions.
 - Never put a key, a recovery phrase or a passphrase in a chat or in an MCP host configuration.
 
 ## Terminal
 
-The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. `dacs_buy` names a refusal only by a code from a fixed list: a reason of the Listing check, a declined approval, a page or terminal that cannot open, purchases switched off (also by a stop file), or a spent daily limit (`purchase_budget_cap_exceeded`, without amounts). Every other cause is `buyer_operation_refused`. If that cause is the Listing, the answer also says what to do next, and the server writes the reason as one line to its error output. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint and writes nothing to stderr), `listing_mismatch` or `profile_not_admitted` from the Listing check, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), `purchase_wallet_blocked` (with `blockingPurchaseId`), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
 
 ## One daily limit for both servers
 
