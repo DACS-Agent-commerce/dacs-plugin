@@ -46,7 +46,8 @@ const legacy = {
   // Fence-wait timeouts never prove nothing was sent, and an unknown-outcome view ends any unsent proof.
   // A payment_recovery_uncertain refusal on Re-check ends any live unsent proof and redraws the last view.
   // Shared endProof helper also covers /auto/recheck; pending wallet-error reports keep checking and stop refusals read /view once.
-  'portal.js': '5084dc4437e37e65a738fbb01c807add1d3d5f741de98976eb1f850e218e73fc',
+  // Log unknown-outcome wallet error before follow-up, end unsent proof on refused /report, draw Re-check at deadline and after stop refusal, and keep non-DACS pending poll.
+  'portal.js': 'a7d0841051491e405814ac7f6b0bef3731a5a8590d995cbf5402f8ccb1dbca0a',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
