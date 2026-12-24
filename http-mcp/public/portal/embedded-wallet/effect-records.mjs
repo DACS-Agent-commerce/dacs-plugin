@@ -275,7 +275,7 @@ function copyRequest(request) {
   const { operationId, lane, pinVersion, approvalRevision, approvedHash, capability, prepare, sign, retained, stages } = request ?? {};
   return {
     operationId, lane, pinVersion, approvalRevision, approvedHash, capability, prepare, sign,
-    retained: retained?.bytes instanceof Uint8Array ? { bytes: Uint8Array.from(retained.bytes) } : retained,
+    retained: retained?.bytes instanceof Uint8Array ? { bytes: Uint8Array.from(retained.bytes), again: retained.again } : retained,
     stages: Array.isArray(stages) ? stages.map((stage) => ({ name: stage?.name, send: stage?.send })) : stages,
   };
 }

@@ -200,7 +200,7 @@ with `not_configured` if no validator was injected.
 | --- | --- |
 | `connect` | `data` = the address string only |
 | `sign` | Takes `params: [message string]`. After the checks below, `approve({method:"sign", address, message})` must resolve to exactly `true`. SDK `signMessage` signs the exact UTF-8 bytes with Ed25519, preserving a leading U+FEFF. Returns `data = {signature: <128 lowercase hex>, type: "ed25519", address}`. On pinned testnet, effect signatures require an `effect` and also return `submitted` after dispatch. The server accepts hex, `0x`-hex or base64url. |
-| `resumeEffect` | Pinned testnet only. With `params: [{lane}]`, fresh consent and matching `effect`, submit a retained message signature once without signing again. |
+| `resumeEffect` | Pinned testnet only. With `params: [{lane}]`, fresh consent and matching `effect`, submit a retained message signature once without signing again. With `effect.again: true` this also covers a delegation, identity presentation or Agreement message whose last send has no saved answer. |
 | `readEffectHistory` | Pinned testnet only. With `params: [{lane}]`, return the lane, identity, hash and ordered records without signature bytes. |
 | `getWeb2IdentityProofPayload` | Unsupported on pinned testnet. Other profiles need `IdentitiesCtor` and approval. SDK `Identities.createWeb2ProofPayload` with `legacy: true` signs `"dw2p"` locally; `data` = `demos:dw2p:ed25519:0x<128 hex>` |
 | `sendTransaction`, `addGithubIdentity`, `addTwitterIdentity`, `removeWeb2Identity` | without a transport: `not_configured`; with a transport not matching the shape below: `unsupported` (none of its members is called); with the simulated-loopback transport: the write path below |

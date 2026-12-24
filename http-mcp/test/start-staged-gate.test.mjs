@@ -62,11 +62,11 @@ function makeServedClaim(w, { ttl = 300_000, state = 'issued' } = {}) {
 }
 
 /** Attaches a session wired to the real effect-boundary world (consent before pass, two refreshes + signer tail + one submit). */
-function boundaryGate({ dialog = () => true, claimSignature, onHistory, onWorld } = {}) {
+function boundaryGate({ dialog = () => true, claimSignature, onHistory, onWorld, onResume } = {}) {
   const wallet = party(1).address;
   const w = {
     time: now, wallet, locked: false, address: wallet, dialogs: [], claims: [], historyCalls: [],
-    sessionCalls: [], signed: [], submits: [], approvalTrace: [], lastEffect: null, lastWorld: null,
+    sessionCalls: [], signed: [], resumed: [], submits: [], approvalTrace: [], lastEffect: null, lastWorld: null,
   };
   w.gate = createIntentGate({
     approve: async (request) => { w.dialogs.push(request); return dialog(request, w.dialogs.length); },
@@ -83,6 +83,14 @@ function boundaryGate({ dialog = () => true, claimSignature, onHistory, onWorld 
         const lane = params[0].lane;
         w.historyCalls.push(lane);
         return onHistory ? onHistory(lane) : emptyHistory(lane);
+      }
+      if (method === 'resumeEffect') {
+        // As the wallet: its own consent request for the lane's hash, then the kept signature through the effect. It never signs.
+        await onResume?.();
+        const ask = { method: 'sign', address: w.address, message: `Submit the retained signature for message hash ${JSON.parse(params[0].lane)[3]}` };
+        if (await w.gate.approve(ask) !== true || effect.approval() !== true) return { success: false, error: { code: 'user_rejected' } };
+        w.resumed.push({ lane: params[0].lane, again: effect.again });
+        return { success: true, data: { submitted: await effect.submit('42'.repeat(64)) } };
       }
       if (method !== 'sign') return { success: false, error: { code: 'unexpected_method' } };
       const message = params[0];
@@ -283,13 +291,13 @@ test('one wallet consent stays valid through two refreshes and signer tail, perm
   assert.equal(postSignSubmits, 0);
 });
 
-const NOT_KEPT = 'Your wallet already signed this step once, but the server has not kept the signature. The wallet does not sign or send it again, so this purchase cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 
 function IntentMismatchErrorOrSuperseded(err) {
   return err && err.name === 'IntentMismatch';
 }
 
-test('retained, unknown, mismatched or unreadable message lanes refuse before claim or signing with zero resends', async () => {
+test('a kept signature without a saved answer goes out once more unsigned; answered, mismatched or unreadable message lanes refuse before claim or signing with zero resends', async () => {
   const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
   const intent = await portal.buildIntent(input);
   const rev = await approvalRevision(intent);
@@ -313,11 +321,21 @@ test('retained, unknown, mismatched or unreadable message lanes refuse before cl
     ['unreadable', { success: false, error: { code: 'eb_indexeddb_unavailable' } }],
   ];
   const UNKNOWN = ['changed-hash', 'changed-revision', 'other-purchase', 'no-signature', 'unreadable'];
+  const SENT_AGAIN = ['signed', 'signed-held', 'dispatch-withheld', 'dispatch-started', 'dispatch-unknown'];
   for (const [label, answer] of histories) {
     let submits = 0;
     const w = await openTestnet({ onHistory: () => answer });
     w.dialogs.length = 0;
     w.sessionCalls.length = 0;
+    if (SENT_AGAIN.includes(label)) {
+      const sent = [], send = () => w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async (...given) => { sent.push(given); return 'taken'; } });
+      assert.equal((await send()).submitted, 'taken', label);
+      await assert.rejects(send(), mismatch('step'), `${label}: once under this approval`);
+      assert.deepEqual(w.sessionCalls, [{ method: 'readEffectHistory', params: [{ lane }] }, { method: 'resumeEffect', params: [{ lane }] }], label);
+      assert.deepEqual([sent, w.resumed, w.signed, w.dialogs], [[['42'.repeat(64), true]], [{ lane, again: true }], [], []], label);
+      assert.deepEqual(w.claims, [{ record: intent.record, wallet: intent.wallet, step: 'delegation' }], `${label}: a send needs a claim too`);
+      continue;
+    }
     const laneErr = await w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async () => { submits += 1; } }).then(() => null, (e) => e);
     assert.ok(laneErr && laneErr.name === 'IntentMismatch' && laneErr.field === 'step', label);
     if (UNKNOWN.includes(label)) {
@@ -327,7 +345,7 @@ test('retained, unknown, mismatched or unreadable message lanes refuse before cl
       assert.match(laneErr.message, /check purchase .* status before starting again/i, `${label}: advises status check`);
       assert.doesNotMatch(laneErr.message, /nothing was (signed|sent|paid)/i, `${label}: never claims nothing was signed/sent/paid`);
     } else {
-      // The wallet's own record of exactly this step: the server asks for it again, so it did not keep the signature.
+      // The wallet's own record of exactly this step: the server asks for it again, so it had no signature when this Start began.
       assert.deepEqual([laneErr.message, laneErr.outcomeUnknown], [NOT_KEPT, undefined], label);
     }
     assert.deepEqual(w.sessionCalls.map((c) => c.method), ['readEffectHistory'], `${label}: no session call after read`);
@@ -542,7 +560,7 @@ test('beginProof checks every scope/message field, requires approval of exact by
     const hash = await portal.sha256Hex(fx.message);
     const lane = JSON.stringify(['msg', input.view.id, 'delegation', hash]);
     const w = boundaryGate({
-      onHistory: () => ({ success: true, data: { lane, identity: { operationId: input.view.id, pinVersion: 'pin-1', approvalRevision: proofRev }, hash, records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } }),
+      onHistory: () => ({ success: true, data: { lane, identity: { operationId: input.view.id, pinVersion: 'pin-1', approvalRevision: proofRev }, hash, records: [{ seq: 1, kind: 'signed', passId: 'p1' }, { seq: 2, kind: 'dispatch-acknowledged', stage: 'dispatch', passId: 'p1' }] } }),
     });
     const fence = w.gate.beginStart(w.wallet);
     await assert.rejects(w.gate.beginProof(input.view, { start: fx.start, fence, submit: async () => ({}) }), mismatch('step'));
@@ -945,4 +963,38 @@ test('a matching wallet record of the Agreement record claim, which is no step t
   assert.equal(err?.outcomeUnknown, true);
   assert.match(err.message, /^Outcome unknown for purchase .*this message already has a wallet record/);
   assert.equal(w.signed.length, 0);
+});
+
+/** Every lane of the wallet holds a signature sent before without a saved answer, under the revision this Start approves. */
+const sentBefore = (input, revisionOf) => async (lane) => {
+  const [, operationId, , hash] = JSON.parse(lane);
+  return { success: true, data: { lane, identity: { operationId, pinVersion: 'pin-1', approvalRevision: await revisionOf(hash) }, hash,
+    records: ['signed', 'dispatch-started', 'dispatch-unknown'].map((kind, i) => ({ seq: i + 1, kind, passId: 'p1', ...(i ? { stage: 'dispatch' } : {}) })) } };
+};
+
+test('one Start sends one kept signature, and the next Start may send the next one', async () => {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) }), intent = await portal.buildIntent(input), fx = await makeBeginFixture(input);
+  const proofHash = await portal.sha256Hex(fx.message), proofRev = await beginProofRevision({ purchase: input.view.id, termsHash: input.view.termsHash, wallet: input.wallet, message: fx.message });
+  const w = boundaryGate({ onHistory: sentBefore(input, async (hash) => (hash === proofHash ? proofRev : approvalRevision(intent))) });
+  const message = portal.delegationMessage(intent, input.start.delegation.payload, { now, check: checkSellerSessionDelegation }).message;
+  const delegation = () => w.gate.signDelegation(input.start.delegation.payload, { message, submit: async () => 'taken' });
+  const fence = w.gate.beginStart(w.wallet);
+  assert.equal(await w.gate.beginProof(input.view, { start: fx.start, fence, submit: async () => 'begun' }), 'begun');
+  await w.gate.open(intent, { start: fence });
+  await assert.rejects(delegation(), { message: NOT_KEPT });
+  assert.deepEqual([w.resumed.length, w.signed], [1, []]);
+  await w.gate.open(intent, { start: w.gate.beginStart(w.wallet) });
+  assert.equal((await delegation()).submitted, 'taken');
+  assert.deepEqual([w.resumed.length, w.signed], [2, []]);
+});
+
+test('while a kept signature is armed, the wallet may neither sign its message nor send the signature of another one', async () => {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) }), intent = await portal.buildIntent(input);
+  for (const message of [null, `Submit the retained signature for message hash ${'0'.repeat(64)}`]) {
+    let sent = 0;
+    const w = await openTestnet({ onHistory: sentBefore(input, () => approvalRevision(intent)),
+      onResume: async () => assert.equal(await w.gate.approve({ method: 'sign', address: w.wallet, message: message ?? w.delegationMsg }), false) });
+    await assert.rejects(w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async () => { sent += 1; } }), { name: 'IntentMismatch', outcomeUnknown: true });
+    assert.deepEqual([sent, w.signed, w.resumed], [0, [], []]);
+  }
 });

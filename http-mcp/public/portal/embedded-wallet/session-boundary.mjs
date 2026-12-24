@@ -63,7 +63,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     return { hash, nonce: content.nonce };
   }
   // `passId` names the records of a transaction's pass; without it the pass makes its own.
-  async function run({ lane, identity, passId, purpose, bytes, approval, approvalRefresh, approvedHash, prepare, sign, submit,
+  async function run({ lane, identity, passId, purpose, bytes, again, approval, approvalRefresh, approvedHash, prepare, sign, submit,
     beforeConfirm, confirm, beforeBroadcast, broadcast }, resume, transaction = false) {
     const [kind, operationId, retainedPurpose] = JSON.parse(lane);
     const transactionLane = kind === 'pay' || kind === 'create';
@@ -132,7 +132,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
       const { signed } = await store.head(lane);
       if (!signed || signed.operationId !== operationId || signed.approvalRevision !== identity.approvalRevision
         || signed.pinVersion !== identity.pinVersion) throw refuse('eb_resume_not_allowed');
-      request.retained = { bytes: signed.bytes };
+      request.retained = { bytes: signed.bytes, again };
     } else {
       request.sign = (handle) => callback('sign', () => sign(() => innerSigner.armStep({ handle, kind: 'message', bytes })));
     }

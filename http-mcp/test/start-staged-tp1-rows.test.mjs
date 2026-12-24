@@ -1031,6 +1031,7 @@ const REFUSALS = [
   ['intent_refused', 'this purchase start expired. Start again to go on from the saved steps.', 'this purchase start expired.'],
   ['session_gone_reapprove', 'the seller session key of this purchase changed, so the earlier approval does not cover it; prepare the purchase again', 'the seller session key of this purchase changed, so the earlier approval does not cover it.'],
   ['invalid_state', 'nothing was sent', ''],
+  ['writes_suspended', 'this purchase was paused while writes were stopped; open it and continue', 'this purchase was paused while writes were stopped.'],
 ];
 
 test('once a signature was made in this Start, a refusal by the server says what it refused and the way out, never to try again or that nothing was signed', async () => {
@@ -1042,25 +1043,26 @@ test('once a signature was made in this Start, a refusal by the server says what
       const err = await runStart(w.runArgs()).then(() => null, (e) => e), label = `${failStage}/${code}`;
       assert.deepEqual([err?.code, err?.status, err?.outcomeUnknown], [code, 409, undefined], label);
       assert.equal(err.message, `The server refused this step (${code})${kept ? `: ${kept}` : '.'} Your wallet already made a signature in this start, and it does not sign or send it again. Nothing was paid. End this purchase and prepare a new one.`, label);
-      assert.doesNotMatch(err.message, /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)/i, label);
+      assert.doesNotMatch(err.message, /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)|\bcontinue\b/i, label);
       assert.equal(w.signed.length, signed, label);
     }
   }
 });
 
-test('a 500 after a signature is an unknown outcome with the purchase id, and not a refusal', async () => {
-  for (const failStage of ['begin', 'delegation', 'presentation', 'context', 'sign']) {
+test('a 5xx answer after a signature is an unknown outcome with the purchase id, and not a refusal', async () => {
+  const failures = [[500, 'server_error', 'internal error'], [502, 'upstream_unavailable', 'TEST gateway'], [503, 'seller_unavailable', 'the seller did not answer'], [504, 'upstream_unavailable', 'TEST gateway'], [599, 'server_error', 'TEST other']];
+  for (const failStage of ['begin', 'delegation', 'presentation', 'context', 'sign']) for (const [status, error, message] of failures) {
     const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
-    const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status: 500, json: { error: 'server_error', message: 'internal error' } } : fx.answers[stage]) });
+    const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status, json: { error, message } } : fx.answers[stage]) });
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
-    assert.deepEqual([err?.code, err?.status, err?.outcomeUnknown], ['server_error', 500, true], failStage);
+    assert.deepEqual([err?.code, err?.status, err?.outcomeUnknown], [error, status, true], `${failStage}/${status}`);
     assert.equal(err.message, `The server failed after signing (${failStage}): outcome unknown, nothing is signed again. Check purchase ${fx.input.view.id} status before starting again.`, failStage);
   }
 });
 
 test('before any signature of this Start the server\'s own refusal text stays, also when an earlier Start signed', async () => {
   for (const [resumeKind, needsProof, failStage] of [['begin', true, 'start'], ['begin', false, 'begin'], ['reuse-delegation', true, 'delegation'], ['pending-presentation', true, 'presentation'], ['pending-context', true, 'context'], ['signed', true, 'sign']]) {
-    for (const [code, status, message] of [['write-fee-cap', 409, purchaseRefusalText('write-fee-cap')], ['intent_refused', 409, 'this purchase start expired. Start again to go on from the saved steps.'], ['server_error', 500, 'internal error']]) {
+    for (const [code, status, message] of [['write-fee-cap', 409, purchaseRefusalText('write-fee-cap')], ['intent_refused', 409, 'this purchase start expired. Start again to go on from the saved steps.'], ['server_error', 500, 'internal error'], ['seller_unavailable', 503, 'the seller did not answer']]) {
       const fx = await makeStagedFixture({ resumeKind, needsProof });
       const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status, json: { error: code, message } } : fx.answers[stage]) });
       const err = await runStart(w.runArgs()).then(() => null, (e) => e), label = `${resumeKind}/${failStage}/${code}`;
