@@ -22,8 +22,6 @@ step 1 and gives the payment out without step 3.
 
 What is still missing:
 
-- **After a restart a payment without a grant stays held**, also one with a mark. The
-  cancel after a restart needs the payment's own grant.
 - **A handout without a mark stays held for good.** It blocks this wallet's next purchase
   (`unresolved_payment`). Cancel, wallet report and a second `/approve` or `/handoff` do
   not free the wallet, end the purchase or issue a new capability or payment grant. The
@@ -34,6 +32,38 @@ What is still missing:
   and a version with another schema refuses the file at startup with
   `purchase_state_schema_mismatch` and leaves it unchanged. There is no migration, in
   either direction.
+
+## Payments that a cancel after a restart does not end
+
+The cancel after a restart ends a payment only when its one grant was signed by a wallet
+request and never got a lease (`purchase-recovery.md`). These stay held after a restart:
+
+- **A payment without a grant**, also one with a mark, **and a grant that no wallet
+  request signed.** In the running server the buyer's cancel can end both.
+- **A payment with a claim in the wallet journal**, also when the claim has ended and no
+  lease was saved. The client removes an ended claim only when it writes the next one of
+  this wallet, which stays held.
+- **A payment whose wallet has sent another transaction since.** The payer nonce is then
+  no longer the saved one, and nothing here reads what used it.
+- **A payment for which the client saved a cancellation of its own before the grant was
+  closed.** The closing action takes such an entry only on a closed grant.
+
+## The close of a signed payment in the running server
+
+The server hands its closing action to the purchase client as `closePayment`. The installed
+client does not call it yet, so while the server runs, a cancel of a payment that a wallet
+request signed answers `payment_uncertain` and the wallet stays held until a restart. What
+is missing is in the client:
+
+- its cancel does not ask for the close when the lane reader answers `signed`;
+- its wallet source has no cancellation that depends on that close, so the cancel after a
+  restart writes no entry of its own in the wallet journal. The closed grant alone keeps
+  this server from asking for a signature or sending the payment;
+- it does not check the close again and record `payment_close_checked` in its own status
+  transaction. The store refuses its cancellation of such a payment without that event;
+- a client package with these three has to be installed.
+
+## Texts for an unknown outcome
 
 Text shown to the buyer on the purchase page for an unknown outcome:
 

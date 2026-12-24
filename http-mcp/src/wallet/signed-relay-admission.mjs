@@ -109,8 +109,8 @@ const CLOSE_KEYS = ['step', 'operationId', 'accountId', 'payer', 'network', 'cha
 const ENTRY_KEYS = ['nonce', 'to', 'amountOs', 'payloadDigest', 'operationId', 'cancelledAt'];
 const CLOSE_EVENTS = ['payment_close_checked', 'payment_failure_checked'];
 
-// The client's digest of a transfer, by which its source journal names it.
-function transferDigest({ type, from, to, amount, data, nonce, timestamp }) {
+/** The client's digest of a transfer's content, by which its source journal names it. A content without its addresses throws. */
+export function transferDigest({ type, from, to, amount, data, nonce, timestamp }) {
   const address = value => '0x' + value.toLowerCase().replace(/^0x/, '');
   return digest({ type, from: address(from), to: address(to), amount, data, nonce, timestamp });
 }
