@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
@@ -747,7 +748,7 @@ test('a saved unknown or unmatched confirmation refuses recovery without changin
 });
 
 test('after app retirement the installed wallet bridge refuses wallet-fenced for a later CREATE on the same wallet, with the client journal unchanged, and the service without Listing eligibility refuses before that fence', async t => {
-  const w = worldFor(t, { network: held.transport.pins.network }), { journal } = held;
+  const w = worldFor(t, { network: held.transport.pins.network, jobId: '0'.repeat(26) }), { journal } = held;
   const { pins, transportBinding } = held.transport;
   const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity, network: pins.network });
   // The handoff double queues the app request. The test writes the unresolved writer's journal record itself; the
@@ -760,7 +761,7 @@ test('after app retirement the installed wallet bridge refuses wallet-fenced for
 });
 
 test('app retirement after an issued client handoff leaves the same buyer fenced at the wallet bridge on a new job', async t => {
-  const w = worldFor(t, { network: held.transport.pins.network });
+  const w = worldFor(t, { network: held.transport.pins.network, jobId: '1'.repeat(26) });
   const result = await installedBridge(w, held).anchor(agreement(w), TEST_FEE_LIMIT.feeCeilingOs);
   assert.deepEqual([result.status, result.code], ['indeterminate', 'outcome_unknown']);
   const issued = await held.journal.get('sr2/adapter/' + result.plan.planId);
@@ -775,7 +776,8 @@ test('app retirement after an issued client handoff leaves the same buyer fenced
 
 async function checkRetiredWriter(t, w, { token, capability, planned, wallet }) {
   const { journal } = held;
-  const origin = await mountEvidence(t, { ...w, journal,
+  const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
+  const origin = await mountEvidence(t, { ...w, journal, recorder,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
     readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
   const before = await journal.entries();
@@ -803,7 +805,7 @@ async function checkRetiredWriter(t, w, { token, capability, planned, wallet }) 
 }
 
 test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
-  const w = worldFor(t), { journal } = held;
+  const w = worldFor(t, { jobId: '2'.repeat(26) }), { journal } = held;
   const { pins, transportBinding } = held.transport;
   const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity });
   // The handoff double queues the app request. Retain the client's unresolved writer alongside it.
@@ -811,7 +813,8 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
   const planId = hashOf(canonicalize([scope, writer, logicalAddress]));
   await journal.put('sr2/adapter/' + planId, { scope, planId, writer, logicalAddress, nonce: planned, stage: 'prepared' });
-  const origin = await mountEvidence(t, { ...w, journal,
+  const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
+  const origin = await mountEvidence(t, { ...w, journal, recorder,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
     readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
   const before = await journal.entries();

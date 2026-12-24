@@ -1456,14 +1456,15 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
 
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
   async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, passId, resume }) {
+    const laneBusy = await boundary.laneHeld(lane);
     const history = await boundary.history(lane).catch(() => null), records = history?.records, last = records?.at(-1);
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
-    // Another tab may still sign or send: it kept the wallet, holds this lane's lock while the lane is empty, or its
-    // record leaves the next step open. `eb_lane_not_empty` was found while this tab held the wallet.
+    // Another tab may still sign or send: it kept the wallet, held this lane's lock before the read, or its record
+    // leaves the next step open. `eb_lane_not_empty` was found while this tab held the wallet.
     const open = last?.kind === 'signing-started' || last?.kind === 'signed';
     const elsewhere = error?.code === 'tp1_fence_timeout' || (open && last.passId !== passId && error?.code !== 'eb_lane_not_empty')
-      || (records?.length === 0 && await boundary.laneHeld(lane));
-    // Only a readable history proves that nothing left the wallet. Unreadable records answer unknown.
+      || (records?.length === 0 && laneBusy);
+    // Only a readable history read after the lane was free proves that nothing left the wallet. Unreadable records answer unknown.
     const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? openingHash ?? undefined, nonce,
       kinds: elsewhere || !records ? undefined : records.map(({ kind }) => kind),
       suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });

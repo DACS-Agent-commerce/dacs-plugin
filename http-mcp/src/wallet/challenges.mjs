@@ -81,7 +81,8 @@ export function createChallengeService({ db, origin, ttlSeconds, now = () => Dat
   // consumes the challenge. Any mismatch leaves the challenge unconsumed.
   function verifyAndConsume({ challengeId, purpose, expectedBinding, signature, consumedBy }) {
     const row = select.get(challengeId);
-    if (!row) throw new ChallengeError('unknown_challenge', 'challenge not found');
+    // For a caller that names its account, another account's challenge answers as one that does not exist, before any other check.
+    if (!row || (expectedBinding.account !== undefined && JSON.parse(row.binding).account !== expectedBinding.account)) throw new ChallengeError('unknown_challenge', 'challenge not found');
     if (row.purpose !== purpose) throw new ChallengeError('purpose_mismatch', 'challenge was issued for a different purpose');
     if (row.consumed_at) throw new ChallengeError('challenge_replayed', 'challenge was already used');
     if (Date.parse(row.expires_at) <= now()) throw new ChallengeError('challenge_expired', 'challenge expired');

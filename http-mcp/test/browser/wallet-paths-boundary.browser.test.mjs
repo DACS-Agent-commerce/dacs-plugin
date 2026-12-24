@@ -178,9 +178,9 @@ test('a second purchase waiting ten seconds for the wallet fence times out witho
     identity: { ...w.spec.identity, operationId: 'other' }, async sign() { await hold.promise; throw Error('released'); } });
   const finished = assert.rejects(first, /released/);
   const attempt = w.run();
-  // The first purchase asked for the wallet's lock and its own lane's; the second one waits for the wallet's.
-  for (let turn = 0; w.locks.requests < 3 && turn < 20; turn++) await settle();
-  assert.equal(w.locks.requests, 3);
+  // Each purchase takes its own lane's lock, then asks for the wallet's; the second one waits for the wallet's.
+  for (let turn = 0; w.locks.requests < 4 && turn < 20; turn++) await settle();
+  assert.equal(w.locks.requests, 4);
   w.clock.advance(10_000);
   await assert.rejects(attempt, error => error.code === 'tp1_fence_timeout' && /10000 ms/.test(error.cause.message));
   hold.resolve();
@@ -838,7 +838,7 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
         const first = operationId === 'first';
         const boundary = createSessionBoundary({
           address: operationId === 'foreign' ? '0x' + 'b'.repeat(64) : address,
-          locks: { request(...args) { const result = navigator.locks.request(...args); queued.resolve(); return result; } },
+          locks: { request(...args) { const result = navigator.locks.request(...args); if (args[0] === 'dacs-wallet-effects:' + address) queued.resolve(); return result; } },
           readStopped: () => false, liveness: () => true, innerSigner: { disarm() {} },
           rpcUrl: () => 'relay', transportRpcUrl: 'relay', pin: { digest: () => 'binding', refresh() {} },
         });

@@ -136,6 +136,8 @@ test('signed native relay phases refuse writes_stopped while KILL is present onc
     import { createLogger } from './src/util/log.mjs';
     import { openDatabase } from './src/store/database.mjs';
     import { createRelayAccess, RELAY_ACCESS_HEADER } from './src/wallet/relay-access.mjs';
+    import { createAccountService } from './src/accounts.mjs';
+    import { createOperationStore } from './src/operations.mjs';
     import { BINDING_PATH, BUYER, PUBLIC_ORIGIN, RPC_PATH, openHeldTransport, seedPurchase, testClock } from './test/helpers/relay-world.mjs';
 
     const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-signed-relay-'));
@@ -160,6 +162,9 @@ test('signed native relay phases refuse writes_stopped while KILL is present onc
       nativeTransportFor: async () => held.transport,
       nativeProfile: { profile: 'test' },
       relayAccess,
+      requestAccount: async () => 'acct-relay',
+      operations: createOperationStore({ db, handoffSecret: 'h'.repeat(40), now: clock.now }),
+      accounts: createAccountService({ db }),
       signedAdmission,
       signedTransport: held.transport,
       stoppedNow: stopSync,

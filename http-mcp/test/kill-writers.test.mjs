@@ -637,7 +637,8 @@ test('native direct-fixture readback stays available under KILL and held execute
   const relayAccess = (await import('../src/wallet/relay-access.mjs')).createRelayAccess({ db, now: clock.now });
   const capability = relayAccess.mint({ operationId: 'op-c4', accountId: 'acct-relay', wallet: BUYER, phases: ['readback', 'release', 'rpc'] });
   const app = express();
-  app.use(createWalletRpcRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, logger: SILENT_LOGGER, nativeTransport: held.transport, relayAccess, stoppedNow: stopSync }));
+  app.use(createWalletRpcRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, logger: SILENT_LOGGER, nativeTransport: held.transport, relayAccess, stoppedNow: stopSync,
+    requestAccount: async () => 'acct-relay', operations: createOperationStore({ db, handoffSecret: 'h'.repeat(40), now: clock.now }), accounts: createAccountService({ db }) }));
   const server = await listenApp(app);
   t.after(() => server.close());
 

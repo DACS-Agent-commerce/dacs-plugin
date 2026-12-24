@@ -18,6 +18,7 @@ import { auth } from '@modelcontextprotocol/client';
 import { startHarness, CALLBACK_ORIGIN } from '../helpers/harness.mjs';
 import { TestOAuthProvider } from '../helpers/oauth.mjs';
 import { tool, seedSellerListing, linkedUser } from '../helpers/flows.mjs';
+import { openWalletLink } from '../helpers/wallet-link.mjs';
 import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import {
@@ -97,7 +98,7 @@ async function expectState(p, state) {
 
 test('default: extension discovery stays the default, nothing embedded loads, no key field exists, and the extension connects as before [browser-real + SIMULATED extension]', gate, async () => {
   const user = await linkedUser(h);
-  const link = (await tool(h, user, 'start_wallet_link')).linkUrl;
+  const link = await tool(h, user, 'start_wallet_link');
   const added = createEphemeralWallet();
   const p = await portalPage({ announce: 'never' });
   // The simulated extension answers connect with its own address.
@@ -108,7 +109,7 @@ test('default: extension discovery stays the default, nothing embedded loads, no
       window.dispatchEvent(new CustomEvent('demosAnnounceProvider', { detail: { provider } }));
     });
   });
-  const response = await p.page.goto(link);
+  const response = await openWalletLink(p.page, link);
   assert.match(response.headers()['content-security-policy'], /script-src 'self'/);
   await p.page.getByText('Wallet found. Connect to continue.').waitFor({ timeout: 8000 });
   await p.page.getByRole('button', { name: 'Use the experimental embedded wallet' }).waitFor();

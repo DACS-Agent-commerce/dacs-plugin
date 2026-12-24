@@ -28,11 +28,11 @@ async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }], wrapAc
   t.after(async () => { try { await relay?.close(); } finally { db.close(); } });
   for (const purchase of purchases) seedPurchase(db, purchase);
   const clock = testClock();
-  const access = createRelayAccess({ db, now: clock.now });
-  relay = await startRelay({ db, transport: held.transport, clock, relayAccess: wrapAccess(access) });
+  const access = createRelayAccess({ db, now: clock.now }), signedIn = { account: 'acct-relay' };
+  relay = await startRelay({ db, transport: held.transport, clock, relayAccess: wrapAccess(access), requestAccount: async () => signedIn.account });
   const sentBefore = held.nodeRequests.length;
   return {
-    db, clock, relay, access,
+    db, clock, relay, access, signedIn,
     mint: (operationId = 'op-relay', phases = RELAY_PHASES) => access.mint({ operationId, phases }).capability,
     nodeRequestsSent: () => held.nodeRequests.length - sentBefore,
   };
@@ -105,7 +105,9 @@ test("a relay call with no capability, an unknown one or another purchase's capa
   }
   // Another purchase's capability for this purchase's wallet (an RPC read names no wallet and no purchase).
   const other = w.mint('op-other');
+  w.signedIn.account = 'acct-other';
   answers.push(await w.relay.post(BINDING_PATH, readback(), other), await w.relay.post(BINDING_PATH, release(), other));
+  w.signedIn.account = 'acct-relay';
   // A phase outside the capability's set.
   answers.push(await w.relay.post(BINDING_PATH, release(), w.mint('op-relay', ['readback'])), await w.relay.post(RPC_PATH, nodeRead, w.mint('op-relay', ['readback'])));
   for (const answer of answers) assert.ok(refusedByRelay(answer), JSON.stringify(answer));

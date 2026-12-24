@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { loadConfig, ConfigError } from '../src/config.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { tool, seedSellerListing, linkedUser } from './helpers/flows.mjs';
+import { linkOverHttp } from './helpers/wallet-link.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { startSdkChainFixture } from './helpers/embedded-wallet-transaction-chain.mjs';
@@ -108,12 +109,8 @@ async function embedded(decide = () => true, DemosCtor = sdk.Demos) {
 // Links the embedded wallet to the user's account through the portal link API,
 // signing the server challenge with the real SDK session.
 async function linkEmbedded(user, wallet) {
-  const link = new URL((await tool(h, user, 'start_wallet_link')).linkUrl);
-  const f = new URLSearchParams(link.hash.slice(1));
-  const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-  const challenge = await post(h.origin, '/portal/api/link/challenge', { ...body, address: wallet.address });
-  const signed = await wallet.session.request({ method: 'sign', params: [challenge.body.message] });
-  const done = await post(h.origin, '/portal/api/link/complete', { ...body, challengeId: challenge.body.challengeId, signature: signed.data.signature });
+  const signer = { address: wallet.address, signHex: async (message) => (await wallet.session.request({ method: 'sign', params: [message] })).data.signature };
+  const done = await linkOverHttp(h.origin, await tool(h, user, 'start_wallet_link'), signer);
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.equal(done.body.address, wallet.address);
 }
@@ -290,7 +287,11 @@ test('payment: a node validation refusal is confirm_rejected and nothing is broa
   // The installed SDK refuses an invalid node answer itself. The second SDK hands every answer over unchecked, so there only the wallet's own check stops the broadcast.
   class UncheckedDemos extends sdk.Demos {
     confirm(transaction) { return this.call('execute', '', transaction, 'confirmTx'); }
-    broadcast(validity) { return this.call('execute', '', validity, 'broadcastTx'); }
+    // The installed SDK parses a JSON answer before it returns it, so this one does too.
+    async broadcast(validity) {
+      const answer = await this.call('execute', '', validity, 'broadcastTx');
+      return typeof answer.response === 'string' ? { ...answer, response: JSON.parse(answer.response) } : answer;
+    }
   }
   for (const DemosCtor of [sdk.Demos, UncheckedDemos]) {
     const wallet = await embedded(undefined, DemosCtor);
@@ -332,6 +333,17 @@ test('payment: a refused broadcast and a lost answer are outcome_unknown and are
     chain.faults[fault] = false;
   }
   wallet.session.lock();
+
+  // An answer that is not JSON reaches the wallet as text. It names no transaction, so the payment stays unknown.
+  const other = await embedded();
+  chain.faults.broadcastText = 'transaction accepted';
+  mark = chain.calls.length;
+  const text = await sendWith(other, paymentFor(other.address));
+  assert.equal(text.success, false);
+  assert.equal(text.error.code, 'outcome_unknown', 'a text answer');
+  assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx'], 'exactly one broadcast');
+  assert.equal(chain.txs.has(text.data.hash), true, 'the hash the wallet reports is the one to read back');
+  other.session.lock();
 });
 
 // Drives the existing identity portal API exactly as portal.js does.

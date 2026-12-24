@@ -42,12 +42,12 @@ function feeReader(networkFeeOs) {
 }
 
 /** Adds `wallet`'s linked account and its purchase 'purchase', whose Agreement is ready to sign. */
-export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'testnet' }) {
-  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt });
-  const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId: 'job-purchase' } };
+export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'testnet', jobId = 'job-purchase' }) {
+  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt, linkId: 'link-challenge' });
+  const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId } };
   db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
-  db.prepare("INSERT INTO wallets VALUES (?, 'acct-relay', 'ed25519', ?, 'link-challenge')").run(wallet.address, new Date(at).toISOString());
+  db.prepare('UPDATE wallets SET linked_at = ? WHERE address = ?').run(new Date(at).toISOString(), wallet.address);
 }
 
 /** The purchase `id` as the operation store returns it, or undefined. */
@@ -59,10 +59,10 @@ export function loadPurchase(db, id) {
 
 /** A real app database and challenge service, with purchase, fee and gate inputs controlled by the test. */
 export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true, network = 'testnet',
-  feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, networkFeeOs = WORLD_NETWORK_FEE_OS, signedLane = null } = {}) {
+  jobId = 'job-purchase', feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, networkFeeOs = WORLD_NETWORK_FEE_OS, signedLane = null } = {}) {
   const db = openDatabase(path), logger = recordingLogger();
   const ops = createOperationStore({ db, handoffSecret: 'TEST-only-delivery'.repeat(2), now: clock.now });
-  if (seed) seedAgreement(db, wallet, { at: clock.now(), network });
+  if (seed) seedAgreement(db, wallet, { at: clock.now(), network, jobId });
   const load = (id = 'purchase') => loadPurchase(db, id);
   const purchases = {
     portalOperation(id, token) {
@@ -82,7 +82,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   const relayAccess = createRelayAccess({ db, now: clock.now });
   const start = () => starts.issue(load(), wallet.address);
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network, owner: `did:demos:agent:${wallet.address.slice(2)}`,
-    artifactKind: 'Agreement', jobId: 'job-purchase', logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
+    artifactKind: 'Agreement', jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const send = (value = request, options = TEST_FEE_LIMIT) => delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [value] }, options);
   let closed = false;
   return { db, ops, chain: feeReader(networkFeeOs), feeCeilingOs, logger, load, wallet, clock, purchases, accounts, starts, start,

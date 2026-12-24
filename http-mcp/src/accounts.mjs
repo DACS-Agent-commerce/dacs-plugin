@@ -75,6 +75,12 @@ export function createAccountService({ db, builtinIssuer, now = () => Date.now()
     });
   }
 
+  // The account a verified token already belongs to, or null. Never creates one, so a refusal can ask it.
+  function existingFromToken({ issuer, subject } = {}) {
+    if (typeof issuer !== 'string' || typeof subject !== 'string') return null;
+    return bySubject.get(issuer, subject) ?? null;
+  }
+
   function listWallets(accountId) {
     return walletsByAccount.all(accountId).map((w) => ({ address: w.address, scheme: w.scheme, linkedAt: w.linked_at }));
   }
@@ -86,5 +92,5 @@ export function createAccountService({ db, builtinIssuer, now = () => Date.now()
   // The current link's challenge changes on a relink, even for the same account.
   const walletLinkGeneration = address => walletByAddress.get(address)?.link_challenge_id ?? null;
 
-  return { walletLinkGeneration, getAccount, loginWithWallet, linkWallet, resolveFromToken, listWallets, walletOwner };
+  return { walletLinkGeneration, getAccount, loginWithWallet, linkWallet, resolveFromToken, existingFromToken, listWallets, walletOwner };
 }

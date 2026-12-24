@@ -154,6 +154,50 @@ test('signed relay rechecks capability, linked wallet and approved request after
   }
 });
 
+test('signed relay sends nothing without the buyer\'s own sign-in, and a sign-in that ends after a send leaves the outcome unknown', async t => {
+  const s = await signedWorld(t), create = await sendCreate(s), p = await payable(s, create), address = s.wallet.address, { capability } = p.relay, admitted = [];
+  for (const name of ['admitBinding', 'admitExecute']) {
+    const admit = s.w.admission[name];
+    s.w.admission[name] = input => { admitted.push(name); return admit(input); };
+  }
+  const refused = async () => {
+    const before = effects(s), grant = grantOf(s, p.relay);
+    for (const account of ['acct-other', null]) {
+      s.state.account = account;
+      for (const [path, body] of [[BINDING_PATH, { phase: 'bind', address }], [BINDING_PATH, { phase: 'signature', address, binding: 'binding' }],
+        [BINDING_PATH, { phase: 'broadcast', address, leaseId: create.leaseId, hash: p.tx.hash }], [RPC_PATH, confirm(p.tx)], [RPC_PATH, broadcast(create.confirmation)]]) {
+        assert.deepEqual(await s.post(path, body, { capability }), denied);
+      }
+    }
+    s.state.account = 'acct-relay';
+    assert.deepEqual([effects(s), admitted, grantOf(s, p.relay)], [before, [], grant]);
+  };
+  await refused();
+  // At the turn, and after a call that changed nothing at the node.
+  transport.calls.length = 0;
+  let held = holdNext();
+  const first = p.steps.bind();
+  await held.reached;
+  s.state.account = 'acct-other';
+  assert.deepEqual(await Promise.race([p.steps.bind(), new Promise(resolve => setTimeout(resolve, 5000, 'waits').unref())]), denied, 'a foreign request is refused before the queue');
+  s.state.account = 'acct-relay';
+  const waiting = p.steps.bind(); await settle(); s.state.account = 'acct-other'; held.open();
+  const unbound = { status: 500, body: { error: 'network_binding_unavailable', message: 'native transport binding failed or its outcome is unknown; nothing is retried' } };
+  assert.deepEqual([await first, await waiting, transport.calls], [unbound, denied, ['bind']]);
+  s.state.account = 'acct-relay';
+  // After the broadcast: the node has it, the answer says unknown, and no later call sends it again.
+  p.leaseId = await p.steps.lease(p.transfer);
+  const confirmed = await p.steps.confirm(p.tx);
+  assert.equal((await p.steps.claim(p.leaseId, p.tx.hash)).status, 200);
+  held = holdNext();
+  const sent = p.steps.broadcast(confirmed.body);
+  await held.reached; s.state.account = null; held.open();
+  assert.deepEqual([await sent, s.node.broadcasts], [unknown, [create.tx, p.tx]]);
+  s.state.account = 'acct-relay';
+  assert.deepEqual([(await p.steps.broadcast(confirmed.body)).status, s.node.broadcasts.length], [403, 2]);
+  assert.deepEqual([(await p.steps.readback(p.tx.hash)).body.disposition, s.node.confirms.length], ['included', 2]);
+});
+
 test('signed relay refuses replayed and re-encoded wallet authentication across a restart without resending', async t => {
   const s = await signedWorld(t), f = await createFlow(s), address = s.wallet.address, headers = s.header();
   const bound = await f.steps.bind({ headers }), sign = options => f.steps.signature(bound.body.binding, undefined, options);

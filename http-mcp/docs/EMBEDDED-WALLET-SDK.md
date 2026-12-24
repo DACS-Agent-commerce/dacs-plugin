@@ -298,6 +298,8 @@ transaction; a grant refusal rolls the capability back with 409
 purchase path is held (see [SWITCHES.md](SWITCHES.md)), so no payment payload is
 handed over now. A live handoff and bound buyer session allow network
 information, network parameters, the last block number and the linked wallet's nonce.
+The caller must also be signed in as that purchase's account, by the portal
+session or an MCP bearer; without that the relay answers 403 `relay_access_denied`.
 
 A buyer session is an account and one of its wallets linked by the wallet-link
 challenge. Unlinking or linking the wallet again ends that session.
