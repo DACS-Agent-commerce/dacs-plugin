@@ -182,7 +182,7 @@ const claimedText = ({ state: { protocol, ...state }, ...operation }, { updatedA
  *   and paidMembers() then hold it, its limit and the two functions that preview and permit it.
  * - arm({prepared, content}) hands over one preview that the buyer approved. Only the next runPass(n, run) uses it, whatever comes of it: for
  *   the same request, limit, charge and purchase it gets the permit, claims the approval and lets the wallet be asked once.
- * - sendResult() is {claim, refusal} of the last pass. Unless the claim is 'none', the CREATE may be out and is only read back.
+ * - sendResult() is {claim, refusal} of the last pass. Unless the claim is 'none', the CREATE may be out and must not be sent again.
  * Outside the live step and pass everything refuses purchase_composition_invalid.
  */
 export function createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getPublicAccount, getWriteProfile } = {}) {
@@ -329,7 +329,8 @@ const unsentText = (code, ending) => {
  * Build `start(operation)`, which takes a purchase from its first approval to the verified record of its Agreement. It saves the approval,
  * reserves both paid writes, runs the signed exchange with the seller, asks the buyer about the exact CREATE and lets it be sent once. It
  * resolves the view and throws when the step itself fails. A Start that cannot go on is ended, its approval closed and its reservation freed,
- * each only on proof that nothing of the CREATE was signed or sent. In every other case nothing is changed and the CREATE is only read back.
+ * each only on proof that nothing of the CREATE was signed or sent. In every other case nothing is changed and nothing is sent again;
+ * reading back an issued CREATE is not implemented here.
  */
 function createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame }) {
   const isOver = purchaseId => ENDED.includes(readers.operation(purchaseId).status), codeOf = error => typeof error?.code === 'string' ? error.code : 'buyer_operation_refused';
