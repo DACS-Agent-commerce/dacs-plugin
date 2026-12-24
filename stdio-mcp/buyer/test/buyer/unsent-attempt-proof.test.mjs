@@ -57,6 +57,27 @@ test('an ended Start frees both stages once when every order record it asked for
   });
 });
 
+test('each way that a Start ends frees both stages on the history that the client saves with it', async t => {
+  const wasAsked = [{type: 'created', data: {}}, asked(), answered()];
+  for (const [status, last] of [
+    ['cancelled', {type: 'cancelled', data: {reason: 'cancelled by account owner', nonceFence: null}}],
+    ['expired', {type: 'expired', data: {reason: 'approval window elapsed'}}],
+    // The client saves this end with the event of the step that met it, and has none for the end alone.
+    ['agreement_rejected', {type: 'protocol_agreement', data: {stage: 'agreement-rejected', outcome: 'rejected'}}],
+  ]) await t.test(status, async t => {
+    const w = await ended(t);
+    w.give(numbered([...wasAsked, last]), proof => { proof.operation.status = status; });
+    await w.release();
+    assert.deepEqual([w.spent(), w.settles], [0n, 2]);
+  });
+  await t.test('expired, without a request and without an order record', async t => {
+    const w = await ended(t);
+    w.give(numbered([{type: 'created', data: {}}, {type: 'expired', data: {}}]), proof => { proof.operation.status = 'expired'; delete proof.operation.state.protocol.walletAnchor; });
+    await w.release();
+    assert.deepEqual([w.spent(), w.settles], [0n, 2]);
+  });
+});
+
 test('an ended Start keeps both stages reserved while anything saved leaves open whether its order record was given out', async t => {
   const w = await ended(t), answeredOnce = historyOf(asked(), answered());
   const other = type => ({type, data: {...A}});
@@ -80,12 +101,15 @@ test('an ended Start keeps both stages reserved while anything saved leaves open
     'an intent and a record with an empty address': historyOf(asked({...A, logicalAddress: ''}), answered({...A, logicalAddress: ''})),
     'an intent and a record without an Agreement hash': historyOf(asked({logicalAddress: A.logicalAddress}), answered({logicalAddress: A.logicalAddress})),
     'an intent and a record whose Agreement hash is a number': historyOf(asked({...A, agreementHash: 7}), answered({...A, agreementHash: 7})),
+    'a history whose end is cut': answeredOnce.slice(0, -1),
     'a history that is no list': {length: 4, 0: answeredOnce[0]},
     'no history': null,
   };
   const PROOFS = {
     'a saved order record': proof => { proof.operation.state.protocol.walletAnchor = {...A}; },
     'an unreadable order record': proof => { proof.operation.state.protocol.walletAnchor = undefined; },
+    'no order record after a request for one': proof => { delete proof.operation.state.protocol.walletAnchor; },
+    'an expiry whose history only shows a cancel': proof => { proof.operation.status = 'expired'; },
     'a recorded Agreement': proof => { proof.operation.state.protocol.agreement = {}; },
     'a purchase that is not over': proof => { proof.operation.status = 'agreement_pending'; },
     'an open Approval 1': proof => { proof.approval1.closed = false; },

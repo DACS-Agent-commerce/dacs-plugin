@@ -142,7 +142,8 @@ test('a crash after any step of ending an unsent Start is finished by the next r
     const heldSaved = await badWorld.saved(cid);
     assert.deepEqual([held.status, heldSaved.held, held.diagnostics?.reservation], ['cancelled', ['payment'], 'purchase_release_unproven']);
     assert.equal(heldSaved.debits.find(d => d.stage === 'payment').settlements.length, 0);
-    badWorld.ops.record(cid, 'protocol_wallet_anchor_not_issued', { ...anchorEvent, reason: 'other' });
+    // The client saves this record together with the order record as null.
+    badWorld.ops.transition(cid, 'cancelled', 'cancelled', { state: { protocol: { ...badWorld.readers.operation(cid).state.protocol, walletAnchor: null } }, event: 'protocol_wallet_anchor_not_issued', data: { ...anchorEvent, reason: 'other' } });
     const proven = await cleanBad({ purchaseId: cid, operationId: cid, stage: 'cleanup' });
     const provenSaved = await badWorld.saved(cid);
     assert.deepEqual([proven.status, provenSaved.held, proven.diagnostics?.reservation, badWorld.count('lane.releaseUnsentStart')], ['cancelled', [], 'released', 1]);

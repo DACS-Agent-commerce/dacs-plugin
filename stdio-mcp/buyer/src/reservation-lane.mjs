@@ -737,7 +737,10 @@ export function createReservationLane(options) {
     const protocol = operation?.state?.protocol;
     if (second || slots['2:payment'] || (slot !== undefined && slot?.writeState !== 'approved') || !noneGivenOut(history) ||
         operation?.id !== operationId || !statuses.includes(operation.status) || !plain(protocol) ||
-        (Object.hasOwn(protocol, 'walletAnchor') ? protocol.walletAnchor !== null : 'walletAnchor' in protocol) ||
+        // The client saves a cancel and an expiry each with an event of that name. A rejected Agreement has no event of its own.
+        (operation.status !== 'agreement_rejected' && !history.some(e => e.type === operation.status)) ||
+        // It saves an explicit null when it drops a request.
+        (Object.hasOwn(protocol, 'walletAnchor') ? protocol.walletAnchor !== null : 'walletAnchor' in protocol || history.some(e => e.type === ASKED)) ||
         protocol.stage === 'agreement-anchored' || protocol.agreement !== undefined || !Array.isArray(protocol.attempts) ||
         protocol.attempts.some(a => a?.outcome === 'anchored') || history.length < Math.max(floor, 1) ||
         history[0].type !== 'created' || history.some(e => e.type === 'protocol_agreement' && e.data?.outcome === 'anchored') ||
