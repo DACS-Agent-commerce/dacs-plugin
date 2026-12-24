@@ -188,6 +188,44 @@ test('a second purchase waiting ten seconds for the wallet fence times out witho
   assert.deepEqual(w.effects, []);
 });
 
+test("a transaction's waits for its lane's lock and then the wallet's end within twenty seconds, and the lane's lock is free afterwards", async () => {
+  const w = transactionPass(), walletName = 'dacs-wallet-effects:wallet', laneName = `${walletName}:${w.spec.lane}`;
+  const holdLock = (name) => {
+    const taken = Promise.withResolvers(), release = Promise.withResolvers();
+    w.locks.request(name, {}, () => { taken.resolve(); return release.promise; });
+    return { taken: taken.promise, release: release.resolve };
+  };
+  const isHeld = (name) => w.locks.request(name, { ifAvailable: true }, (lock) => lock === null);
+  const lane = holdLock(laneName), walletHold = holdLock(walletName);
+  await Promise.all([lane.taken, walletHold.taken]);
+  const { request } = w.locks, asked = { [laneName]: Promise.withResolvers(), [walletName]: Promise.withResolvers() };
+  w.locks.request = (name, options, callback) => {
+    const answer = request(name, options, callback);
+    if (!options?.ifAvailable) asked[name]?.resolve();
+    return answer;
+  };
+  let ended = false;
+  const attempt = w.run().finally(() => { ended = true; });
+  attempt.catch(() => {});
+  const ends = attempt.then(() => assert.fail('it ran'), (error) => assert.fail(error));
+  ends.catch(() => {});
+  // The longest wait: each lock's own limit is all but used up before the lock is free or the limit ends the wait.
+  await Promise.race([asked[laneName].promise, ends]);
+  w.clock.advance(FENCE_TIMEOUT_MS - 1);
+  lane.release();
+  await Promise.race([asked[walletName].promise, ends]);
+  w.clock.advance(FENCE_TIMEOUT_MS - 1);
+  await settle();
+  assert.deepEqual([ended, await isHeld(laneName)], [false, true]);
+  w.clock.advance(1);
+  await assert.rejects(attempt, { code: 'tp1_fence_timeout' });
+  assert.equal(w.clock.now(), 2 * FENCE_TIMEOUT_MS - 1);
+  assert.deepEqual([w.effects, w.rows(), await isHeld(laneName), w.clock.pendingTimers()], [[], [], false, 0]);
+  walletHold.release();
+  await w.run();
+  assert.deepEqual(w.effects, ['sign', 'confirm', 'broadcast'], 'the same lane can be used again');
+});
+
 test('reconnecting while a transaction awaits authority invalidates its generation', async () => {
   const w = transactionPass();
   w.read = n => n === 1 && w.boundary.replaceConnection(() => {});
@@ -1404,6 +1442,18 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     w.phase = async (phase) => { held[phase]?.reached.resolve(); await held[phase]?.go.promise; };
     return held;
   };
+  const walletLock = (w) => `dacs-wallet-effects:${w.request.content.from}`, laneLock = (w) => `${walletLock(w)}:${w.lane}`;
+  const isHeld = (w, name) => w.locks.request(name, { ifAvailable: true }, (lock) => lock === null);
+  // The locks this page's tab waits for, in order; `reached` resolves when it asks for `name`. Another tab has its own view.
+  function waitsFor(w, name) {
+    const { promise: reached, resolve } = Promise.withResolvers(), names = [], { request } = w.locks;
+    w.locks.request = (lock, options, callback) => {
+      const answer = request(lock, options, callback);
+      if (!options?.ifAvailable && lock.startsWith(walletLock(w))) { names.push(lock); if (lock === name) resolve(); }
+      return answer;
+    };
+    return { reached, names };
+  }
   async function warmConnect(w) {
     w.declined = true;
     try { assert.equal((await w.send()).error.code, 'user_rejected'); } finally { w.declined = false; }
@@ -1492,10 +1542,12 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     const other = timedOut.send({ ...timedOut.effect, operationId: 'other' }, otherSession);
     await bind.reached.promise;
     const page = await openPage(timedOut);
-    const beforeLocks = timedOut.locks.requests;
+    // This purchase's own lane lock is free, so the page takes it; the wait that runs out is the one for the wallet's lock.
+    const asked = waitsFor(timedOut, walletLock(timedOut));
     const pending = page.click();
-    for (let i = 0; i < 1000 && timedOut.locks.requests === beforeLocks; i += 1) await turn();
-    assert.equal(timedOut.locks.requests, beforeLocks + 1);
+    await Promise.race([asked.reached, pending.then(() => assert.fail('the page ended before it asked for the wallet'))]);
+    assert.deepEqual(asked.names, [laneLock(timedOut), walletLock(timedOut)]);
+    assert.equal(await isHeld(timedOut, laneLock(timedOut)), true);
     timedOut.clock.advance(FENCE_TIMEOUT_MS - 3000);
     bind.go.resolve();
     await signature.reached.promise;
@@ -1503,10 +1555,38 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await pending;
     assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'tp1_fence_timeout', 'unknown']);
     checkUnknownPage(page, 'fence wait timeout');
+    assert.equal(await isHeld(timedOut, laneLock(timedOut)), false, 'the lane lock is free again after the timeout');
     signature.go.resolve();
     assert.equal((await other).success, true);
   } finally {
     timedOut.restore();
+  }
+
+  // 3b. The same wait at this payment's own lane lock, which another tab holds, runs out with the same answer and warning.
+  const laneTimedOut = await wallet(t, 'pay');
+  try {
+    await warmConnect(laneTimedOut);
+    const otherSession = await separateTab(laneTimedOut);
+    const { bind, signature } = holdPhases(laneTimedOut, 'bind', 'signature');
+    const other = laneTimedOut.send(laneTimedOut.effect, otherSession);
+    await bind.reached.promise;
+    const page = await openPage(laneTimedOut);
+    const asked = waitsFor(laneTimedOut, laneLock(laneTimedOut));
+    const pending = page.click();
+    await Promise.race([asked.reached, pending.then(() => assert.fail('the page ended before it asked for its lane'))]);
+    laneTimedOut.clock.advance(FENCE_TIMEOUT_MS - 3000);
+    bind.go.resolve();
+    await signature.reached.promise;
+    laneTimedOut.clock.advance(3000);
+    await pending;
+    assert.deepEqual(asked.names, [laneLock(laneTimedOut)], 'it never asked for the wallet');
+    assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'tp1_fence_timeout', 'unknown']);
+    checkUnknownPage(page, 'lane wait timeout');
+    signature.go.resolve();
+    assert.equal((await other).success, true);
+    assert.deepEqual([laneTimedOut.inputs.length, await isHeld(laneTimedOut, laneLock(laneTimedOut))], [1, false], 'the other tab signed once and the lane lock is free again');
+  } finally {
+    laneTimedOut.restore();
   }
 
   // 4. Another tab working on a different purchase does not hold this payment's own lane lock, so a decline here proves nothing was sent.
