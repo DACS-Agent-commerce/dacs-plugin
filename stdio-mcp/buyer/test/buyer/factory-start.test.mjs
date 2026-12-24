@@ -90,7 +90,7 @@ async function createBuyerKeystore(dir, fetchImpl, clock, keystorePath) {
 }
 
 /** Count wallet key signatures (both message signs and transaction signs) without weakening anything. `onMessageSigned(count)` runs right after each message signature.
- * `logins` counts the messages among them that are the client's own node logins, each over one bare hash. */
+ * `logins.count` counts the messages among them that are the client's own node logins, each over one bare hash. */
 async function countWalletSignatures(t, onMessageSigned) {
   const { Demos } = await import('@kynesyslabs/demosdk/websdk');
   const proto = Object.getPrototypeOf(new Demos().crypto);
@@ -98,20 +98,20 @@ async function countWalletSignatures(t, onMessageSigned) {
   const origMsgSign = Demos.prototype.signMessage;
   const origKeySign = proto.sign;
   const txScope = new AsyncLocalStorage();
-  const counts = { messages: 0, logins: 0, transactions: 0 };
+  const counts = { messages: 0, transactions: 0 }, logins = { count: 0 };
   t.mock.method(Demos.prototype, 'sign', function countedTx(...args) {
     return txScope.run(true, () => Reflect.apply(origTxSign, this, args));
   });
   t.mock.method(Demos.prototype, 'signMessage', function countedMsg(...args) {
     const count = ++counts.messages, signing = Reflect.apply(origMsgSign, this, args);
-    if (/^[0-9a-f]{64}$/.test(args[0])) counts.logins++;
+    if (/^[0-9a-f]{64}$/.test(args[0])) logins.count++;
     return onMessageSigned ? signing.then(signed => { onMessageSigned(count); return signed; }) : signing;
   });
   t.mock.method(proto, 'sign', function countedKey(...args) {
     if (txScope.getStore()) counts.transactions++;
     return Reflect.apply(origKeySign, this, args);
   });
-  return counts;
+  return { sigs: counts, logins };
 }
 
 /**
@@ -291,7 +291,7 @@ async function createFactoryWorld(t, {
   });
 
   const { keystorePath, address } = await createBuyerKeystore(dir, nodeFetch, clock, isDefaultKeystore ? join(stateDir, 'wallet.keystore.json') : join(dir, 'buyer.keystore'));
-  const sigs = await countWalletSignatures(t, onMessageSigned);
+  const { sigs, logins } = await countWalletSignatures(t, onMessageSigned);
   const disconnect = new AbortController();
   const links = [], visits = [];
   const terminal = createApprovalTerminal({
@@ -409,7 +409,7 @@ async function createFactoryWorld(t, {
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
   const later = ms => { offset += ms; };
-  return { dir, stateDir, keystorePath, address, clock, later, node, sigs, seller, offers, factory, network, port, reopen, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
+  return { dir, stateDir, keystorePath, address, clock, later, node, sigs, logins, seller, offers, factory, network, port, reopen, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
 }
 
 const NO_PASSWORD = {
@@ -593,7 +593,7 @@ test('a client that leaves right after a wallet signature stops the next request
 
 test('a lock file that is replaced during the last node read before a wallet signature stops that signature', async t => {
   // The client's node logins are counted apart, because the purchase has no check right before them.
-  const signed = ({ sigs }) => sigs.messages - sigs.logins + sigs.transactions;
+  const signed = ({ sigs, logins }) => sigs.messages - logins.count + sigs.transactions;
   async function start(t, onRequest) {
     let w, requests = 0;
     w = await createFactoryWorld(t, { onNodeRequest(body) { if (w) onRequest(w, ++requests, body && JSON.parse(body).params[0].message); } });
@@ -606,7 +606,7 @@ test('a lock file that is replaced during the last node read before a wallet sig
   await t.test('with its own lock a Start makes all five signatures', async t => {
     const { w, answer } = await start(t, (world, number, message) => { last[signed(world)] = [number, message]; });
     assert.equal(answer.value?.status, 'awaiting_approval', inspect(answer));
-    assert.deepEqual([w.sigs.messages - w.sigs.logins, w.sigs.transactions, w.node.broadcasts], [4, 1, 1]);
+    assert.deepEqual([w.sigs.messages - w.logins.count, w.sigs.transactions, w.node.broadcasts], [4, 1, 1]);
   });
   for (const count of [0, 1, 2, 3, 4]) await t.test(`the lock file is replaced before signature ${count + 1}`, async t => {
     let lock = null;
@@ -845,7 +845,11 @@ function savedRows(t, w) {
   let copies = 0;
   return {
     copy(id, change = () => {}) {
-      const row = read(id), end = 'ABCDEFGH'[copies++], ids = { [id]: id.slice(0, -1) + end, [row.job_id]: row.job_id.slice(0, -1) + end };
+      const row = read(id);
+      let end;
+      // The IDs are random, so the letter may be the one that an ID ends with already.
+      do end = 'ABCDEFGH'[copies++]; while (id.endsWith(end) || row.job_id.endsWith(end));
+      const ids = { [id]: id.slice(0, -1) + end, [row.job_id]: row.job_id.slice(0, -1) + end };
       const renamed = JSON.parse(Object.entries(ids).reduce((json, [from, to]) => json.replaceAll(from, to), JSON.stringify(row)));
       const saved = changed({ ...renamed, idempotency_key: 'copy ' + end, handoff_token_hash: sha256Hex('copy ' + end) }, change), names = Object.keys(saved);
       db.prepare(`INSERT INTO operations (${names}) VALUES (${names.map(() => '?')})`).run(...Object.values(saved));
@@ -1007,7 +1011,7 @@ test('only a pinned operator list admits a seller on testnet', async t => {
     answer = () => ({});
     assert.equal(await discover(), null, name + ': the control, with the seller on the list');
   }
-  assert.deepEqual([w.sigs, w.seller.requests, w.links], [{ messages: 0, logins: 0, transactions: 0 }, [], []], 'no answer signed, asked the seller or opened a page');
+  assert.deepEqual([w.sigs, w.seller.requests, w.links], [{ messages: 0, transactions: 0 }, [], []], 'no answer signed, asked the seller or opened a page');
 });
 
 /** Everything the files of a world hold, as one text. `keep(name)` may leave files out. */
@@ -1033,7 +1037,7 @@ test('a payee outside the allowed list is refused and both checks are the same f
       assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [1, 1]);
     } else {
       assert.equal(answer.code, 'purchase_payee_not_allowed', inspect(answer));
-      assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.links], [{ messages: 0, logins: 0, transactions: 0 }, 0, 0, [], []], 'nobody was asked, and nothing was signed or sent');
+      assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.links], [{ messages: 0, transactions: 0 }, 0, 0, [], []], 'nobody was asked, and nothing was signed or sent');
       assert.deepEqual([w.budgetLedger().remainingToday(), w.budgetLedger().keyedAll()], [before, []], 'nothing is reserved');
     }
     await w.factory.close();
@@ -1064,7 +1068,7 @@ test('the wallet exists only after its marker is saved and a failed save signs n
   assert.equal((await settle(w.factory.get())).code, 'ENOSPC');
   assert.deepEqual([w.factory.built(), lockAndMarker(), seen], [false, [false, false], [unavailable]], 'no wallet, no lock and no marker is left');
   assert.equal(existsSync(w.keystorePath + '.purchases.sqlite'), false, 'no purchase store was opened');
-  assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.links, w.budgetLedger().keyedAll()], [{ messages: 0, logins: 0, transactions: 0 }, 0, 0, [], [], []], 'nothing was signed, sent or reserved');
+  assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.links, w.budgetLedger().keyedAll()], [{ messages: 0, transactions: 0 }, 0, 0, [], [], []], 'nothing was signed, sent or reserved');
 
   // The same factory builds once the marker can be saved.
   isFull = false;
@@ -1219,7 +1223,7 @@ test('closing the factory cancels the active approval before returning', async t
   assert.deepEqual([ended.now.length, ended.isOne, ended.close.code], [1, true, null], 'the link ended in the turn of the call');
   assert.ok(answer.code, 'the purchase is refused');
   assert.notEqual(ended.late, 200, 'the old link accepts no yes');
-  assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.budgetLedger().keyedAll()], [{ messages: 0, logins: 0, transactions: 0 }, 0, 0, [], []], 'nothing was signed, sent or reserved');
+  assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.budgetLedger().keyedAll()], [{ messages: 0, transactions: 0 }, 0, 0, [], []], 'nothing was signed, sent or reserved');
 });
 
 test('no buyer-held seller key, seed or handle is written anywhere after a scripted purchase and close', async t => {
@@ -1321,7 +1325,7 @@ test('a seller request reads the current approval at each stop check', async t =
     await Promise.allSettled(w.visits);
     assert.equal(answer.value?.outcome.code, code, inspect(answer));
     assert.deepEqual(w.seller.requests, isAtPage ? [] : ['begin', 'bootstrap', 'identity', contextChallenge], 'nothing more is sent to the seller');
-    assert.deepEqual([w.sigs, w.node.broadcasts], [{ messages: isAtPage ? 1 : 3, logins: 0, transactions: 0 }, 0], 'and nothing more is signed');
+    assert.deepEqual([w.sigs, w.node.broadcasts], [{ messages: isAtPage ? 1 : 3, transactions: 0 }, 0], 'and nothing more is signed');
   });
 });
 
@@ -1362,7 +1366,7 @@ test('the signed seller session ends when the purchase approval ends', async t =
     const w = await withPolicy(t, (own, operation) => change(w, own, operation)), { adapter, readers } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.equal(answer.code ?? answer.value.outcome.code, 'seller_delegation_invalid', inspect(answer));
-    assert.deepEqual([w.sigs, w.seller.requests, w.node.confirms, w.node.broadcasts], [{ messages: 0, logins: 0, transactions: 0 }, [], 0, 0], 'nothing was signed or sent');
+    assert.deepEqual([w.sigs, w.seller.requests, w.node.confirms, w.node.broadcasts], [{ messages: 0, transactions: 0 }, [], 0, 0], 'nothing was signed or sent');
     assert.equal(readers.operation(savedRows(t, w).lastId()).state.protocol.sessionBegin ?? null, null, 'and no request was saved');
   });
   await t.test('after a restart', async t => {
@@ -1409,14 +1413,14 @@ test('the composed guard uses the saved operation and page selection', async t =
     const log = [], w = await createFactoryWorld(t, { around: aroundGuard({ seen: name => { if (['bind', 'beforeSignature'].includes(name)) log.push([name, usesOf(w)]); } }), onMessageSigned: () => { log.push(['signed', usesOf(w)]); } });
     await buyOnce(w);
     assert.deepEqual(log.slice(0, 12), [0, 1, 2, 3].flatMap(used => [['bind', used], ['beforeSignature', used], ['signed', used + 1]]));
-    assert.deepEqual([w.sigs.messages - w.sigs.logins, w.sigs.transactions], [4, 1]);
+    assert.deepEqual([w.sigs.messages - w.logins.count, w.sigs.transactions], [4, 1]);
   });
   for (const [name, signed] of [['the first signature', 0], ['the third signature', 2]]) await t.test('another chain at the second check before ' + name, async t => {
     const refused = [], w = await createFactoryWorld(t, { around: aroundGuard({ refused, seen: check => { if (check === 'beforeSignature' && w.sigs.messages === signed) w.node.chainIdentity = 'f'.repeat(64); } }) });
     await settle((await w.factory.get()).adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.deepEqual([refused, usesOf(w)], [['identity_mismatch'], signed], 'the guard refused it and saved no use of the approval');
-    assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts], [{ messages: signed, logins: 0, transactions: 0 }, 0, 0], 'nothing more was signed or sent');
+    assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts], [{ messages: signed, transactions: 0 }, 0, 0], 'nothing more was signed or sent');
   });
   await t.test('a page selection is used once', async t => {
     const owners = [];
@@ -1452,7 +1456,7 @@ test("a signature inside the step's deadline goes through and one after it refus
     const w = await createFactoryWorld(t, { around: aroundGuard({ seen: () => delay(100) }) });
     assert.ok(Math.abs(w.clock.now() - performance.now()) > 1e12, 'the two clocks of the guard are far apart');
     await buyOnce(w);
-    assert.equal(w.sigs.messages - w.sigs.logins, 4);
+    assert.equal(w.sigs.messages - w.logins.count, 4);
   });
   // The step ends thirty minutes after the purchase was prepared. `counted` moves the counter that no one can set.
   for (const [name, { ms, at, counted = 0, signed }] of Object.entries({
@@ -1468,7 +1472,7 @@ test("a signature inside the step's deadline goes through and one after it refus
     await settle((await w.factory.get()).adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.deepEqual([isMoved, refused], [true, ['unavailable']]);
-    assert.deepEqual([w.sigs, usesOf(w), w.node.confirms, w.node.broadcasts], [{ messages: signed, logins: 0, transactions: 0 }, signed, 0, 0], 'the key was not used again');
+    assert.deepEqual([w.sigs, usesOf(w), w.node.confirms, w.node.broadcasts], [{ messages: signed, transactions: 0 }, signed, 0, 0], 'the key was not used again');
   });
 });
 
