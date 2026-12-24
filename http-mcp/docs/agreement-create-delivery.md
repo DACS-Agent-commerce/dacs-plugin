@@ -76,8 +76,9 @@ requires its original `wallet-journal.sqlite` on startup.
 ## Upgrade
 
 Schema version 4 requires the two delivery tables with the delivery's fee limit,
-`purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, and the
-two triggers that keep a withdrawn purchase from an approval or a payment handoff. There is no migration.
+`purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, the
+two triggers that keep a withdrawn purchase from an approval or a payment handoff, and the triggers
+that keep a signed payment's grant and prove a native cancellation. There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check

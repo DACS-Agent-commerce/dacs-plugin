@@ -1,7 +1,9 @@
-import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
+import { OperationError } from '@kynesyslabs/dacs-client';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES } from '../../public/portal/agreement-create-limits.mjs';
+import { assertSameContext } from '../sdk/purchase-recovery.mjs';
 import { transaction } from '../store/database.mjs';
-import { ALREADY_FORWARDED, handoffExpiry, RelayAccessError } from './relay-access.mjs';
+import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
 } from './signed-relay-request.mjs';
@@ -79,6 +81,135 @@ function charge({ content }, create) {
     + os(edits[2].amount) + (create ? os(edits[0].amount) : 0n);
 }
 
+// Whether the saved payment, its approval and the purchase's own terms name the same transfer.
+function paymentAgrees(operation, row, approved, wallet) {
+  const { seller, price } = JSON.parse(operation.terms);
+  return row?.kind === 'dem-transfer' && row.payload_hash === digest(JSON.parse(row.payload)) && approved?.terms_hash === operation.terms_hash
+    && sameWallet(approved.signer_address, wallet) && sameWallet(row.from_address, wallet)
+    && sameWallet(row.target, seller.payee) && typeof row.amount_os === 'string' && row.amount_os === price.amountOs;
+}
+
+const exactly = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const CLOSE_KEYS = ['step', 'operationId', 'accountId', 'payer', 'network', 'chainIdentity', 'payloadHash', 'payloadDigest', 'nonceFence', 'ownEntry'];
+const ENTRY_KEYS = ['nonce', 'to', 'amountOs', 'payloadDigest', 'operationId', 'cancelledAt'];
+const CLOSE_EVENTS = ['payment_close_checked', 'payment_failure_checked'];
+
+// The client's digest of a transfer, by which its source journal names it.
+function transferDigest({ type, from, to, amount, data, nonce, timestamp }) {
+  const address = value => '0x' + value.toLowerCase().replace(/^0x/, '');
+  return digest({ type, from: address(from), to: address(to), amount, data, nonce, timestamp });
+}
+
+/**
+ * Returns the frozen synchronous function `closePayment`, which takes the right to pay away from a payment that stopped
+ * before signing. `recovery.get(id)` reads the purchase's recovery row, `binding()` the current startup binding digest,
+ * and `signedLane` is the one lane reader. Invalid dependencies throw TypeError.
+ *
+ * `closePayment` takes exactly CLOSE_KEYS. Step 'close' returns 'closed' only after its own transaction committed, so it
+ * refuses inside another one. It sets the grant's expiry to 0 and deletes its capability; on a closed payment it changes nothing.
+ * Step 'finish' returns 'checked' and only reads, inside the caller's status transaction. `ownEntry` is the source
+ * journal's own cancellation entry or null; a first close takes only null. Any doubt throws OperationError
+ * payment_close_refused, changes nothing and logs the cause.
+ */
+export function createPaymentClose({ db, accounts, recovery, binding, signedLane, now, log } = {}) {
+  const functions = [db?.prepare, accounts?.walletOwner, accounts?.walletLinkGeneration, recovery?.get, binding, signedLane, now, log?.warn];
+  if (!functions.every(fn => typeof fn === 'function')) throw new TypeError('payment_close_input_invalid');
+  const one = sql => { const statement = db.prepare(sql); return id => statement.get(id); };
+  const all = sql => { const statement = db.prepare(sql); return id => statement.all(id); };
+  const purchase = one("SELECT * FROM operations WHERE id=? AND kind='purchase'"), coordinates = one('SELECT * FROM write_coordinates WHERE operation_id=?');
+  const approval = one('SELECT * FROM approvals WHERE operation_id=?'), capability = one('SELECT * FROM relay_capabilities WHERE capability_hash=?');
+  const reportedHash = one('SELECT 1 FROM purchase_wallet_reports WHERE operation_id=? AND tx_hash IS NOT NULL');
+  const usedNonce = one('SELECT 1 FROM wallet_nonce_consumptions WHERE operation_id=?');
+  const history = all('SELECT seq, type, data FROM operation_events WHERE operation_id=? ORDER BY seq');
+  const payGrants = all("SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind='pay'");
+  const admissions = all('SELECT * FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid');
+  const close = db.prepare(`UPDATE signed_relay_grants SET expires_at=0 WHERE capability_hash=? AND operation_id=? AND account_id=? AND approved_hash=?
+    AND kind='pay' AND issuer='handoff' AND lane_stage='signed' AND first_signed_phase='bind' AND expires_at=? AND expires_at>0
+    AND lease_hash IS NULL AND confirmed_hash IS NULL AND confirmed_canonical_hash IS NULL`);
+  const revoke = db.prepare('DELETE FROM relay_capabilities WHERE capability_hash=? AND operation_id=?');
+  const need = (condition, cause) => { if (!condition) throw Object.assign(new Error(cause), { closeCause: cause }); };
+
+  // The buyer, the wallet link and the startup binding are still those the purchase was reserved with.
+  function checkBuyer(input, operation, wallet) {
+    const { operationId, accountId } = input, row = recovery.get(operationId), walletOwner = accounts.walletOwner(wallet);
+    need(operation.account_id === accountId && walletOwner === accountId && sameWallet(wallet, input.payer), 'buyer_differs');
+    need(['active', 'recovered'].includes(row?.state), 'recovery_row_unusable');
+    assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: accounts.walletLinkGeneration(wallet), bindingDigest: binding() });
+  }
+
+  // The handed-over payment is the one named, whole and unchanged, and nothing on record shows that it was sent.
+  function checkPayment(input, operation, terms, wallet) {
+    const { operationId, network, payloadHash, nonceFence, ownEntry } = input, row = coordinates(operationId), expectedNonce = nonceFence + 1;
+    need(contentHash(terms) === operation.terms_hash && terms.network === network && terms.domain.network === network
+      && terms.domain.chainIdentity === input.chainIdentity, 'terms_differ');
+    need(paymentAgrees(operation, row, approval(operationId), wallet) && row.network === network && row.payload_hash === payloadHash
+      && row.nonce_fence === nonceFence && row.expected_nonce === expectedNonce, 'payment_differs');
+    const { content } = JSON.parse(row.payload), { payee } = terms.seller, { amountOs } = terms.price;
+    need(content.nonce === expectedNonce && sameWallet(content.from, wallet) && sameWallet(content.to, payee) && os(content.amount) === BigInt(amountOs)
+      && transferDigest(content) === input.payloadDigest, 'payload_differs');
+    need([row.reported_tx_hash, row.reported_at, row.observation, row.verified_at].every(value => value === null)
+      && !reportedHash(operationId) && !usedNonce(operationId), 'payment_evidence');
+    const events = history(operationId).map(event => ({ ...event, data: JSON.parse(event.data) }));
+    const handed = events.filter(({ type }) => type === 'payment_handoff'), [handoff] = handed;
+    need(handed.length === 1 && events.every(({ seq, data }, index) => seq === index + 1 && object(data)) && handoff.data.nonceFence === nonceFence
+      && handoff.data.expectedNonce === expectedNonce && handoff.data.payloadHash === payloadHash, 'history_broken');
+    need(!events.some(({ seq, type, data }) => CLOSE_EVENTS.includes(type) || (seq > handoff.seq
+      && (data.txHash != null || data.hashNamed === true || data.nonce > nonceFence))), 'payment_evidence');
+    need(ownEntry === null || (exactly(ownEntry, ENTRY_KEYS) && ownEntry.nonce === expectedNonce && sameWallet(ownEntry.to, payee) && ownEntry.amountOs === amountOs
+      && ownEntry.payloadDigest === input.payloadDigest && ownEntry.operationId === operationId
+      && new Date(ownEntry.cancelledAt).toISOString() === ownEntry.cancelledAt), 'own_entry_differs');
+  }
+
+  // The purchase's only pay grant, with a bind as its first admission and nothing beyond one signature request.
+  function heldGrant({ operationId, accountId, payloadHash }, wallet) {
+    const grants = payGrants(operationId), [grant] = grants, at = now();
+    need(signedLane({ operationId, kind: 'pay' }) === 'signed', 'lane_unsigned');
+    need(grants.length === 1 && isHash(grant.capability_hash) && grant.issuer === 'handoff' && grant.lane_stage === 'signed' && grant.first_signed_phase === 'bind'
+      && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at && grant.account_id === accountId
+      && sameWallet(grant.wallet, wallet) && grant.approved_hash === payloadHash, 'grant_differs');
+    need(grant.lease_hash === null && grant.confirmed_hash === null && grant.confirmed_canonical_hash === null, 'grant_leased');
+    const rows = admissions(grant.capability_hash);
+    need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at
+      && rows.every((row, index) => isHash(row.auth_hash) && isHash(row.request_hash) && Number.isSafeInteger(row.admitted_at) && row.admitted_at <= at
+        && (index === 0 || row.admitted_at >= rows[index - 1].admitted_at)), 'admissions_broken');
+    need(rows.every(({ phase }) => phase === 'bind' || phase === 'signature') && rows.filter(({ phase }) => phase === 'signature').length <= 1, 'admitted_beyond_signature');
+    return grant;
+  }
+
+  function run(input) {
+    need(exactly(input, CLOSE_KEYS) && ['close', 'finish'].includes(input.step) && ['operationId', 'accountId', 'payer', 'network', 'chainIdentity']
+      .every(key => typeof input[key] === 'string' && input[key]) && isHash(input.payloadHash) && isHash(input.payloadDigest)
+      && Number.isSafeInteger(input.nonceFence) && input.nonceFence >= 0, 'input_invalid');
+    const { step, operationId, accountId, payloadHash } = input;
+    need(db.isTransaction === (step === 'finish'), 'transaction_misplaced');
+    return transaction(db, () => {
+      const operation = purchase(operationId);
+      need(operation && ['payment_handoff', 'payment_uncertain'].includes(operation.status), 'purchase_state');
+      const terms = JSON.parse(operation.terms), { wallet } = terms.buyer;
+      checkBuyer(input, operation, wallet);
+      checkPayment(input, operation, terms, wallet);
+      const grant = heldGrant(input, wallet), key = grant.capability_hash, relay = capability(key);
+      if (grant.expires_at === 0) {
+        need(relay === undefined, 'half_closed');
+        return step === 'close' ? 'closed' : 'checked';
+      }
+      need(step === 'close' && input.ownEntry === null, 'not_closed');
+      need(relay?.account_id === accountId && relay.operation_id === operationId && sameWallet(relay.wallet, wallet)
+        && relay.phases === RELAY_PHASES.join(','), 'capability_differs');
+      need(close.run(key, operationId, accountId, payloadHash, grant.expires_at).changes === 1 && revoke.run(key, operationId).changes === 1, 'close_lost');
+      return 'closed';
+    });
+  }
+
+  return Object.freeze(function closePayment(input) {
+    try { return run(input); }
+    catch (error) {
+      log.warn('payment_close_refused', { step: input?.step === 'finish' ? 'finish' : 'close', cause: error?.closeCause ?? (error instanceof OperationError ? error.code : 'record_unreadable') });
+      throw new OperationError('payment_close_refused', 'This payment is still unresolved. The wallet remains held.');
+    }
+  });
+}
+
 function validAccess(access) {
   return typeof access?.operationId === 'string' && isHash(access.capabilityHash) && typeof access.recheck === 'function';
 }
@@ -122,13 +253,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
 
   // Grant issuance and each subsequent authority check read the same approved rows.
   function paymentRows(operation, wallet, at) {
-    const row = coordinates.get(operation.id), approved = approval.get(operation.id);
-    const { seller, price } = JSON.parse(operation.terms);
-    const expiry = handoffExpiry(operation.handoff_expires_at);
-    requireRelay(operation.status === 'payment_handoff' && expiry > at && row?.kind === 'dem-transfer'
-      && row.payload_hash === digest(JSON.parse(row.payload)) && approved?.terms_hash === operation.terms_hash
-      && sameWallet(approved.signer_address, wallet) && sameWallet(row.from_address, wallet)
-      && sameWallet(row.target, seller.payee) && typeof row.amount_os === 'string' && row.amount_os === price.amountOs);
+    const row = coordinates.get(operation.id), expiry = handoffExpiry(operation.handoff_expires_at);
+    requireRelay(operation.status === 'payment_handoff' && expiry > at && paymentAgrees(operation, row, approval.get(operation.id), wallet));
     return { row, hash: row.payload_hash, expiry };
   }
 
@@ -260,8 +386,11 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       }
       advance(grant, read);
       if (at < nextSweep) return null;
+      // A signed payment without a lease keeps its admissions: createPaymentClose needs its first bind. At most AUTH_LIMIT rows each.
       db.prepare(`DELETE FROM signed_relay_auth WHERE auth_hash IN
-        (SELECT auth_hash FROM signed_relay_auth WHERE admitted_at < ? ORDER BY admitted_at LIMIT ?)`)
+        (SELECT a.auth_hash FROM signed_relay_auth a WHERE a.admitted_at < ? AND NOT EXISTS (SELECT 1 FROM signed_relay_grants g
+          WHERE g.capability_hash = a.capability_hash AND g.kind = 'pay' AND g.lane_stage = 'signed' AND g.lease_hash IS NULL)
+          ORDER BY a.admitted_at LIMIT ?)`)
         .run(at - AUTH_RETENTION_MS, SWEEP_LIMIT);
       return at;
     });

@@ -207,6 +207,10 @@ function rollback(w, work) {
   const undo = Error('discard the test change');
   assert.throws(() => transaction(w.db, () => { work(); throw undo; }), error => error === undo);
 }
+// Drops the store's own guards on a signed payment, so that a check is seen to refuse a changed row by itself. Only inside rollback().
+function unguard(w) {
+  for (const name of ['signed_payment_fixed', 'native_payment_cancel_proven']) w.db.exec('DROP TRIGGER ' + name);
+}
 
 test('the lane reader and payment grant share one durable signed predicate', t => {
   const w = setup(t, { path: join(directory(t), 'state') }), query = { operationId, kind: 'pay' };
@@ -425,7 +429,7 @@ test('final authorization accepts only the registered transport a current bindin
     "UPDATE write_coordinates SET payload='{}'", "UPDATE write_coordinates SET payload_hash='other'",
     'DELETE FROM approvals', 'UPDATE signed_relay_grants SET expires_at=1', 'DELETE FROM signed_relay_auth',
     "UPDATE signed_relay_grants SET lane_stage='unsigned', first_signed_phase=null WHERE kind='pay'"]) {
-    rollback(w, () => { w.db.exec(sql); denies(check); });
+    rollback(w, () => { unguard(w); w.db.exec(sql); denies(check); });
   }
   p.send(p.claim(tx.hash));
   const final = p.callback(p.send(broadcast(tx)));
@@ -517,7 +521,7 @@ test('the broadcast claim is admitted once for the retained confirmed hash and n
     const send = p.callback(p.send(broadcast(tx)));
     assert.equal(send(), true);
     rollback(w, () => { w.db.exec("DELETE FROM signed_relay_auth WHERE phase='broadcast'"); denies(send); });
-    rollback(w, () => { w.run('UPDATE signed_relay_grants SET confirmed_hash=?', TX_HASH); denies(send); });
+    rollback(w, () => { unguard(w); w.run('UPDATE signed_relay_grants SET confirmed_hash=?', TX_HASH); denies(send); });
     const again = lane(restart(t, w), p.relay, kind);
     again.refuse(claim, 'refused', w.header());
     again.refuse(confirm(tx), elsewhere, w.header());

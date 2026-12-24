@@ -162,6 +162,8 @@ test('a database made before the confirmed hash column is refused with a clear m
   const file = databaseFile(t), db = file.open();
   seedPurchase(db, { operationId });
   db.exec("UPDATE operations SET status='approved'");
+  // A file that old has none of the triggers that read this table.
+  for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND sql LIKE '%signed_relay_grants%'").all()) db.exec(`DROP TRIGGER ${name}`);
   if (schema(db).some(({ sql }) => sql.includes('confirmed_canonical_hash'))) db.exec('ALTER TABLE signed_relay_grants DROP COLUMN confirmed_canonical_hash');
   db.prepare(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at,lane_stage,first_signed_phase)
     VALUES ('held',?,'acct-relay',?,'pay','approved','handoff',123,'signed','bind')`).run(operationId, BUYER);

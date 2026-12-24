@@ -23,7 +23,7 @@ import { NODE_ORIGIN, accountOf, postJson, prepareArgs, recordingClient, recover
 const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
 // Room for the further open purchases some tests make for one buyer.
 const ROOM = { purchaseLimits: { ...PURCHASE_LIMITS, maxUnpaidPerAccount: 4, maxUnpaidPerWallet: 4 } };
-const PROTOCOL_MEMBERS = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'signedLane', 'walletAgreement'];
+const PROTOCOL_MEMBERS = ['closePayment', 'demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'signedLane', 'walletAgreement'];
 
 const sourceClosed = (source) => source.observeBinding().then(() => false, (error) => error?.code === 'transport_closed');
 const calls = (world, name) => world.captured.native.filter((call) => call.name === name);
@@ -103,7 +103,8 @@ test('a paid prepare through the admitted session returns terms that name native
   assert.equal(protocol.sellerAgent, SELLER_ENDPOINT);
   assert.deepEqual(protocol.transportBinding, dacsProtocol.walletAgreement.sourceCapability.transportBinding);
 
-  // The protocol gets exactly the eight inputs, each made once for this session from the session's own references.
+  // The protocol gets exactly the eight inputs, each made once for this session from the session's own references, and the
+  // composition's one payment close.
   assert.deepEqual(Reflect.ownKeys(dacsProtocol).sort(), PROTOCOL_MEMBERS);
   assert.deepEqual([world.captured.protocols.length, world.captured.services.size], [1, 1]);
   const made = Object.fromEntries(NATIVE_SESSION_PARTS.map(({ name }) => {

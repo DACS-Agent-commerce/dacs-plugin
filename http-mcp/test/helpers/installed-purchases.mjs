@@ -8,7 +8,10 @@ import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import * as client from '@kynesyslabs/dacs-client';
 import { createKeylessEvidenceSource } from '@kynesyslabs/dacs-client/node-wallet';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { transaction } from '../../src/store/database.mjs';
 import { createChallengeService, PURPOSES } from '../../src/wallet/challenges.mjs';
+import { RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
+import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
 import { fixtureLocator } from '../fixtures/listings.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { BUYER_LIMITS, createAnsweringSeller, payableParts, seedDelegatedPurchase } from './answering-seller.mjs';
@@ -72,6 +75,7 @@ function signedPayment(buyer, { content: draft }) {
  * requests with that message through and fails the rest.
  * `service.prepare` starts another purchase from the seller's Listing; only the Listing's own chain and directory checks are left out.
  * `calls` lists, in order, what the service asked of the chain reader and the Listing verifier. `sellerRequests` lists the seller's.
+ * A payment that `approve()` hands over also gets the page's payment access, `relay`, as the server's route issues it.
  */
 export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {} } = {}) {
   // The client checks an approval link against the real time too, so the test clock starts there, on a whole second as block times are.
@@ -117,7 +121,19 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, verifier, protocol,
       accounts: { walletOwner: world.accounts.walletOwner, listWallets: () => [{ address: buyer.address }] }, purposes: PURPOSES, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
       challenges: createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now }), config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' } });
-    Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service });
+    const signedLane = createSignedLaneReader({ db }), { relayAccess, accounts, delivery } = world;
+    const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: held.transport,
+      currentBinding: () => ({ current: true, binding: held.admission.binding }), stopped, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: clock.now });
+    Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service, signedLane, admission });
+  }
+  // The page's payment access, as the server's handoff route issues it with the payload: a capability and its pay grant.
+  function grantPayment(operationId) {
+    const { db, world, admission } = opened;
+    return transaction(db, () => {
+      const relay = world.relayAccess.mint({ operationId, phases: RELAY_PHASES });
+      admission.grantPayment({ operationId, relay });
+      return relay;
+    });
   }
   function close() {
     opened.world.close();
@@ -138,7 +154,8 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
       // The buyer's payment approval, which goes on to the payment handoff.
       async approve() {
         const { challengeId, message } = await opened.service.issueApprovalChallenge({ ...handoff, address: buyer.address });
-        return opened.service.approve({ ...handoff, challengeId, signature: buyer.signHex(message) });
+        const answer = await opened.service.approve({ ...handoff, challengeId, signature: buyer.signHex(message) });
+        return answer.payload ? { ...answer, relay: grantPayment(id) } : answer;
       },
       report: result => opened.service.reportWalletResult({ ...handoff, ...result }),
       recheck: () => opened.service.protocolRecheck(handoff),
