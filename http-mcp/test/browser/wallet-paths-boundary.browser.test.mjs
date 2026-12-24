@@ -366,7 +366,6 @@ test('lost confirmation and broadcast answers close their stages without retry',
   }
 });
 
-import { setImmediate as turn } from 'node:timers/promises';
 import { FENCE_TIMEOUT_MS } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
 import { readFile } from 'node:fs/promises';
 import { transactionWallet as wallet } from '../helpers/tp1-transaction-wallet.mjs';
