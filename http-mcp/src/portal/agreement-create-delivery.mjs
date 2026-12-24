@@ -7,8 +7,10 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { agreementRequestHash, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
-import { walletLane } from './agreement-create-lane.mjs';
+import { canonicalWithPreserved, createLaneView, walletLane } from './agreement-create-lane.mjs';
 import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
+import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
+import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
 import { transaction } from '../store/database.mjs';
 
 /** Maximum recovery passes retained for one delivery. */
@@ -111,14 +113,16 @@ export function retainedRetirementBinding(row) {
 
 /**
  * Creates the synchronous app store and the client's immediate wallet handoff. Store errors propagate. `signedLane` is
- * the signed relay's lane reader, or null; a recovery pass on a lane it reports signed is refused.
+ * the signed relay's lane reader; without one the call throws TypeError. A recovery pass on a lane it reports signed is refused.
  */
-export function createAgreementCreateDelivery({ db, starts, gates, now = () => Date.now(), random = randomBytes, signedLane = null }) {
+export function createAgreementCreateDelivery({ db, starts, gates, signedLane, now = () => Date.now(), random = randomBytes }) {
+  if (typeof signedLane !== 'function') throw new TypeError('signed_lane_reader_missing');
   const stored = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
   const signedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND wallet = ?
     AND lane_stage = 'signed' AND confirmed_hash = ?`);
   const purchase = db.prepare("SELECT * FROM operations WHERE id = ? AND kind = 'purchase'");
   const byJob = db.prepare("SELECT id FROM operations WHERE job_id = ? AND kind = 'purchase'");
+  const createClaims = db.prepare("SELECT data FROM operation_events WHERE operation_id = ? AND type = 'protocol_wallet_anchor_claimed'");
   const insert = db.prepare(`INSERT INTO agreement_create_deliveries
     (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)`);
@@ -128,6 +132,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     WHERE operation_id = ? AND state = 'issued' AND start_record_id = ?`);
   const eventRows = db.prepare('SELECT * FROM agreement_create_events WHERE delivery_id = ? ORDER BY seq');
   const eventInsert = db.prepare('INSERT INTO agreement_create_events VALUES (?, ?, ?, ?, ?)');
+  const asking = new Set();
   const expiry = (operation, start) => Math.min(start.expiresAt, Date.parse(operation.handoff_expires_at), Date.parse(operation.expires_at));
   const live = (operation, start) => Boolean(operation && start && starts.current(operation.id)?.id === start.id && starts.get(start.id)
     && start.operationId === operation.id && start.accountId === operation.account_id && start.termsHash === operation.terms_hash
@@ -136,7 +141,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   const events = deliveryId => eventRows.all(deliveryId).map(row => ({ seq: row.seq, kind: row.kind, body: JSON.parse(row.body), createdAt: row.created_at }));
   function append(deliveryId, kind, body) {
     const seq = (db.prepare('SELECT max(seq) AS seq FROM agreement_create_events WHERE delivery_id = ?').get(deliveryId).seq ?? 0) + 1;
-    eventInsert.run(deliveryId, seq, kind, canonicalize(body), new Date(now()).toISOString());
+    const preserve = kind === 'browser-stage' ? body?.record?.signedTransaction?.content : null;
+    eventInsert.run(deliveryId, seq, kind, canonicalWithPreserved(body, preserve), new Date(now()).toISOString());
     return seq;
   }
   // The purchase path is held unless its gate answers exactly false.
@@ -153,14 +159,20 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     const cause = gates.bindingCause();
     return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
+  const wasFetched = operationId => stored.get(operationId)?.state === 'claimed';
+  function signedCreate(operationId) {
+    try { const state = signedLane({ operationId, kind: 'create' }); if (state === 'signed' || state === 'unsigned') return { provenSigned: state === 'signed', mayBeSigned: state === 'signed' }; } catch {}
+    return { provenSigned: false, mayBeSigned: true };
+  }
   function effectAuthority(operationId) {
     const refusal = gate();
     if (refusal) return { ok: false, reason: refusal };
     if (gates.recoveryHeld?.(operationId)) return { ok: false, reason: 'recovery_held' };
-    const row = stored.get(operationId), operation = purchase.get(operationId);
-    const pass = row && events(row.delivery_id).findLast(event => event.kind === 'pass');
+    const row = stored.get(operationId), operation = purchase.get(operationId), retained = row ? events(row.delivery_id) : [];
+    const pass = retained.findLast(event => event.kind === 'pass');
     const start = row && starts.get(pass?.body.startRecordId ?? row.start_record_id);
-    const reason = row?.state !== 'claimed' ? 'not_claimed' : closed(operation) ? 'closed'
+    const withdrawn = isWithdrawn(operation) && !signedCreate(operationId).provenSigned;
+    const reason = withdrawn ? APPROVAL_WITHDRAWN : row?.state !== 'claimed' ? 'not_claimed' : retirementBlocks(retained) ? 'evidence_conflict' : closed(operation) ? 'closed'
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };
   }
@@ -168,6 +180,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     try {
       return transaction(db, () => {
         const row = stored.get(operationId), operation = purchase.get(operationId);
+        if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
         if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
         beforeBind?.();
         if (!rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes) return false;
@@ -203,6 +216,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       const terms = operation && JSON.parse(operation.terms);
       if (!operation || operation.job_id !== value.jobId || value.owner !== `did:demos:agent:${terms.buyer.wallet.slice(2)}`
         || value.network !== terms.network || closed(operation) || !(Date.parse(operation.handoff_expires_at) > now())) return refused('delivery_unbound');
+      if (isWithdrawn(operation)) return refused(APPROVAL_WITHDRAWN);
       if (stored.get(operation.id)) return refused('outcome_unknown');
       if (JSON.parse(operation.state).protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
       const deliveryId = gates.deliveryIdFor ? gates.deliveryIdFor(operation.id) : random(16).toString('base64url');
@@ -215,10 +229,12 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     requireOpen(operationId);
     return transaction(db, () => {
       const row = stored.get(operationId), operation = purchase.get(operationId);
+      if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       if (!row) fail('delivery_missing');
       const state = closed(operation) ? 'closed' : row.state === 'claimed' ? 'claimed'
         : !live(operation, start) || row.start_record_id !== start.id || row.claim_expires_at <= now() ? 'expired' : null;
       if (state) return { delivery: { id: row.delivery_id, state } };
+      if ([...asking].some(call => call.operationId === operationId)) fail('claim_conflict');
       consume();
       const journalCapability = random(32).toString('base64url');
       if (take.run(capabilityHash(journalCapability), new Date(now()).toISOString(), operationId, start.id).changes !== 1) fail('claim_conflict');
@@ -272,6 +288,45 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     catch (error) { if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error; }
     return row.account_id === accountId && hash === row.request_hash ? answer(true, { state: row.state, requestHash: row.request_hash }) : answer(false, null);
   }
+  /**
+   * Whether the purchase only waits for its wallet to fetch the one saved request. The purchase, the claim the client saved for
+   * this request and the request itself are read in the same tick and must agree: open and in time, the Agreement signed, no
+   * seller-side suspension, and no other Start holding the request. False for anything else, a failed read included.
+   */
+  function awaitsFetch(operationId) {
+    try {
+      const row = stored.get(operationId), operation = purchase.get(operationId);
+      if (row?.state !== 'issued' || operation?.status !== 'agreement_pending' || gate() || gates.recoveryHeld?.(operationId)) return false;
+      if (![operation.expires_at, operation.handoff_expires_at].every(at => Date.parse(at) > now())) return false;
+      const { protocol: p } = JSON.parse(operation.state), claims = createClaims.all(operationId);
+      return p.stage === 'agreement-signing' && Boolean(p.signatures) && p.walletAnchorClaimed === true
+        && !p.walletAnchorReceipt && !p.sellerSuspension && !p.bootstrapEnd
+        && row.wallet === JSON.parse(operation.terms).buyer.wallet && row.terms_hash === operation.terms_hash
+        && releaseRecord({ accountId: operation.account_id, operationId }).complete
+        && claims.length === 1 && JSON.parse(claims[0].data).requestHash === row.request_hash
+        && (row.start_record_id === null || (row.start_record_id === starts.current(operationId)?.id && row.claim_expires_at > now()));
+    } catch { return false; }
+  }
+  // Whether a wallet has the request and its lane in `journal` holds neither the signed CREATE as the client takes it nor a later
+  // one. The client would end such a purchase as rejected. A failed read counts, a request proven never signed does not. A held
+  // purchase does not either: its hold refuses the step before the client is asked.
+  async function fetchedUnproven(operationId, journal) {
+    const row = stored.get(operationId), operation = purchase.get(operationId);
+    if (held() || gates.recoveryHeld?.(operationId) || row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
+    try {
+      const request = JSON.parse(Buffer.from(row.request_bytes)), { content } = request.transaction;
+      const { nonce, hash, approved, signedTransaction: signed } = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));
+      return !(nonce > content.nonce || (['owner', 'logicalAddress', 'contentHash', 'envelopeHash', 'artifactKind'].every(key => approved[key] === request[key])
+        && canonicalize(approved.transaction.content) === canonicalize(content) && signed.hash === hash && sha256Hex(JSON.stringify(signed.content)) === hash
+        && signed.signature.type === 'ed25519' && verifyDemosSignature({ address: row.wallet, message: hash, signature: signed.signature.data })));
+    } catch { return true; }
+  }
+  /** Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet. No wallet fetches the request before `ask()` is over. */
+  async function askClient({ operationId, journal, ask, readBack }) {
+    const call = { operationId };
+    asking.add(call);
+    try { return await (awaitsFetch(operationId) || await fetchedUnproven(operationId, journal) ? readBack() : ask()); } finally { asking.delete(call); }
+  }
   /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
   function provenUnfetched(operationId) {
     const operation = purchase.get(operationId);
@@ -290,7 +345,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       const retained = events(row.delivery_id), latest = latestRetirement(retained);
       // A concurrent request can finish while this one waits for the node.
       if (latest?.state === 'retired') return { state: 'retired' };
-      if (retained.some(({ kind, body }) => kind === 'browser-stage' && body.stage === 'broadcast-accepted')
+      if (signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');
+      if (retained.some(({ kind, body }) => kind === 'result' || (kind === 'browser-stage' && body.stage === 'broadcast-accepted'))
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
         || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
         || (retirementStarted(retained) && ((hash === null && history.length === 0)
@@ -312,9 +368,10 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   function appendPass({ operationId, start, hash, history, mintRelay, beforeAppend = null }) {
     requireOpen(operationId);
     return transaction(db, () => {
-      // A lane that signed through the relay is read back only: no pass, no capability.
-      if (signedLane?.({ operationId, kind: 'create' }) === 'signed') fail('signed_relay_recovery_unavailable');
       const row = stored.get(operationId), operation = purchase.get(operationId);
+      if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
+      // A lane that signed through the relay is read back only: no pass, no capability.
+      if (signedLane({ operationId, kind: 'create' }) === 'signed') fail('signed_relay_recovery_unavailable');
       if (row?.state !== 'claimed') fail('not_claimed');
       if (closed(operation)) fail('closed');
       if (!live(operation, start)) fail('start_not_live');
@@ -342,7 +399,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
+    forOperation, releaseRecord, awaitsFetch, askClient, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

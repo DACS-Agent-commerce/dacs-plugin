@@ -106,6 +106,19 @@ test('production start.mjs covers only a matching testnet purchase once SDK purc
   assert.deepEqual([w.dialogs.length, w.signed.length], [1, 1]);
 });
 
+test('production start.mjs returns the answer of the Start sequence itself', async (t) => {
+  t.mock.method(Date, 'now', () => now);
+  const w = await open({ sdk: true }), answer = Object.freeze({ status: 'awaiting_approval' }), json = stageStartAnswer(testnet);
+  json.start = { ...json.start, delegation: null, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } };
+  page.bounded = async (_url, opts) => {
+    assert.equal(opts.accept(json, { status: 200 }), true);
+    return { status: 200, json };
+  };
+  const result = await start.run({ id: testnet.view.id, token: 'token', address: testnet.wallet, api: async () => ({}), recheck: async () => answer, log() {} });
+  assert.strictEqual(result, answer);
+  assert.deepEqual([w.dialogs, w.signed], [[], []]);
+});
+
 test('a testnet Start checks its app-session authorization against the approved record before dialog or signing', async (t) => {
   t.mock.method(Date, 'now', () => now);
   const { payload } = testnet.start.delegation;
