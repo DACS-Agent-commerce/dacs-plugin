@@ -11,9 +11,11 @@ A native payment is handed out in three steps, each saved in a transaction of it
 3. The server saves the relay capability together with the payment grant, for the
    payment that was marked with this id. Only then does the page get the payment.
 
-A server that has no signed relay admission saves no mark and no grant. Before it gives out
-a payment that an earlier run marked, it saves `payment_handout_ungranted`, so that mark
-does not count any more. It gives nothing out once the mark is closed.
+A server with SDK purchases on that has no signed relay admission gives no payment out: it
+answers `not_configured` before the client is asked. Any other server without that admission
+saves no mark and no grant. Before it gives out a payment that an earlier run marked, it saves
+`payment_handout_ungranted`, so that mark does not count any more. It gives nothing out once
+the mark is closed.
 
 | Saved | The signed lane reader says | What frees the wallet |
 | --- | --- | --- |
@@ -51,7 +53,8 @@ request and never got a lease (`purchase-recovery.md`). These stay held after a 
 
 ## The close of a signed payment in the running server
 
-The server hands its closing action to the purchase client as `closePayment`. The installed
+The server hands each buyer session's purchase client a closing action, `closePayment`, that
+finds only that session's own purchases. The installed
 client does not call it yet, so while the server runs, a cancel of a payment that a wallet
 request signed answers `payment_uncertain` and the wallet stays held until a restart. What
 is missing is in the client:
