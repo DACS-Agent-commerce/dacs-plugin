@@ -45,6 +45,7 @@ const [
   { fixtureListing },
   { createFakeClock, createFakeLocks },
   { Demos, validateMnemonic },
+  { saveRow },
 ] = await Promise.all([
   import('@kynesyslabs/dacs'),
   import('@kynesyslabs/dacs/wire'),
@@ -76,6 +77,7 @@ const [
   import('./fixtures/listings.mjs'),
   import('./helpers/wallet-fence-doubles.mjs'),
   import('../public/portal/embedded-wallet/demos-runtime.mjs'),
+  import('./helpers/switch-on-world.mjs'),
 ]);
 
 const portalDir = new URL('../public/portal/', import.meta.url);
@@ -347,6 +349,7 @@ async function createDirectDriver(t, { clock = { now: () => Date.now() }, node =
     const id = operation.id;
     const handoffExpiresAt = new Date(Math.max(clock.now(), Date.now()) + HOUR).toISOString();
     db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, useJobId, id);
+    saveRow(h, { operationId: id, accountId, wallet: address });
     switchOn.reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementSubmit' });
 
     // Queue unsigned delivery via operation wallet (or bridge.anchor).
@@ -1259,6 +1262,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     const opId = operation.id;
     const handoffExpiresAt = new Date(Math.max(d.clock.now(), Date.now()) + HOUR).toISOString();
     d.h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, jobId, opId);
+    saveRow(d.h, { operationId: opId, accountId: d.accountId, wallet: d.address });
     d.h.app.services.switchOn.reserveEffectIds({ operationId: opId, accountId: d.accountId, wallet: d.address, effect: 'agreementSubmit' });
 
     const bridge = createPurchaseWalletBridge({

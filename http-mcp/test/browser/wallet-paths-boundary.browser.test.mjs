@@ -1562,7 +1562,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     assert.match(text, /This payment may have been sent/, label);
     assert.ok(text.includes(PAYMENT_UNKNOWN), `${label}: ${text}`);
     assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid|Send payment from wallet/, label);
-    assert.deepEqual(page.buttons(), ['Check this payment in your wallet'], label);
+    assert.deepEqual(page.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps'], label);
     assert.deepEqual(JSON.parse(page.shared.getItem('dacs:payment:purchase')), { nonce: 1, txHash: null }, label);
   }
 

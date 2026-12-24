@@ -34,6 +34,7 @@ const [
   { createFakeClock, createFakeLocks },
   { approvePayment, createRequest, issue, lane, paymentContent, signedWorld },
   { Demos, validateMnemonic },
+  { saveRow },
 ] = await Promise.all([
   import('@kynesyslabs/dacs'),
   import('@kynesyslabs/dacs/wire'),
@@ -58,6 +59,7 @@ const [
   import('./helpers/wallet-fence-doubles.mjs'),
   import('./helpers/signed-relay-world.mjs'),
   import('../public/portal/embedded-wallet/demos-runtime.mjs'),
+  import('./helpers/switch-on-world.mjs'),
 ]);
 
 const portalDir = new URL('../public/portal/', import.meta.url);
@@ -276,6 +278,7 @@ async function runRealSignedAgreementFlow(t, { targetBytes = null, jobId = c0.in
   const opId = operation.id;
   const handoffExpiresAt = new Date(Math.max(clock.now(), Date.now()) + HOUR).toISOString();
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, jobId, opId);
+  saveRow(h, { operationId: opId, accountId, wallet: buyerAddress });
   h.app.services.switchOn.reserveEffectIds({ operationId: opId, accountId, wallet: buyerAddress, effect: 'agreementSubmit' });
 
   const openedSources = [];
@@ -481,6 +484,7 @@ test('non-roundtripping key order is refused before signing or sending, and tamp
   });
   const opId = operation.id;
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(new Date(Math.max(clock.now(), Date.now()) + HOUR).toISOString(), c0.input.jobId, opId);
+  saveRow(h, { operationId: opId, accountId, wallet: buyerAddress });
   h.app.services.switchOn.reserveEffectIds({ operationId: opId, accountId, wallet: buyerAddress, effect: 'agreementSubmit' });
 
   const { switchOn, clientJournal } = h.app.services;
@@ -596,6 +600,7 @@ test('browser read-after-put refuses reordered signedTransaction.content with jo
   });
   const opId = operation.id;
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(new Date(Math.max(clock.now(), Date.now()) + HOUR).toISOString(), c0.input.jobId, opId);
+  saveRow(h, { operationId: opId, accountId, wallet: buyerAddress });
   h.app.services.switchOn.reserveEffectIds({ operationId: opId, accountId, wallet: buyerAddress, effect: 'agreementSubmit' });
 
   const { switchOn, clientJournal } = h.app.services;
@@ -843,6 +848,7 @@ test('largest allowed Agreement passes mounted relay check and broadcast, and on
   });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, overOp.id);
   const { switchOn, clientJournal } = h.app.services;
+  saveRow(h, { operationId: overOp.id, accountId, wallet: overAddr });
   switchOn.reserveEffectIds({ operationId: overOp.id, accountId, wallet: overAddr, effect: 'agreementSubmit' });
   const { delivery, starts } = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
   const queued = await delivery.walletFactoryFor(overOp.id)().request({ method: 'sendTransaction', params: [makeOverReq(exactArt, 0)] }, { feeCeilingOs: PAID_WRITE_FEE_CEILING_OS });
