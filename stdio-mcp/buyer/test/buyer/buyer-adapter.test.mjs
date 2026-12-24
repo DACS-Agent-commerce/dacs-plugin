@@ -24,7 +24,7 @@ async function open(t) {
 const only = async (t, role, job) => (await open(t)).run(role, job);
 /** What creating one purchase touches: one Listing read, its check here and in the client, one text and one page. The fee is read here, and by
  * the client when it saves the purchase and when it makes the text. */
-const CREATED = { listing: 1, verifier: 2, fee: 3, operations: 1, prompts: 1, cards: 1, terminals: 1 }, IN_PROGRESS = { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false, next: 'resume', message: null };
+const CREATED = { listing: 1, verifier: 2, fee: 3, operations: 1, prompts: 1, cards: 1, terminals: 1 }, IN_PROGRESS = { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: false, next: 'none', message: null };
 /** What a repeat says about a purchase that ended without a yes. The saved purchase does not say whether the person declined or did not answer. */
 const NOT_GIVEN = { code: 'approval_not_given', message: 'This purchase ended before anything was sent, and nothing was paid.' };
 
@@ -201,7 +201,7 @@ test('a cancel refused because time ran out still ends the purchase', async t =>
   // Without a finished purchase there is nothing new to start.
   assert.deepEqual([noAccess.first.code, noAccess.first.status, noAccess.first.retry, noAccess.last], ['approval_declined', 'agreement_pending', 'none', 'protocol_seller_session_begin_requested']);
   assert.deepEqual([noAccess.again.code, noAccess.again.class], ['purchase_in_progress', 'progress']);
-  assert.deepEqual([moved.first.code, moved.first.status, moved.first.retry, moved.again.retry], ['approval_declined', 'broadcast_reported', 'none', 'resume']);
+  assert.deepEqual([moved.first.code, moved.first.status, moved.first.retry, moved.again.retry], ['approval_declined', 'broadcast_reported', 'none', 'none']);
   // A payment result cannot come from a purchase that was never approved, so it is shown as it is saved.
   assert.deepEqual([settled.first.class, settled.first.code, settled.first.retry], ['readback-only', 'payment_failed', 'none']);
 });
@@ -410,7 +410,7 @@ test("status reports the client's readback state and never reports paid from loc
     // The history holds a reported payment here, and the journal a claimed one. Neither is a result.
     assert.deepEqual([row.purchaseId, row.status], [purchaseId, status]);
     assert.ok(['unknown', 'readback-only'].includes(row.class), `${status}: ${row.class}`);
-    assert.ok(['resume', 'none'].includes(row.retry) && row.transportInvoked === null && row.message === null, status);
+    assert.ok(row.retry === 'none' && row.transportInvoked === null && row.message === null, status);
   }
   assert.deepEqual([unknown.code, malformed.code], ['purchase_not_found', 'purchase_id_invalid']);
 });
@@ -440,13 +440,13 @@ const answers = () => shared ??= (async () => {
   const fixture = await createScenarioFixture();
   try { const given = await resultOf(fixture, scenario, { role: 'answers', purchaseLimits: MANY }); return { ...given.views, again: await resultOf(fixture, scenario, { role: 'statusAgain', id: given.id }) }; } finally { await fixture.dispose(); }
 })();
-const shows = ({ class: cls, code, retry, transportInvoked, message }) => ({ class: cls, code, retry, transportInvoked, message }), UNKNOWN = { class: 'unknown', code: 'payee_unknown', retry: 'resume', transportInvoked: true, message: null };
+const shows = ({ class: cls, code, retry, transportInvoked, message }) => ({ class: cls, code, retry, transportInvoked, message }), UNKNOWN = { class: 'unknown', code: 'payee_unknown', retry: 'none', transportInvoked: true, message: null };
 
 test("a first request's authenticated refusal is reported as refused when no earlier request was made", async () => {
   assert.deepEqual(shows((await answers()).first), { class: 'refused', code: 'payee_unknown', retry: 'none', transportInvoked: true, message: null });
 });
-test('status on that purchase is not refused, releases nothing and shows unknown with retry resume', async () => {
-  assert.deepEqual(shows((await answers()).status), { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: null, message: null });
+test('status on that purchase is not refused, releases nothing and shows unknown without a retry', async () => {
+  assert.deepEqual(shows((await answers()).status), { class: 'unknown', code: 'purchase_in_progress', retry: 'none', transportInvoked: null, message: null });
 });
 test('one clean restart shows the same status as before the restart', async () => {
   const { status, again } = await answers();
@@ -555,7 +555,7 @@ test('once a request may have left, buy answers a view and never a refusal', asy
     assert.notEqual(row.retry, 'explicit-new', name);
     assert.equal(row.message?.includes('Nothing was signed') ?? false, false, name);
   }
-  assert.deepEqual([rows.stopped.class, rows.stopped.retry, rows.failed.class], ['unknown', 'resume', 'unknown']);
+  assert.deepEqual([rows.stopped.class, rows.stopped.retry, rows.failed.class], ['unknown', 'none', 'unknown']);
 });
 
 test('the status of a held purchase says that it is held and changes nothing', async t => {
@@ -573,7 +573,7 @@ test('the status of a held purchase says that it is held and changes nothing', a
   assert.equal(preC.outcome.code, 'cancelled_unpaid');
   assert.match(preC.message, /Nothing was paid/);
   assert.deepEqual([preD.outcome, preD.next, preD.status, preD.stage], [{ class: 'result', code: 'settled_verified', retry: 'none', transportInvoked: true }, 'none', 'settled_verified', 'completed']);
-  assert.deepEqual([preE.outcome, preE.next, preE.status, preE.stage], [{ class: 'unknown', code: 'payment_uncertain', retry: 'resume', transportInvoked: null }, 'resume', 'payment_uncertain', 'seller-committed']);
+  assert.deepEqual([preE.outcome, preE.next, preE.status, preE.stage], [{ class: 'unknown', code: 'payment_uncertain', retry: 'none', transportInvoked: null }, 'none', 'payment_uncertain', 'seller-committed']);
 
   // After one full run: adapter status, tool status and registered MCP status all name the hold for A, C, D and E, leave B unchanged.
   const keptFields = ({ status, stage, labels, approvals }) => ({ status, stage, labels, approvals });

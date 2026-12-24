@@ -123,6 +123,8 @@ export function createStepFrame({ readers, walletFor, guard, lane, reconciliatio
   };
 }
 
+/** Whether a saved purchase can be continued. It is not built, so no view offers it. The part that builds it changes this value. */
+const CAN_CONTINUE = false;
 const REAPPROVE = 'session_gone_reapprove';
 /**
  * Build `mapPurchaseView(operation, {historyMark, clientResult})`. With `clientResult`, a client's answer or error or a caller's
@@ -160,7 +162,8 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     };
     const isUnmatched = answered.class === 'held' && answered.code === 'purchase_held_unmatched' && answered.transportInvoked === null;
     const ending = isUnmatched || (clientResult && answered.code === 'writes_stopped') ? null : endingOf(operation, history);
-    const outcome = isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
+    const meant = isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
+    const outcome = CAN_CONTINUE || meant.retry !== 'resume' ? meant : Object.freeze({ ...meant, retry: 'none' });
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
     const approval1Approved = Boolean(protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned);
@@ -326,7 +329,7 @@ const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
 const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
 const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit', 'anchorReopen'];
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
-const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
+const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
 const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
 /** The view of an ending that keeps the reserved amount, which its message says last. The fixed text of a held purchase says it itself. */
 const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : view.message === plainRefusal('purchase_held_unmatched') ? view.message : `${view.message} ${KEPT}` });
@@ -415,7 +418,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     return Object.freeze(done);
   }
 
-  /** The `work` of a fresh or resumed Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal, next}`, from which the view is made. */
+  /** The `work` of a fresh or resumed Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal}`, from which the view is made. */
   function startWork({ purchaseId, operationId, approval, stage, beforeUsedSlot }) {
     const from = START_STAGES.indexOf(stage);
     demand(from >= 0 && (beforeUsedSlot === undefined || typeof beforeUsedSlot === 'function'), 'invalid_state');
@@ -520,7 +523,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
           card = card ? renewedApprovalCard(card, fresh) : fresh;
           const answer = await pages.showDecisionPage({ card, expiresAt: approvalDeadlineMs(operation) })
             .catch(error => ({ approval_expired: 'expired', buyer_operation_refused: 'closed' })[error?.code] ?? Promise.reject(error));
-          if (answer === 'closed') return { clientResult: { code: 'buyer_operation_refused', message: PAGE_ENDED }, historyMark: mark, next: 'none' };
+          if (answer === 'closed') return { clientResult: { code: 'buyer_operation_refused', message: PAGE_ENDED }, historyMark: mark };
           demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : 'approval_expired');
           assertShownText(card, canonicalize(content));
           await savedPurchases.saveCharge(purchaseId, content.content.debit.totalOs, { owner });

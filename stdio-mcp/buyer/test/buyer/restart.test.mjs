@@ -52,7 +52,7 @@ test('a process that stops between the signature of the CREATE and its answer ne
     assert.deepEqual([saved.writeState, saved.held, saved.entry, saved.record, saved.approval1.closed === true], ['issued', BOTH, null, null, false]);
     // The purchase is unknown to its buyer, and asking for it again starts nothing.
     const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume(id))];
-    for (const { outcome, purchaseId } of [view, again.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'resume', id]);
+    for (const { outcome, purchaseId } of [view, again.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
     assert.equal(resumed.code, 'resume_unbuilt');
     await assertBlocked(world, id);
     assertNothingNew(world);

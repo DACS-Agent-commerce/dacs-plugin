@@ -49,11 +49,10 @@ export function assertUnsent({ world, view, saved, effects, answer }, code, { st
 /**
  * The CREATE may have left: nothing ends, closes or frees this purchase, it is not started again, and Pay finds no record. `isRejected`: the
  * client itself ended the purchase, because its wallet refused the claimed CREATE before the signature. What is reserved stays held then too,
- * and the view says so. `isPageEnded`: the page of the CREATE ended without an answer, and its view offers no next step.
+ * and the view says so. No view offers a next step.
  */
-export function assertHeld({ world, view, saved, answer }, { code, writeState = 'issued', held = BOTH, isClosed = false, isRejected = false, isPageEnded = false } = {}) {
-  const retry = isRejected ? 'none' : 'resume';
-  assert.deepEqual([answer.code, view?.status, view?.outcome.retry, view?.next], [null, isRejected ? 'agreement_rejected' : 'agreement_pending', retry, isPageEnded ? 'none' : retry], answer.message);
+export function assertHeld({ world, view, saved, answer }, { code, writeState = 'issued', held = BOTH, isClosed = false, isRejected = false } = {}) {
+  assert.deepEqual([answer.code, view?.status, view?.outcome.retry, view?.next], [null, isRejected ? 'agreement_rejected' : 'agreement_pending', 'none', 'none'], answer.message);
   assertSaysKept(view);
   assert.ok((isRejected ? ['readback-only'] : ['unknown', 'held']).includes(view.outcome.class), view.outcome.class);
   if (code) assert.equal(view.outcome.code, code);

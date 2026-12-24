@@ -241,7 +241,7 @@ const effects = events => events.filter(e => ['start', 'purchase'].includes(e));
 function purchase(reply, id) {
   assert.match(id, /^pur_[\w-]{16}$/);
   const { purchaseId: named, status, outcome, approvals } = reply.structuredContent;
-  assert.deepEqual([named, status, outcome, approvals], [id, 'agreement_pending', { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false }, { 1: 'open', 2: 'none' }]);
+  assert.deepEqual([named, status, outcome, approvals], [id, 'agreement_pending', { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: false }, { 1: 'open', 2: 'none' }]);
   const parts = JSON.stringify(reply).split(id);
   assert.equal(parts.length, 3, 'the ID appears once in each result format');
   assert.doesNotMatch(parts.join('<id>'), /terms|title|receipt|intent|fixture report|https?:|bearer|\/a\//i);

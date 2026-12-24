@@ -104,8 +104,8 @@ test('each saved purchase is shown as saved and never as verified, on any node a
       expectResult(await call('dacs_purchase_status', {purchaseId: id}), projected);
     }
     const shown = Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([name, id]) => { const {status: saved, outcome, next} = await status(id); return [name, [saved, outcome.class, outcome.transportInvoked, next]]; })));
-    assert.deepEqual(shown, {settled: ['settled_verified', 'result', true, 'none'], paid: ['settled_verified', 'unknown', null, 'resume'], page: ['awaiting_approval', 'unknown', null, 'resume'], fresh: ['agreement_pending', 'progress', false, 'resume'],
-      sent: ['agreement_pending', 'unknown', null, 'resume'], renewal: ['agreement_pending', 'readback-only', null, 're-approve'], unknown: ['broadcast_reported', 'unknown', null, 'resume']});
+    assert.deepEqual(shown, {settled: ['settled_verified', 'result', true, 'none'], paid: ['settled_verified', 'unknown', null, 'none'], page: ['awaiting_approval', 'unknown', null, 'none'], fresh: ['agreement_pending', 'progress', false, 'none'],
+      sent: ['agreement_pending', 'unknown', null, 'none'], renewal: ['agreement_pending', 'readback-only', null, 'none'], unknown: ['broadcast_reported', 'unknown', null, 'none']});
   }
   // Without a readable address nothing says that the connection is safe.
   const labelFor = async chainRpcUrl => (await createColdStatus({keystorePath: w.keystorePath, chainRpcUrl}, () => null)(ids.unknown)).labels.verification;
@@ -383,7 +383,7 @@ test('a saved not_found event stays resumable before the handoff limit and becom
   setCreatedAt(after, now - PURCHASE_HANDOFF_TTL_MS - 1);
   t.mock.method(Date, 'now', () => now);
   const status = statusOf(w), [beforeView, afterView] = await Promise.all([status(before), status(after)]);
-  assert.deepEqual([beforeView.outcome.class, beforeView.outcome.retry, beforeView.next], ['unknown', 'resume', 'resume']);
+  assert.deepEqual([beforeView.outcome.class, beforeView.outcome.retry, beforeView.next], ['unknown', 'none', 'none']);
   assert.deepEqual([afterView.outcome.class, afterView.outcome.code, afterView.outcome.retry, afterView.next], ['readback-only', 'not_found', 'none', 'none']);
   assert.deepEqual([beforeView.verified, afterView.verified], [false, false]);
 });
@@ -420,7 +420,7 @@ test('openSavedPurchases checks non-string keystoreRealPath and returns events o
     ]);
   } finally { saved.close(); }
   const view = await statusOf(w)(id);
-  assert.deepEqual([view.outcome.class, view.outcome.code, view.next], ['readback-only', 'session_gone_reapprove', 're-approve']);
+  assert.deepEqual([view.outcome.class, view.outcome.code, view.next], ['readback-only', 'session_gone_reapprove', 'none']);
 });
 
 test('the view is not built without the lookup of the holding step', () => {

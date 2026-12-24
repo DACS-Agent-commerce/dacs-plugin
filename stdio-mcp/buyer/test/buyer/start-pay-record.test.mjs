@@ -16,7 +16,7 @@ test('Start saves the full Pay record only after the authenticated anchor readba
     assert.deepEqual([reread.entry, reread.record, reread.approval1.closed, reread.held], [record, record, true, BOTH]);
     const names = world.names('journal.updateUnderOwner', 'savedPurchases.savePurchase', 'guard.closeBinding', 'bridgeWallet.request');
     assert.deepEqual(names, ['bridgeWallet.request', 'journal.updateUnderOwner', 'savedPurchases.savePurchase', 'guard.closeBinding']);
-    assert.deepEqual([view.outcome.class, view.outcome.code, view.next, world.count('lane.releaseUnsentStart')], ['progress', 'awaiting_approval', 'resume', 0]);
+    assert.deepEqual([view.outcome.class, view.outcome.code, view.next, world.count('lane.releaseUnsentStart')], ['progress', 'awaiting_approval', 'none', 0]);
     // Closing Approval 1 drops the large bodies of the CREATE.
     assert.ok(!JSON.stringify(saved.slots).includes('exactCreate'));
   });

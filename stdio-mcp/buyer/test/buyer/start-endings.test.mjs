@@ -124,7 +124,7 @@ const CLOSED = 'keystore_unlock_failed', closedWallet = (code = CLOSED) => () =>
 const assertOnlyApproved = ({ world, effects }) => assert.deepEqual([effects.messages, effects.sellerRequests, sentOf(effects), world.pages.length], [0, 0, NOTHING, 1]);
 /** The Start that sent nothing stays as it is: the view has no next step and names the kept amount. */
 function assertWaits(run, code, counts) {
-  assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.next, run.saved.held], [null, code, 'none', BOTH], run.answer.message);
+  assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.saved.held], [null, code, 'none', 'none', BOTH], run.answer.message);
   assertSaysKept(run.view);
   assertOnlyApproved(run);
   assert.deepEqual(['service.cancel', 'guard.closeBinding', 'lane.releaseUnsentStart'].map(run.world.count), counts);
