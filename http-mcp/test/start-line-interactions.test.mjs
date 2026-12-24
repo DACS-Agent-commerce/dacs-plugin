@@ -572,8 +572,11 @@ test('4: follow one Start from the first page through all six routes to the sign
 });
 
 const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
-const SENT_TWICE = 'Your wallet already sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
-const WAY_OUT = 'Your wallet already made a signature in this start, and it does not sign or send it again. Nothing was paid. End this purchase and prepare a new one.';
+const SENT_TWICE = 'Your wallet may have sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const WAY_OUT = 'Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.';
+// A kept signature that a Start sent: it may go out in a later Start, or this was its second and last send.
+const KEPT_OUT = 'Your wallet sent the signature it already had, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.';
+const LAST_OUT = 'Your wallet sent the signature it already had once more, and no further start signs or sends it. Nothing was paid. End this purchase and prepare a new one.';
 const RETRY_OR_UNSIGNED = /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)/i;
 const ENDED = /This purchase has ended\./;
 // Each signed step: the client step that takes its signature, and how many signatures the wallet has made by then.
@@ -1122,7 +1125,7 @@ for (const at of KEPT_STEPS) {
   test(`kept ${at.step} signature: it goes out once more after a refusal, and then no Start sends it, also after a reload and in another tab`, async (t) => {
     const k = await keptWorld(t), page = await k.page(), signatures = at.index + 1;
     k.w.before[at.action] = () => { throw new OperationError('write-fee-cap', 'over the limit'); };
-    for (const end of [WAY_OUT, 'Your wallet sent the signature it already had, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.']) {
+    for (const end of [WAY_OUT, LAST_OUT]) {
       const refusal = await page.run().then(() => null, (error) => error);
       assert.equal(refusal?.code, 'write-fee-cap');
       assert.ok(refusal.message.endsWith(` ${end}`), refusal.message);
@@ -1152,7 +1155,11 @@ test('kept signature: one that never left the wallet goes out and once more afte
   k.restart();
   const page = await k.page();
   k.w.before[at.action] = () => { throw new OperationError('write-fee-cap', 'over the limit'); };
-  for (let start = 1; start <= 2; start++) await assert.rejects(page.run(), { code: 'write-fee-cap' });
+  for (const end of [KEPT_OUT, LAST_OUT]) {
+    const refusal = await page.run().then(() => null, (error) => error);
+    assert.equal(refusal?.code, 'write-fee-cap');
+    assert.ok(refusal.message.endsWith(` ${end}`), refusal.message);
+  }
   delete k.w.before[at.action];
   await assert.rejects(page.run(), { message: SENT_TWICE });
   assert.deepEqual([first.sent(at), page.sent(at).length, k.signed.length, k.kinds(at)], [[], 2, 2, SENT_TWICE_KINDS]);

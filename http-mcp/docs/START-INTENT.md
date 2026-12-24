@@ -127,8 +127,10 @@ tabs; a send that was held back does not count. The server takes a copy of a
 signature it saved meanwhile as the same step, also when it saved it while the
 `sign` step waited. A payment, an Agreement CREATE and its claim are never sent
 again this way. A Start that may not send the kept signature says that the server
-did not have it when this Start began, and after two sends also that it went out
-twice. Nothing was paid, the wallet can sign for other purchases, and the buyer
+did not have it when this Start began, and after two sends also that it may have
+gone out twice. When the server refuses a send, the page says that this Start does
+not send the signature again, and after its last send that no further Start does.
+Nothing was paid, the wallet can sign for other purchases, and the buyer
 ends this purchase and prepares a new one. Wallet records that cannot be read or
 do not match this Start are an unknown outcome, and so is a send that another tab
 made first. Any 5xx answer after a

@@ -95,9 +95,11 @@ function decodeError(status, json, sellerTextLine) {
 
 // Once a signature was made, the server's advice to go on or do the step again and its word that nothing was signed no longer hold.
 const OVERTAKEN = /\b(?:again|continue|nothing|prepare)\b/i;
+// A signature that the wallet kept from an earlier Start: a later one may send it `again`, or this was its `last` send.
+const KEPT_SENT = { again: 'Your wallet sent the signature it already had, and it does not sign or send it again in this start', last: 'Your wallet sent the signature it already had once more, and no further start signs or sends it' };
 function refusedAfterSignature(status, json, sellerTextLine, keptSent) {
   const reason = sellerTextLine(json.message).split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part)).join(' ').replace(/[\s.;]+$/, '');
-  return Object.assign(new Error(`The server refused this step (${json.error})${reason && `: ${reason}`}. ${keptSent ? 'Your wallet sent the signature it already had, and it does not sign or send it again in this start' : 'Your wallet already made a signature in this start, and it does not sign or send it again'}. Nothing was paid. End this purchase and prepare a new one.`),
+  return Object.assign(new Error(`The server refused this step (${json.error})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. End this purchase and prepare a new one.`),
     { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
 }
 
@@ -131,7 +133,7 @@ export async function runStart({
 
   const isSignedSend = (body) => Boolean(body && (body.buyerProofSignature !== undefined || body.delegationSignature !== undefined || body.signature !== undefined || body.agreementSignature !== undefined));
   let signatureMade = false; // in this Start
-  let keptSent = false; // the last signature sent was one the wallet kept from an earlier Start
+  let keptSent = false; // the member of KEPT_SENT when the last signature sent was one the wallet kept from an earlier Start
   const signedUnknown = (stage, error, what = 'Connection lost') => {
     const msg = `${what} after signing (${stage}): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
     log(msg, 'warn');
@@ -180,7 +182,7 @@ export async function runStart({
     try {
       return await run(async (sig, kept) => {
         if (sig !== undefined) signatureStarted = signatureMade = true;
-        keptSent = kept === true;
+        keptSent = kept;
         try { return await post(sig); } catch (error) { stageError = error; throw error; }
       });
     } catch (error) {

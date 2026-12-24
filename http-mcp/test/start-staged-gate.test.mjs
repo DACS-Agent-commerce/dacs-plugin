@@ -292,7 +292,7 @@ test('one wallet consent stays valid through two refreshes and signer tail, perm
 });
 
 const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
-const SENT_TWICE = 'Your wallet already sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const SENT_TWICE = 'Your wallet may have sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 
 function IntentMismatchErrorOrSuperseded(err) {
   return err && err.name === 'IntentMismatch';
@@ -329,11 +329,13 @@ test('a kept signature without a saved answer goes out once more unsigned; answe
     w.dialogs.length = 0;
     w.sessionCalls.length = 0;
     if (SENT_AGAIN.includes(label)) {
-      const sent = [], send = () => w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async (...given) => { sent.push(given); return 'taken'; } });
-      assert.equal((await send()).submitted, 'taken', label);
-      await assert.rejects(send(), mismatch('step'), `${label}: once under this approval`);
+      // Its second send is its last one.
+      const send = label === 'dispatch-started' ? 'last' : 'again';
+      const sent = [], signed = () => w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async (...given) => { sent.push(given); return 'taken'; } });
+      assert.equal((await signed()).submitted, 'taken', label);
+      await assert.rejects(signed(), mismatch('step'), `${label}: once under this approval`);
       assert.deepEqual(w.sessionCalls, [{ method: 'readEffectHistory', params: [{ lane }] }, { method: 'resumeEffect', params: [{ lane }] }], label);
-      assert.deepEqual([sent, w.resumed, w.signed, w.dialogs], [[['42'.repeat(64), true]], [{ lane, again: true }], [], []], label);
+      assert.deepEqual([sent, w.resumed, w.signed, w.dialogs], [[['42'.repeat(64), send]], [{ lane, again: true }], [], []], label);
       assert.deepEqual(w.claims, [{ record: intent.record, wallet: intent.wallet, step: 'delegation' }], `${label}: a send needs a claim too`);
       continue;
     }
