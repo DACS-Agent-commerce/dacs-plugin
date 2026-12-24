@@ -315,7 +315,7 @@ test('disabled composition: canonical CREATE actions refuse sdk_purchases_off an
   const off = { status: 409, body: { error: 'sdk_purchases_off', message: 'sdk_purchases_off' } };
   const invalid = { status: 400, body: { error: 'invalid_request', message: 'invalid_request' } };
   for (const path of CREATE_ROUTES) {
-    const body = bodies[path.split('/').at(-1)], { token: _token, ...short } = body;
+    const body = bodies[path.split('/').at(-1)], short = Object.fromEntries(Object.entries(body).filter(([name]) => name !== 'token'));
     assert.deepEqual(await send(path, canonicalize(body)), off, path);
     const malformed = { 'not JSON': '{', 'not canonical': JSON.stringify(body, null, 1), 'a missing member': canonicalize(short), 'an extra member': canonicalize({ ...body, more: 1 }),
       'an empty body': '', 'over the size limit': canonicalize({ ...body, token: 'x'.repeat(64 * 1024) }) };
