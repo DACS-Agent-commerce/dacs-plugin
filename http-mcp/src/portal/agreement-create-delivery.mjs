@@ -296,10 +296,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     } catch { return false; }
   }
   // Whether a wallet has the request and its lane in `journal` holds neither the signed CREATE as the client takes it nor a later
-  // one. The client would end such a purchase as rejected. A failed read counts, a request proven never signed does not.
+  // one. The client would end such a purchase as rejected. A failed read counts, a request proven never signed does not. A held
+  // purchase does not either: its hold refuses the step before the client is asked.
   async function fetchedUnproven(operationId, journal) {
     const row = stored.get(operationId), operation = purchase.get(operationId);
-    if (row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
+    if (held() || gates.recoveryHeld?.(operationId) || row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
     try {
       const request = JSON.parse(Buffer.from(row.request_bytes)), { content } = request.transaction;
       const { nonce, hash, approved, signedTransaction: signed } = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));

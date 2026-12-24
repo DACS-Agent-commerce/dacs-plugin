@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored } = await import('./helpers/sign-repeat-matrix.mjs');
 const { signingNode } = await import('./helpers/create-evidence-world.mjs');
+const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 
 const UNKNOWN = 'agreement-anchor: outcome_unknown', UNSEEN = 'agreement-anchor: indeterminate';
@@ -163,6 +164,16 @@ test('a request that is proven never signed may end as rejected', async t => {
   assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), nonceProof: { planned, observed: planned + 1 } }), { state: 'retired' });
   assert.equal((await w.recheck({ resume: true })).status, 'agreement_rejected');
   assert.deepEqual([w.saved()[0].state, w.sent()], ['claimed', [0, 0]]);
+});
+
+test('a held purchase whose request was fetched gets the refusal of its hold', async t => {
+  const w = await installedStart(t), operationId = w.purchase.id;
+  await fetched(w);
+  const answer = gates => createAgreementCreateDelivery({ db: w.db, starts: w.starts, now: w.clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false, ...gates } })
+    .askClient({ operationId, journal: w.opened.journal, ask: () => 'the hold answers', readBack: () => 'read' });
+  assert.equal(await answer({}), 'read');
+  assert.equal(await answer({ pathHeld: () => true }), 'the hold answers', 'the purchase path is held');
+  assert.equal(await answer({ recoveryHeld: id => id === operationId }), 'the hold answers', 'the purchase is held after a restart');
 });
 
 test('an ended purchase whose request was fetched is left to the purchase client, and is not called ended', async t => {
