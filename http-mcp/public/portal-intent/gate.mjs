@@ -52,6 +52,9 @@ const MESSAGE_METHODS = ['sign', 'getWeb2IdentityProofPayload'];
 const RETAINED_SIGNATURE_PREFIX = 'Submit the retained signature for message hash ';
 const BEGIN_PROOF_PREFIX = 'dacs-session-begin:v1:';
 const BEGIN_ROUTE = '/dacs/v1/sessions/begin';
+// The steps a new Start asks for again while the server holds no signature for them.
+const START_STEPS = ['begin', 'delegation', 'identity', 'agreement'];
+const NOT_KEPT = 'Your wallet already signed this step once, but the server has not kept the signature. The wallet does not sign or send it again, so this purchase cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const JOB_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -165,12 +168,14 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     if (tok.expiresAt !== undefined && !(safeInt(tok.expiresAt) && now() < tok.expiresAt)) throw new IntentMismatch('expiry', `the time to sign ${tok.step} is over`);
   }
 
-  async function readEmptyLane(lane, operationId, rev, hash) {
+  // `step`: the step the server asks for now. With the wallet's own record of it, the server did not keep that signature.
+  async function readEmptyLane(lane, operationId, rev, hash, step) {
     const answer = await session.request({ method: 'readEffectHistory', params: [{ lane }] });
     if (answer?.success !== true || !plain(answer.data)) throw unknownMismatch('step', operationId, 'wallet signature history could not be read');
     const h = answer.data;
     if (exactKeys(h, ['hash', 'identity', 'lane', 'records']) && h.lane === lane && h.identity === null && h.hash === null && Array.isArray(h.records) && h.records.length === 0) return;
     if (h.lane === lane && h.identity?.operationId === operationId && h.identity?.approvalRevision === rev && h.hash === hash && Array.isArray(h.records) && h.records.length > 0) {
+      if (START_STEPS.includes(step) && h.records.some((record) => record?.kind === 'signed')) throw Object.assign(new IntentMismatch('step', NOT_KEPT, { prefix: '' }), { signatureNotKept: true });
       throw unknownMismatch('step', operationId, 'this message already has a wallet record');
     }
     throw unknownMismatch('step', operationId, 'the wallet signature history does not match this purchase request');
@@ -315,7 +320,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       assertTokenReady(tok);
       tok.hash = hash;
       tok.lane = JSON.stringify(['msg', checked.purchase, purpose, hash]);
-      await readEmptyLane(tok.lane, checked.purchase, revision, hash);
+      await readEmptyLane(tok.lane, checked.purchase, revision, hash, step);
       assertTokenReady(tok);
       await claimOrUnknown(checked, step, checked.purchase);
       assertTokenReady(tok);
@@ -639,7 +644,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         tok.revision = rev;
         tok.hash = hash;
         tok.lane = JSON.stringify(['msg', checked.purchase, 'delegation', hash]);
-        await readEmptyLane(tok.lane, checked.purchase, rev, hash);
+        await readEmptyLane(tok.lane, checked.purchase, rev, hash, 'begin');
         assertTokenReady(tok);
         const dialogText = [
           `Step 1 of 2: Approve this session request proof (purchase ${checked.purchase}).`,

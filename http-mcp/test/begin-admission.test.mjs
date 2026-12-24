@@ -3,7 +3,7 @@
 // installed client over a loopback HTTPS seller. The node is scripted, and no wallet is asked for a transaction.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { installSellerConnectorHooks } from './helpers/seller-connector-scope.mjs';
@@ -184,6 +184,21 @@ test('the begin step of a purchase Start', async (t) => {
     const laterSig = await later.sign(laterStarted.body.start.resume.message);
     const laterAccepted = await later.post('begin', { intent: laterStarted.body.start.intent.id, buyerProofSignature: laterSig });
     assert.deepEqual([laterAccepted.status, laterAccepted.body.error, later.saved().claim], [200, undefined, seller.delegatedClaim], 'the purchase stopped at its first step goes on through accept');
+  });
+
+  await t.test('a stop file that appears after the buyer was admitted and directly before the reservation reserves, opens and saves nothing', async () => {
+    const own = await order(), stop = join(h.dataDir, 'KILL'), before = asked(), saved = await everything();
+    // The admission reads the token last, so the file appears between the admission and the reservation.
+    const appears = { operationId: own.id, address: own.wallet, get token() { writeFileSync(stop, ''); return own.token; } };
+    try {
+      const refused = await refusalOf(invokeBuyerBegin(h.app.services.purchases, { accountId: own.accountId, wallet: own.wallet, action: 'agreementBeginRequest', args: appears }));
+      assert.equal(refused.code, 'writes_stopped');
+      assert.ok(existsSync(stop), 'the file appeared during the call');
+    } finally { rmSync(stop, { force: true }); }
+    assert.deepEqual([own.row(), own.saved()], [undefined, undefined], 'no reservation and no begin message');
+    assert.deepEqual([await everything(), asked(before)], [saved, NOTHING], 'no table and no journal entry changed');
+    await own.request();
+    assert.equal(own.row().state, 'active', 'the same call goes on once the file is gone');
   });
 
   await t.test('after a restart every begin call is refused, whatever was saved before it, and nothing is signed, sent or reserved', async () => {

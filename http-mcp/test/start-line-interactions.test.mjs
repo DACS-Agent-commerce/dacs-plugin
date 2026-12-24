@@ -62,6 +62,8 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
   const w = {
     fx, wallet, accountId, clock,
     delivery: null, beginCalls: 0, stopped: stopBeforeBegin,
+    // before[step] runs ahead of that client step's first save; endRefusal is thrown in place of ending the purchase.
+    before: {}, endRefusal: null,
     origin: null, starts: null, id: null, token: null,
   };
   let db, ops, server;
@@ -132,8 +134,9 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
     db = openDatabase(join(dir, 'app.sqlite'));
     ops = createOperationStore({ db, handoffSecret: 'start-line-secret'.repeat(3), now: () => clock.at });
     const accounts = { walletOwner: (addr) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(addr)?.account_id };
-    const beginMap = { agreementBeginRequest: steps.agreementBeginRequest, agreementBeginAccept: steps.agreementBeginAccept };
-    const stagedMap = Object.fromEntries(Object.keys(steps).filter((k) => !beginMap[k]).map((k) => [k, steps[k]]));
+    const step = (k) => [k, async (args) => { await w.before[k]?.(args); return steps[k](args); }];
+    const beginMap = Object.fromEntries(['agreementBeginRequest', 'agreementBeginAccept'].map(step));
+    const stagedMap = Object.fromEntries(Object.keys(steps).filter((k) => !beginMap[k]).map(step));
     const purchases = Object.freeze({
       ...Object.fromEntries(PURCHASE_SERVICE_PASSIVE.map((k) => [k, () => { throw new OperationError('not_configured', 'passive off'); }])),
       portalOperation(id, token) {
@@ -142,7 +145,7 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
         return op;
       },
       portalEvidence(operation) {
-        return { paymentMode: 'native', reportedTxHash: null, protocol: operation.state?.protocol ?? { stage: 'identity' } };
+        return { paymentMode: 'native', reportedTxHash: null, protocol: { layers: { transfer: 'not-observed', dacsPurchase: 'not-evidenced', service: 'not-delivered', completedCopies: 'not-exchanged', humanAcceptance: 'not-recorded' }, ...(operation.state?.protocol ?? { stage: 'identity' }) } };
       },
       status(a, id) { return { operation: ops.get(a, id), history: ops.history(id) }; },
       planRunning() { return false; },
@@ -172,6 +175,7 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
         now: () => clock.at,
       }),
       endPurchase: async ({ accountId: a, operationId, why }) => {
+        if (w.endRefusal) throw w.endRefusal;
         const ended = endAgreement({ db, ops, delivery: deliveryPort, accountId: a, operationId, why, now: () => clock.at });
         const walletRelease = ended.state === 'ended' && w.delivery?.state === 'issued' ? { state: 'free', purchaseId: operationId } : null;
         return { ended, walletRelease };
@@ -211,7 +215,18 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false } = {}) {
   return w;
 }
 
-function attachBrowserToLiveWorld(w, { dialog = () => true } = {}) {
+async function postRoute(w, action, body = {}) {
+  const res = await fetch(`${w.origin}/portal/api/purchase/${w.id}/${action}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: w.token, ...body }),
+  });
+  return { status: res.status, body: await res.json() };
+}
+const routeOf = (w, path) => path.slice(`/portal/api/purchase/${w.id}/`.length);
+
+// `history` is the wallet's own record store: a map from lane to record that outlives the page and its gate.
+function attachBrowserToLiveWorld(w, { dialog = () => true, history = null, api = async () => { throw new Error('unexpected passive api call'); } } = {}) {
   const b = { dialogs: [], signed: [], logs: [] };
   b.gate = createIntentGate({
     approve: async (request) => { b.dialogs.push(request); return dialog(request, b.dialogs.length); },
@@ -224,7 +239,7 @@ function attachBrowserToLiveWorld(w, { dialog = () => true } = {}) {
     isLocked: () => false,
     getPublicAccount: () => ({ address: w.wallet }),
     request: async ({ method, params, effect }) => {
-      if (method === 'readEffectHistory') return emptyHistory(params[0].lane);
+      if (method === 'readEffectHistory') return history?.has(params[0].lane) ? { success: true, data: structuredClone(history.get(params[0].lane)) } : emptyHistory(params[0].lane);
       if (method !== 'sign') return { success: false, error: { code: 'unexpected_method' } };
       const message = params[0];
       const ok = await b.gate.approve({ method: 'sign', address: w.wallet, message });
@@ -239,6 +254,8 @@ function attachBrowserToLiveWorld(w, { dialog = () => true } = {}) {
         sign: (handle) => ebSign(async () => { b.signed.push({ purpose: effect.purpose, message }); return sigBytes; }, handle)(),
         stages: [{ name: 'dispatch', send: (handle, bytes) => ebTransmit((hex) => effect.submit(hexOf(hex)), handle)(bytes) }],
       });
+      history?.set(lane, { lane, identity: { operationId: effect.operationId, pinVersion: 'pin-1', approvalRevision: effect.approvalRevision }, hash,
+        records: ew.records.records(lane).map(({ kind, passId, stage }, i) => ({ seq: i + 1, kind, passId, ...(stage ? { stage } : {}) })) });
       const outcome = pass.outcomes[0];
       if (outcome?.state !== 'acknowledged') return { success: false, error: { code: 'dispatch_not_acknowledged' } };
       return { success: true, data: { signature: hexOf(sigBytes), type: 'ed25519', address: w.wallet, submitted: outcome.result } };
@@ -249,7 +266,7 @@ function attachBrowserToLiveWorld(w, { dialog = () => true } = {}) {
     token: w.token,
     address: w.wallet,
     gate: b.gate,
-    api: async () => { throw new Error('unexpected passive api call'); },
+    api,
     origin: w.origin,
     sdk: true,
     boundedJson: (url, opts) => boundedJson(`${w.origin}${url}`, opts),
@@ -262,13 +279,14 @@ function attachBrowserToLiveWorld(w, { dialog = () => true } = {}) {
   return b;
 }
 
-function mountOpenStartPage(w, b) {
+function mountOpenStartPage(w, b, view = { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } }, answer = async () => ({ ok: true, data: {} })) {
   const h = portalHarness(
-    { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
-    async () => ({ ok: true, data: {} }),
+    view,
+    answer,
     {
       page: 'hooked',
       pageSdk: true,
+      token: w.token,
       fixture: { id: w.id, terms: w.fx.input.view.terms, termsHash: w.fx.input.view.termsHash, address: w.wallet },
       profile: {
         profile: 'testnet-tp1',
@@ -282,6 +300,22 @@ function mountOpenStartPage(w, b) {
   h.context.spy = { covers: () => true, run: () => b.run() };
   vm.runInContext('startIntent = spy', h.context);
   return h;
+}
+
+/** A page load over the mounted routes: a new gate over the same wallet record, and the view the server answers now. */
+async function loadPage(w, options) {
+  const api = async (path, body) => {
+    const { status, body: data } = await postRoute(w, routeOf(w, path), body);
+    if (status >= 400) throw Object.assign(new Error(data.message), { code: data.error });
+    return data;
+  };
+  const b = attachBrowserToLiveWorld(w, { api, ...options }), { body: view } = await postRoute(w, 'view');
+  const h = mountOpenStartPage(w, b, view, async (path, body) => { const { status, body: data } = await postRoute(w, routeOf(w, path), body); return { ok: status < 400, status, data }; });
+  await h.start();
+  const button = (id) => h.document.getElementById('flow').querySelector(`button[id="${id}"]`);
+  return { b, text: () => h.document.getElementById('flow').text, log: () => b.logs.map(({ text }) => text).concat(h.document.getElementById('log').text).join('\n'),
+    start: () => button('dacs-sign-agreement'), end: () => button('dacs-decline'),
+    async click(id) { await button(id).fire('click'); await flush(); }, close: () => h.destroy?.() };
 }
 
 test('3a: a fresh Start click while the stop file is present refuses writes_stopped and sends nothing to the wallet', async (t) => {
@@ -419,15 +453,6 @@ test('3c: a Start page left open over a server restart signs nothing a second ti
 });
 
 test('4: follow one Start from the first page through all six routes to the signed Agreement and to a decline', async (t) => {
-  const postRoute = async (w, action, body = {}) => {
-    const res = await fetch(`${w.origin}/portal/api/purchase/${w.id}/${action}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: w.token, ...body }),
-    });
-    return { status: res.status, body: await res.json() };
-  };
-
   // Path A: first page -> full 6-route Start -> signed Agreement (unfetched delivery) -> decline on Agreement page ends purchase and frees wallet.
   {
     const w = await makeLiveRestartWorld(t);
@@ -499,5 +524,75 @@ test('4: follow one Start from the first page through all six routes to the sign
     assert.deepEqual([lateNo.status, lateNo.body.status, lateNo.body.ended.state], [200, 'agreement_pending', 'already-started']);
     assert.equal(lateNo.body.walletRelease, undefined);
     h.destroy?.();
+  }
+});
+
+const NOT_KEPT = 'Your wallet already signed this step once, but the server has not kept the signature. The wallet does not sign or send it again, so this purchase cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const WAY_OUT = 'Your wallet already made a signature in this start, and it does not sign or send it again. Nothing was paid. End this purchase and prepare a new one.';
+const RETRY_OR_UNSIGNED = /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)/i;
+const ENDED = /This purchase has ended\./;
+// Each signed step: the client step that takes its signature, and how many signatures the wallet has made by then.
+const SIGNED_STEPS = [['begin', 'agreementBeginAccept', 1], ['delegation', 'agreementDelegation', 2], ['identity', 'agreementIdentityAccept', 3], ['agreement', 'agreementSubmit', 4]];
+
+for (const [step, action, signatures] of SIGNED_STEPS) {
+  test(`5: a signed ${step} step the server refused before saving it says so, and the page ends the purchase, also after a reload`, async (t) => {
+    const w = await makeLiveRestartWorld(t), history = new Map();
+    w.before[action] = () => { throw new OperationError('write-fee-cap', 'over the limit'); };
+    const first = await loadPage(w, { history });
+    await first.click('dacs-sign-agreement');
+    assert.equal(first.b.signed.length, signatures, 'the step was signed');
+    assert.ok(first.log().includes(`The server refused this step (write-fee-cap): The fees, gas and storage of this purchase would pass its limit, or could not be read. ${WAY_OUT}`), first.log());
+    assert.doesNotMatch(first.log(), RETRY_OR_UNSIGNED);
+    assert.equal(first.end()?.disabled, false, 'the page offers to end the purchase');
+
+    // The server saved nothing of the step, so the next Start asks for it again.
+    delete w.before[action];
+    await first.click('dacs-sign-agreement');
+    assert.ok(first.log().includes(NOT_KEPT), first.log());
+    first.close();
+
+    const second = await loadPage(w, { history });
+    await second.click('dacs-sign-agreement');
+    assert.ok(second.log().includes(NOT_KEPT), second.log());
+    assert.doesNotMatch(second.log(), /outcome unknown/i);
+    assert.deepEqual([first.b.signed.length, second.b.signed.length], [signatures, 0], 'nothing is signed a second time');
+    assert.equal(second.end()?.disabled, false, 'the reloaded page offers it too');
+
+    // A decline that fails or is refused changes nothing and never says that the purchase ended.
+    for (const [failure, shown] of [[new Error('TEST broken'), /internal error$/], [new OperationError('purchases_held', 'purchases are held'), /purchases are held$/]]) {
+      w.endRefusal = failure;
+      await second.click('dacs-decline');
+      assert.match(second.log(), shown, 'the page shows that the decline failed');
+      assert.equal(w.row().status, 'agreement_pending');
+      assert.doesNotMatch(second.text() + second.log(), ENDED);
+      assert.ok(second.end(), 'the page still offers it');
+    }
+    w.endRefusal = null;
+    await second.click('dacs-decline');
+    assert.equal(w.row().status, 'cancelled');
+    assert.match(second.text(), ENDED);
+    assert.equal(second.start(), null, 'an ended purchase offers no Start');
+    second.close();
+  });
+}
+
+test('6: a Reject at step 2 after a signed step 1 ends the purchase over the mounted routes, and a refused end never says that it ended', async (t) => {
+  for (const refusal of [null, new OperationError('purchases_held', 'purchases are held')]) {
+    const w = await makeLiveRestartWorld(t);
+    w.endRefusal = refusal;
+    const page = await loadPage(w, { dialog: (_request, n) => (n === 1 ? true : 'rejected') });
+    await page.click('dacs-sign-agreement');
+    assert.deepEqual([page.b.dialogs.length, page.b.signed.length], [2, 1], 'step 1 was signed and step 2 rejected');
+    assert.ok(w.row().state.protocol.sessionBegin.claim, 'the server kept step 1');
+    if (refusal) {
+      assert.equal(w.row().status, 'agreement_pending');
+      assert.doesNotMatch(page.text() + page.log(), ENDED);
+      assert.match(page.log(), /This purchase may still be open: purchases are held/);
+    } else {
+      assert.equal(w.row().status, 'cancelled');
+      assert.match(page.text(), /No transaction was signed and nothing was paid\. This purchase has ended\./);
+      assert.equal(page.start(), null);
+    }
+    page.close();
   }
 });

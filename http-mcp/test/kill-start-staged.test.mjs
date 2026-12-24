@@ -450,6 +450,24 @@ test('C6: late KILL during held Start awaits stops next step and publication, co
     assert.equal((await world.start({ buyerClick: true })).status, 200, 'explicit buyerClick clears and runs');
   }
 
+  // 1b. intent/start with KILL created while the wallet nonce is read, after the begin message was saved.
+  {
+    const { world, installKill, removeKill, suspendRow } = await stopStagedWorld(t);
+    const gate = world.hold('nonce');
+    const pending = world.start({ buyerClick: true });
+    await gate.reached;
+    installKill();
+    gate.release();
+    const answer = await pending;
+    assert.deepEqual(refused(answer), STOPPED, 'start stops after the held nonce read');
+    assert.equal(answer.body.start, undefined, 'no Start answer is given out');
+    assert.deepEqual([world.actions(), world.nonces.length], [['agreementBeginRequest'], 1]);
+    assert.equal(world.record(), null, 'the Start record is dropped');
+    assert.equal(suspendRow().length, 1, 'one durable suspension row');
+    removeKill();
+    assert.deepEqual(refused(await world.start()), SUSPENDED, 'automatic start refused after removal');
+  }
+
   // 2. intent/begin with KILL during held agreementBeginAccept, plus concurrent pending-owner refusal.
   {
     const { world, installKill, removeKill, suspendRow } = await stopStagedWorld(t);

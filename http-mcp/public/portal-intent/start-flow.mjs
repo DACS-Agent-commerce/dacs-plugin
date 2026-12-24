@@ -93,6 +93,14 @@ function decodeError(status, json, sellerTextLine) {
   return Object.assign(new Error(clean), { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
 }
 
+// Once a signature was made, the server's advice to do the step again and its word that nothing was signed no longer hold.
+const OVERTAKEN = /\b(?:again|nothing|prepare)\b/i;
+function refusedAfterSignature(status, json, sellerTextLine) {
+  const reason = sellerTextLine(json.message).split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part)).join(' ').replace(/[\s.;]+$/, '');
+  return Object.assign(new Error(`The server refused this step (${json.error})${reason && `: ${reason}`}. Your wallet already made a signature in this start, and it does not sign or send it again. Nothing was paid. End this purchase and prepare a new one.`),
+    { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
+}
+
 async function refusalForNotApproved(gate, purchaseId, purpose, message, byBuyer = false) {
   const empty = typeof gate.walletRecordsEmpty === 'function' ? await gate.walletRecordsEmpty(purchaseId, purpose, message) : false;
   const why = byBuyer ? 'step 1 was not approved' : 'the purchase was not approved in time';
@@ -122,8 +130,9 @@ export async function runStart({
   const acceptSignFor = (json, info) => acceptSign(json, info) && (isErrorStatus(info?.status) || json.id === id);
 
   const isSignedSend = (body) => Boolean(body && (body.buyerProofSignature !== undefined || body.delegationSignature !== undefined || body.signature !== undefined || body.agreementSignature !== undefined));
-  const signedUnknown = (stage, error) => {
-    const msg = `Connection lost after signing (${stage}): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
+  let signatureMade = false; // in this Start
+  const signedUnknown = (stage, error, what = 'Connection lost') => {
+    const msg = `${what} after signing (${stage}): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
     log(msg, 'warn');
     return Object.assign(new Error(msg), { code: error?.code ?? 'bounded_shape', cause: error, ...(error?.status !== undefined ? { status: error.status } : {}), outcomeUnknown: true });
   };
@@ -150,7 +159,11 @@ export async function runStart({
       const err = Object.assign(new Error('unexpected stage response shape'), { code: 'bounded_shape', status: reply?.status });
       throw signedSend ? signedUnknown(stage, err) : err;
     }
-    if (isErrorStatus(reply.status)) throw decodeError(reply.status, reply.json, sellerTextLine);
+    if (isErrorStatus(reply.status)) {
+      if (signatureMade && reply.status !== 500) throw refusedAfterSignature(reply.status, reply.json, sellerTextLine);
+      const refusal = decodeError(reply.status, reply.json, sellerTextLine);
+      throw signatureMade ? signedUnknown(stage, refusal, 'The server failed') : refusal;
+    }
     return reply;
   }
   async function postOk(stage, body, accept, deadlineMs) {
@@ -165,7 +178,7 @@ export async function runStart({
     let stageError = null;
     try {
       return await run(async (sig) => {
-        if (sig !== undefined) signatureStarted = true;
+        if (sig !== undefined) signatureStarted = signatureMade = true;
         try { return await post(sig); } catch (error) { stageError = error; throw error; }
       });
     } catch (error) {
@@ -344,7 +357,7 @@ export async function runStart({
     else if (presRes.submitted.json.challengeScope.generatedAt !== delAnswer.challengeScope.generatedAt) throw new IntentMismatch('agreement', 'the presentation challenge time changed');
     return await runContextAndSign(delAnswer.identity.bundle, delAnswer.challengeScope.generatedAt);
   } catch (error) {
-    if (signatureStarted && error?.name === 'IntentMismatch' && !error.outcomeUnknown) {
+    if (signatureStarted && error?.name === 'IntentMismatch' && !error.outcomeUnknown && !error.signatureNotKept) {
       throw Object.assign(new IntentMismatch(error.field, `Outcome unknown for purchase ${id}: ${error.message.replace(/^Nothing was signed:\s*/i, '')}. Nothing is signed again. Check purchase ${id} status before starting again.`, { prefix: '' }), { outcomeUnknown: true });
     }
     throw error;

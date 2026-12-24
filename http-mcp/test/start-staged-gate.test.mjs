@@ -283,6 +283,8 @@ test('one wallet consent stays valid through two refreshes and signer tail, perm
   assert.equal(postSignSubmits, 0);
 });
 
+const NOT_KEPT = 'Your wallet already signed this step once, but the server has not kept the signature. The wallet does not sign or send it again, so this purchase cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+
 function IntentMismatchErrorOrSuperseded(err) {
   return err && err.name === 'IntentMismatch';
 }
@@ -306,8 +308,11 @@ test('retained, unknown, mismatched or unreadable message lanes refuse before cl
     ['observed', { success: true, data: { lane, identity, hash, records: [{ seq: 1, kind: 'signed', passId: 'p1' }, { seq: 2, kind: 'observed', passId: 'p1' }] } }],
     ['changed-hash', { success: true, data: { lane, identity, hash: '0'.repeat(64), records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } }],
     ['changed-revision', { success: true, data: { lane, identity: { ...identity, approvalRevision: 'start:' + 'f'.repeat(64) }, hash, records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } }],
+    ['other-purchase', { success: true, data: { lane, identity: { ...identity, operationId: 'pur_other' }, hash, records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } }],
+    ['no-signature', { success: true, data: { lane, identity, hash, records: [{ seq: 1, kind: 'signing-started', passId: 'p1' }] } }],
     ['unreadable', { success: false, error: { code: 'eb_indexeddb_unavailable' } }],
   ];
+  const UNKNOWN = ['changed-hash', 'changed-revision', 'other-purchase', 'no-signature', 'unreadable'];
   for (const [label, answer] of histories) {
     let submits = 0;
     const w = await openTestnet({ onHistory: () => answer });
@@ -315,11 +320,16 @@ test('retained, unknown, mismatched or unreadable message lanes refuse before cl
     w.sessionCalls.length = 0;
     const laneErr = await w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async () => { submits += 1; } }).then(() => null, (e) => e);
     assert.ok(laneErr && laneErr.name === 'IntentMismatch' && laneErr.field === 'step', label);
-    assert.equal(laneErr.outcomeUnknown, true, `${label}: outcomeUnknown`);
-    assert.match(laneErr.message, /outcome unknown/i, `${label}: says outcome unknown`);
-    assert.ok(laneErr.message.includes(intent.purchase), `${label}: includes order number`);
-    assert.match(laneErr.message, /check purchase .* status before starting again/i, `${label}: advises status check`);
-    assert.doesNotMatch(laneErr.message, /nothing was (signed|sent|paid)/i, `${label}: never claims nothing was signed/sent/paid`);
+    if (UNKNOWN.includes(label)) {
+      assert.equal(laneErr.outcomeUnknown, true, `${label}: outcomeUnknown`);
+      assert.match(laneErr.message, /outcome unknown/i, `${label}: says outcome unknown`);
+      assert.ok(laneErr.message.includes(intent.purchase), `${label}: includes order number`);
+      assert.match(laneErr.message, /check purchase .* status before starting again/i, `${label}: advises status check`);
+      assert.doesNotMatch(laneErr.message, /nothing was (signed|sent|paid)/i, `${label}: never claims nothing was signed/sent/paid`);
+    } else {
+      // The wallet's own record of exactly this step: the server asks for it again, so it did not keep the signature.
+      assert.deepEqual([laneErr.message, laneErr.outcomeUnknown], [NOT_KEPT, undefined], label);
+    }
     assert.deepEqual(w.sessionCalls.map((c) => c.method), ['readEffectHistory'], `${label}: no session call after read`);
     assert.equal(w.claims.length, 0, `${label}: zero claims`);
     assert.equal(w.dialogs.length, 0, `${label}: zero dialogs`);
@@ -917,4 +927,22 @@ test('gate never says "Nothing was signed" or "the wallet did not sign" after si
     assert.equal(err.outcomeUnknown, undefined);
     assert.match(err.message, /^Nothing was signed: the wallet did not sign \(tp1_authority_failed\)$/);
   }
+});
+
+test('a matching wallet record of the Agreement record claim, which is no step the server asks for again at a Start, stays an unknown outcome', async () => {
+  let claimLane = false;
+  const w = await openTestnet({ onHistory: async (lane) => {
+    if (!claimLane) return emptyHistory(lane);
+    const [, operationId, , hash] = JSON.parse(lane);
+    return { success: true, data: { lane, identity: { operationId, pinVersion: 'pin-1', approvalRevision: await approvalRevision(w.intent) }, hash, records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } };
+  } });
+  await w.gate.noteIdentity(w.bundle, { challengeNonce: w.challenge.sessionNonce });
+  w.gate.noteChallengeGeneratedAt(w.generatedAt);
+  await w.gate.checkVetRefs(w.vetRefs, w.draft);
+  await w.gate.noteAgreement(w.draft);
+  claimLane = true;
+  const err = await w.gate.signCreateClaim(makeServedClaim(w), { origin: ORIGIN, start: w.intent.record, submit: async () => ({}) }).then(() => null, (e) => e);
+  assert.equal(err?.outcomeUnknown, true);
+  assert.match(err.message, /^Outcome unknown for purchase .*this message already has a wallet record/);
+  assert.equal(w.signed.length, 0);
 });

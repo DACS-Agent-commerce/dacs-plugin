@@ -483,7 +483,7 @@ export function describeIntent(intent) {
       : 'Wallet writes covered: none (no network fee from this wallet).',
     tp1 ? TP1_VET_LABEL : 'Vet records: not performed in this profile; only the fixed placeholder references are accepted.',
     `Valid until ${new Date(intent.expiresAt).toISOString()}, for this purchase, account and wallet only.`,
-    ...(tp1 ? ['Reject signs nothing; the purchase runs out by itself.'] : []),
+    ...(tp1 ? ["Reject signs nothing in this step and asks to end this purchase. If that doesn't work, the purchase runs out by itself."] : []),
     '',
     `${intent.steps.includes('agreementCreate') ? 'Before each purchase signature the wallet checks the exact bytes against these values; it builds the operator RPC auth messages itself.' : 'Before each signature the wallet checks the exact bytes against these values.'} Anything different stops with nothing signed, and you are told why. Sending funds is not included: it needs its own approval.`,
   ];
