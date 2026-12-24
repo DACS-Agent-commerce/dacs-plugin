@@ -890,14 +890,15 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
   });
 
   await t.test('and requests that meet one refusal of the factory together each get their own answer', async t => {
-    const call = await w.serverTools(), store = w.keystorePath + '.purchases.sqlite', records = readFileSync(store), others = [{ ...w.request, new_purchase: true }];
+    // An unreadable journal ends the first request's look for its purchase before the second request, which looks for none, is answered.
+    const call = await w.serverTools(), journal = w.keystorePath + '.purchases.json', records = readFileSync(journal), others = [{ ...w.request, new_purchase: true }];
     for (const [name, [code, file, text]] of Object.entries(faults)) for (const isReadable of [true, false]) {
       const kept = readFileSync(file, 'utf8'), numbered = isReadable ? { purchaseId: 'pur_' + 'a'.repeat(16) } : { purchaseId };
       let seen;
       try {
-        if (!isReadable) writeFileSync(store, 'x');
+        if (!isReadable) writeFileSync(journal, 'x');
         seen = await afterStopLook(t, w, () => put(file, text), () => Promise.all([numbered, ...others].map(args => call('dacs_buy', args))), 2);
-      } finally { put(file, kept); writeFileSync(store, records); }
+      } finally { put(file, kept); writeFileSync(journal, records); }
       const [alone, whole] = seen.value;
       // The text of this one code says nothing about a purchase.
       expectResult(alone, !isReadable && code === invalid ? refusal(code) : { code }, true);
