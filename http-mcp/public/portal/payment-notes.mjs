@@ -65,8 +65,9 @@ export function createPaymentNotes(storage, locks) {
     if (kept !== 'x') throw notRecorded();
   });
   /** Notes a payment and then runs `send`. One tab at a time holds the check, the note and the whole wallet request. */
-  const once = (id, nonce, send) => alone(id, () => {
+  const once = (id, nonce, send, before) => alone(id, () => {
     refuseNoted(id);
+    before?.();
     write(id, { nonce, txHash: null });
     if (saved(id)) return send();
     clear(id);

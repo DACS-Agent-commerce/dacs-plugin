@@ -353,6 +353,15 @@ test('a purchase held because its records do not match gets its own code and tex
   const stepStopped = heldDurable.view({ clientResult: local('writes_stopped') });
   assert.equal(stepStopped.outcome.code, 'writes_stopped');
 
+  // A seller's held answer with the same code has transportInvoked: true and never gets the local held text or overrides a saved ending.
+  const sellerHeld = saved().view({ clientResult: { answerClass: 'held', code: 'purchase_held_unmatched' } });
+  assert.deepEqual(sellerHeld.outcome, { class: 'held', code: 'purchase_held_unmatched', retry: 'resume', transportInvoked: true });
+  assert.equal(sellerHeld.message, null);
+  const sellerHeldEnded = saved({ status: 'cancelled' }).view({ clientResult: { answerClass: 'held', code: 'purchase_held_unmatched' } });
+  assert.deepEqual(sellerHeldEnded.outcome, { class: 'readback-only', code: 'cancelled_unpaid', retry: 'none', transportInvoked: false });
+  assert.equal(sellerHeldEnded.next, 'none');
+  assert.notEqual(sellerHeldEnded.message, HELD_TEXT);
+
   // Real reconciliation after a full run on killed A and matched B, through a real step frame.
   const DEM = 1_000_000_000n, dir = mkdtempSync(join(tmpdir(), 'outcomes-held-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
