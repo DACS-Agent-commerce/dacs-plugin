@@ -90,7 +90,7 @@ async function countSignatures(t, onSigned) {
  * - `answer({number, link, html, world})` runs when a link is shown and answers 'approve', 'deny' or anything else for no press.
  * - `onAnswer(answer, number, world)` runs when a page got its answer, before the purchase goes on with it.
  * - `onSigned(kind, count, world)` runs after each signature. `onNode(event, world)` runs at 'confirmTx' and 'broadcastTx', before the answer.
- * - `onRead(count, world)` runs at each request to the node, before the answer.
+ * - `onRead(name, world)` runs at each read of the node, before the answer, with the name of the node's call.
  * - `node.chain` is the chain identity the node gives, and `node.isLost` loses the answer of a broadcast.
  * - `settings` are laid over the settings of the server. With `usesDefaultState` the state folder is the one the server takes by itself, in a home of its own.
  * - `startAt` is the time at which the world begins. The client writes the real time into its locks, so a world whose process gets killed begins now.
@@ -156,7 +156,6 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
   async function nodeFetch(input, init) {
     const url = new URL(input?.url ?? input), program = url.pathname.split('/storage-program/')[1];
     node.reads++;
-    onRead?.(node.reads, world);
     if (program) {
       const found = program === locator ? { success: true, storageAddress: locator, owner: SELLER.address, data: listing } : programs().find(({ storageAddress }) => storageAddress === program);
       return reply(url, found ?? { success: false }, found ? 200 : 404);
@@ -175,6 +174,7 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
     }
     if (method !== 'nodeCall') return reply(url, { result: 400, response: 'error', require_reply: false, extra: '' });
     if (!Object.hasOwn(answers, message)) throw Error(`the node double has no answer for ${message}`);
+    await onRead?.(message, world);
     return answers[message](url, data, init);
   }
   async function directoryFetch(input) {
