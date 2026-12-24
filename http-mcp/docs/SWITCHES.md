@@ -227,7 +227,11 @@ Directory search, accounts, identity reads and identity actions work as usual.
   of a purchase whose seller commitment is saved, and both completion calls,
   skip both checks, so a payment can still be read back.
 - `POST /portal/api/purchase/:id/withdraw-approval` takes a purchase approval
-  back and answers `{ "withdrawn": true }`, also while the path is held. See
+  back and answers `{ "withdrawn": true }` (plus a fixed `note` when the relay
+  already admitted the Agreement transaction as signed), also while the path is
+  held. It also stops storing, binding, claiming, passes, grants, and unsigned
+  relay steps for the Agreement record, while allowing an already-signed
+  Agreement transaction to finish confirming and broadcasting once. See
   "Withdrawing an approval" in [SELLER-SESSION-DELEGATION.md](SELLER-SESSION-DELEGATION.md).
 - Behind the hold, `cancel_wallet_handoff` and `prepare_purchase` also free the
   wallet of an ended purchase whose Agreement never reached it. `walletRelease`

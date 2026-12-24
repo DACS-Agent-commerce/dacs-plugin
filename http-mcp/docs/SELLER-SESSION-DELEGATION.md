@@ -64,9 +64,9 @@ This section covers the buyer sessions of the non-operator app, whose purchase p
 
 ### Withdrawing an approval
 
-The buyer withdraws with `POST /portal/api/purchase/:id/withdraw-approval` and the purchase link's token. The app saves the time once, in `operations.withdrawn_at`, before it answers. From then on it refuses an approval, the begin of a seller session and a payment handoff for that purchase with `approval_withdrawn`. The database decides the order when two of these happen at once.
+The buyer withdraws with `POST /portal/api/purchase/:id/withdraw-approval` and the purchase link's token. The app saves the time once, in `operations.withdrawn_at`, before it answers. From then on it refuses an approval, the begin of a seller session, a payment handoff, and any new Agreement delivery store, Start bind, claim, recovery pass, relay grant, or unsigned relay step for that purchase with `approval_withdrawn`. The database decides the order when two of these happen at once.
 
-A withdrawal is final for that purchase. It cancels nothing, frees no wallet, refunds no fee and does not call back a request that was already sent. Once the payment was handed to the wallet it is refused with `invalid_state`, because a paid purchase must still be reported to the seller.
+A withdrawal is final for that purchase. It cancels nothing, frees no wallet, refunds no fee and does not call back a request that was already sent. If the relay already admitted the Agreement transaction as signed (`lane_stage = 'signed'` for `create`), only that exact transaction may still be confirmed and broadcast once under its existing grant, and the withdrawal answer includes a fixed note that the order record may still be written and cost its network fee while no payment follows. Once the payment was handed to the wallet it is refused with `invalid_state`, because a paid purchase must still be reported to the seller.
 
 ## Portal check before the wallet signs
 

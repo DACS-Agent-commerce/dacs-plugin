@@ -13,6 +13,7 @@ const SWEEP_INTERVAL_MS = 60000;
 const SWEEP_LIMIT = 200;
 const AUTH_LIMIT = 16;
 const OS_PER_DEM = 1000000000n;
+const FINISH_SIGNED_PHASES = new Set(['confirmTx', 'broadcast', 'broadcastTx']);
 const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const digest = value => sha256Hex(canonicalize(value));
@@ -134,8 +135,10 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { row, hash: row.payload_hash, expiry };
   }
 
-  function createRows(operation, wallet, at) {
-    requireRelay(!isWithdrawn(operation), APPROVAL_WITHDRAWN);
+  function createRows(operation, wallet, at, finishSigned = false) {
+    if (isWithdrawn(operation)) {
+      requireRelay(finishSigned && signedLane({ operationId: operation.id, kind: 'create' }) === 'signed', APPROVAL_WITHDRAWN);
+    }
     const row = deliveries.get(operation.id);
     requireRelay(row?.state === 'claimed', 'signed_relay_not_claimed');
     const expiry = claimExpiry(row.claim_expires_at);
@@ -146,14 +149,14 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { row, hash: row.request_hash, expiry };
   }
 
-  function authority(operationId, kind, at) {
+  function authority(operationId, kind, at, finishSigned = false) {
     // Both grants and every live check, including the final send check, use this same recovery decision.
     requireRelay(recoveryHeld(operationId) === false, 'recovery_held');
     const operation = purchase.get(operationId);
     requireRelay(operation);
     const wallet = JSON.parse(operation.terms).buyer.wallet;
     requireRelay(typeof wallet === 'string' && accounts.walletOwner(wallet) === operation.account_id);
-    const approved = kind === 'pay' ? paymentRows(operation, wallet, at) : createRows(operation, wallet, at);
+    const approved = kind === 'pay' ? paymentRows(operation, wallet, at) : createRows(operation, wallet, at, finishSigned);
     return { ...approved, accountId: operation.account_id, wallet };
   }
 
@@ -171,13 +174,13 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       .run(relay.capabilityHash, operationId, retained.accountId, retained.wallet, kind, retained.hash, issuer, expiry);
   }
 
-  function live(access, signed = false) {
+  function live(access, signed = false, finishSigned = false) {
     requireRelay(stopped() === false && access.recheck() === true);
     const grant = grantByHash.get(access.capabilityHash), at = now();
     requireRelay(grant?.operation_id === access.operationId && grant.expires_at > at);
     const winner = holder(db, grant.operation_id, grant.kind);
     requireRelay(winner ? winner.capability_hash === grant.capability_hash : !signed && grant.lane_stage === 'unsigned');
-    const retained = authority(grant.operation_id, grant.kind, at);
+    const retained = authority(grant.operation_id, grant.kind, at, finishSigned && grant.kind === 'create' && Boolean(winner));
     requireRelay(retained.accountId === grant.account_id && sameWallet(retained.wallet, grant.wallet)
       && retained.hash === grant.approved_hash);
     return { grant, row: retained.row };
@@ -251,7 +254,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   // The unique indexes choose the lane holder and consume each signature and claim before dispatch.
   function reserve(access, read, requestHash, authHash) {
     const sweptAt = transaction(db, () => {
-      const { grant } = live(access), at = now(), key = grant.capability_hash;
+      const { grant } = live(access, false, FINISH_SIGNED_PHASES.has(read.phase)), at = now(), key = grant.capability_hash;
       requireFirst(grant, read.phase);
       const count = db.prepare('SELECT count(*) AS n FROM signed_relay_auth WHERE capability_hash=?').get(key);
       requireRelay(count.n < AUTH_LIMIT);
@@ -280,7 +283,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     const initial = grantByHash.get(access.capabilityHash);
     requireRelay(initial?.operation_id === access.operationId && access.recheck() === true);
     if (!execute) checkBinding(read, initial);
-    const { grant, row } = live(access);
+    const { grant, row } = live(access, false, FINISH_SIGNED_PHASES.has(read.phase));
     const address = execute ? read.transaction.content.from : read.address;
     const { wallet, kind } = grant;
     const { authHash } = checked(authenticateWallet({ headers, address, wallet, now: now() }));
@@ -293,7 +296,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   function recordLease({ access, leaseId }) {
     requireRelay(typeof leaseId === 'string' && /^[a-f0-9]{32}$/.test(leaseId));
     transaction(db, () => {
-      const { grant } = live(access, true);
+      const { grant } = transaction(db, () => live(access, true, true));
       requireRelay(hasPhase(grant, 'signature'));
       requireRelay(db.prepare('UPDATE signed_relay_grants SET lease_hash=? WHERE capability_hash=? AND lease_hash IS NULL')
         .run(sha256Hex(leaseId), grant.capability_hash).changes === 1);
@@ -314,7 +317,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       requireRelay(object(verdict) && [Object.prototype, null].includes(Object.getPrototypeOf(verdict))
         && Object.keys(verdict).length === 2 && typeof verdict.then !== 'function'
         && verdict.current === true && object(verdict.binding));
-      const { grant } = live(access, true);
+      const { grant } = transaction(db, () => live(access, true, true));
       requireRelay(isHash(admitted?.confirmed_hash) && grant.confirmed_hash === admitted.confirmed_hash
         && ['confirmTx', 'broadcastTx'].includes(admitted.phase)
         && newestFirst.get(access.capabilityHash, admitted.phase)?.auth_hash === admitted.auth_hash

@@ -30,7 +30,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { WITHDRAWN_SIGNED_CREATE_TEXT, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -395,7 +395,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const withdrawApproval = createApprovalWithdrawal({ db, now });
   router.post('/portal/api/purchase/:id/withdraw-approval', json, api(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token);
-    return { withdrawn: withdrawApproval(operation.id, operation.accountId) };
+    const signedCreate = transaction(db, () => {
+      withdrawApproval(operation.id, operation.accountId);
+      return createDelivery?.signedCreate?.(operation.id) === true;
+    });
+    return { withdrawn: true, ...(signedCreate ? { note: WITHDRAWN_SIGNED_CREATE_TEXT } : {}) };
   }));
   // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
   // that already signed gets neither and answers signed_relay_recovery_unavailable.

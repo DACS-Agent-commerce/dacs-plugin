@@ -32,6 +32,9 @@ export function paymentStatusText({ status, outcome }) {
 /** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */
 export const outcomeUnknownText = (id, place = 'This page') => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
 
+/** Fixed sentence when a withdrawal follows an Agreement transaction that the relay already admitted as signed. */
+export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its network fee; no payment follows.';
+
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
 export function purchaseEndedText({ state, page, buyerSigned }) {
   if (state === 'ended') return `${buyerSigned ? 'No transaction' : 'Nothing'} was signed and nothing was paid. This purchase has ended.`;
