@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,12 +31,63 @@ export function hermeticGitEnvironment() {
   return { ...Object.fromEntries(inherited), ...GIT_IDENTITY, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 }
 
+/** The folders this process made with makeTempRoot, by exact path. */
+const madeHere = new Set();
+let keptForParent = false;
+
+/**
+ * Removes `target`, a path as bytes so that every file name works, with all it holds. A link is removed and never followed;
+ * a folder that its owner cannot list or change is opened up first.
+ */
+function removeTree(target) {
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (stat === undefined) return;
+  if (!stat.isDirectory()) {
+    unlinkSync(target);
+    return;
+  }
+  if ((stat.mode & 0o700) !== 0o700) chmodSync(target, 0o700);
+  for (const name of readdirSync(target, { encoding: 'buffer' })) removeTree(Buffer.concat([target, Buffer.from(path.sep), name]));
+  rmdirSync(target);
+}
+
+/** The exit handler: a folder that cannot be removed is named on stderr, and the exit code stays what it was. */
+function removeMadeHere() {
+  if (keptForParent) return;
+  for (const folder of madeHere) {
+    try {
+      removeTree(Buffer.from(folder));
+    } catch (error) {
+      process.stderr.write(`temporary folder not removed (${error.code ?? error.name}): ${folder}\n`);
+    }
+  }
+}
+
+/**
+ * A new folder in the temp folder, named `prefix` and six more characters. This process removes it with all it holds when it
+ * ends, after a pass, a failed test or an uncaught error alike.
+ */
+export function makeTempRoot(prefix) {
+  const folder = path.resolve(mkdtempSync(path.join(tmpdir(), prefix)));
+  if (madeHere.size === 0) process.on('exit', removeMadeHere);
+  madeHere.add(folder);
+  return folder;
+}
+
+/**
+ * For a child process whose parent looks at its folders after it has ended: they stay. The parent gives the child a TMPDIR
+ * inside a folder of its own, and so removes them.
+ */
+export function keepTempRootsForParent() {
+  keptForParent = true;
+}
+
 /**
  * A new folder named for `label`, inside a fresh root that is its own empty git repository. Git finds that root, never a
  * checkout around the temp folder, from any fixture folder that is not itself a repository.
  */
 export function makeTempDir(label) {
-  const root = mkdtempSync(path.join(tmpdir(), 'gate-root-'));
+  const root = makeTempRoot('gate-root-');
   execFileSync('git', ['init', '-q', root], { env: hermeticGitEnvironment() });
   return mkdtempSync(path.join(root, `${label}-`));
 }

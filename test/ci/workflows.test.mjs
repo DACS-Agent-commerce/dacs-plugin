@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle, makeTgz, withOneByteChanged } from '../lib/buyer-fetch-double.mjs';
-import { REPO_ROOT, git, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
+import { REPO_ROOT, git, makeTempDir, makeTempRoot, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
 import {
   BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
   jobsOf, lockSdkPackage, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, setApprovedPackages, stepsOf, withoutNetwork, workflows,
@@ -454,7 +453,7 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
 
 test('sdk-archives.mjs names one full SDK commit, and refuses restored files that do not match the locks instead of using or rebuilding them', () => {
   assert.equal([...archiveScript().matchAll(/\b[0-9a-f]{40}\b/g)].length, 1);
-  const directory = mkdtempSync(path.join(tmpdir(), 'sdk-archives-'));
+  const directory = makeTempRoot('sdk-archives-');
   try {
     const [archives, work] = [path.join(directory, 'archives'), path.join(directory, 'work')];
     mkdirSync(archives);
