@@ -20,7 +20,7 @@ const { contentHash, fixedPriceAgreementLogicalAddress, sha256Hex } = await impo
 const { PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
 const { composeNodeWalletSession, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
-const { assertTp1Authority, DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
+const { assertTp1Authority, DACS_SELLER_DISCOVERY_FORMAT, DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const { entropyToMnemonic } = await import('@scure/bip39');
 const { wordlist } = await import('@scure/bip39/wordlists/english.js');
 const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
@@ -972,4 +972,27 @@ test('a job tag must match even when the seller and Listing agree', async t => {
   afterRead = () => { closing ??= w.factory.close(); };
   assert.equal(await admit(job.jobId), MISMATCH, 'a factory that closed admits nobody');
   await closing;
+});
+
+test('only a pinned operator list admits a seller on testnet', async t => {
+  const entryFor = request => signEnrollmentAnswer({ request, block: ENROLL_BLOCK }).response.entries[0], other = 'did:demos:agent:' + '7'.repeat(64);
+  let answer;
+  const w = await createFactoryWorld(t, { enroll: request => answer(request) });
+  await w.factory.get();
+  const { verifier, binding, owner } = await w.port.ready();
+  assert.equal((await verifier.verify({ ...w.request, fresh: true })).transactable, true, 'the Listing itself can be bought');
+  /** Asks the factory's own reader whether the seller of the Listing that was just checked may be approached. */
+  const discover = async () => (await settle(assertTp1Authority(binding, owner.currentLocal(), [SELLER.claim], DACS_SELLER_DISCOVERY_FORMAT))).code;
+  for (const [name, [code, list]] of Object.entries({
+    'a list without entries': [MISMATCH, () => ({ entries: [] })],
+    'a revoked seller': [MISMATCH, request => ({ entries: [{ ...entryFor(request), revoked: true }] })],
+    'an entry of another seller': ['enrollment_invalid', request => ({ entries: [{ ...entryFor(request), claim: other }] })],
+    'a list under another key': ['enrollment_unverified', () => ({ wrongKey: true })],
+  })) {
+    answer = list;
+    assert.equal(await discover(), code, name);
+    answer = () => ({});
+    assert.equal(await discover(), null, name + ': the control, with the seller on the list');
+  }
+  assert.deepEqual([w.sigs, w.seller.requests, w.links], [{ messages: 0, logins: 0, transactions: 0 }, [], []], 'no answer signed, asked the seller or opened a page');
 });
