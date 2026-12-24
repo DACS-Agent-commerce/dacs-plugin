@@ -648,7 +648,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
         throw error;
       }
       if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
-      // Approval 1 was given: nothing after this point may get a before-approval or before-signing mark.
+      // Approval 1 was given: Start adds no before-approval or before-signing mark (except gates.agreement in the step frame before any send).
       try {
         return await start(readers.operation(id));
       } catch (error) {
