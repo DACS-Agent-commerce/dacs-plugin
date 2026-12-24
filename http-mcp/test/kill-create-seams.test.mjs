@@ -16,6 +16,7 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { createPaidSendAuthorizer } from '@kynesyslabs/dacs-client';
 
 const { createStopFileCheckSync } = await import('../src/stop-file.mjs');
+const { OperationError } = await import('../src/operations.mjs');
 const { createStopGuard } = await import('../src/stop-guard.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
@@ -80,21 +81,47 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   await w.send();
   writeFileSync(killPath, '');
 
-  // Pre-auth middleware stops before raw body parse on all four CREATE effect routes.
+  // Pre-auth middleware stops before raw body parse on all four CREATE effect routes, saving a pause only for the purchase's owner token.
   for (const action of ['challenge', 'claim', 'pass', 'resume']) {
+    w.db.prepare('DELETE FROM stop_suspensions').run();
     const bad = await post(action, '{not-canonical-json', { raw: true });
     assert.equal(bad.status, 409, `${action} status`);
     assert.equal(bad.body.error, 'writes_stopped', `${action} code`);
     assert.ok(bad.body.message.includes('stop file'), `${action} fixed message`);
-    // Unknown purchase id gets identical 409 and writes no row (F25).
-    const unk = await post(action, '{not-canonical-json', { id: 'no-such-purchase', raw: true });
-    assert.equal(unk.status, 409);
-    assert.equal(unk.body.error, 'writes_stopped');
-    assert.equal(rows('no-such-purchase').length, 0);
+    for (const [label, opts, body] of [
+      ['wrong token', {}, { token: 'wrong', start: 's' }],
+      ['no token', {}, { start: 's' }],
+      ['unknown purchase', { id: 'no-such-purchase' }, { token: 'purchase', start: 's' }],
+    ]) {
+      const res = await post(action, body, opts);
+      assert.deepEqual(res, bad, `${action} ${label}`);
+    }
+    assert.equal(w.db.prepare('SELECT * FROM stop_suspensions').all().length, 0, `${action} unauthenticated writes no row`);
+    const own = await post(action, { token: 'purchase', start: 's' });
+    assert.deepEqual(own, bad, `${action} owned matches`);
+    assert.equal(rows().length, 1, `${action} owned saves one suspension row`);
   }
-  assert.equal(rows().length, 1, 'one suspension row for existing purchase');
   assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM challenges').get().n, 0, 'zero challenges issued');
   rmSync(killPath);
+
+  // Late stop at delivery.gate() (before authenticate) saves no pause for a wrong token or unknown purchase, and saves one for the owner token.
+  {
+    let armed = false, count = 0;
+    const late = await serveCreateWithStop(t, {
+      stopWrap: (raw, dir) => () => { if (armed) { count += 1; if (count === 2) writeFileSync(join(dir, 'KILL'), ''); } return raw(); },
+    });
+    await late.w.send();
+    armed = true;
+    const foreign = await late.post('challenge', { token: 'wrong', start: 's' });
+    assert.equal(foreign.status, 409);
+    assert.equal(foreign.body.error, 'writes_stopped');
+    assert.equal(late.rows().length, 0, 'gate writes_stopped with wrong token saves no row');
+    rmSync(late.killPath);
+    count = 0;
+    const owned = await late.post('challenge', { token: 'purchase', start: 's' });
+    assert.deepEqual(owned, foreign, 'gate writes_stopped owner answer matches');
+    assert.equal(late.rows().length, 1, 'gate writes_stopped with owner token saves one row');
+  }
 
   // Failed admission while suspended and open leaves the suspension row intact.
   const start = w.start();
@@ -109,7 +136,7 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
 
   // Re-suspend before claim, then verify bad claim signature leaves both challenge and suspension untouched.
   writeFileSync(killPath, '');
-  assert.equal((await post('claim', '{bad', { raw: true })).status, 409);
+  assert.equal((await post('claim', { token: 'purchase', challengeId: ch.body.challengeId, signature: 'A'.repeat(86), feeCeilingOs: ch.body.delivery.feeCeilingOs })).status, 409);
   rmSync(killPath);
   assert.equal(rows().length, 1);
 
@@ -128,7 +155,7 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   // Suspend after claim and test failed admissions on pass and resume.
   const recStart = recoveryStart();
   writeFileSync(killPath, '');
-  assert.equal((await post('pass', '{bad', { raw: true })).status, 409);
+  assert.equal((await post('pass', { token: 'purchase', start: recStart.id, hash: SIGNED_HASH, history: signedHistory }, { journal: claimed.body.journalCapability })).status, 409);
   rmSync(killPath);
   assert.equal(rows().length, 1);
 
@@ -155,6 +182,56 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   const okPass = await post('pass', { token: 'purchase', start: recStart.id, hash: SIGNED_HASH, history: signedHistory }, { journal: claimed.body.journalCapability });
   assert.equal(okPass.status, 200);
   assert.ok(okPass.body.relayAccess?.capability);
+
+  // Explicit CREATE routes on a paused purchase keep the pause row when refused (closed hold, expired/closed delivery, duplicate claim) and remove it only when accepted.
+  {
+    const c = await serveCreateWithStop(t);
+    await c.w.send();
+    const s1 = c.w.start();
+    const suspend = async () => {
+      writeFileSync(c.killPath, '');
+      assert.equal((await c.post('challenge', { token: 'purchase', start: s1.id })).status, 409);
+      rmSync(c.killPath);
+      assert.equal(c.rows().length, 1);
+    };
+    await suspend();
+    c.w.gates.pathHeld = () => true;
+    assert.deepEqual((await c.post('challenge', { token: 'purchase', start: s1.id })).body.error, 'purchase_path_held');
+    assert.equal(c.rows().length, 1, 'held challenge keeps pause row');
+    assert.deepEqual((await c.post('claim', { token: 'purchase', challengeId: 'c', signature: 's', feeCeilingOs: '1000' })).body.error, 'purchase_path_held');
+    assert.equal(c.rows().length, 1, 'held claim keeps pause row');
+    assert.deepEqual((await c.post('resume', { token: 'purchase', start: s1.id })).body.error, 'purchase_path_held');
+    assert.equal(c.rows().length, 1, 'held resume keeps pause row');
+    c.w.gates.pathHeld = () => false;
+
+    // Challenge refusal after bindStart (e.g. challenge issuance failure) must not remove the pause row.
+    const origIssue = c.w.challenges.issue;
+    c.w.challenges.issue = () => { throw new OperationError('challenge_refused', 'challenge_refused'); };
+    const refusedCh = await c.post('challenge', { token: 'purchase', start: s1.id });
+    c.w.challenges.issue = origIssue;
+    assert.equal(refusedCh.status, 409);
+    assert.equal(c.rows().length, 1, 'refused challenge after bindStart keeps pause row');
+
+    // Accepted challenge removes pause; then claim; then re-suspend and verify duplicate claim without verifyAndConsume keeps pause.
+    const chOk = await c.post('challenge', { token: 'purchase', start: s1.id });
+    assert.equal(chOk.status, 200);
+    assert.equal(c.rows().length, 0);
+    const sig = Buffer.from(c.w.wallet.signBytes(chOk.body.message)).toString('base64url');
+    const clOk = await c.post('claim', { token: 'purchase', challengeId: chOk.body.challengeId, signature: sig, feeCeilingOs: chOk.body.delivery.feeCeilingOs });
+    assert.equal(clOk.status, 200);
+
+    await suspend();
+    const dupClaim = await c.post('claim', { token: 'purchase', challengeId: 'any', signature: 'any', feeCeilingOs: chOk.body.delivery.feeCeilingOs });
+    assert.equal(dupClaim.status, 200);
+    assert.equal(dupClaim.body.journalCapability, undefined);
+    assert.equal(c.rows().length, 1, 'duplicate claim without consume keeps pause row');
+    const rec = c.recoveryStart();
+    const autoPass = await c.post('pass', { token: 'purchase', start: rec.id, hash: SIGNED_HASH, history: signedHistory }, { journal: clOk.body.journalCapability });
+    assert.deepEqual([autoPass.status, autoPass.body.error], [409, 'writes_suspended']);
+    const resumedOk = await c.post('resume', { token: 'purchase', start: rec.id }, { journal: clOk.body.journalCapability });
+    assert.equal(resumedOk.status, 200);
+    assert.equal(c.rows().length, 0, 'accepted resume removes pause row');
+  }
 });
 
 test('T19, T20 & C2: CREATE result stays passive under KILL, mixed journal preserves refusal order before first broadcast-started, and suspended journal waits for explicit CREATE resume', async (t) => {
