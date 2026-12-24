@@ -331,8 +331,8 @@ test('every refusal code the engine can return is shown to the buyer or hidden o
 test('each error that a purchase tool meets leaves one line on stderr with its code and step, and nothing of a seller, a key or a path', async t => {
   let thrown;
   const fail = () => { throw thrown; }, KEY = 'a'.repeat(64), PATH = '/home/user/.keys/wallet.json', lines = [], out = [];
-  const deps = { directoryClient: { search: fail }, getListing: fail, projectListing: async r => r }, call = await connectTools(t, createBuyerServer({ ...deps, buyer: { buy: fail, status: fail } }));
-  const broken = await connectTools(t, createBuyerServer({ ...deps, buyer: {} })), working = await connectTools(t, createBuyerServer({ ...deps, buyer: { buy: async () => ({}), status: async () => ({}) } }));
+  const deps = { directoryClient: { search: fail }, getListing: fail, projectListing: async r => r }, call = await connectTools(t, createBuyerServer({ ...deps, buyer: { buy: fail, resume: fail, status: fail } }));
+  const broken = await connectTools(t, createBuyerServer({ ...deps, buyer: {} })), working = await connectTools(t, createBuyerServer({ ...deps, buyer: { buy: async () => ({}), resume: async () => ({}), status: async () => ({}) } }));
   const RECORD = 'purchase_budget_reconciliation_required', made = (code, more) => Object.assign(Error(`${KEY} ${PATH} ${LINK}`, { cause: Error(PATH) }), { code, path: PATH, ...more });
   let reads = 0;
   const cases = [
@@ -386,7 +386,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   let thrown;
   const fail = () => { throw thrown; };
   const server = createBuyerServer({
-    buyer: { buy: fail, status: fail },
+    buyer: { buy: fail, resume: fail, status: fail },
     directoryClient: { search: fail },
     getListing: fail,
     projectListing: async r => r,
@@ -603,7 +603,7 @@ test('whole-call sentences never leave after Start, after Approval 1, or on a se
   let behavior;
   const run = async () => behavior();
   const server = createBuyerServer({
-    buyer: { buy: run, status: run },
+    buyer: { buy: run, resume: run, status: run },
     directoryClient: { search: run },
     getListing: run,
     projectListing: async r => r,

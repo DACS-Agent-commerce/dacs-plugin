@@ -24,7 +24,7 @@ const found = (contentHash) => ({ listingId: 'report', version: 1, seller: { pri
 
 async function searchTool(t, directoryClient) {
   const refused = name => () => assert.fail(name);
-  return connectTools(t, createBuyerServer({ buyer: { buy: refused('buy'), status: refused('status') }, directoryClient,
+  return connectTools(t, createBuyerServer({ buyer: { buy: refused('buy'), resume: refused('resume'), status: refused('status') }, directoryClient,
     getListing: refused('reader'), projectListing: refused('projector') }));
 }
 async function expectDiagnostic(call, code, causeCode, status) {

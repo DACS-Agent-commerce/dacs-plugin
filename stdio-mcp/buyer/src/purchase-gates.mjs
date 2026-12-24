@@ -30,12 +30,24 @@ function inputText(fields) {
   return sentences.length && !sentences.includes(null) ? [...sentences, 'Nothing was signed or paid.'].join(' ') : null;
 }
 
+const EXTRA = Object.freeze([Object.freeze({ field: null, problem: 'extra' })]);
+const isPlain = v => v !== null && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+
 /**
- * The request for a purchase in its one spelling, frozen: `{listingId, version, seller, newPurchase}`. `flag` is the caller's name for
- * the last one, newPurchase or new_purchase, which is false when it is left out. Throws buy_input_invalid. Its `fields` name each
- * member that is missing or wrong, and one row stands for all unknown members. No supplied value or unknown name is repeated.
+ * The request for a purchase in its one spelling, frozen: `{listingId, version, seller, newPurchase}`, or `{purchaseId}` when `flag` is
+ * `'new_purchase'` and the object carries `purchaseId`. `flag` is the caller's name for the last one, newPurchase or new_purchase, which is
+ * false when it is left out. Throws buy_input_invalid or purchase_id_invalid. Its `fields` name each member that is missing or wrong, and
+ * one row stands for all unknown members. No supplied value or unknown name is repeated.
  */
 export function purchaseInput(args, flag) {
+  if (flag === 'new_purchase' && args !== null && typeof args === 'object' && 'purchaseId' in args) {
+    const keys = Reflect.ownKeys(args), desc = Object.getOwnPropertyDescriptor(args, 'purchaseId');
+    if (!isPlain(args) || keys.length !== 1 || keys[0] !== 'purchaseId' || !desc?.enumerable || !('value' in desc)) {
+      refuse('buy_input_invalid', inputText(EXTRA), { fields: EXTRA });
+    }
+    if (!isPurchaseId(desc.value)) refuse('purchase_id_invalid');
+    return Object.freeze({ purchaseId: desc.value });
+  }
   const given = args !== null && typeof args === 'object' ? args : {}, { [flag]: newPurchase = false } = given;
   const rows = Object.keys(MEMBERS).filter(name => !MEMBERS[name](given[name])).map(field => ({ field, problem: given[field] === undefined ? 'missing' : 'wrong' }));
   if (typeof newPurchase !== 'boolean') rows.push({ field: flag, problem: 'wrong' });

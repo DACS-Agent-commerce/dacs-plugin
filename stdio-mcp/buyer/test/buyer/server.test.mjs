@@ -35,7 +35,7 @@ async function connect(t, { read = () => raw, change = verdict => verdict, activ
     events.push(['project', result, asked]);
     return project ? project(result) : projectBuyerListing(result, { request: asked, verifier, activation, mode });
   }
-  const server = createBuyerServer({ buyer: { buy: effect('buy'), status: effect('status') }, terminal: { acquire: effect('terminal') },
+  const server = createBuyerServer({ buyer: { buy: effect('buy'), resume: effect('resume'), status: effect('status') }, terminal: { acquire: effect('terminal') },
     directoryClient: { async search(args) { events.push(['search', args]); return { listings: [] }; } },
     async getListing(asked) { events.push(['read', asked]); return read(); }, projectListing });
   return { events, call: await connectTools(t, server) };
@@ -169,10 +169,14 @@ test('a wrong, missing or unknown field in a buy request is refused by name with
   assert.deepEqual([operations, effects], [0, 0]);
   // What a chat app is shown: the limits of the Listing tool, the new flag, and that other fields reach the check.
   const shown = Object.fromEntries(tools.map(({ name, inputSchema }) => [name, inputSchema])), { properties, additionalProperties, required, ...rest } = shown.dacs_buy, listing = shown.dacs_get_listing;
-  assert.deepEqual([properties, additionalProperties, required], [{ ...listing.properties, new_purchase: { type: 'boolean' } }, true, undefined]);
+  assert.deepEqual([properties, additionalProperties, required], [{ ...listing.properties, new_purchase: { type: 'boolean' }, purchaseId: { type: 'string' } }, true, undefined]);
   assert.deepEqual([rest, listing.additionalProperties], [{ type: listing.type, $schema: listing.$schema }, false]);
-  assert.deepEqual(Object.values(properties).map(({ type }) => type), ['string', 'integer', 'string', 'boolean']);
-  assert.match(tools.find(({ name }) => name === 'dacs_buy').description, /returns the first purchase of that Listing\. Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false\.$/);
+  assert.deepEqual(Object.values(properties).map(({ type }) => type), ['string', 'integer', 'string', 'boolean', 'string']);
+  assert.equal(tools.find(({ name }) => name === 'dacs_buy').description,
+    'Rehearse a purchase with separate local approvals for Start and Pay. '
+    + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the first purchase of that Listing. '
+    + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
+    + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.');
 });
 
 test('a repeat through the registered buy returns the first purchase, and a full record or a refused text answers in plain words', async t => {

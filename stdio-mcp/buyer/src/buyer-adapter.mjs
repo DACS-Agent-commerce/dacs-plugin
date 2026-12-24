@@ -692,12 +692,16 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   });
 }
 
-/** The two purchase tools over `{buy, status}`, as functions that never throw: `{result, isError}` holds a view or a closed refusal.
+/** The two purchase tools over `{buy, resume, status}`, as functions that never throw: `{result, isError}` holds a view or a closed refusal.
  * `onError` gets each caught error and must not throw. */
 export function createPurchaseTools(buyer, onError = () => {}) {
-  needFunctions(buyer?.buy, buyer?.status);
+  needFunctions(buyer?.buy, buyer?.resume, buyer?.status);
   const answering = run => async args => { try { return { result: await run(args), isError: false }; } catch (error) { onError(error); return { result: toolRefusal(error), isError: true }; } };
-  return Object.freeze({ buy: answering(args => buyer.buy(purchaseInput(args, 'new_purchase'))), status: answering(args => buyer.status(args?.purchaseId)) });
+  const buy = answering(args => {
+    const input = purchaseInput(args, 'new_purchase');
+    return Object.hasOwn(input, 'purchaseId') ? buyer.resume(input) : buyer.buy(input);
+  });
+  return Object.freeze({ buy, status: answering(args => buyer.status(args?.purchaseId)) });
 }
 
 /** The ports of `createBuyerAdapter` for a start without a purchase store. Every function refuses purchase_store_unavailable and opens nothing. */

@@ -13,7 +13,10 @@ export const TOOL_NAMES = Object.freeze(['dacs_search', 'dacs_get_listing', 'dac
 
 // The shown limits of dacs_buy. Every value passes unchanged, so the refusal can name the field.
 const raw = context => context.input, { listingId, version, seller } = coordinates.shape;
-const buyInput = z.object({ listingId: listingId.catch(raw), version: version.catch(raw), seller: seller.catch(raw), new_purchase: z.boolean().catch(raw) }).passthrough();
+const buyInput = z.object({
+  listingId: listingId.catch(raw).optional(), version: version.catch(raw).optional(), seller: seller.catch(raw).optional(),
+  new_purchase: z.boolean().catch(raw).optional(), purchaseId: z.string().catch(raw).optional(),
+}).passthrough();
 
 const PURCHASE_TOOLS = new Set(['dacs_buy', 'dacs_purchase_status']), NO_MODE_REFUSAL = Object.freeze({});
 const noModeResult = () => ({ content: [{ type: 'text', text: '{"code":"wallet_mode_required"}' }], structuredContent: { code: 'wallet_mode_required' }, isError: true });
@@ -93,7 +96,8 @@ function createServer({ directoryClient, getListing, projectListing }, buy, stat
   register('dacs_buy', server, buyInput, buy, {
     description: 'Rehearse a purchase with separate local approvals for Start and Pay. '
       + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the first purchase of that Listing. '
-      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false.',
+      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
+      + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   });
   register('dacs_purchase_status', server, z.object({ purchaseId: z.string().min(1) }).strict('Unexpected status field'), status, {

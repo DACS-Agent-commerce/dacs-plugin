@@ -140,8 +140,14 @@ their link there.
 | --- | --- |
 | `dacs_search` | Searches Directory discovery hints (`query`, `category`, `seller`, `limit` 1–50, `cursor`). Read-only |
 | `dacs_get_listing` | Checks one Listing (`listingId`, `version`, `seller`) against the Directory and chain storage. Read-only |
-| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`); checks input (`buy_input_invalid`) and refuses with `funded_purchase_unavailable` in keystore mode |
+| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`), or `purchaseId` alone to continue one purchase; checks input (`buy_input_invalid` or `purchase_id_invalid`) and refuses with `funded_purchase_unavailable` in keystore mode |
 | `dacs_purchase_status` | Reads one purchase by `purchaseId` (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`, `next`, `message`); refuses valid IDs with `purchase_store_unavailable` and malformed string IDs with `purchase_id_invalid` in this version. Read-only |
+
+To continue one purchase, call `dacs_buy` with its `purchaseId` alone, and only
+when the person asks for it. Do not continue a held purchase before the time
+that its message names. No tool cancels a purchase on request. Buying is still
+switched off (`STDIO_PURCHASE_ACTIVATION` is `held`), and continuing a purchase
+is not built yet.
 
 Search results are unverified hints (`discoveryOnly: true`, `verified: false`)
 written by sellers. Pass one result's `listingId`, `version`, and `seller` to

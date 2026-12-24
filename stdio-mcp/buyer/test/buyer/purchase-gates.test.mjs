@@ -105,6 +105,53 @@ test('a purchase request has one spelling and every other form names its field',
   }
   assert.deepEqual(thrown(() => purchaseInput({ version: 1, seller }, 'newPurchase')).details.fields, [{ field: 'listingId', problem: 'missing' }]);
   for (const args of [undefined, null, 'text', []]) assert.equal(thrown(() => purchaseInput(args, 'newPurchase')).code, 'buy_input_invalid');
+
+  // ID form: only for new_purchase, plain own enumerable data object with purchaseId alone.
+  const validId = idOf(1);
+  const idInput = purchaseInput({ purchaseId: validId }, 'new_purchase');
+  assert.deepEqual(idInput, { purchaseId: validId });
+  assert.ok(Object.isFrozen(idInput));
+  assert.deepEqual(purchaseInput(Object.assign(Object.create(null), { purchaseId: validId }), 'new_purchase'), { purchaseId: validId });
+
+  for (const badId of ['', 1, null, {}, undefined, '550e8400-e29b-41d4-a716-446655440000', 'bad_' + 'a'.repeat(16), validId.toUpperCase(), validId + ' ']) {
+    const err = thrown(() => purchaseInput({ purchaseId: badId }, 'new_purchase'));
+    assert.ok(err instanceof OperationError);
+    assert.equal(err.code, 'purchase_id_invalid', String(badId));
+  }
+
+  let getterRan = false;
+  const accessor = Object.defineProperty({}, 'purchaseId', { enumerable: true, get() { getterRan = true; return validId; } });
+  const nonEnum = Object.defineProperty({}, 'purchaseId', { enumerable: false, value: validId });
+  const withSym = { purchaseId: validId, [Symbol('s')]: 1 };
+  const inherited = Object.create({ purchaseId: validId });
+  const inheritedWithCoords = Object.assign(Object.create({ purchaseId: validId }), request);
+  const arrWithId = Object.assign([], { purchaseId: validId });
+  for (const mixed of [
+    { purchaseId: validId, listingId: request.listingId },
+    { purchaseId: validId, version: request.version },
+    { purchaseId: validId, seller: request.seller },
+    { purchaseId: validId, new_purchase: false },
+    { purchaseId: validId, new_purchase: true },
+    { purchaseId: validId, newPurchase: false },
+    { purchaseId: validId, newPurchase: true },
+    { purchaseId: validId, extra: 1 },
+    { purchaseId: validId, ...request },
+    accessor, nonEnum, withSym, inherited, inheritedWithCoords, arrWithId,
+  ]) {
+    const err = thrown(() => purchaseInput(mixed, 'new_purchase'));
+    assert.ok(err instanceof OperationError);
+    assert.equal(err.code, 'buy_input_invalid');
+    assert.deepEqual(err.details, { fields: [{ field: null, problem: 'extra' }] });
+    assert.ok([err.details, err.details.fields, err.details.fields[0]].every(Object.isFrozen));
+  }
+  assert.equal(getterRan, false);
+  // Direct buyer.buy spelling ('newPurchase') stays Listing-only and refuses a purchaseId.
+  const directErr = thrown(() => purchaseInput({ purchaseId: validId }, 'newPurchase'));
+  assert.equal(directErr.code, 'buy_input_invalid');
+  assert.deepEqual(directErr.details.fields, [
+    { field: 'listingId', problem: 'missing' }, { field: 'version', problem: 'missing' },
+    { field: 'seller', problem: 'missing' }, { field: null, problem: 'extra' },
+  ]);
 });
 
 test('refusal texts come from the closed code and details and never from the message of an error', () => {

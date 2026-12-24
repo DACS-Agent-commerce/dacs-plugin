@@ -57,7 +57,7 @@ const roles = {
   async flow(world) {
     const { job: { flag, reader, change, isObserved }, fixture: { options: { verifier } } } = world, { verify } = verifier, order = [], given = [];
     verifier.verify = async asked => { order.push(['verify', asked]); const verdict = await verify(asked); if (change) EDITS[change](verdict.listing); return verdict; };
-    const spy = buyer => Object.fromEntries(['buy', 'status'].map(name => [name, (...args) => { given.push([name, ...args]); return buyer[name](...args); }]));
+    const spy = buyer => Object.fromEntries(['buy', 'resume', 'status'].map(name => [name, (...args) => { given.push([name, ...args]); return buyer[name](...args); }]));
     const s = await openServer(world, { spy, extra: isObserved ? { observe() { throw Error('an observer was called'); } } : {},
       listing: request => { order.push(['read', request]); if (reader === 'broken') throw Error(world.job.text); return reader === 'unsold' ? unsold(request) : sold(world, request); } });
     const bought = await s.buy(flag), replies = (await Promise.all(s.b.visits)).map(({ reply }) => reply), id = s.b.operations() ? newest(world).id : null;
