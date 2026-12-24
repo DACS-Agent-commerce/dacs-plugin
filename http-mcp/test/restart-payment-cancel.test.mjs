@@ -13,7 +13,7 @@ import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-hist
 const { createRestartCancel } = await import('../src/sdk/restart-readback.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
-const { BINDING_DIGEST, copies, MINUTE, recordOf, stoppedPayment } = await import('./helpers/payment-close-world.mjs');
+const { copies, MINUTE, recordOf, stoppedPayment } = await import('./helpers/payment-close-world.mjs');
 const { buyerRequests, lane } = await import('./helpers/signed-relay-world.mjs');
 const { recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { FREED, unresolved } = await import('./helpers/ungranted-handout.mjs');

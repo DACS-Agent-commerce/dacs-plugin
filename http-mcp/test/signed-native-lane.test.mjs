@@ -13,7 +13,7 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 const { createOperationStore } = await import('../src/operations.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { SIGNED_HASH, signedClaim, signedHistory } = await import('./helpers/create-delivery-world.mjs');
-const { signedWorld, approvePayment, issue, lane, sendCreate, payable, finish, sendPayment, routes, secondGrant } = await import('./helpers/signed-relay-world.mjs');
+const { signedWorld, approvePayment, lane, sendCreate, payable, finish, sendPayment, routes, secondGrant } = await import('./helpers/signed-relay-world.mjs');
 const { appWorld } = await import('./helpers/signed-app-world.mjs');
 const { openHeldTransport } = await import('./helpers/relay-world.mjs');
 
