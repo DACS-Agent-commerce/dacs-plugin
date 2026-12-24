@@ -10,7 +10,9 @@ const ENDED = new Set(['cancelled', 'expired', 'agreement_rejected']);
 // The release state of each refusal of the client; any other one is uncertain.
 const REFUSED = new Map([['agreement_handoff_issued', 'may-have-been-sent'], ['agreement_signed_record_present', 'may-have-been-sent'],
   ['agreement_anchor_unproven', 'may-have-been-sent'], ['agreement_delivery_unproven', 'record-unreadable'], ['agreement_handoff_unproven', 'cannot-be-proven'],
-  ['agreement_lane_held', 'held-by-another'], ['journal-busy', 'try-again'], ['journal-reentrant', 'try-again']]);
+  ['agreement_lane_held', 'held-by-another'], ['journal-busy', 'try-again'], ['journal-reentrant', 'try-again'],
+  // The stop is asked before a release starts.
+  ['writes_stopped', 'try-again'], ['stop_check_failed', 'try-again'], ['stop_check_invalid', 'try-again']]);
 
 const isPast = ({ expiresAt }, now) => Date.parse(expiresAt) <= Math.max(now(), Date.now());
 const elapsed = (operation, now) => operation.status === 'agreement_pending' && isPast(operation, now);

@@ -278,3 +278,15 @@ test('plannedPurchases and walletHolder walk by last anchor event time newest fi
     assert.equal(await stageOf(a), 'denied-unsigned');
   });
 });
+
+test('a release that the stop refuses is told as not started, and the next prepare frees the wallet', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), held = await strandedAgreement(w, buyer);
+  w.end(buyer, held, 'cancelled');
+  for (const code of ['writes_stopped', 'stop_check_failed', 'stop_check_invalid']) {
+    w.faults.retire = () => { throw Object.assign(new Error('TEST stop'), { code }); };
+    assert.deepEqual(await w.nextPrepare(buyer), released('try-again', held), code);
+    assert.equal(await stageOf(held), 'prepared');
+  }
+  w.faults.retire = null;
+  assert.deepEqual(await w.nextPrepare(buyer), released('free', held));
+});
