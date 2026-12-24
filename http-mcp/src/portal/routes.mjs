@@ -99,8 +99,20 @@ function errorBody(error, status) {
   return { error: error instanceof OutboundError ? 'upstream_unavailable' : error.code ?? 'server_error', message: status === 500 ? 'internal error' : (error instanceof OperationError && purchaseRefusalText(error.code)) || error.message, ...(cause ? { cause } : {}) };
 }
 
+// A wallet link has three secrets of one server key, each with a label of its own, so none can stand for another: the token
+// in the link, the separate code that the MCP result shows beside it, and the cookie of the browser that gave that code.
+const linkMac = (secret, label, accountId, expires, nonce) => createHmac('sha256', secret).update(`${label}:${accountId}:${expires}:${nonce}`).digest();
 export function linkToken(secret, accountId, expires, nonce) {
-  return createHmac('sha256', secret).update(`dacs-wallet-link:${accountId}:${expires}:${nonce}`).digest('base64url');
+  return linkMac(secret, 'dacs-wallet-link', accountId, expires, nonce).toString('base64url');
+}
+/** The code a person types into the link page: 128 bits as 32 hex characters, never part of the link. */
+export function linkProofCode(secret, accountId, expires, nonce) {
+  return linkMac(secret, 'wallet-link-browser-proof-v1', accountId, expires, nonce).toString('hex', 0, 16);
+}
+const LINK_COOKIE = 'dacs-wallet-link';
+const linkSession = (secret, accountId, expires, nonce) => linkMac(secret, 'wallet-link-session-v1', accountId, expires, nonce).toString('base64url');
+function sameSecret(expected, given) {
+  return typeof given === 'string' && Buffer.byteLength(given) === Buffer.byteLength(expected) && timingSafeEqual(Buffer.from(given), Buffer.from(expected));
 }
 
 // timeline: the app's shared purchase step log (src/util/purchase-step-log.mjs).
@@ -116,7 +128,9 @@ export function linkToken(secret, accountId, expires, nonce) {
 // endPurchase({ accountId, operationId, why }): with SDK purchases on, ends a purchase whose request no wallet fetched and
 // frees its wallet. Without it the decline route is not mounted and a page that ran out only shows its status.
 // shownPurchase({ accountId, operationId, status }): with SDK purchases on, how a purchase read as `status` is shown.
-export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
+// requestAccount(req, res): the existing account the request's own sign-in or bearer names, or null; it rejects for a failed or
+// a second one. The link routes and, with `operations` (the operation store) and `accounts`, the native wallet relay ask it.
+export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, requestAccount = null, operations = null, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
   nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
   stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null,
   startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null }) {
@@ -149,7 +163,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   if (config.showcaseWalkthrough === 'on') router.use('/portal/showcase', express.static(SHOWCASE_DIR, { index: 'index.html', fallthrough: true, maxAge: 0 }));
   // Embedded wallet profile + simulated-loopback-only SDK RPC relay.
   router.use(createWalletRpcRouter({ config, fetchImpl, logger, offlineAgreementBroker,
-    nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport, stoppedNow: stopSync }));
+    nativeTransportFor, relayAccess, nativeProfile, requestAccount, operations, accounts, signedAdmission, signedTransport, stoppedNow: stopSync }));
   if (offlineAgreementBroker) router.use(offlineAgreementBroker.router);
 
   // The report view marks every shell, including the auto-advance purchase shell.
@@ -313,19 +327,29 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }
 
   // ---- add a wallet to an existing account ----
-  const linkArgs = (body) => {
-    const accountId = String(body?.accountId ?? '');
-    const expires = Number(body?.expires);
-    const token = String(body?.token ?? '');
-    const nonce = String(body?.nonce ?? '');
-    if (!/^[A-Za-z0-9_-]{22}$/.test(nonce)) throw new OperationError('not_found', 'wallet link is invalid or expired');
-    const expected = Buffer.from(linkToken(linkSecret, accountId, expires, nonce));
-    if (!Number.isSafeInteger(expires) || expires < now() || expected.length !== Buffer.byteLength(token) || !timingSafeEqual(expected, Buffer.from(token))) {
-      throw new OperationError('not_found', 'wallet link is invalid or expired');
-    }
-    if (!accounts.getAccount(accountId)) throw new OperationError('not_found', 'account not found');
-    if (usedLink.get(nonce)) throw new OperationError('not_found', 'wallet link was already used');
-    return { accountId, expires, nonce };
+  // The link alone authorizes nothing: `view` also takes the separate code of the MCP result and gives the browser the link
+  // cookie for it, and the other two routes take that cookie only. A sign-in or bearer sent along must be of the link's own
+  // account. Every failure is this one answer, with no cookie, account context, challenge or used nonce.
+  const linkRefused = () => new OperationError('not_found', 'wallet link is invalid or expired');
+  const linkCookie = (req) => (req.headers.cookie ?? '').split(';').map((pair) => pair.trim()).find((pair) => pair.startsWith(`${LINK_COOKIE}=`))?.slice(LINK_COOKIE.length + 1);
+  // Resolves to a synchronous check of the link in the request's body, to run in the same tick as what the link allows.
+  const linkCheck = async (req, res) => {
+    let account;
+    try { account = await requestAccount(req, res); } catch { throw linkRefused(); }
+    return () => {
+      const { accountId, token, nonce, proofCode } = req.body ?? {}, expires = Number(req.body?.expires);
+      if (typeof accountId !== 'string' || typeof nonce !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(nonce) || !Number.isSafeInteger(expires)
+        || !sameSecret(linkToken(linkSecret, accountId, expires, nonce), token) || !accounts.getAccount(accountId)) throw linkRefused();
+      if (account !== null && account !== accountId) throw linkRefused();
+      const session = linkSession(linkSecret, accountId, expires, nonce);
+      return { accountId, expires, nonce, session, used: Boolean(usedLink.get(nonce)), live: expires >= now(),
+        code: proofCode === undefined ? null : sameSecret(linkProofCode(linkSecret, accountId, expires, nonce), proofCode), cookie: sameSecret(session, linkCookie(req)) };
+    };
+  };
+  const openLink = (check) => {
+    const link = check();
+    if (!link.cookie || !link.live || link.used) throw linkRefused();
+    return link;
   };
   const usedLink = db.prepare('SELECT nonce FROM used_link_nonces WHERE nonce = ?');
   const useLink = db.prepare('INSERT INTO used_link_nonces (nonce, account_id, used_at) VALUES (?, ?, ?)');
@@ -334,27 +358,25 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const wallets = accounts.listWallets(accountId);
     return wallets.length ? `${wallets.length} linked, first ${wallets[0].address.slice(0, 10)}…${wallets[0].address.slice(-6)}` : 'none linked yet';
   };
-  // Read-only link state for rendering; never consumes or extends anything.
-  // Account context is only returned for a link that is still usable.
-  router.post('/portal/api/link/view', json, api(async (req) => {
-    const body = req.body ?? {};
-    const accountId = String(body.accountId ?? '');
-    const expires = Number(body.expires);
-    const token = String(body.token ?? '');
-    const nonce = String(body.nonce ?? '');
-    if (!/^[A-Za-z0-9_-]{22}$/.test(nonce) || !Number.isSafeInteger(expires)) return { state: 'invalid' };
-    const expected = Buffer.from(linkToken(linkSecret, accountId, expires, nonce));
-    if (expected.length !== Buffer.byteLength(token) || !timingSafeEqual(expected, Buffer.from(token)) || !accounts.getAccount(accountId)) return { state: 'invalid' };
-    if (usedLink.get(nonce)) return { state: 'used' };
-    if (expires < now()) return { state: 'expired', expiresAt: new Date(expires).toISOString() };
-    return { state: 'valid', accountId, expiresAt: new Date(expires).toISOString(), accountWallets: walletContext(accountId) };
+  // The link's state for rendering; it consumes and extends nothing. A code, when given, decides alone. Account context is only
+  // returned for a link that is still usable, and only that answer to a code sets the cookie.
+  router.post('/portal/api/link/view', json, api(async (req, res) => {
+    const { accountId, expires, session, used, live, code, cookie } = (await linkCheck(req, res))();
+    if (!(code ?? (cookie && live))) throw linkRefused();
+    if (used) return { state: 'used' };
+    const expiresAt = new Date(expires).toISOString();
+    if (!live) return { state: 'expired', expiresAt };
+    if (code) {
+      res.append('set-cookie', `${LINK_COOKIE}=${session}; Max-Age=${Math.floor((expires - now()) / 1000)}; Path=/portal/api/link; HttpOnly; SameSite=Strict${config.publicOrigin.startsWith('https:') ? '; Secure' : ''}`);
+    }
+    return { state: 'valid', accountId, expiresAt, accountWallets: walletContext(accountId) };
   }));
-  router.post('/portal/api/link/challenge', json, api(async (req) => {
-    const { accountId, expires, nonce } = linkArgs(req.body);
+  router.post('/portal/api/link/challenge', json, api(async (req, res) => {
+    const { accountId, expires, nonce } = openLink(await linkCheck(req, res));
     return challenges.issue({ purpose: PURPOSES.LINK_WALLET, address: address(req.body?.address), accountId, binding: { 'link-expires': String(expires), 'link-nonce': nonce, 'account-wallets': walletContext(accountId) } });
   }));
-  router.post('/portal/api/link/complete', json, api(async (req) => {
-    const { accountId, expires, nonce } = linkArgs(req.body);
+  router.post('/portal/api/link/complete', json, api(async (req, res) => {
+    const { accountId, expires, nonce } = openLink(await linkCheck(req, res));
     // Challenge consumption, link-nonce use and the link itself commit together.
     return transaction(db, () => {
       const consumed = challenges.verifyAndConsume({

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { startProtocolHarness, addSeller } from '../dacs-loopback-fixture.test.mjs';
 import { startAgreementChain } from './offline-agreement-fixture.mjs';
 import { tool, linkedUser } from './flows.mjs';
+import { openWalletLink } from './wallet-link.mjs';
 import { launchTestChrome, openRecordedPage, createCleanupStack, freshPassword, uiCreate, uiUnlock, UI } from './embedded-wallet-fixtures.mjs';
 import { contentHash } from '@kynesyslabs/dacs';
 
@@ -20,7 +21,7 @@ export async function durableBrowserSetup(t, journal) {
   await page.route('**/*', (route) => new URL(route.request().url()).origin === h.origin ? route.continue() : route.abort());
   const user = await linkedUser(h);
   const link = await tool(h, user, 'start_wallet_link');
-  await page.goto(link.linkUrl);
+  await openWalletLink(page, link);
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   const wallet = page.locator('#embedded-wallet'), password = freshPassword();
   const address = await uiCreate(wallet, password);

@@ -13,7 +13,7 @@ import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
-import { createPortalRouter, linkToken } from '../../src/portal/routes.mjs';
+import { createPortalRouter, linkProofCode, linkToken } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { IDENTITY_READ_LIMITS } from '../../src/identities.mjs';
 import { GITHUB_VET_STATUS } from '../../src/identity-signals/github.mjs';
@@ -25,7 +25,7 @@ import { sellerData } from '../../src/mcp/seller-content.mjs';
 import { setup, ctx, logger, cases } from '../fixtures/mcp-seller-content.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { startHarness } from './harness.mjs';
-import { TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
+import { CookieJar, TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const require = createRequire(new URL('../../package.json', import.meta.url));
@@ -119,7 +119,7 @@ const tools = {
   get_account_status: ['accountId wallets agents purchases authMode'],
   get_identities: ['accountId wallets operations readLimits.source readLimits.authority readLimits.freshness readLimits.projection note identityActions.capability identityActions.scope identityActions.requiredLiveChecks[]'],
   start_identity_action: ['id status walletAddress portalUrl note'],
-  start_wallet_link: ['linkUrl expiresAt'],
+  start_wallet_link: ['linkUrl expiresAt proofCode'],
   cancel_wallet_handoff: ['operationId status cancelled', release],
   prepare_purchase: ['created', release, ...modelIdentity.map(key => 'sellerIdentity.' + key)],
   get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated recoveryHeld'],
@@ -386,7 +386,7 @@ const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includ
 /** The return shapes of a route in source order, and those of them that no request of these fixtures can get. */
 function branches(path) {
   const keys = new Set(words(json[path]).map(field => field.split('.')[0].replace('[]', ''))), all = labels => ({ branches: labels, unreachable: [] });
-  if (path === link + 'view') return all(['200-state', '200-state-1', '200-state-2', '200-expiresAt,state', branch(keys)]);
+  if (path === link + 'view') return all(['200-state', '200-expiresAt,state', branch(keys)]);
   if (path === link + 'complete') return all([branch(keys), branch(keys) + '-1']);
   if (path === authorize + 'view') return all([branch(keys), branch([...keys].filter(key => key !== 'clientNote'))]);
   if (!path.startsWith(purchase)) return all([branch(keys)]);
@@ -564,7 +564,9 @@ async function drive(world, services, wallet, harness) {
       reach(world, 'portal:POST ' + authorize + name, { keys: Object.keys(world.consent.get(name)) });
     }
     const accountId = operation.accountId, nonce = 'n'.repeat(22), expires = Date.now() + 600000;
-    const credentials = end => ({ accountId, nonce, expires: end, token: linkToken(harness.app.services.linkSecret, accountId, end, nonce) });
+    const { linkSecret } = harness.app.services;
+    const credentials = (end, named = nonce) => ({ accountId, nonce: named, expires: end, token: linkToken(linkSecret, accountId, end, named) });
+    const coded = (end, named = nonce) => ({ ...credentials(end, named), proofCode: linkProofCode(linkSecret, accountId, end, named) });
     const check = async (action, params, expected = {}, label) => {
       const body = await request(link + action, params);
       classify(discovered, 'portal:POST ' + link + action, body, 'answer');
@@ -576,14 +578,13 @@ async function drive(world, services, wallet, harness) {
       const issued = await check('challenge', { ...linked, address: signer.address });
       await check('complete', { ...linked, challengeId: issued.challengeId, signature: signer.signHex(issued.message) }, { alreadyLinked }, label);
     };
-    await check('view', {}, { state: 'invalid' });
-    await check('view', { ...credentials(expires), token: '' }, { state: 'invalid' }, '200-state-1');
-    await check('view', credentials(1), { state: 'expired' });
-    await check('view', credentials(expires), { state: 'valid' });
+    await check('view', coded(1), { state: 'expired' });
+    await check('view', coded(expires), { state: 'valid' });
     const second = 'm'.repeat(22), another = createEphemeralWallet();
     await complete(wallet, credentials(expires), true);
-    await complete(another, { ...credentials(expires), nonce: second, token: linkToken(harness.app.services.linkSecret, accountId, expires, second) }, false, '200-address,alreadyLinked,linked-1');
-    await check('view', credentials(expires), { state: 'used' }, '200-state-2');
+    await check('view', coded(expires, second), { state: 'valid' });
+    await complete(another, credentials(expires, second), false, '200-address,alreadyLinked,linked-1');
+    await check('view', coded(expires), { state: 'used' });
   }
 }
 
@@ -709,11 +710,14 @@ async function compose(env, mounted) {
       if (!error && purchaseTools.includes(name)) tools[name].outputSchema.parse(answer.structuredContent);
       return answer;
     };
+    // The wallet link's cookie, kept as the page's browser keeps it.
+    const jar = new CookieJar();
     const request = async (path, params, status = 200) => {
       const url = path.replace(':id', operation.id);
-      const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json' },
+      const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json', cookie: jar.header(origin + url) },
         body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, intent: world.intent, page: 'agreement' }) });
       const body = await response.json();
+      jar.store(response);
       assert.equal(response.status, status, url + ' ' + (body.error ?? ''));
       return body;
     };

@@ -134,7 +134,7 @@ test('F2 [W+S control] server readback: SDK wallet linked and approving via the 
   seedSellerListing(h, seller, { listingId: 'flow-f2', price: '2.5' });
   const buyer = await linkedUser(h);
   const wallet = await createSdkWallet(sdk, { rpcUrl: chain.url });
-  await linkWalletViaPortal(h, (await tool(h, buyer, 'start_wallet_link')).linkUrl, wallet);
+  await linkWalletViaPortal(h, await tool(h, buyer, 'start_wallet_link'), wallet);
 
   const prepared = await tool(h, buyer, 'prepare_purchase', { listingId: 'flow-f2', version: 1, seller: seller.claim, idempotencyKey: key('f2'), walletAddress: wallet.address });
   assert.equal(prepared.status, 'awaiting_approval');
@@ -171,7 +171,7 @@ test('F3 [W+S control] identity: SDK Identities add then remove GitHub over loop
   const { chain, h } = await chainAndHarness({ DACS_IDENTITY_WRITES: 'simulated-fixture-only' });
   const user = await linkedUser(h, WRITE);
   const wallet = await createSdkWallet(sdk, { rpcUrl: chain.url });
-  await linkWalletViaPortal(h, (await tool(h, user, 'start_wallet_link')).linkUrl, wallet);
+  await linkWalletViaPortal(h, await tool(h, user, 'start_wallet_link'), wallet);
   const ids = new sdk.Identities();
   const proofUrl = 'https://gist.github.com/flow-octo/0123456789abcdef';
 
@@ -227,7 +227,7 @@ test('P1 [S] embedded sendTransaction: exact terms approved, one broadcast of th
   const { address, network, evidenceMode } = await session.create();
   assert.deepEqual([network, evidenceMode], [profile.network, 'simulated-fixture'], 'public account reflects the simulated transport');
   const signHex = async (message) => (await session.request({ method: 'sign', params: [message] })).data.signature;
-  await linkWalletViaPortal(h, (await tool(h, buyer, 'start_wallet_link')).linkUrl, { address, signHex });
+  await linkWalletViaPortal(h, await tool(h, buyer, 'start_wallet_link'), { address, signHex });
 
   const prepared = await tool(h, buyer, 'prepare_purchase', { listingId: 'flow-p1', version: 1, seller: seller.claim, idempotencyKey: key('p1'), walletAddress: address });
   const id = prepared.operationId;

@@ -1055,6 +1055,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   function admitAction(name, args) {
     const { accountId, wallet } = admitBuyer(name, args);
+    // Another wallet than the purchase's own is refused before anything is saved or read.
+    if (name !== 'prepare' && args.address !== undefined && args.address !== wallet) {
+      throw new OperationError('wrong_wallet', 'connect the wallet bound to this purchase');
+    }
     // Behind the hold, so a held server reserves nothing.
     if (name !== 'prepare') {
       admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });

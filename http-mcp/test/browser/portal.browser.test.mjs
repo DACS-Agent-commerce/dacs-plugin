@@ -13,6 +13,7 @@ import { auth } from '@modelcontextprotocol/client';
 import { startHarness, CALLBACK_ORIGIN } from '../helpers/harness.mjs';
 import { TestOAuthProvider } from '../helpers/oauth.mjs';
 import { tool, seedSellerListing, linkedUser } from '../helpers/flows.mjs';
+import { openWalletLink } from '../helpers/wallet-link.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
 
@@ -322,10 +323,18 @@ test('OAuth account linking through the portal with a simulated wallet', { skip 
 
 test('used wallet link renders a truthful state after reload (F3)', { skip }, async () => {
   const user = await linkedUser(h);
-  const link = (await tool(h, user, 'start_wallet_link')).linkUrl;
+  const link = await tool(h, user, 'start_wallet_link');
   const extra = createEphemeralWallet();
   const { page, context, calls } = await pageWithWallet(extra);
-  await page.goto(link);
+  // A wrong code leaves the page on the code field, with no account shown and nothing to sign.
+  await page.goto(link.linkUrl);
+  await page.getByLabel('Link code').fill('0'.repeat(32));
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByText('This link and code do not match.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Sign and link' }).count(), 0);
+  assert.equal(await page.getByText(new URLSearchParams(new URL(link.linkUrl).hash.slice(1)).get('a')).count(), 0);
+  await page.getByLabel('Link code').fill(link.proofCode);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('heading', { name: 'Link a wallet to your account' }).waitFor();
   await page.getByRole('button', { name: 'Connect wallet' }).click();
   await page.getByRole('button', { name: 'Sign and link' }).click();
@@ -375,10 +384,10 @@ test('portal without a wallet extension explains what is missing and offers no a
 
 test('guided wallet setup: Create/Import happen in the user\'s wallet, then the portal returns to public-address linking', { skip }, async () => {
   const user = await linkedUser(h);
-  const link = (await tool(h, user, 'start_wallet_link')).linkUrl;
+  const link = await tool(h, user, 'start_wallet_link');
   const added = createEphemeralWallet();
   const { page, context, calls, consoleErrors } = await pageWithWallet(added, { announce: false });
-  await page.goto(link);
+  await openWalletLink(page, link);
   const status = page.locator('#wallet-status');
   await page.getByText('No Demos wallet extension found').waitFor({ timeout: 8000 });
   assert.equal(await status.getAttribute('data-state'), 'unavailable');
@@ -511,7 +520,7 @@ test('embedded wallet payment: another-network session sends nothing; the approv
     // Create and link the embedded wallet.
     const buyer = await linkedUser(eh);
     const password = freshPassword();
-    await page.goto((await tool(eh, buyer, 'start_wallet_link')).linkUrl);
+    await openWalletLink(page, await tool(eh, buyer, 'start_wallet_link'));
     await useEmbedded();
     const address = await uiCreate(walletUi, password);
     await connect(address);
@@ -626,7 +635,7 @@ test('DACS purchase in the portal: Agreement, commitment-gated payment, evidence
 
     const buyer = await linkedUser(dh);
     const password = freshPassword();
-    await page.goto((await tool(dh, buyer, 'start_wallet_link')).linkUrl);
+    await openWalletLink(page, await tool(dh, buyer, 'start_wallet_link'));
     await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
     await walletUi.getByRole('button', { name: /^(create wallet|unlock)$/i }).first().waitFor({ timeout: 15000 });
     const address = await uiCreate(walletUi, password);
