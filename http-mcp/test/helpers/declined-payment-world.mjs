@@ -35,11 +35,12 @@ function signedContent(content) {
  * Starts the app over a node double that counts the buyer's transactions, and links one buyer. `counts` holds the payment
  * dialogs and transaction signatures of the wallet double, and `relayed` its relay requests for payments with their answers.
  * `beside`, a world this function made, links another buyer to that world's app and node instead of starting its own. `settings`
- * are further configuration keys of the app, and `link(world)` resolves the linked buyer in place of `world.linkBuyer()`.
+ * are further configuration keys of the app, `appOptions` those of `admittedSessionWorld`, and `link(world)` resolves the linked
+ * buyer in place of `world.linkBuyer()`.
  */
-export async function declinedPaymentWorld(t, { beside = null, settings, link = (world) => world.linkBuyer() } = {}) {
+export async function declinedPaymentWorld(t, { beside = null, settings, appOptions, link = (world) => world.linkBuyer() } = {}) {
   const node = beside?.node ?? Object.assign(signedNode(), { reads: [] }), scripted = node.fetch;
-  const world = beside ? { ...beside } : await admittedSessionWorld(t, { node, settings }), { h } = world;
+  const world = beside ? { ...beside } : await admittedSessionWorld(t, { node, settings, appOptions }), { h } = world;
   // admittedSessionWorld answers every nonce read with 0; this node answers its own count, and the reads it has no script for.
   if (!beside) node.fetch = async (input, init) => {
     const { message, data } = (init?.body && JSON.parse(init.body).params?.[0]) || {};
@@ -68,24 +69,33 @@ export async function declinedPaymentWorld(t, { beside = null, settings, link = 
     return relay;
   }
 
-  // The purchase's one Agreement CREATE: stored, claimed, signed, sent through the mounted relay, read back and recorded.
-  async function sendCreate({ id }) {
-    const { ops } = services(), { delivery, starts } = sdk(), { terms, state } = ops.get(accountId, id), { jobId, transportBinding } = terms.protocol;
-    ops.transition(id, 'agreement_pending', 'agreement_pending', { event: 'TEST_agreement_planned', state: { protocol: { ...state.protocol, stage: 'agreement-signing' } } });
+  // Stores the purchase's one Agreement CREATE as the request its wallet has not fetched. Resolves what that wallet is to sign.
+  async function storeCreate({ id }) {
+    const { ops } = services(), { terms, state } = ops.get(accountId, id), { jobId, transportBinding } = terms.protocol;
+    const { request, content } = createRequest({ w: { transportBinding }, wallet }, { jobId, nonce: nonceOf(node, address) + 1 }), planned = { plan: { agreementHash: request.contentHash } };
+    ops.transition(id, 'agreement_pending', 'agreement_pending', { event: 'TEST_agreement_planned', state: { protocol: { ...state.protocol, stage: 'agreement-signing', planned } } });
     sdk().reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementSubmit' });
-    const { request, content } = createRequest({ w: { transportBinding }, wallet }, { jobId, nonce: nonceOf(node, address) + 1 });
-    const stored = await delivery.walletFactoryFor(id)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT);
+    const stored = await sdk().delivery.walletFactoryFor(id)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT);
     assert.equal(stored.error.code, 'outcome_unknown', JSON.stringify(stored));
-    const start = starts.issue(ops.get(accountId, id), address);
-    assert.equal(delivery.bindStart({ operationId: id, start }), true);
-    const { relayAccess, delivery: { id: deliveryId } } = delivery.claim({ operationId: id, start, consume() {},
-      mintRelay: () => granted(id, (admission, input) => admission.grantCreate({ ...input, issuer: 'claim' })) });
+    return content;
+  }
+
+  // The wallet's part once the CREATE `content` was fetched: signed, sent through the mounted relay, read back and recorded.
+  async function sendFetched({ relayAccess, delivery: { id: deliveryId } }, content) {
     const steps = lane({ ...requests, wallet }, relayAccess), tx = requests.signTx(content);
     await finish({ steps, tx, leaseId: await steps.lease() });
     const { disposition } = await portal().signedTransport.binding({ phase: 'readback', address, hash: tx.hash });
     assert.equal(disposition, 'included');
-    delivery.appendEvent({ deliveryId, kind: 'browser-stage', body: { stage: 'broadcast-accepted', hash: tx.hash, nonce: content.nonce, lane: 'lane',
+    sdk().delivery.appendEvent({ deliveryId, kind: 'browser-stage', body: { stage: 'broadcast-accepted', hash: tx.hash, nonce: content.nonce, lane: 'lane',
       record: { stage: 'broadcast-accepted', signedTransaction: tx } } });
+  }
+
+  // The whole CREATE of a purchase, with a Start and a fetch from the app's own stores.
+  async function sendCreate({ id }) {
+    const content = await storeCreate({ id }), { delivery, starts } = sdk(), start = starts.issue(services().ops.get(accountId, id), address);
+    assert.equal(delivery.bindStart({ operationId: id, start }), true);
+    await sendFetched(delivery.claim({ operationId: id, start, consume() {},
+      mintRelay: () => granted(id, (admission, input) => admission.grantCreate({ ...input, issuer: 'claim' })) }), content);
   }
 
   // Stands in for the handoff answer: the approval, the saved payment, the status, the capability and the grant commit together.
@@ -160,7 +170,7 @@ export async function declinedPaymentWorld(t, { beside = null, settings, link = 
   }
 
   const payments = (list) => list.filter(({ content }) => content.type === 'native').map(({ hash }) => hash);
-  return Object.assign(world, { buyer, counts, relayed, handedOut, prepare, pay, lateRequests,
+  return Object.assign(world, { buyer, counts, relayed, handedOut, handOut, prepare, storeCreate, sendFetched, pay, lateRequests,
     /** Everything a payment leaves outside the server: dialogs, signatures, relay requests and what the node got, by hash. */
     seen: () => ({ ...counts, relayed: relayed.length, confirms: payments(node.confirms), broadcasts: payments(node.broadcasts) }),
     status: (order) => read(order).status,

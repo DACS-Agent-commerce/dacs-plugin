@@ -59,6 +59,8 @@ const releases = (effect, operationId, provenUnfetched) => {
  * changed wallet link while no payment was handed out. It reads that row and does not write it. `mayCancelHandedOut` says whether
  * the buyer's `cancel` of a purchase held after a restart may reach the client: its payment was handed out, and its row is as the
  * restart left it, with an unchanged account, wallet, link and startup binding. It writes nothing, and any doubt answers false.
+ * `onlyRelinked(args, holds)` says whether the row differs from the present state in its wallet link and in nothing else, and
+ * `holds()`, read in the same transaction, is true.
  */
 export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const iso = () => new Date(now()).toISOString();
@@ -115,8 +117,18 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
       return true;
     } catch { return false; }
   }
+  function onlyRelinked({ operationId, accountId, wallet, accounts, currentBindingDigest }, holds) {
+    try {
+      return transaction(db, () => {
+        const row = get(operationId), link = accounts.walletLinkGeneration(wallet);
+        if (!row?.binding_generation || !link || link === row.binding_generation) return false;
+        assertSameContext(row, { accountId, wallet, walletOwner: accounts.walletOwner(wallet), linkGeneration: row.binding_generation, bindingDigest: currentBindingDigest() });
+        return holds() === true;
+      });
+    } catch { return false; }
+  }
   return {
-    get, create, reserve, mayCancelHandedOut,
+    get, create, reserve, mayCancelHandedOut, onlyRelinked,
     advance(id, state, revision) {
       transaction(db, () => {
         if (!update.run(state, iso(), id, revision).changes) fail('recovery_conflict');
@@ -140,11 +152,19 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
  * Returns an admission callback that refuses startup holds and otherwise reads both reserved ids. A held purchase with a
  * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true, and a `cancel` of its handed-out
  * payment passes while the descriptor's `mayCancelHeld(args)` is true. The gate writes nothing for that cancel, and the hold stays.
+ * After a new link of the same wallet the descriptor's `relinkDecision(args)` may answer for a `cancel` with an object, which the
+ * gate returns, and its `mayRecheckRelinked(args)` lets the `protocolRecheck` of a paid purchase pass, each also after a restart.
+ * Neither reserves anything.
  */
 export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
   return args => {
     const cause = held.get(args?.operationId);
     if (cause === 'recovery_row_missing') throw rowMissing();
+    if (args?.effect === 'cancel') {
+      const decision = descriptor.relinkDecision?.(args);
+      if (decision) return decision;
+    }
+    if (args?.effect === 'protocolRecheck' && descriptor.mayRecheckRelinked?.(args) === true) return undefined;
     if (cause && args.effect === 'cancel' && descriptor.mayCancelHeld?.(args) === true) return undefined;
     if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) throw new OperationError('recovery_held', RESTART_HELD_TEXT, { cause });
     return descriptor.reserveEffectIds(args);

@@ -154,9 +154,14 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (held()) fail('purchase_path_held');
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
   }
+  // A purchase keeps the wallet link it was prepared under: once that link changed or ended, no CREATE step goes on.
+  function requireLink(operationId) {
+    if (gates.linkCurrent && !gates.linkCurrent(operationId)) fail('recovery_generation_changed');
+  }
   // Checked before a claim challenge is made, for a request that was not fetched and for one that was.
   function checkChallenge(operationId) {
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
+    requireLink(operationId);
   }
   // The switch, the write stop, any binding cause and the purchase hold refuse, in that order; the stop is reported before
   // a binding cause so it is never hidden.
@@ -193,6 +198,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function bindStart({ operationId, start, beforeBind = null }) {
     try {
       return transaction(db, () => {
+        requireLink(operationId);
         const row = stored.get(operationId), operation = purchase.get(operationId);
         if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
         if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
@@ -242,6 +248,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function claim({ operationId, start, consume, mintRelay }) {
     requireOpen(operationId);
     return transaction(db, () => {
+      requireLink(operationId);
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       if (!row) fail('delivery_missing');
@@ -421,6 +428,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function appendPass({ operationId, start, hash, history, mintRelay, beforeAppend = null }) {
     requireOpen(operationId);
     return transaction(db, () => {
+      requireLink(operationId);
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       // A lane that signed through the relay is read back only: no pass, no capability.

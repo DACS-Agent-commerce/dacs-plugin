@@ -14,8 +14,11 @@ import { walletLane, walletLaneKey } from '@kynesyslabs/dacs-client/wallet/durab
 import './tp1-messages.mjs';
 import { databaseRows } from './database-rows.mjs';
 import { declinedPaymentWorld } from './declined-payment-world.mjs';
+import { tokenFrom, toolRaw } from './flows.mjs';
+import { publicFetch } from './oauth.mjs';
 import { recoveryRow } from './switch-on-world.mjs';
-import { post, tenant } from './two-tenants.mjs';
+import { act, post, said, tenant } from './two-tenants.mjs';
+import { linkOverHttp } from './wallet-link.mjs';
 
 // Loaded after tp1-messages.mjs has given the runtime its page globals.
 const { Demos } = await import('../../public/portal/embedded-wallet/demos-runtime.mjs');
@@ -48,10 +51,23 @@ function agreementReceipt({ chainIdentity, writer, hash, nonce }) {
     blockRef: { id: 'block', height: '1', timestamp: 1 }, evidence: { kind: 'demos-bft-write-proof-v1', value: Buffer.from(canonicalize(proof)).toString('base64url') } };
 }
 
-/** Starts the world at an https public origin with one linked buyer. `settings` are further configuration keys of the app. */
-export async function startToDeliveryWorld(t, { settings } = {}) {
+/**
+ * Links the wallet of `user` to the account of `to` once more, through the routes of the link page. No route ends a link today, so
+ * the wallet's row is deleted here before that.
+ */
+export async function relinkWallet(h, { wallet }, to) {
+  const { accounts } = h.app.services, before = accounts.walletLinkGeneration(wallet.address), { isError, content, structuredContent } = await toolRaw(h, to, 'start_wallet_link');
+  assert.ok(!isError, JSON.stringify(content));
+  h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(wallet.address);
+  const { status, body } = await linkOverHttp(h.config.publicOrigin, structuredContent, wallet, { fetchImpl: publicFetch(h) });
+  assert.deepEqual([status, body.linked, body.alreadyLinked], [200, true, false], JSON.stringify(body));
+  assert.notEqual(accounts.walletLinkGeneration(wallet.address), before);
+}
+
+/** Starts the world at an https public origin with one linked buyer. `settings` and `appOptions` are those of the payment world. */
+export async function startToDeliveryWorld(t, { settings, appOptions } = {}) {
   const { mnemonic, wallet } = await phraseWallet();
-  const w = await declinedPaymentWorld(t, { settings: { ...AT_ORIGIN, ...settings }, async link({ h }) {
+  const w = await declinedPaymentWorld(t, { settings: { ...AT_ORIGIN, ...settings }, appOptions, async link({ h }) {
     const user = await tenant(h, { wallet });
     return { user, accountId: user.accountId, wallet: wallet.address, mnemonic };
   } });
@@ -95,6 +111,31 @@ export async function startToDeliveryWorld(t, { settings } = {}) {
       const { status, body } = await post(h, `/portal/api/purchase/${id}/${action}`, canonicalize({ token, ...given }), headers);
       return { status, body };
     },
+    /** Prepares a purchase whose Agreement CREATE is stored and not fetched, with the `content` its wallet is to sign. */
+    async issued(key) {
+      const { operation: { id }, approvalUrl } = await w.prepare(key);
+      return { id, token: tokenFrom(approvalUrl), content: await w.storeCreate({ id }) };
+    },
+    /** One step of the staged Start or of the CREATE delivery, with the journal capability of a fetched request: `{ status, body }`. */
+    async step({ id, token }, action, given = {}) { return said(await act(h, id, action, { token, ...given })); },
+    /** Links the buyer's wallet again to the same account, or to the account of `to`. */
+    relinkBuyer: (to = buyer.user) => relinkWallet(h, buyer.user, to),
+    /** The page's signed answer to the CREATE challenge that `start`, a live Start of `order`, gets: the members of its `claim`. */
+    async signedClaim(order, start) {
+      const { status, body } = await w.step(order, 'agreement-create/challenge', { start: start.id });
+      assert.equal(status, 200, JSON.stringify(body));
+      return { challengeId: body.challengeId, signature: buyer.user.wallet.signHex(body.message), feeCeilingOs: body.delivery.feeCeilingOs };
+    },
+    /** Saves, in the client's form, `status`, the seller's commitment and the receipt of the purchase's own CREATE. Returns them. */
+    saveCommitment({ id }, status, more = {}) {
+      const { terms, state } = h.app.services.ops.get(buyer.accountId, id), { payee } = terms.seller, { chainIdentity } = terms.domain, { jobId } = terms.protocol;
+      const { hash, content: { nonce } } = [...node.applied.values()].find(({ content }) => content.from === buyer.wallet && content.data[1].data?.jobId === jobId);
+      const at = new Date().toISOString(), commitment = { signer: terms.seller.claim, contentHash: 'd'.repeat(64), committedAt: at, verifiedAt: at };
+      const agreement = { terms: { payee, price: { amountOs: terms.price.amountOs } }, anchorReceipt: agreementReceipt({ chainIdentity, writer: buyer.wallet, hash, nonce }) };
+      Object.assign(state.protocol, { stage: 'seller-committed', commitment, agreement, ...more });
+      h.app.db.prepare('UPDATE operations SET status = ?, state = ? WHERE id = ?').run(status, JSON.stringify(state), id);
+      return { commitment, hash, nonce };
+    },
     /** The page's report of the wallet's answer, `{ txHash }` or `{ walletError, walletErrorCode }`. */
     async reportWallet(order, given) {
       const { status, body: reported } = await w.route(order, 'report', given);
@@ -107,12 +148,8 @@ export async function startToDeliveryWorld(t, { settings } = {}) {
      * Agreement's CREATE, the one-time wallet guard and the CREATE on the wallet's lane. Resolves `{ key, record }` of that lane.
      */
     async retainLane({ id }) {
-      const { ops, coordinates, clientJournal } = h.app.services, { terms, state } = ops.get(buyer.accountId, id), { payee } = terms.seller, { chainIdentity } = terms.domain;
-      const { hash, content: { nonce } } = [...node.applied.values()].find(({ content }) => content.from === buyer.wallet && content.type !== 'native');
-      const at = new Date().toISOString(), commitment = { signer: terms.seller.claim, contentHash: 'd'.repeat(64), committedAt: at, verifiedAt: at };
-      const agreement = { terms: { payee, price: { amountOs: terms.price.amountOs } }, anchorReceipt: agreementReceipt({ chainIdentity, writer: buyer.wallet, hash, nonce }) };
-      Object.assign(state.protocol, { stage: 'seller-committed', nativePaymentLaneIssued: true, commitment, agreement });
-      h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), id);
+      const { ops, coordinates, clientJournal } = h.app.services, { status, terms, state } = ops.get(buyer.accountId, id), { chainIdentity } = terms.domain;
+      const { commitment, hash, nonce } = w.saveCommitment({ id }, status, { nativePaymentLaneIssued: true });
       const { payloadHash, nonceFence, expectedNonce } = coordinates.get(id);
       ops.record(id, 'payment_handoff', { recheck: state.preparedVerification.evidence.chainMode, commitment: purchaseCommitment(ops.get(buyer.accountId, id)), sellerCommitmentWitness: sellerCommitmentWitness(commitment), payloadHash, nonceFence, expectedNonce });
       ops.record(id, 'protocol_native_wallet_guard_issued', { createHash: hash, createNonce: nonce });
