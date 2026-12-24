@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,7 +28,7 @@ const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.
 const { SpendLedger } = await import('../../dist/spend.js');
 const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
-const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
+const { createDisplayListingVerifier, createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
 const { noteRefusal, toToolResult } = await import('../../src/seller-output.mjs');
 const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
@@ -178,7 +179,7 @@ async function createFactoryWorld(t, {
   let statusReads = 0;
 
   async function nodeFetch(input, init) {
-    onNodeRequest?.(init?.body);
+    await onNodeRequest?.(init?.body);
     const url = new URL(input?.url ?? input);
     const progLocator = url.pathname.split('/storage-program/')[1];
     if (progLocator) {
@@ -358,9 +359,9 @@ async function createFactoryWorld(t, {
       exit: () => assert.fail('unexpected exit'),
     });
     t.after(() => factory.close());
-    return { factory, port: listingPortFor(config, network) };
+    return { factory, network, port: listingPortFor(config, network) };
   }
-  const { factory, port } = openFactory(purchaseConfig);
+  const { factory, network, port } = openFactory(purchaseConfig);
   let current = factory;
   async function reopen() {
     await current.close();
@@ -404,7 +405,7 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, offers, factory, port, reopen, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, offers, factory, network, port, reopen, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
 }
 
 const NO_PASSWORD = {
@@ -1027,4 +1028,40 @@ test('a payee outside the allowed list is refused and both checks are the same f
     const files = filesOf(w).toLowerCase();
     assert.ok(files.includes(w.address.slice(2)) && !files.includes(other.slice(2)), 'the files name the wallet, and no address of the list');
   });
+});
+
+test('the wallet exists only after its marker is saved and a failed save signs nothing', async t => {
+  const names = ['savePurchase', 'getPurchase', 'listPurchases'], lockAndMarker = () => ['.purchase-lock', '.purchase-only'].map(end => existsSync(w.keystorePath + end));
+  /** What the store that the wallet was given answers now. */
+  const answers = async store => (await Promise.all(names.map(name => settle(store[name]())))).map(({ code }) => code);
+  const unavailable = names.map(() => 'purchase_store_unavailable'), seen = [];
+  const w = await createFactoryWorld(t, { around: { async createKeystoreWalletActions(make, options) {
+    seen.push(await answers(options.purchaseStore));
+    const wallet = await make(options);
+    // The store is not open yet either.
+    seen.push(lockAndMarker(), await answers(wallet.store));
+    return wallet;
+  } } });
+
+  // The marker cannot be created.
+  const { openSync: open } = fs;
+  let isFull = true;
+  const mocked = t.mock.method(fs, 'openSync', (path, ...rest) => { if (isFull && String(path).endsWith('.purchase-only')) throw Object.assign(Error('no space'), { code: 'ENOSPC' }); return open(path, ...rest); });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.equal((await settle(w.factory.get())).code, 'ENOSPC');
+  assert.deepEqual([w.factory.built(), lockAndMarker(), seen], [false, [false, false], [unavailable]], 'no wallet, no lock and no marker is left');
+  assert.equal(existsSync(w.keystorePath + '.purchases.sqlite'), false, 'no purchase store was opened');
+  assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.links, w.budgetLedger().keyedAll()], [{ messages: 0, logins: 0, transactions: 0 }, 0, 0, [], [], []], 'nothing was signed, sent or reserved');
+
+  // The same factory builds once the marker can be saved.
+  isFull = false;
+  await w.factory.get();
+  assert.deepEqual([w.factory.built(), seen], [true, [unavailable, unavailable, [false, true], unavailable]], 'the wallet is there after the marker and after the lock was given back');
+  const wallet = await parts.made.createKeystoreWalletActions.value;
+  assert.deepEqual(await wallet.store.listPurchases(), []);
+  const { id } = await buyOnce(w);
+  assert.deepEqual((await wallet.store.listPurchases()).map(({ purchaseId }) => purchaseId), [id], 'the wallet reads the purchases of the one open store');
+  await w.factory.close();
+  assert.deepEqual(await answers(wallet.store), unavailable, 'and none once the factory is closed');
 });
