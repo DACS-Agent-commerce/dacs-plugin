@@ -212,10 +212,21 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   for (const folder of [budgetDir, limitDir]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   const ledger = new SpendLedger(budgetDir, 10_000n * DEM, day, limitDir);
   if (limitOs !== null) new SpendLedger(limitDir, 10_000n * DEM, day).setUserLimit(limitOs);
-  const lane = traced('lane', createReservationLane({ ledger, journal, clock: day, readUnsentStart(owner, purchaseId) {
-    const first = journal.approvalView(owner).approvals[purchaseId]?.[1];
-    return { operation: readers.operation(purchaseId), history: readers.history(purchaseId), approval1: { purchaseId, operationId: purchaseId, closed: first?.closed === true, revision: first?.closedRevision } };
-  } }));
+  // The lane reads the same evidence as the reconciliation, as the wallet of the plugin wires it.
+  const laneKey = nativeWalletLaneKey(record, address), evidenceReaders = {
+    operation: id => readers.operation(id),
+    history: id => readers.history(id),
+    withEffectHistory: historyPort ?? (realHistoryPort
+      ? (id, stage, work) => withCheckedOperationHistory({ journal: durableJournal, lane: laneKey, operationId: id }, work)
+      : (id, stage, work) => work({ records: [], readChecked: async () => [] })),
+    passiveVerification: passivePort ?? (async () => { throw new OperationError('unavailable', 'unavailable'); }),
+  };
+  const settlementEvidence = createSettlementEvidence({ readers: evidenceReaders, journal, ledger });
+  const lane = traced('lane', createReservationLane({ ledger, journal, clock: day, isVerifiedEvidence: settlementEvidence.isVerifiedEvidence, currentHistorySeq: settlementEvidence.currentHistorySeq,
+    readUnsentStart(owner, purchaseId) {
+      const first = journal.approvalView(owner).approvals[purchaseId]?.[1];
+      return { operation: readers.operation(purchaseId), history: readers.history(purchaseId), approval1: { purchaseId, operationId: purchaseId, closed: first?.closed === true, revision: first?.closedRevision } };
+    } }));
   const allowed = { payee: SELLER.address }, assertPayeeAllowed = payee => { if (payee !== allowed.payee) throw new OperationError('purchase_payee_not_allowed', 'the address is not on the list'); };
   const guard = traced('guard', createApprovalGuard({ journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }), clock, monotonic: elapsed, binding, currentLocal,
     readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed }));
@@ -241,24 +252,14 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const rail = { authorityBasis: 'pa1-in-code' }, { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => made;
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
-  const laneKey = nativeWalletLaneKey(record, address);
   let inStartWorldBuy = false;
   const cutPayEntry = id => {
     if (!inStartWorldBuy) return;
     const op = readers.operation(id);
     if (op?.status === 'awaiting_approval' && op.state?.protocol?.sellerReceipt) throw new OperationError('start_only_cut', 'start_only_cut');
   };
-  let reconciliation = { requireReconciled(id) { cutPayEntry(id); }, heldStep: () => null }, settlementEvidence = null;
+  let reconciliation = { requireReconciled(id) { cutPayEntry(id); }, heldStep: () => null };
   if (realReconciliation) {
-    const evidenceReaders = {
-      operation: id => readers.operation(id),
-      history: id => readers.history(id),
-      withEffectHistory: historyPort ?? (realHistoryPort
-        ? (id, stage, work) => withCheckedOperationHistory({ journal: durableJournal, lane: laneKey, operationId: id }, work)
-        : (id, stage, work) => work({ records: [], readChecked: async () => [] })),
-      passiveVerification: passivePort ?? (async () => { throw new OperationError('unavailable', 'unavailable'); }),
-    };
-    settlementEvidence = createSettlementEvidence({ readers: evidenceReaders, journal, ledger });
     const rawRec = createReconciliation({ journal, ledger, lane, readers: evidenceReaders, settlementEvidence });
     reconciliation = {
       ...rawRec,

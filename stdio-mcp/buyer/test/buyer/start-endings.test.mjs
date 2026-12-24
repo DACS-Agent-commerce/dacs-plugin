@@ -237,27 +237,47 @@ test('a wallet that does not open keeps both reserved stages when the Start may 
 });
 
 test('a process that ends between the cancel and the release frees both stages once when the ending is repeated', async t => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'start-endings-')));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const { signal, log } = await startChild(t, { home, walletCode: CLOSED, killAt: { name: 'lane.releaseUnsentStart', when: 'before' } }).ended;
-  assert.equal(signal, 'SIGKILL', log);
-  rmSync(join(home, readdirSync(home, { recursive: true }).find(name => name.endsWith('.purchase-lock'))));
+  const killed = async (home, job) => {
+    const { signal, log } = await startChild(t, { home, ...job }).ended;
+    assert.equal(signal, 'SIGKILL', log);
+    rmSync(join(home, readdirSync(home, { recursive: true }).find(name => name.endsWith('.purchase-lock'))));
+  };
+  const REPEAT = { startAt: START + HOUR, realReconciliation: true, resume: { stage: 'cleanup' } }, release = { name: 'lane.releaseUnsentStart', when: 'before' };
+  // The step at which the first process ends, whether Approval 1 is closed by then, and the step at which the process of a first repeat ends.
+  await each(t, Object.fromEntries([
+    ['before the release', release, true], ['before Approval 1 is closed', { name: 'guard.closeBinding', when: 'before' }, false],
+    ['and again before the ledger takes the payment', release, true, { name: 'ledger.settle', call: 1, when: 'before' }],
+    ['and again after the ledger took the payment', release, true, { name: 'ledger.settle', call: 1, when: 'after' }],
+  ].map(([name, killAt, isClosed, again]) => [name, async t => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'start-endings-')));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    await killed(home, { walletCode: CLOSED, killAt });
+    if (again) await killed(home, { ...REPEAT, killAt: again });
 
-  const world = await createStartWorld(t, { home, startAt: START + HOUR, realReconciliation: true }), { id, status } = world.newest(), before = await world.saved(id);
-  assert.deepEqual([status, before.approval1.closed, before.held], ['cancelled', true, BOTH]);
-  const shown = await world.buy();
-  assert.deepEqual([shown.value?.purchaseId, shown.value?.outcome.code, shown.value?.next], [id, 'cancelled_unpaid', 'none'], shown.message);
-  assertSaysKept(shown.value);
+    // The restart proves that the order record was never handed over and frees its amount. The payment has no write to prove anything about, so it waits for the repeat.
+    const world = await createStartWorld(t, { home, startAt: START + HOUR, realReconciliation: true }), { id, status } = world.newest(), before = await world.saved(id);
+    assert.deepEqual([status, before.approval1.closed, before.held], ['cancelled', isClosed, again?.when === 'after' ? [] : ['payment']]);
+    assert.equal(world.reconciliation.heldStep(id), again ? 'unmatched-reservation' : null);
+    if (!again) {
+      const shown = await world.buy();
+      assert.deepEqual([shown.value?.purchaseId, shown.value?.outcome.code, shown.value?.next], [id, 'cancelled_unpaid', 'none'], shown.message);
+      assertSaysKept(shown.value);
+    }
 
-  const finish = createStartResume(lastStartResumeParts()), scope = { purchaseId: id, operationId: id, stage: 'cleanup' };
-  for (const time of ['once', 'again']) {
-    const ended = await finish(scope), { held, debits } = await world.saved(id);
-    assert.deepEqual([ended.diagnostics.reservation, held, debits.map(row => row.settlements.length)], ['released', [], [1, 1]], time);
-  }
-  const last = await world.buy();
-  assert.deepEqual([last.value?.outcome.code, last.value?.next], ['cancelled_unpaid', 'none'], last.message);
-  assert.doesNotMatch(last.value.message, /still counts/);
-  assertOnlyApproved({ world: { pages: [null] }, effects: world.effects() });
+    const finish = createStartResume(lastStartResumeParts()), scope = { purchaseId: id, operationId: id, stage: 'cleanup' };
+    for (const time of ['once', 'again']) {
+      const ended = await finish(scope), { held, debits } = await world.saved(id);
+      assert.deepEqual([ended.diagnostics.reservation, held, debits.map(row => row.settlements.length)], ['released', [], [1, 1]], time);
+    }
+    const last = await world.buy();
+    assert.deepEqual([last.value?.outcome.code, last.value?.next], ['cancelled_unpaid', 'none'], last.message);
+    assert.doesNotMatch(last.value.message, /still counts/);
+    assertOnlyApproved({ world: { pages: [null] }, effects: world.effects() });
+    // The next start finds nothing to do and holds nothing.
+    await world.close();
+    const next = await createStartWorld(t, { home, startAt: START + 2 * HOUR, realReconciliation: true });
+    assert.deepEqual([next.reconciliation.heldStep(id), (await next.saved(id)).debits.map(row => row.settlements.length)], [null, [1, 1]]);
+  }])));
 });
 
 test('a Start whose anchor CREATE was issued or may have been keeps both reserved stages held', async t => {

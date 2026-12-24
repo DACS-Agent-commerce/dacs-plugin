@@ -8,7 +8,7 @@ import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-hi
 import {operationIsOver} from './approval-records.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {paymentIssued} from './purchase-store.mjs';
-import {UNSENT} from './reservation-lane.mjs';
+import {isRevokedAnchor, UNSENT} from './reservation-lane.mjs';
 
 /** How often one run decides about a stage while newer client events or journal writes keep overtaking it. */
 export const SETTLEMENT_RETRY_LIMIT = 3;
@@ -158,11 +158,11 @@ export async function withSettlementHistory(settlementEvidence, owner, purchaseI
   return settlementEvidence.withPurchase(owner, purchaseId, () => parts.withEffectHistory(purchaseId, stage, work));
 }
 
-/** Whether the lane freed both stages of a Start that sent nothing. Such a pair is settled although no write was ever bound. */
+/** Whether both stages of a Start that sent nothing are free, its order record also by a revocation. Such a pair is settled although no payment was ever bound. */
 function isReleasedStart(records, intents, operation) {
   return records.length === 2 && intents.length === 2 && operationIsOver(operation) && records.every(({key, stage, released, remaining, settlements}) =>
-    released && settlements.length === 1 && settlements[0].id.startsWith(`${UNSENT}${stage}:`) && Object.values(remaining).every(part => part === 0n)
-    && intents.some(row => row.key === key && row.settlementId === settlements[0].id && row.state === 'done'));
+    released && settlements.length === 1 && Object.values(remaining).every(part => part === 0n) && intents.some(row => row.key === key
+      && row.settlementId === settlements[0].id && row.state === 'done' && (row.settlementId.startsWith(`${UNSENT}${stage}:`) || isRevokedAnchor(row))));
 }
 
 /**

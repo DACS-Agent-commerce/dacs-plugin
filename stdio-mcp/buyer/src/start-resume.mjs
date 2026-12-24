@@ -2,7 +2,7 @@
 // Every call checks reconciliation under the wallet lock first. Continuing stages check kept slot requests before reusing saved signatures
 // and never repeat earlier seller requests or open a second paid write. Cleanup never opens a wallet, page, reservation or seller request.
 import { CREATE_STORAGE_RESERVE_OS, OFFLINE_AGREEMENT_MODE, OperationError, readAnchorReservedWriteId } from '@kynesyslabs/dacs-client';
-import { UNSENT } from './reservation-lane.mjs';
+import { isRevokedAnchor, UNSENT } from './reservation-lane.mjs';
 
 const CONTINUING = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit', 'anchorReopen'];
 const UNSENT_TERMINAL = ['agreement_rejected', 'cancelled', 'expired'];
@@ -27,21 +27,21 @@ function expectedMessage(operation, kind) {
 }
 
 /**
- * If the only mismatch in the live journal is this purchase's open `unsent:` pair, return its stored Approval 1 close revision; otherwise
- * return null so the gate refusal stands untouched.
+ * If the only mismatch in the live journal is this purchase's open `unsent:` pair, or its open payment row after a revoked order record, return
+ * its stored Approval 1 close revision; otherwise return null so the gate refusal stands untouched.
  */
 function openUnsentClosedRev(view, purchaseId, operationId) {
   const allIntents = view?.settlementIntents ?? [], ownIntents = allIntents.filter(row => row.purchaseId === purchaseId);
   if (ownIntents.length !== 2 || allIntents.some(row => row.purchaseId !== purchaseId && row.state === 'open')) return null;
   const byStage = Object.fromEntries(ownIntents.map(row => [row.stage, row]));
-  const match = /^unsent:anchor:([0-9]+)$/.exec(byStage.anchor?.settlementId ?? '');
-  if (!match || !byStage.payment) return null;
-  const closedRev = Number(match[1]);
-  if (!Number.isSafeInteger(closedRev) || byStage.payment.settlementId !== `${UNSENT}payment:${closedRev}`) return null;
+  const match = /^unsent:payment:([0-9]+)$/.exec(byStage.payment?.settlementId ?? '');
+  if (!match || !byStage.anchor) return null;
+  const closedRev = Number(match[1]), isRevoked = isRevokedAnchor(byStage.anchor);
+  if (!Number.isSafeInteger(closedRev) || (!isRevoked && byStage.anchor.settlementId !== `${UNSENT}anchor:${closedRev}`)) return null;
   const okIntent = (row, stage) => row.state === 'open' && row.intentId === row.settlementId && row.release === true
     && row.retained?.priceOs === '0' && row.retained?.networkFeeOs === '0' && row.retained?.storageFeeOs === '0'
     && row.key === JSON.stringify([purchaseId, stage]);
-  if (!okIntent(byStage.anchor, 'anchor') || !okIntent(byStage.payment, 'payment')) return null;
+  if (!(isRevoked || okIntent(byStage.anchor, 'anchor')) || !okIntent(byStage.payment, 'payment')) return null;
   const reservations = view.reservations ?? [], ownRes = reservations.filter(row => row.purchaseId === purchaseId);
   if (reservations.some(row => row.binding && row.state !== 'open' && row.state !== 'linked')) return null;
   const active = ownRes.filter(row => row.state === 'open' || row.state === 'linked');

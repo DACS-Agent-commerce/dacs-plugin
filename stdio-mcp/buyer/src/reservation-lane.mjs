@@ -39,6 +39,9 @@ const reachedLedger = (records, row) => row.key === stageKey(row.purchaseId, row
     event.released === row.release && sameParts(row, event.retained, 'retained')));
 /** Whether this row belongs to the unsent Start release, which writes the prefix in both of its IDs. */
 const isUnsentRelease = row => row.intentId.startsWith(UNSENT) && row.settlementId.startsWith(UNSENT);
+/** Whether this row freed the whole amount of a cancelled order record that was proven never sent. The release of that Start has only its payment left. */
+export const isRevokedAnchor = row => row?.stage === 'anchor' && row.state === 'done' && row.release === true && sameParts(row, ZERO, 'retained') &&
+  row.settlementId.startsWith(`${row.purchaseId}:anchor:`) && row.settlementId.endsWith(':revoked');
 
 function refuse(code = INVALID, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
@@ -546,33 +549,35 @@ export function createReservationLane(options) {
   /**
    * Frees both stages of a Start that ended before any anchor attempt, on durable proof only. Writes both intents,
    * settles each missing stage to zero with release, then marks both done; a proved repeat finishes or returns the pair.
+   * An anchor that was revoked before keeps its own settlement, and only the payment is freed here.
    */
   async function releaseUnsentStart(owner, request) {
     const {purchaseId, operationId, bindingClosedRevision: closedAt} = plain(request) ? request : {};
     if (Object.keys(request ?? {}).length !== 3 || !validId(purchaseId) || !validId(operationId) || !count(closedAt)) refuse(UNPROVEN);
     requireOwner(owner);
-    const ids = STAGES.map(stage => `${UNSENT}${stage}:${closedAt}`);
-    // The one untouched pair, or one carrying exactly this release's two intents and a prefix of its two events.
+    const idOf = stage => `${UNSENT}${stage}:${closedAt}`;
+    // The one untouched pair, or one carrying exactly this release's intents and a prefix of its events, for each stage that is left.
     const pair = () => {
       let stages;
       try { ({stages} = inspect(purchaseId, {settling: i => i.settlementId.startsWith(UNSENT)})); } catch (cause) { refuse(UNPROVEN, cause); }
-      const rows = journal.liveView().settlementIntents.filter(i => i.purchaseId === purchaseId);
-      const [anchor, payment] = STAGES.map(stage => stages[stage]);
-      const events = [anchor, payment].map(s => s.record?.settlements.map(e => e.id) ?? []);
-      const exact = (i, n) => i.intentId === ids[n] && i.settlementId === ids[n] && i.stage === STAGES[n] && i.release &&
+      const own = journal.liveView().settlementIntents.filter(i => i.purchaseId === purchaseId), {anchor, payment} = stages;
+      const left = own.some(isRevokedAnchor) ? ['payment'] : STAGES, rows = own.filter(i => left.includes(i.stage));
+      const events = left.map(stage => stages[stage].record?.settlements.map(e => e.id) ?? []);
+      const exact = (i, n) => i.intentId === idOf(left[n]) && i.settlementId === idOf(left[n]) && i.stage === left[n] && i.release &&
         sameParts(i, ZERO, 'retained') && i.state === rows[0].state && i.state !== 'closed-refused';
       if (!anchor.record || !payment.record || payment.intent.binding || (anchor.intent.binding && anchor.intent.binding.operationId !== operationId) ||
-          (rows.length ? rows.length !== 2 || !rows.every(exact) : events.flat().length) ||
-          events.some((seen, n) => seen.some(id => id !== ids[n])) || (events[1].length && !events[0].length)) refuse(UNPROVEN);
-      return {rows, events, keys: [anchor.key, payment.key]};
+          (left.length === 1 && (!anchor.record.released || anchor.record.settlements.length !== 1)) ||
+          (rows.length ? rows.length !== left.length || !rows.every(exact) : events.flat().length) ||
+          events.some((seen, n) => seen.some(id => id !== idOf(left[n]))) || (events[1]?.length && !events[0].length)) refuse(UNPROVEN);
+      return {left, rows, events};
     };
-    let {rows, events, keys} = pair();
+    let {left, rows, events} = pair();
     const seq = proveUnsent(owner, request, rows[0]?.historySeq ?? 1);
     if (!rows.length) {
       const {revision} = journal.liveView();
-      const added = STAGES.map((stage, n) => {
-        const {parts, ...fields} = newIntent(purchaseId, stage, keys[n], ZERO);
-        return {...fields, intentId: ids[n], settlementId: ids[n], retained: parts, release: true, historySeq: seq, expectedRevision: revision};
+      const added = left.map(stage => {
+        const {parts, ...fields} = newIntent(purchaseId, stage, stageKey(purchaseId, stage), ZERO);
+        return {...fields, intentId: idOf(stage), settlementId: idOf(stage), retained: parts, release: true, historySeq: seq, expectedRevision: revision};
       });
       const committed = await journal.updateUnderOwner(owner, doc => { (doc.settlementIntents ??= []).push(...added); });
       requireOwner(owner);
@@ -580,9 +585,9 @@ export function createReservationLane(options) {
       ({rows, events} = pair());
       proveUnsent(owner, request, seq);
     }
-    if (rows[0].state === 'open') for (const n of [0, 1]) if (!events[n].length) ledger.settle(keys[n], ids[n], ZERO, {release: true});
-    const [anchor, payment] = keys.map(key => ledger.keyed(key));
-    if (![anchor, payment].every((r, n) => r.released && r.settlements.length === 1 && r.settlements[0].id === ids[n])) refuse(UNPROVEN);
+    if (rows[0].state === 'open') for (const [n, stage] of left.entries()) if (!events[n].length) ledger.settle(stageKey(purchaseId, stage), idOf(stage), ZERO, {release: true});
+    const [anchor, payment] = STAGES.map(stage => ledger.keyed(stageKey(purchaseId, stage)));
+    if (![anchor, payment].every(r => r.released && r.settlements.length === 1 && (!left.includes(r.stage) || r.settlements[0].id === idOf(r.stage)))) refuse(UNPROVEN);
     // With both events there from an earlier call, nothing above has saved the ledger.
     if (rows[0].state === 'open') await (events.every(seen => seen.length) ? completeSaved : markDone)(owner, rows);
     return Object.freeze({anchor, payment});
