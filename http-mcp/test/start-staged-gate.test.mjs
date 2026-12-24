@@ -1007,6 +1007,16 @@ test('a kept signature that went out twice is not sent by any later Start, which
   }
 });
 
+test('a purchase start that is opened without the token of a Start sends no kept signature, also after a Start that sent one', async () => {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) }), intent = await portal.buildIntent(input);
+  const w = await openTestnet({ onHistory: sentBefore(input, () => approvalRevision(intent)) });
+  const send = () => w.gate.signDelegation(w.input.start.delegation.payload, { message: w.delegationMsg, submit: async () => 'taken' });
+  assert.equal((await send()).submitted, 'taken');
+  await w.gate.open(w.intent);
+  await assert.rejects(send(), { message: NOT_KEPT });
+  assert.deepEqual([w.resumed.length, w.signed], [1, []]);
+});
+
 test('while a kept signature is armed, the wallet may neither sign its message nor send the signature of another one', async () => {
   const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) }), intent = await portal.buildIntent(input);
   for (const message of [null, `Submit the retained signature for message hash ${'0'.repeat(64)}`]) {

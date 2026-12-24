@@ -190,6 +190,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     if (h.lane === lane && h.identity?.operationId === operationId && h.identity?.approvalRevision === rev && h.hash === hash && Array.isArray(h.records) && h.records.length > 0) {
       if (START_STEPS.includes(step) && h.records.some((record) => record?.kind === 'signed')) {
         const count = (kind) => h.records.filter((record) => record?.kind === kind).length, sent = count('dispatch-started') - count('dispatch-withheld');
+        // `holder`: a purchase start opened without the token of a Start sends none.
         if (sent < MESSAGE_SENDS && holder && resentIn !== holder && SEND_AGAIN.includes(h.records.at(-1).kind) && h.records.length <= LANE_ROOM) return true;
         throw Object.assign(new IntentMismatch('step', sent < MESSAGE_SENDS ? NOT_KEPT : SENT_TWICE, { prefix: '' }), { signatureNotKept: true });
       }
