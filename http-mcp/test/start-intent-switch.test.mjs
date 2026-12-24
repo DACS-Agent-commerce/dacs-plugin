@@ -99,8 +99,8 @@ test('other wallets never reach the Start: only the unlocked embedded wallet wit
   const source = applyIntentHooks(PUBLIC).get('portal.js').body.toString('utf8');
   const hook = INTENT_HOOKS.find((h) => h.name === 'embedded-start-branch').replacement;
   assert.match(hook, /^ {4}needBoundWallet\(t\);\n {4}\/\/ Embedded wallet only[^\n]*\n {4}if \(walletSource === 'embedded' && startIntent\?\.covers\(\{ provider, terms: t \}\)\) \{/);
-  // The per-step flow runs after main's own checks (payment network, bound wallet).
-  assert.ok(source.indexOf('needPaymentNetwork(t);\n    needBoundWallet(t);\n    // Embedded wallet only') > 0);
+  // The per-step flow runs after main's own checks (payment network, bound wallet) and remembers the wallet it checked.
+  assert.ok(source.indexOf('needPaymentNetwork(t);\n    const sameWallet = sameSigner(t, true);\n    needBoundWallet(t);\n    // Embedded wallet only') > 0);
 });
 
 test('switch on with the owner probe and showcase on: Start hooks stay on the purchase assets only', async (t) => {
