@@ -29,8 +29,10 @@ export async function startLoopbackHttpsProxy(target, { exchange = (_request, fo
     try {
       const request = { method: req.method, path: req.url, headers: req.headers, body: await buffer(req) };
       const { status, headers, body } = await exchange(request, () => ask(request));
-      const { 'transfer-encoding': _chunked, 'content-length': length, connection: _connection, ...kept } = headers;
-      res.writeHead(status, { ...kept, 'content-length': req.method === 'HEAD' && length !== undefined ? length : Buffer.byteLength(body) });
+      const sent = { ...headers, 'content-length': req.method === 'HEAD' && headers['content-length'] !== undefined ? headers['content-length'] : Buffer.byteLength(body) };
+      delete sent['transfer-encoding'];
+      delete sent.connection;
+      res.writeHead(status, sent);
       res.end(body);
     } catch (error) {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
