@@ -115,7 +115,27 @@ test('T1: clean staged Start walks all six routes, and KILL stops each route bef
     assert.equal(preflightCalls, 0, `${route}: zero preflight calls`);
     assert.deepEqual(world.reads, { timeline: 0, row: 0, passive: 0 }, `${route}: zero reads`);
     world.quiet();
-    assert.equal(suspendRow().length, 1, `${route}: one suspension row`);
+    assert.equal(suspendRow().length, 0, `${route}: oversized writes no suspension row`);
+
+    for (const [label, body] of [
+      ['wrong token', { token: 'x'.repeat(43) }],
+      ['no token', {}],
+    ]) {
+      const bad = await world.send(`intent/${route}`, body);
+      assert.deepEqual([bad.status, bad.body], [res.status, res.body], `${route} ${label} matches`);
+      assert.equal(suspendRow().length, 0, `${route} ${label} writes no suspension row`);
+    }
+    world.unlink();
+    const unlinked = await world.send(`intent/${route}`, { token: world.token });
+    assert.deepEqual([unlinked.status, unlinked.body], [res.status, res.body], `${route} unlinked matches`);
+    assert.equal(suspendRow().length, 0, `${route} unlinked writes no suspension row`);
+    world.relink();
+
+    const owned = await world.send(`intent/${route}`, { token: world.token });
+    assert.deepEqual([owned.status, owned.body], [res.status, res.body], `${route} owned matches`);
+    assert.equal(preflightCalls, 0, `${route}: owned zero preflight calls`);
+    world.quiet();
+    assert.equal(suspendRow().length, 1, `${route}: owned saves one suspension row`);
   }
 });
 

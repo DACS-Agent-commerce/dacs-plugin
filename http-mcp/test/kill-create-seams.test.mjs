@@ -80,21 +80,46 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   await w.send();
   writeFileSync(killPath, '');
 
-  // Pre-auth middleware stops before raw body parse on all four CREATE effect routes.
+  // Pre-auth middleware stops before raw body parse on all four CREATE effect routes, saving a pause only for the purchase's owner token.
   for (const action of ['challenge', 'claim', 'pass', 'resume']) {
+    w.db.prepare('DELETE FROM stop_suspensions').run();
     const bad = await post(action, '{not-canonical-json', { raw: true });
     assert.equal(bad.status, 409, `${action} status`);
     assert.equal(bad.body.error, 'writes_stopped', `${action} code`);
     assert.ok(bad.body.message.includes('stop file'), `${action} fixed message`);
-    // Unknown purchase id gets identical 409 and writes no row (F25).
-    const unk = await post(action, '{not-canonical-json', { id: 'no-such-purchase', raw: true });
-    assert.equal(unk.status, 409);
-    assert.equal(unk.body.error, 'writes_stopped');
-    assert.equal(rows('no-such-purchase').length, 0);
+    for (const [label, opts, body] of [
+      ['wrong token', {}, { token: 'wrong', start: 's' }],
+      ['no token', {}, { start: 's' }],
+      ['unknown purchase', { id: 'no-such-purchase' }, { token: 'purchase', start: 's' }],
+    ]) {
+      const res = await post(action, body, opts);
+      assert.deepEqual(res, bad, `${action} ${label}`);
+    }
+    assert.equal(w.db.prepare('SELECT * FROM stop_suspensions').all().length, 0, `${action} unauthenticated writes no row`);
+    const own = await post(action, { token: 'purchase', start: 's' });
+    assert.deepEqual(own, bad, `${action} owned matches`);
+    assert.equal(rows().length, 1, `${action} owned saves one suspension row`);
   }
-  assert.equal(rows().length, 1, 'one suspension row for existing purchase');
   assert.equal(w.db.prepare('SELECT COUNT(*) AS n FROM challenges').get().n, 0, 'zero challenges issued');
   rmSync(killPath);
+
+  // Late stop at delivery.gate() (before authenticate) saves no pause for a wrong token or unknown purchase, and saves one for the owner token.
+  {
+    let count = 0;
+    const late = await serveCreateWithStop(t, {
+      stopWrap: (raw, dir) => () => { count += 1; if (count === 2) writeFileSync(join(dir, 'KILL'), ''); return raw(); },
+    });
+    await late.w.send();
+    const foreign = await late.post('challenge', { token: 'wrong', start: 's' });
+    assert.equal(foreign.status, 409);
+    assert.equal(foreign.body.error, 'writes_stopped');
+    assert.equal(late.rows().length, 0, 'gate writes_stopped with wrong token saves no row');
+    rmSync(late.killPath);
+    count = 0;
+    const owned = await late.post('challenge', { token: 'purchase', start: 's' });
+    assert.deepEqual(owned, foreign, 'gate writes_stopped owner answer matches');
+    assert.equal(late.rows().length, 1, 'gate writes_stopped with owner token saves one row');
+  }
 
   // Failed admission while suspended and open leaves the suspension row intact.
   const start = w.start();
@@ -109,7 +134,7 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
 
   // Re-suspend before claim, then verify bad claim signature leaves both challenge and suspension untouched.
   writeFileSync(killPath, '');
-  assert.equal((await post('claim', '{bad', { raw: true })).status, 409);
+  assert.equal((await post('claim', { token: 'purchase', challengeId: ch.body.challengeId, signature: 'A'.repeat(86), feeCeilingOs: ch.body.delivery.feeCeilingOs })).status, 409);
   rmSync(killPath);
   assert.equal(rows().length, 1);
 
@@ -128,7 +153,7 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   // Suspend after claim and test failed admissions on pass and resume.
   const recStart = recoveryStart();
   writeFileSync(killPath, '');
-  assert.equal((await post('pass', '{bad', { raw: true })).status, 409);
+  assert.equal((await post('pass', { token: 'purchase', start: recStart.id, hash: SIGNED_HASH, history: signedHistory }, { journal: claimed.body.journalCapability })).status, 409);
   rmSync(killPath);
   assert.equal(rows().length, 1);
 

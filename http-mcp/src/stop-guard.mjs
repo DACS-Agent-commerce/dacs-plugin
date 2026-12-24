@@ -1,7 +1,6 @@
 // Stop-file effect guard and durable per-purchase suspension records.
-// Split into pre-authorization `middleware` (refuses while stopped and writes a row
-// only for an existing purchase) and post-authorization `afterAuthorization` (refuses
-// automatic retries while suspended and clears a purchase's row on explicit actions).
+// Split into pre-authorization `middleware` (refuses while stopped and saves a pause
+// only when the request's token belongs to the purchase) and post-authorization checks.
 // `beginResume` is the explicit resume: its row goes only once the client has taken the call.
 // Inside an effect transaction callers use `checkEffect` and commit outside via `commitObservation`.
 import { closeSync, constants, lstatSync, openSync, unlinkSync } from 'node:fs';
@@ -10,6 +9,7 @@ import { OperationError } from './operations.mjs';
 import { transaction } from './store/database.mjs';
 
 const MARKER_NAME = 'KILL.unrecorded';
+const MAX_BODY_BYTES = 64 * 1024;
 const MESSAGES = Object.freeze({
   writes_stopped: 'writes are stopped while the stop file is present; readback stays available',
   writes_suspended: 'this purchase was paused while writes were stopped; open it and continue',
@@ -104,14 +104,46 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     return isSuspended(operationId);
   }
   const noteObserved = ({ operationId, cause = 'seller_stopped', route = 'sdk' }) => commitObservation({ operationId, route, cause });
-  function middleware({ formatError } = {}) {
+  function readToken(req, done) {
+    const tokenFrom = (value) => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) return typeof value.token === 'string' && value.token ? value.token : null;
+      if (typeof value === 'string') {
+        try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.token === 'string' && parsed.token ? parsed.token : null; }
+        catch { return null; }
+      }
+      return null;
+    };
+    if (req.body !== undefined) {
+      return done(Buffer.isBuffer(req.body) ? (req.body.length <= MAX_BODY_BYTES ? tokenFrom(req.body.toString('utf8')) : null) : tokenFrom(req.body));
+    }
+    if (typeof req.on !== 'function' || req.readableEnded || req.headers?.['content-encoding']) return done(null);
+    let size = 0, settled = false;
+    const chunks = [];
+    const finish = (token) => { if (!settled) { settled = true; done(token); } };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) { finish(null); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => finish(tokenFrom(Buffer.concat(chunks, size).toString('utf8'))));
+    req.on('error', () => finish(null));
+    req.on('aborted', () => finish(null));
+  }
+  function middleware({ formatError, authorize } = {}) {
     return (req, res, next) => {
       if (!stoppedNow()) return next();
       const route = req.path.startsWith('/portal/api/purchase/') ? req.path.split('/').slice(5).join('/') : req.path;
-      commitObservation({ operationId: req.params?.id ?? null, route, cause: 'stopped' });
       const error = new WritesStopped('writes_stopped');
       const { status, body } = formatError ? formatError(error) : { status: 409, body: { error: error.code, message: error.message } };
-      return res.status(status).json(body);
+      readToken(req, (token) => {
+        let operationId = null;
+        if (token && typeof authorize === 'function') {
+          try { operationId = authorize(req, token) ?? null; } catch { operationId = null; }
+        }
+        if (operationId) commitObservation({ operationId, route, cause: 'stopped' });
+        if (!res.writableEnded) res.status(status).json(body);
+      });
     };
   }
   function start() {

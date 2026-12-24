@@ -180,18 +180,48 @@ test('every guarded ordinary portal route refuses writes_stopped before body par
   t.after(() => server.close());
 
   const purchase = world.seed('guarded-all');
+  const otherAccount = world.accounts.resolveFromToken({ issuer: 'external', subject: 'buyer-2' });
+  const otherPurchase = world.ops.createIdempotent({
+    accountId: otherAccount.id, kind: 'purchase', idempotencyKey: 'guarded-other', request: { key: 'guarded-other' },
+    status: 'awaiting_approval',
+    terms: {
+      profile: 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1', operation: 'purchase',
+      network: 'demos-testnet', rail: 'demos-native:DEM', domain: { mode: 'public-chain-read' },
+      buyer: { accountId: otherAccount.id, wallet: '0x' + 'ee'.repeat(32) },
+      seller: { claim: 'did:demos:agent:' + 'c'.repeat(64), payee: '0x' + 'd'.repeat(64) },
+      listing: { listingId: 'item-1', version: 1, contentHash: HASH_A, anchor: null },
+      price: { amount: '1', amountOs: '1000000000' },
+      preparedAt: new Date().toISOString(), approvalExpiresAt: new Date(Date.now() + HOUR).toISOString(),
+      protocol: { profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', jobId: 'job-2' },
+    },
+    termsHash: HASH_A, expiresAt: new Date(Date.now() + HOUR).toISOString(), state: { protocol: { stage: 'identity' } },
+  });
   writeFileSync(join(world.dataDir, 'KILL'), '');
 
   for (const route of GUARDED_ORDINARY_ROUTES) {
-    const res = await postRaw(server.origin, `/portal/api/purchase/${purchase.id}/${route}`, '{bad-json-not-parsed', { origin: PUBLIC_ORIGIN });
-    assert.equal(res.status, 409, `${route} status`);
-    assert.equal(res.body.error, 'writes_stopped', `${route} code`);
-    assert.equal(typeof res.body.message, 'string', `${route} message`);
+    world.db.prepare('DELETE FROM stop_suspensions').run();
+    const malformed = await postRaw(server.origin, `/portal/api/purchase/${purchase.id}/${route}`, '{bad-json-not-parsed', { origin: PUBLIC_ORIGIN });
+    assert.equal(malformed.status, 409, `${route} status`);
+    assert.equal(malformed.body.error, 'writes_stopped', `${route} code`);
+    assert.equal(typeof malformed.body.message, 'string', `${route} message`);
+    for (const [label, targetId, payload] of [
+      ['other buyer token', purchase.id, { token: otherPurchase.handoffToken }],
+      ['wrong token', purchase.id, { token: 'wrong-token' }],
+      ['no token', purchase.id, {}],
+      ['unknown purchase', 'pur_does_not_exist', { token: purchase.token }],
+    ]) {
+      const res = await postRaw(server.origin, `/portal/api/purchase/${targetId}/${route}`, payload, { origin: PUBLIC_ORIGIN });
+      assert.deepEqual(res, malformed, `${route} ${label} answer matches`);
+    }
+    assert.equal(world.db.prepare('SELECT * FROM stop_suspensions').all().length, 0, `${route} unauthenticated writes no suspension row`);
+
+    const owned = await postRaw(server.origin, `/portal/api/purchase/${purchase.id}/${route}`, { token: purchase.token }, { origin: PUBLIC_ORIGIN });
+    assert.deepEqual(owned, malformed, `${route} owned answer matches`);
+    const rows = world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(purchase.id);
+    assert.equal(rows.length, 1, `${route} owned token saves one suspension row`);
   }
   assert.deepEqual(world.calls, [], 'zero purchase service calls while stopped');
   assert.deepEqual(declined, [], 'zero decline calls while stopped');
-  const rows = world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(purchase.id);
-  assert.equal(rows.length, 1, 'exactly one durable suspension row for the purchase');
 });
 
 test('passive reads stay available under KILL while a guarded write refuses, and mounted native-payment readback enforces separation from the active lane route', async (t) => {
@@ -602,21 +632,24 @@ test('stop_suspension_commit_failure_restart: when the suspension row cannot be 
   assert.equal(afterHealth.suspension.acknowledged, true);
 });
 
-test('stop_guard_authorization_order: an unauthenticated POST naming a suspended purchase never clears its suspension, and while stopped such requests write a row only for a purchase that exists and answer the same for an unknown id', async (t) => {
+test('stop_guard_authorization_order: an unauthenticated POST naming a suspended purchase never clears its suspension, and while stopped only the purchase owner token saves a pause while answers stay identical', async (t) => {
   const world = makeMountedPortal(t);
   const server = await listenApp(world.app);
   t.after(() => server.close());
   const p = world.seed('auth-order');
 
-  // While stopped: unknown id gets identical 409 writes_stopped and writes NO row.
+  // While stopped: unknown id and wrong token get identical 409 writes_stopped and write NO row; own token writes one row.
   writeFileSync(join(world.dataDir, 'KILL'), '');
   const unknownRes = await postRaw(server.origin, '/portal/api/purchase/pur_does_not_exist/handoff', { token: 'bad' });
-  const knownRes = await postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, { token: 'bad' });
+  const badTokenRes = await postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, { token: 'bad' });
   assert.equal(unknownRes.status, 409);
-  assert.equal(knownRes.status, 409);
-  assert.deepEqual(unknownRes.body, knownRes.body, 'no existence oracle');
+  assert.equal(badTokenRes.status, 409);
+  assert.deepEqual(unknownRes.body, badTokenRes.body, 'no existence oracle');
   assert.equal(world.stopGuard.isSuspended('pur_does_not_exist'), false, 'unknown id writes nothing');
-  assert.equal(world.stopGuard.isSuspended(p.id), true, 'existing purchase gets one row');
+  assert.equal(world.stopGuard.isSuspended(p.id), false, 'wrong token writes nothing');
+  const ownRes = await postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, { token: p.token });
+  assert.deepEqual(ownRes, unknownRes, 'own token answer matches');
+  assert.equal(world.stopGuard.isSuspended(p.id), true, 'own token saves one row');
 
   // While not stopped: unauthenticated POST to every guarded route never clears the suspension row.
   rmSync(join(world.dataDir, 'KILL'));
@@ -719,12 +752,23 @@ test('every Start route refuses writes_stopped while KILL is present before runn
 
   for (const route of START_ROUTES) {
     await t.test(route, async () => {
-      const res = await postRaw(server.origin, `/portal/api/purchase/${purchase.id}/${route}`, startBody(route, { token: purchase.token, address: purchase.wallet, intent: 'intent-id' }), { origin: PUBLIC_ORIGIN });
-      assert.equal(res.status, 409, `${route} status`);
-      assert.equal(res.body.error, 'writes_stopped', `${route} code`);
+      world.db.prepare('DELETE FROM stop_suspensions').run();
+      const base = await postRaw(server.origin, `/portal/api/purchase/${purchase.id}/${route}`, '{bad-json', { origin: PUBLIC_ORIGIN });
+      assert.equal(base.status, 409, `${route} status`);
+      assert.equal(base.body.error, 'writes_stopped', `${route} code`);
+      for (const [label, targetId, payload] of [
+        ['wrong token', purchase.id, startBody(route, { token: 'wrong', address: purchase.wallet, intent: 'intent-id' })],
+        ['no token', purchase.id, {}],
+        ['unknown purchase', 'pur_does_not_exist', startBody(route, { token: purchase.token, address: purchase.wallet, intent: 'intent-id' })],
+      ]) {
+        const res = await postRaw(server.origin, `/portal/api/purchase/${targetId}/${route}`, payload, { origin: PUBLIC_ORIGIN });
+        assert.deepEqual(res, base, `${route} ${label}`);
+      }
+      assert.equal(world.db.prepare('SELECT * FROM stop_suspensions').all().length, 0, `${route} unauthenticated writes no row`);
+      const owned = await postRaw(server.origin, `/portal/api/purchase/${purchase.id}/${route}`, startBody(route, { token: purchase.token, address: purchase.wallet, intent: 'intent-id' }), { origin: PUBLIC_ORIGIN });
+      assert.deepEqual(owned, base, `${route} owned matches`);
+      assert.equal(world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(purchase.id).length, 1, `${route} owned saves one row`);
     });
   }
   assert.deepEqual(world.calls, [], 'zero purchase service calls while stopped');
-  const rows = world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(purchase.id);
-  assert.equal(rows.length, 1, 'exactly one durable suspension row for the purchase');
 });

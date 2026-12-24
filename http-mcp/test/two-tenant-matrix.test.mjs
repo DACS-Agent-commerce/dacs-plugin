@@ -255,19 +255,26 @@ test('with purchases on each buyer reads its own purchase and no other', async (
 });
 
 // The stop file is written after the start: a start that finds it keeps a row of its own.
-test('while writes are stopped a foreign purchase answers as an unknown one and only its own suspension is kept', async (t) => {
+test('while writes are stopped only the owner token saves a pause and every answer is identical', async (t) => {
   const { h, counters, a, b } = await enabled(t), mine = await prepared(a), yours = await prepared(b);
   writeFileSync(join(h.dataDir, 'KILL'), '');
   const suspensions = () => h.app.db.prepare('SELECT operation_id FROM stop_suspensions').all().map((row) => row.operation_id);
-  const recheck = async (id) => said(await act(h, id, 'protocol/recheck', { token: yours.token }));
+  const recheck = async (id, body) => said(await act(h, id, 'protocol/recheck', body));
   assert.deepEqual(suspensions(), []);
   const others = () => JSON.parse(snapshot(h).rows).filter(([name]) => name !== 'stop_suspensions'), before = others(), counted = counters();
 
-  const foreign = await recheck(mine.id);
+  const foreign = await withoutEffect(h, counters, 'other buyer token', () => recheck(mine.id, { token: yours.token }));
   assert.deepEqual([foreign.status, foreign.body.error], [409, 'writes_stopped']);
+  assert.deepEqual(suspensions(), []);
+  await withoutEffect(h, counters, 'wrong token', async () => assert.deepEqual(await recheck(mine.id, { token: 'x'.repeat(43) }), foreign));
+  await withoutEffect(h, counters, 'no token', async () => assert.deepEqual(await recheck(mine.id, {}), foreign));
+  await withoutEffect(h, counters, 'an unknown purchase', async () => assert.deepEqual(await recheck(UNKNOWN, { token: yours.token }), foreign));
+  assert.deepEqual(suspensions(), []);
+
+  const own = await recheck(mine.id, { token: mine.token });
+  assert.deepEqual(own, foreign, 'owner answer matches foreign and unknown');
   assert.deepEqual(suspensions(), [mine.id]);
-  await withoutEffect(h, counters, 'a repeat', async () => assert.deepEqual(await recheck(mine.id), foreign));
-  await withoutEffect(h, counters, 'an unknown purchase', async () => assert.deepEqual(await recheck(UNKNOWN), foreign));
+  await withoutEffect(h, counters, 'a repeat', async () => assert.deepEqual(await recheck(mine.id, { token: mine.token }), foreign));
   assert.deepEqual(others(), before, 'no other table changed');
   assert.deepEqual(counters(), counted);
 });

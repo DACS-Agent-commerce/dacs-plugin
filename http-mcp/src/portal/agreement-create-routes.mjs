@@ -35,12 +35,17 @@ export function authenticate(readOperation, accounts, id, token) {
 export function createAgreementCreateRouter({ delivery, challenges, purchases, accounts, relayAccess, starts, signedAdmission = null, stopGuard = null, logger = null, now = () => Date.now() }) {
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const raw = express.raw({ type: () => true, limit: BODY_LIMIT, inflate: false });
-  const stopMiddleware = stopGuard ? stopGuard.middleware() : (_req, _res, next) => next();
+  const authorizeStop = (req, token) => {
+    try { return authenticate(purchases.portalOperation, accounts, req.params.id, token).id; }
+    catch { return null; }
+  };
+  const stopMiddleware = stopGuard ? stopGuard.middleware({ authorize: authorizeStop }) : (_req, _res, next) => next();
   const binding = (operation, start, retained) => ({ operation: operation.id, 'terms-hash': operation.termsHash,
     'agreement-hash': operation.state.protocol.planned.plan.agreementHash, start: start.id, delivery: retained.id,
     'request-hash': retained.requestHash, 'delivery-expires': String(Math.min(start.expiresAt, Date.parse(operation.expiresAt))) });
   function route(action, members, handler) {
     router.post(`${prefix}/${action}`, stopMiddleware, raw, (req, res) => {
+      let operation = null;
       try {
         const body = readCanonicalBody(req, members);
         if (members.some(key => key !== 'history' && typeof body[key] !== 'string')) fail('invalid_request');
@@ -52,12 +57,16 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, a
         if (refusal) {
           const error = new OperationError('profile_not_admitted', 'profile_not_admitted'); error.cause = { code: refusal }; throw error;
         }
-        const operation = authenticate(purchases.portalOperation, accounts, req.params.id, body.token), answer = handler(req, operation);
+        operation = authenticate(purchases.portalOperation, accounts, req.params.id, body.token);
+        const answer = handler(req, operation);
         const status = ['closed', 'expired'].includes(answer.delivery?.state) ? 409 : 200;
         res.status(status).json(answer);
       } catch (thrown) {
         const error = signedGrantRefusal(thrown);
-        if (error.code === 'writes_stopped') stopGuard?.commitObservation({ operationId: req.params.id, route: `agreement-create/${action}`, cause: 'stopped' });
+        if (error.code === 'writes_stopped') {
+          const ownerId = operation?.id ?? (typeof req.body?.token === 'string' ? authorizeStop(req, req.body.token) : null);
+          if (ownerId) stopGuard?.commitObservation({ operationId: ownerId, route: `agreement-create/${action}`, cause: 'stopped' });
+        }
         // not_configured: the passive purchase reader that authenticates the purchase is not in the installed client.
         const status = error.code === 'not_found' ? 404 : error.code === 'invalid_request' || error instanceof ChallengeError ? 400
           : error.code === 'not_configured' ? 503 : error instanceof RelayAccessError ? 403 : error instanceof OperationError ? 409 : 500;
