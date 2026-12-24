@@ -96,7 +96,7 @@ function decodeError(status, json, sellerTextLine) {
 // Once a signature was made, the server's advice to go on or do the step again and its word that nothing was signed no longer hold.
 const OVERTAKEN = /\b(?:again|continue|nothing|prepare)\b/i;
 // A signature that the wallet kept from an earlier Start: a later one may send it `again`, or this was its `last` send.
-const KEPT_SENT = { again: 'Your wallet sent the signature it already had, and it does not sign or send it again in this start', last: 'Your wallet sent the signature it already had once more, and no further start signs or sends it' };
+const KEPT_SENT = { again: 'Your wallet sent the signature it already had, and it does not sign or send it again in this start', last: 'Your wallet sent the signature it already had once more, and no further start in this browser signs or sends it' };
 function refusedAfterSignature(status, json, sellerTextLine, keptSent) {
   const reason = sellerTextLine(json.message).split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part)).join(' ').replace(/[\s.;]+$/, '');
   return Object.assign(new Error(`The server refused this step (${json.error})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. End this purchase and prepare a new one.`),

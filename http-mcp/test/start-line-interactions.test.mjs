@@ -576,7 +576,7 @@ const SENT_TWICE = 'Your wallet may have sent its signature for this step twice,
 const WAY_OUT = 'Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.';
 // A kept signature that a Start sent: it may go out in a later Start, or this was its second and last send.
 const KEPT_OUT = 'Your wallet sent the signature it already had, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.';
-const LAST_OUT = 'Your wallet sent the signature it already had once more, and no further start signs or sends it. Nothing was paid. End this purchase and prepare a new one.';
+const LAST_OUT = 'Your wallet sent the signature it already had once more, and no further start in this browser signs or sends it. Nothing was paid. End this purchase and prepare a new one.';
 const RETRY_OR_UNSIGNED = /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)/i;
 const ENDED = /This purchase has ended\./;
 // Each signed step: the client step that takes its signature, and how many signatures the wallet has made by then.
