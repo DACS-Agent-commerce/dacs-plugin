@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {promisify} from 'node:util';
+import {inspect, promisify} from 'node:util';
 import ts from 'typescript';
 import {TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
 import {createDemosNetworkBinder} from '@kynesyslabs/dacs-client';
 import {createNodeTransportOwner} from '@kynesyslabs/dacs-client/node-wallet';
-import {loadConfig} from '../../dist/config.js';
+import {loadConfig, readPassphrase} from '../../dist/config.js';
 import {assertApprovedRpcEndpoint, assertPurchaseRpcEndpoint} from '../../src/rpc-binding.mjs';
 import {BUYER_APPROVAL_ORIGIN, checkTrustedNode, loadResolutionSettings, purchaseToolsConfig, standaloneSettings} from '../../src/purchase-settings.mjs';
-import {createPurchaseFactory} from '../../src/runtime.mjs';
+import {createPurchaseFactory, purchaseConfigOf} from '../../src/runtime.mjs';
 import {trustedNode} from '../helpers/enrollment-proof-fixture.mjs';
 
 const APPROVED_CHAIN = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
@@ -99,11 +99,11 @@ test('purchase-settings loads no client, wallet or SQLite at import and opens no
   writeFileSync(passFile, 'top-secret-file-passphrase\n', {mode: 0o600});
   const testEnv = validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile});
   const {touched, results: [checked], sqliteLoaded} = await settingsChild([testEnv]);
-  assert.deepEqual({touched, walletMode: checked.walletMode, approvalOrigin: checked.approvalOrigin, hasPassFile: Object.hasOwn(checked, 'keystorePassphraseFile'), sqliteLoaded}, {
+  assert.deepEqual({touched, walletMode: checked.walletMode, approvalOrigin: checked.approvalOrigin, keystorePassphraseFile: checked.keystorePassphraseFile, sqliteLoaded}, {
     touched: [],
     walletMode: 'keystore',
     approvalOrigin: BUYER_APPROVAL_ORIGIN,
-    hasPassFile: false,
+    keystorePassphraseFile: passFile,
     sqliteLoaded: false,
   });
 });
@@ -197,7 +197,7 @@ test('purchaseToolsConfig freezes valid active and no-mode plain data and refuse
       assert.equal(err.message, 'purchase_config_invalid', field);
     }
   }
-  for (const field of ['keystorePath', 'keystorePassphrase', 'directoryOrigin', 'chainRpcUrl']) {
+  for (const field of ['keystorePath', 'keystorePassphrase', 'keystorePassphraseFile', 'directoryOrigin', 'chainRpcUrl']) {
     for (const badVal of [123, true, {}]) {
       const err = thrown(() => purchaseToolsConfig(validActiveConfig({[field]: badVal})));
       assert.ok(err instanceof TypeError, field);
@@ -300,7 +300,7 @@ test('standaloneSettings parses active settings, allowlist inputs, raw buyer var
     assert.equal(err.message, 'purchase_configuration_refused');
   }
 
-  // Leg 3: process.env isolation + DEMOS_KEYSTORE_PASSPHRASE_FILE absent from output.
+  // Leg 3: process.env isolation, and the path of DEMOS_KEYSTORE_PASSPHRASE_FILE as loadConfig gives it.
   const otherDir = mkdtempSync(join(tmpdir(), 'settings-proc-'));
   t.after(() => rmSync(otherDir, {recursive: true, force: true}));
   const passFile = join(dir, 'pass.txt');
@@ -324,7 +324,7 @@ test('standaloneSettings parses active settings, allowlist inputs, raw buyer var
     assert.equal(fromPassed[key], parsedBase[key], key);
   }
   assert.deepEqual(fromPassed.recipientAllowlist, parsedBase.recipientAllowlist);
-  assert.equal(Object.hasOwn(fromPassed, 'keystorePassphraseFile'), false);
+  assert.deepEqual([fromPassed.keystorePassphraseFile, parsedBase.keystorePassphraseFile], [passFile, passFile]);
 
   // Recipient allowlist parsing table.
   for (const [raw, expected] of [
@@ -577,6 +577,57 @@ test('loadResolutionSettings reads only public settings, never touches passphras
   assert.equal(secretReads, 0);
 });
 
+test('the path of the password file goes from the settings to the factory, and only the factory reads the file', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'settings-file-'))), passFile = join(dir, 'named.passphrase'), secret = 'TEST-password-in-a-file';
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, 'buyer.keystore'), JSON.stringify({version: 1, address: PAYEE_B}));
+  writeFileSync(join(dir, 'limits.json'), JSON.stringify({version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z'}) + '\n');
+  const env = extra => validEnv(dir, {DACS_CHAIN_RPC_URL: `${RPC_ORIGIN}/`, ...extra}), fileOnly = {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile};
+  const configOf = extra => purchaseConfigOf(standaloneSettings(env(extra)));
+
+  // With the member the factory's config has exactly that path. Without it the config has no such member.
+  assert.deepEqual([configOf(fileOnly).keystorePassphraseFile, Object.hasOwn(configOf(fileOnly), 'keystorePassphrase')], [passFile, false]);
+  assert.equal(Object.hasOwn(configOf(), 'keystorePassphraseFile'), false);
+  // Both set: both go on as they are, and the reader takes the setting.
+  const both = configOf({DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile});
+  assert.deepEqual([both.keystorePassphrase, both.keystorePassphraseFile], ['secret-passphrase-value', passFile]);
+  assert.equal(readPassphrase(both), 'secret-passphrase-value');
+
+  // The default keystore has a default file beside it. The settings of a purchase name it, and the settings of the resolution do not.
+  const byDefault = {DEMOS_KEYSTORE: undefined, DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined};
+  assert.equal(configOf(byDefault).keystorePassphraseFile, join(dir, 'wallet.passphrase'));
+  const resolution = await loadResolutionSettings(env(byDefault));
+  assert.equal(resolution.keystorePath, join(dir, 'wallet.keystore.json'));
+  assert.deepEqual(['keystorePassphrase', 'keystorePassphraseFile'].map(name => Object.hasOwn(resolution, name)), [false, false]);
+  assert.ok(!inspect(resolution, {depth: Infinity}).includes('wallet.passphrase'));
+
+  // A file that cannot be used refuses in the factory before the first node request. With a usable file at that path the same settings reach the node.
+  const errors = [], get = async () => {
+    let requests = 0;
+    const factory = createPurchaseFactory(configOf(fileOnly), {
+      fetchImpl: async () => { requests++; throw Error('no node here'); }, clock: {now: () => 1_700_000_000_000}, disconnect: new AbortController(), stopWithClient: page => page,
+      stepFeeCeilings: () => ({sessionCeilingOs: '18000000000', passCeilingOs: '18000000000'}), exit: () => assert.fail('no exit'),
+    });
+    const error = await factory.get().then(() => assert.fail('no node, no factory'), refused => refused);
+    await factory.close();
+    errors.push(error);
+    return [error.code, requests > 0];
+  };
+  assert.deepEqual(await get(), ['keystore_passphrase_unavailable', false], 'no file');
+  for (const [name, text, mode] of [['an empty file', '', 0o600], ['a file that others can read', secret, 0o644], ['a file without the right to read it', secret, 0o000]]) {
+    rmSync(passFile, {force: true});
+    writeFileSync(passFile, text);
+    chmodSync(passFile, mode);
+    assert.deepEqual(await get(), ['keystore_passphrase_unavailable', false], name);
+  }
+  chmodSync(passFile, 0o600);
+  assert.deepEqual(await get(), ['testnet_admission_refused', true]);
+  // Neither the path nor the content is in an error, also when another setting is at fault.
+  errors.push(thrown(() => standaloneSettings(env({...fileOnly, DACS_DIRECTORY_ORIGIN: undefined}))), thrown(() => purchaseToolsConfig(validActiveConfig({keystorePassphraseFile: passFile, extra: 1}))));
+  const shown = inspect(errors, {depth: Infinity, showHidden: true});
+  for (const hidden of [passFile, secret]) assert.ok(!shown.includes(hidden), hidden);
+});
+
 test('standaloneSettings refuses a missing keystore passphrase before opening anything, while loadResolutionSettings needs none', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'settings-pass-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
@@ -591,21 +642,19 @@ test('standaloneSettings refuses a missing keystore passphrase before opening an
     assert.equal(err.message, 'keystore_passphrase_required');
   }
 
-  // Empty, whitespace or unsubstituted value without a file setting.
-  for (const empty of ['', '   ', '${user_config.keystore_passphrase}']) {
-    const err = thrown(() => standaloneSettings(validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: empty, DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined})));
+  // Empty, whitespace or unsubstituted value, without a file setting or with one that is empty or unsubstituted.
+  for (const empty of ['', '   ', '${user_config.keystore_passphrase}']) for (const file of [undefined, '', '${user_config.keystore_passphrase_file}']) {
+    const err = thrown(() => standaloneSettings(validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: empty, DEMOS_KEYSTORE_PASSPHRASE_FILE: file})));
     assert.equal(err.code, 'keystore_passphrase_required', String(empty));
     assert.equal(err.message, 'keystore_passphrase_required', String(empty));
-    assertNoLeak(err, [empty]);
+    assertNoLeak(err, [empty, file]);
   }
 
-  // Only DEMOS_KEYSTORE_PASSPHRASE_FILE given: same code and fixed sentence naming DEMOS_KEYSTORE_PASSPHRASE, leaking no path or file value.
+  // Only DEMOS_KEYSTORE_PASSPHRASE_FILE given: the settings pass with its path, without a password and without the content of the file.
   for (const missingDirect of [undefined, '', '  ']) {
-    const err = thrown(() => standaloneSettings(validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: missingDirect, DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile})));
-    assert.equal(err.code, 'keystore_passphrase_required');
-    assert.match(err.message, /DEMOS_KEYSTORE_PASSPHRASE/);
-    assert.match(err.message, /DEMOS_KEYSTORE_PASSPHRASE_FILE/);
-    assertNoLeak(err, [passFile, dir, fileSecret]);
+    const fileOnly = standaloneSettings(validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: missingDirect, DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile}));
+    assert.deepEqual([fileOnly.keystorePassphraseFile, Object.hasOwn(fileOnly, 'keystorePassphrase')], [passFile, false]);
+    assert.ok(!inspect(fileOnly, {depth: Infinity}).includes(fileSecret));
   }
 
   // Complete settings pass and omit keystorePassphraseFile.
@@ -619,11 +668,12 @@ test('standaloneSettings refuses a missing keystore passphrase before opening an
   const resolved = await loadResolutionSettings(resEnv);
   assert.equal(Object.hasOwn(resolved, 'keystorePassphrase'), false);
 
-  // Nothing was opened (no fs, no fetch, no sqlite) in any of the refused cases.
+  // Nothing was opened (no fs, no fetch, no sqlite) in any of these cases, and a file that is not there is no fault of the settings.
   const cases = [
     validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined}),
     validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: '', DEMOS_KEYSTORE_PASSPHRASE_FILE: undefined}),
     validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: passFile}),
+    validEnv(dir, {DEMOS_KEYSTORE_PASSPHRASE: undefined, DEMOS_KEYSTORE_PASSPHRASE_FILE: join(dir, 'not-there')}),
   ];
   const parsed = await settingsChild(cases);
   assert.deepEqual(parsed.touched, []);
@@ -631,7 +681,8 @@ test('standaloneSettings refuses a missing keystore passphrase before opening an
   assert.deepEqual(parsed.results.map(r => [r.threw, r.code]), [
     [true, 'keystore_passphrase_required'],
     [true, 'keystore_passphrase_required'],
-    [true, 'keystore_passphrase_required'],
+    [false, undefined],
+    [false, undefined],
   ]);
-  assert.match(parsed.results[2].message, /DEMOS_KEYSTORE_PASSPHRASE/);
+  assert.deepEqual(parsed.results.slice(2).map(r => r.keystorePassphraseFile), [passFile, join(dir, 'not-there')]);
 });

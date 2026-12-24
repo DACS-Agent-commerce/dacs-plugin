@@ -1598,7 +1598,7 @@ test('a missing, unreadable, malformed, zero or relative daily limit refuses eve
     assert.deepEqual(h.requests, []);
   }
 
-  // Symlink keystore uses realpathSync: corrupt ledger beside target refuses, corrupt ledger beside link does not; dangling link propagates ENOENT.
+  // Symlink keystore uses realpathSync: corrupt ledger beside target refuses, corrupt ledger beside link does not; a dangling link refuses with a closed code and keeps ENOENT as its cause.
   {
     const stateDir = freshDir('daily-sym-state-'), targetDir = freshDir('daily-sym-target-'), linkDir = freshDir('daily-sym-link-');
     writeFileSync(join(stateDir, 'limits.json'), limitJson(100n * 10n ** 9n));
@@ -1686,7 +1686,7 @@ test('createPurchaseFactory.get() refuses Node 23.3 in a fresh child before open
 
 test('purchaseConfigOf builds frozen factory config with optional trustedNode and approvalOrigin and omits unset optional fields', () => {
   const full = purchaseConfigOf({
-    stateDir: '/tmp/s', keystorePath: '/tmp/s/ks', keystorePassphrase: 'pw', walletMode: 'keystore',
+    stateDir: '/tmp/s', keystorePath: '/tmp/s/ks', keystorePassphrase: 'pw', keystorePassphraseFile: '/tmp/s/pw', walletMode: 'keystore',
     network: 'testnet', directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
     dailyCapOs: 50n, recipientAllowlist: [OTHER_PAYEE], writesEnabled: true, trustedNode: { ...trustedNode }, approvalOrigin,
   });
@@ -1694,6 +1694,7 @@ test('purchaseConfigOf builds frozen factory config with optional trustedNode an
   assert.deepEqual(full.trustedNode, trustedNode);
   assert.equal(full.approvalOrigin, approvalOrigin);
   assert.equal(full.keystorePassphrase, 'pw');
+  assert.equal(full.keystorePassphraseFile, '/tmp/s/pw');
 
   const minimal = purchaseConfigOf({
     stateDir: '/tmp/s', keystorePath: '/tmp/s/ks', network: 'testnet', directoryOrigin: origin,
@@ -1701,7 +1702,7 @@ test('purchaseConfigOf builds frozen factory config with optional trustedNode an
   });
   assert.equal(minimal.walletMode, 'keystore');
   assert.equal(minimal.expectedChainIdentity, TP1_APPROVED_IDENTITY_RECORD.chainIdentity);
-  for (const omitted of ['keystorePassphrase', 'dailyCapOs', 'trustedNode', 'approvalOrigin']) {
+  for (const omitted of ['keystorePassphrase', 'keystorePassphraseFile', 'dailyCapOs', 'trustedNode', 'approvalOrigin']) {
     assert.equal(Object.hasOwn(minimal, omitted), false, omitted);
   }
 });

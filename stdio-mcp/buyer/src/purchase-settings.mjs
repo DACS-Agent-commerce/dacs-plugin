@@ -8,7 +8,7 @@ import {parseDirectoryOrigin} from './directory.mjs';
 export const BUYER_APPROVAL_ORIGIN = 'https://stdio.invalid';
 
 const NO_MODE_KEYS = ['walletMode', 'directoryOrigin'];
-const ACTIVE_KEYS = ['walletMode', 'stateDir', 'keystorePath', 'keystorePassphrase', 'directoryOrigin', 'chainRpcUrl',
+const ACTIVE_KEYS = ['walletMode', 'stateDir', 'keystorePath', 'keystorePassphrase', 'keystorePassphraseFile', 'directoryOrigin', 'chainRpcUrl',
   'network', 'expectedChainIdentity', 'trustedNode', 'dailyCapOs', 'writesEnabled', 'recipientAllowlist', 'approvalOrigin'];
 const PUBLIC_ENV_KEYS = ['DACS_BUYER_WALLET_MODE', 'DACS_BUYER_NETWORK', 'DEMOS_NETWORK', 'DEMOS_ALLOW_MAINNET', 'DEMOS_RPC_URL', 'DEMOS_DAILY_CAP_DEM',
   'DEMOS_RECIPIENT_ALLOWLIST', 'DEMOS_CONFIRM_CHANNELS', 'DEMOS_CONFIRM_WEBHOOK_URL', 'DEMOS_CONFIRM_TTL_SEC', 'DEMOS_STATE_DIR',
@@ -86,7 +86,7 @@ export function purchaseToolsConfig(config) {
     throw compositionError('approvalOrigin');
   }
   if (typeof snap.stateDir !== 'string' || typeof snap.expectedChainIdentity !== 'string') throw configError();
-  for (const k of ['keystorePath', 'keystorePassphrase', 'directoryOrigin', 'chainRpcUrl']) {
+  for (const k of ['keystorePath', 'keystorePassphrase', 'keystorePassphraseFile', 'directoryOrigin', 'chainRpcUrl']) {
     if (snap[k] !== undefined && typeof snap[k] !== 'string') throw configError();
   }
   if (snap.dailyCapOs !== undefined && typeof snap.dailyCapOs !== 'bigint') throw configError();
@@ -95,7 +95,7 @@ export function purchaseToolsConfig(config) {
     writesEnabled: snap.writesEnabled, approvalOrigin: snap.approvalOrigin,
     ...('recipientAllowlist' in snap && {recipientAllowlist: snap.recipientAllowlist}),
   };
-  for (const k of ['keystorePath', 'keystorePassphrase', 'directoryOrigin', 'chainRpcUrl', 'trustedNode', 'dailyCapOs']) {
+  for (const k of ['keystorePath', 'keystorePassphrase', 'keystorePassphraseFile', 'directoryOrigin', 'chainRpcUrl', 'trustedNode', 'dailyCapOs']) {
     if (snap[k] !== undefined) out[k] = snap[k];
   }
   return Object.freeze(out);
@@ -140,11 +140,8 @@ function parseStandaloneSettings(snap, {requirePassphrase}) {
   if (config.purchaseOnly !== true) throw refusal('purchase_only_mode_required');
   if (config.mnemonicFile) throw refusal('mnemonic_file_refused');
   if (typeof config.keystorePath !== 'string' || !config.keystorePath) throw refusal('keystore_path_required');
-  if (requirePassphrase && (typeof config.keystorePassphrase !== 'string' || !config.keystorePassphrase)) {
-    throw cleanTrimmed(snap.DEMOS_KEYSTORE_PASSPHRASE_FILE) !== undefined
-      ? Object.assign(new Error('DEMOS_KEYSTORE_PASSPHRASE is required; this entry does not read DEMOS_KEYSTORE_PASSPHRASE_FILE'), {code: 'keystore_passphrase_required'})
-      : refusal('keystore_passphrase_required');
-  }
+  // The path of the password file is only text here. The step that opens the wallet reads the file.
+  if (requirePassphrase && !config.keystorePassphrase && !config.keystorePassphraseFile) throw refusal('keystore_passphrase_required');
   const directoryOrigin = parseDirectoryOrigin(rawOrigin(snap.DACS_DIRECTORY_ORIGIN));
   if (cleanTrimmed(snap.DACS_DIRECTORY_URL) !== undefined && config.directoryUrl !== directoryOrigin) throw refusal('purchase_configuration_refused');
   const expectedChainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
@@ -152,6 +149,7 @@ function parseStandaloneSettings(snap, {requirePassphrase}) {
   return purchaseToolsConfig({
     walletMode: 'keystore', stateDir: config.stateDir, keystorePath: config.keystorePath,
     ...(config.keystorePassphrase !== undefined && {keystorePassphrase: config.keystorePassphrase}),
+    ...(config.keystorePassphraseFile !== undefined && {keystorePassphraseFile: config.keystorePassphraseFile}),
     directoryOrigin, ...(chainRpcUrl !== undefined && {chainRpcUrl}), network: config.network, expectedChainIdentity,
     ...(key !== undefined && {trustedNode: Object.freeze({chainIdentity: expectedChainIdentity, publicKey: key})}),
     ...(cleanTrimmed(snap.DEMOS_DAILY_CAP_DEM) !== undefined && {dailyCapOs: config.dailyCapOs}),
@@ -166,12 +164,13 @@ export function standaloneSettings(env) {
   return parseStandaloneSettings(snapshotEnv(env, ALL_ENV_KEYS), {requirePassphrase: true});
 }
 
-/** Loads public settings for purchase resolution without reading passphrase settings, checks RPC and pin, and builds factory config. */
+/** Loads public settings for purchase resolution without reading passphrase settings, checks RPC and pin, and builds factory config.
+ * The config names no password file either, also not the default one of `loadConfig`. */
 export async function loadResolutionSettings(env) {
   const settings = parseStandaloneSettings(snapshotEnv(env, PUBLIC_ENV_KEYS), {requirePassphrase: false});
   if (settings.walletMode !== 'keystore') throw refusal('wallet_mode_required');
   const [{assertPurchaseRpcEndpoint}, {purchaseConfigOf}] = await Promise.all([import('./rpc-binding.mjs'), import('./runtime.mjs')]);
   const chainRpcUrl = assertPurchaseRpcEndpoint(settings.chainRpcUrl, {network: settings.network});
   const trustedNode = await checkTrustedNode(settings.trustedNode, settings.expectedChainIdentity);
-  return purchaseConfigOf({...settings, chainRpcUrl, trustedNode});
+  return purchaseConfigOf({...settings, keystorePassphraseFile: undefined, chainRpcUrl, trustedNode});
 }
