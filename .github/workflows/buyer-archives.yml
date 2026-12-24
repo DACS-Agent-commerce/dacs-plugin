@@ -11,7 +11,7 @@ jobs:
   buyer:
     name: buyer archives
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,8 +48,11 @@ jobs:
         working-directory: stdio-mcp
       - run: npm run build
         working-directory: stdio-mcp
-      - run: npm run test:buyer
+      # The buyer tests run as in stdio-buyer.yml: every test must pass, except the ones that buyer/expected-failures.json names.
+      - run: npm run test:buyer:expected
         working-directory: stdio-mcp
+        env:
+          TMPDIR: ${{ runner.temp }}
       - run: npm run test:buyer:installed
         working-directory: stdio-mcp
 

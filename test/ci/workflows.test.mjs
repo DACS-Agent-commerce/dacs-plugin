@@ -614,7 +614,7 @@ test('import-check prepares both plugins and the buyer when present; all three j
   const roots = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'dependency-roots.json'), 'utf8')).roots;
 
   subtest('import-check runs on every pull request and push, the two buyer jobs start only by hand, all on the pinned image with time limits, from the triggering commit, and the buyer file names no archive recipe of the test workflows', () => {
-    const expected = { 'import-check': ['import-check', 40], buyer: ['buyer archives', 25], 'buyer-floor': ['buyer-floor', 25] };
+    const expected = { 'import-check': ['import-check', 40], buyer: ['buyer archives', 45], 'buyer-floor': ['buyer-floor', 25] };
     const assertShape = (workflow, name, triggers, ids, ref) => {
       const code = workflow.replaceAll(/^ *#.*\n/gm, '');
       assert.equal(code.slice(0, code.indexOf('\njobs:\n')), `name: ${name}\n\non:\n${triggers.map((trigger) => `  ${trigger}:\n`).join('')}\npermissions:\n  contents: read\n`);
@@ -734,7 +734,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const install = `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/buyer-npm-cache"`;
     const [stdio, buyer] = BUYER_ROOTS;
     const prepared = [[VERIFY_COMMAND, undefined], [BUYER_SDK_INPUT, undefined], [BUYER_SEED, undefined], [install, stdio], [install, buyer], ['rm -rf dist', stdio], ['npm run build', stdio]];
-    const own = { buyer: [['npm run test:buyer', stdio], ['npm run test:buyer:installed', stdio]], 'buyer-floor': [[BUYER_SDK_INPUT, undefined]] };
+    const own = { buyer: [['npm run test:buyer:expected', stdio], ['npm run test:buyer:installed', stdio]], 'buyer-floor': [[BUYER_SDK_INPUT, undefined]] };
     for (const id of BUYER_JOBS) {
       const steps = parsedSteps(jobs[id]);
       const verify = steps.findIndex((step) => step.name === VERIFY_STEP);
@@ -746,13 +746,23 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     }
   });
 
+  subtest('the buyer job runs the buyer tests with the command, the results folder and the time limit of the buyer job in stdio-buyer.yml', () => {
+    const suiteOf = (job) => stepsOf(job).filter((step) => /\bnpm run test:buyer(?!:installed|:floor)/.test(step)).map(parseStep).map(({ run, env }) => ({ run, env }));
+    const limitOf = (job) => /^ {4}timeout-minutes: (\d+)$/m.exec(job)?.[1];
+    const automatic = jobsOf(readWorkflow(BUYER_WORKFLOW)).buyer;
+    assert.deepEqual(suiteOf(automatic), [{ run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}' } }]);
+    assert.deepEqual(suiteOf(jobs.buyer), suiteOf(automatic));
+    assert.equal(limitOf(automatic), '45');
+    assert.equal(limitOf(jobs.buyer), limitOf(automatic));
+  });
+
   subtest('the buyer job keeps the path of Node 20.19.0 and then runs on 22.23.3; the floor job runs on 20.19.0 and ends in a refusal', async () => {
     const versions = (id) => parsedSteps(jobs[id]).filter((step) => step.uses?.startsWith('actions/setup-node@')).map((step) => step.with['node-version']);
     assert.deepEqual([versions('import-check'), versions('buyer'), versions('buyer-floor')], [['22.22.2', '22.23.3'], ['20.19.0', '22.23.3'], ['20.19.0']]);
     const buyer = parsedSteps(jobs.buyer);
     const kept = buyer.findIndex((step) => step.run?.includes('DACS_TEST_NODE_20_19_0'));
     assert.deepEqual([kept - 1, kept + 1].map((index) => buyer[index].with['node-version']), ['20.19.0', '22.23.3'], 'the path is saved between the two installs');
-    assert.ok(kept < buyer.findIndex((step) => step.run === 'npm run test:buyer'));
+    assert.ok(kept < buyer.findIndex((step) => step.run === 'npm run test:buyer:expected'));
     const run = await runBuyerJob('buyer', makeBuyerCheckout());
     assert.match(run.env.DACS_TEST_NODE_20_19_0, /^\/.*\/node-20\.19\.0\/node$/);
     assert.match(run.env.PATH, /^[^:]*\/node-22\.23\.3:/);

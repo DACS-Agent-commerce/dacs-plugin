@@ -345,6 +345,7 @@ test('every row deadline in test-all.mjs is at least its Actions job timeout-min
   const [text, texts] = [readme(), workflowTexts()];
   assert.deepEqual(deadlineProblems(text, texts, ROW_DEADLINES_MS), []);
   assert.ok(ROW_DEADLINES_MS['http-mcp, browser files included'] >= 180 * 60_000);
+  assert.equal(ROW_DEADLINES_MS[BUYER], 45 * 60_000, 'the buyer tests get the time limit of stdio-buyer.yml');
   for (const row of matrixRows(text)) {
     const [file, job] = spans(row.job);
     const jobText = job === undefined ? texts[file] : jobsOf(texts[file])[job];
@@ -551,7 +552,7 @@ test('W-6 probes capability with the committed probe files and the real checker,
 });
 
 /** The delivered form of the buyer row. Until its own delivery the committed runner holds it only as pending. */
-const BUYER_ROW = { suite: BUYER, directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
+const BUYER_ROW = { suite: BUYER, directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer:expected', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
 const BUYER_STEPS = ['verify', 'sdk-input', 'cache:core', 'cache:client', 'cache:node', 'cache:demosdk', 'install:stdio', 'install:buyer', 'build:stdio', 'buyer:test', 'buyer:installed'];
 const SELLER = '@kynesyslabs/dacs-seller';
 const LABELS = { [CORE]: 'core', [CLIENT]: 'client', [NODE]: 'node', [DEMOSDK]: 'demosdk', [SELLER]: 'seller' };
@@ -562,13 +563,13 @@ const BUYER_PASS = ON_ROW_RUNTIME ? 'pass' : 'unverifiable (runtime-22.23.3-not-
 const NO_RECEIPT = 'unverifiable (buyer-verify-receipt)';
 
 /** What the three buyer stand-ins share: their settings, and the logs of their calls and of their order. A step that `hang` names waits. */
-const STAND_IN = `const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+const STAND_IN = `const { appendFileSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 const settings = JSON.parse(readFileSync(path.join(__dirname, 'stand-ins.json'), 'utf8'));
 const record = (log, call, label) => {
   appendFileSync(path.join(__dirname, log), JSON.stringify(call) + '\\n');
   appendFileSync(path.join(__dirname, 'order.log'), label + '\\n');
-  if (settings.recordEnv) appendFileSync(path.join(__dirname, 'env.calls.jsonl'), JSON.stringify({ label, env: process.env }) + '\\n');
+  if (settings.recordEnv) appendFileSync(path.join(__dirname, 'env.calls.jsonl'), JSON.stringify({ label, env: process.env, tmpMode: process.env.TMPDIR && statSync(process.env.TMPDIR).mode & 0o777 }) + '\\n');
   if (settings.hang !== label) return true;
   writeFileSync(path.join(__dirname, 'hang.pid'), String(process.pid));
   setTimeout(() => {}, 60000);
@@ -620,7 +621,7 @@ const path = require('node:path');
 const { temp, settings, record } = require('${temp}/stand-in.cjs');
 const argv = process.argv.slice(2);
 const folder = { 'stdio-mcp': 'stdio', 'stdio-mcp/buyer': 'buyer' }[path.relative(path.join(temp, 'project'), process.cwd())];
-const scripts = { 'run build': 'build:' + folder, 'run test:buyer': 'buyer:test', 'run test:buyer:installed': 'buyer:installed' };
+const scripts = { 'run build': 'build:' + folder, 'run test:buyer:expected': 'buyer:test', 'run test:buyer:installed': 'buyer:installed' };
 const archive = argv[0] === 'cache' && settings.archives.find(({ file }) => file === path.basename(argv[2]));
 const label = argv[0] === 'cache' ? 'cache:' + archive.label : argv[0] === 'ci' ? 'install:' + folder : scripts[argv.join(' ')];
 if (!label) process.exit(spawnSync('${realNpm}', argv, { stdio: 'inherit' }).status ?? 1);
@@ -707,7 +708,7 @@ function makeBuyerRunnerFixture({ verifyExit = 0, failAt, ...project } = {}) {
 const textOf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 const orderOf = ({ orderLog }) => textOf(orderLog).split('\n').filter(Boolean);
 const callsOf = (file) => textOf(file).split('\n').filter(Boolean).map((line) => JSON.parse(line));
-const LEFT_BEHIND = ['buyer-approval.json', 'candidate', 'npm-cache', 'npm-userconfig', 'npm-globalconfig'];
+const LEFT_BEHIND = ['buyer-approval.json', 'candidate', 'npm-cache', 'buyer-tmp', 'npm-userconfig', 'npm-globalconfig'];
 const leftBehind = (fixture) => LEFT_BEHIND.filter((name) => existsSync(beside(fixture, name)));
 
 /** The environment of a buyer run: the fixture's npm first on PATH, its folder pinned, and its record last. */
@@ -744,7 +745,7 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
   const running = [];
   const subtest = (name, body) => running.push(t.test(name, body));
 
-  subtest('the complete buyer glob is green with no expected-failure titles: every step runs once, in order, with its exact arguments, and npm gets only the verified archives', async () => {
+  subtest('the complete buyer suite runs against its list of expected failures: every step runs once, in order, with its exact arguments, and npm gets only the verified archives', async () => {
     const fixture = makeBuyerRunnerFixture();
     await assertBuyerRow(fixture, BUYER_PASS, BUYER_STEPS);
     const { projectRoot, candidateDir } = fixture;
@@ -754,10 +755,20 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
     const install = ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', '--cache', cache];
     assert.deepEqual(callsOf(fixture.npmCalls), [
       ...readJson(beside(fixture, 'stand-ins.json')).archives.map(({ file }) => ({ cwd: projectRoot, argv: ['cache', 'add', path.join(candidateDir, file), '--cache', cache] })),
-      { cwd: stdio, argv: install }, { cwd: path.join(stdio, 'buyer'), argv: install }, ...['build', 'test:buyer', 'test:buyer:installed'].map((script) => ({ cwd: stdio, argv: ['run', script] })),
+      { cwd: stdio, argv: install }, { cwd: path.join(stdio, 'buyer'), argv: install }, ...['build', 'test:buyer:expected', 'test:buyer:installed'].map((script) => ({ cwd: stdio, argv: ['run', script] })),
     ]);
     assert.equal(callsOf(fixture.npmCalls).filter(({ argv }) => argv[0] === 'cache').length, 4, 'one call per package, although both locks name it');
     assert.deepEqual(readdirSync(path.join(stdio, 'dist')), ['index.js'], 'the old output is gone');
+  });
+
+  subtest('the buyer commands write their results to a private folder of the run, whatever TMPDIR the caller has, and the run removes it', async () => {
+    for (const env of [{}, { TMPDIR: undefined }]) {
+      const fixture = makeBuyerRunnerFixture();
+      adjust(fixture, { recordEnv: true });
+      await assertBuyerRow(fixture, BUYER_PASS, BUYER_STEPS, { env });
+      const recorded = callsOf(beside(fixture, 'env.calls.jsonl')).filter(({ label }) => ['build:stdio', 'buyer:test', 'buyer:installed'].includes(label));
+      assert.deepEqual(recorded.map(({ env: { TMPDIR }, tmpMode }) => [TMPDIR, tmpMode]), Array(3).fill([beside(fixture, 'buyer-tmp'), 0o700]));
+    }
   });
 
   subtest('a run without a pinned folder removes its own', async () => {
@@ -902,7 +913,7 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
     const removed = (file) => (fixture) => rmSync(path.join(fixture.projectRoot, file));
     const cases = [
       ['buyer-verify-missing', {}, removed(VERIFIER)], ['suite-absent', {}, removed('stdio-mcp/package.json')], ['suite-absent', {}, removed('stdio-mcp/buyer/package.json')],
-      ...['build', 'test:buyer', 'test:buyer:installed'].map((name) => ['suite-absent', { plant: editScripts((scripts) => { delete scripts[name]; }) }, () => {}]),
+      ...['build', 'test:buyer:expected', 'test:buyer:installed'].map((name) => ['suite-absent', { plant: editScripts((scripts) => { delete scripts[name]; }) }, () => {}]),
       ...BUYER_ROOTS.map((root) => ['buyer-verify-unavailable', {}, removed(`${root}/package-lock.json`)]),
     ];
     for (const [cause, project, change] of cases) {

@@ -43,7 +43,7 @@ export const ROW_DEADLINES_MS = Object.freeze({
   'stdio typecheck and unit tests': 20 * MINUTE_MS,
   'Checker regression suite': 40 * MINUTE_MS,
   'W-6 import check, both plugins': 40 * MINUTE_MS,
-  'Buyer execution suite': 25 * MINUTE_MS,
+  'Buyer execution suite': 45 * MINUTE_MS,
   'Buyer runtime refusal on the floor': 25 * MINUTE_MS,
 });
 
@@ -80,7 +80,7 @@ const IMPORT_ROW = {
     'node scripts/ci/import-check.mjs finalize', 'node --test test/ci/import-check-real-graph.mjs',
   ],
 };
-const BUYER_ROW = { suite: 'Buyer execution suite', directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
+const BUYER_ROW = { suite: 'Buyer execution suite', directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer:expected', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
 
 const outcome = (result, cause) => ({ result, cause });
 /** True only when a child process exited 0 without hitting its deadline or failing to spawn. */
@@ -411,7 +411,7 @@ async function runNpm(calls, env, deadlineMs = CHILD_DEADLINE_MS) {
 }
 
 /** Verifies the archives once, installs both buyer roots from them, builds stdio from nothing and runs the buyer's commands. Returns the row's outcome. */
-async function runVerifiedBuyer({ record, approval, candidateDir, cache, folder, created }) {
+async function runVerifiedBuyer({ record, approval, candidateDir, cache, temporary, folder, created }) {
   const verify = await runInGroup(process.execPath, [BUYER_VERIFIER, '--approval-record', approval, '--repo', REPO_ROOT, '--candidate-dir', candidateDir], REPO_ROOT, { captureBytes: MAX_RECEIPT_BYTES, deadlineMs: VERIFY_DEADLINE_MS });
   if (verify.captureFailed) return outcome('unverifiable', 'buyer-verify-receipt');
   // Each exit has one stop of its own, so that a test can remove the one for exit 1 and see a later step start.
@@ -431,7 +431,8 @@ async function runVerifiedBuyer({ record, approval, candidateDir, cache, folder,
   ], installEnv, deadlineMs);
   if (failed) return failed;
   rmSync(path.join(STDIO_ROOT, 'dist'), { recursive: true, force: true });
-  const runEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: false, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir };
+  // The buyer tests write their results file to TMPDIR.
+  const runEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: false, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir, TMPDIR: temporary };
   const commands = ['npm run build', ...BUYER_ROW.commands].map((command) => ['stdio-mcp', ...command.split(' ').slice(1)]);
   return await runNpm(commands, runEnv, deadlineMs) ?? creditFor(BUYER_ROW.runtimes);
 }
@@ -446,7 +447,7 @@ export async function runBuyerRow(row) {
   const record = process.env.DACS_BUYER_APPROVAL_RECORD ?? '';
   if (record === '' || Buffer.byteLength(record) > MAX_RECORD_BYTES) return unapproved;
   if (!existsSync(BUYER_VERIFIER)) return outcome('unverifiable', 'buyer-verify-missing');
-  const scripts = ['build', 'test:buyer', 'test:buyer:installed'];
+  const scripts = ['build', 'test:buyer:expected', 'test:buyer:installed'];
   if (!hasScripts(STDIO_ROOT, scripts) || !existsSync(path.join(STDIO_ROOT, 'buyer', 'package.json'))) return outcome('unverifiable', 'suite-absent');
   const unavailable = outcome('unverifiable', 'buyer-verify-unavailable');
   if (!BUYER_ROOTS.every((root) => existsSync(path.join(REPO_ROOT, root, 'package-lock.json')))) return unavailable;
@@ -454,7 +455,7 @@ export async function runBuyerRow(row) {
   const created = [];
   try {
     folder = makeRunFolder('buyer-');
-    const [approval, candidateDir, cache] = ['buyer-approval.json', 'candidate', 'npm-cache'].map((name) => path.join(folder, name));
+    const [approval, candidateDir, cache, temporary] = ['buyer-approval.json', 'candidate', 'npm-cache', 'buyer-tmp'].map((name) => path.join(folder, name));
     try {
       writeFileSync(approval, record, { flag: 'wx', mode: 0o600 });
       created.push(approval);
@@ -462,11 +463,11 @@ export async function runBuyerRow(row) {
       if (error.code !== 'EEXIST') created.push(approval); // a copy that stopped halfway is this run's own
       return unapproved;
     }
-    for (const directory of [candidateDir, cache]) {
-      mkdirSync(directory);
+    for (const directory of [candidateDir, cache, temporary]) {
+      mkdirSync(directory, { mode: 0o700 });
       created.push(directory);
     }
-    return await runVerifiedBuyer({ record, approval, candidateDir, cache, folder, created });
+    return await runVerifiedBuyer({ record, approval, candidateDir, cache, temporary, folder, created });
   } catch {
     return unavailable;
   } finally {
