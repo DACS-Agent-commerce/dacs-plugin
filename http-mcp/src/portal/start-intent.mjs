@@ -179,8 +179,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {
-      if (saved(operation).bootstrapEnd || operation.status !== 'agreement_pending' || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed'
-        || !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now()))) throw refused('the purchase ended or moved on');
+      if (saved(operation).bootstrapEnd || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed'
+        || (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now())))) throw refused('the purchase ended or moved on');
       return operation;
     }
     // The body and the purchase hold come before any read of the purchase.
@@ -251,6 +251,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const operation = own(), over = Boolean(saved(operation).bootstrapEnd) || deliveryOf(operation)?.state === 'claimed';
       if (!over) stillOpen(operation);
       if (intentProfile(operation.terms, { sdk: true, sameWireProfile })?.kind !== 'tp1') throw new OperationError('intent_unsupported', 'this purchase keeps per-step wallet approvals');
+      if (!over && operation.status !== 'agreement_pending') throw refused('the purchase ended or moved on');
       const missing = missingPart();
       if (missing) throw notConfigured(missing);
       if (!over && stepsSaved(saved(operation)) && !arrivals.has(id)) throw new OperationError('intent_refused', 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.');
