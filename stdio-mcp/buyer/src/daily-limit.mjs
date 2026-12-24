@@ -1,12 +1,37 @@
-// The two wallet settings a purchase cannot start without. This only checks that they are set; the wallet's spend ledger does the counting.
+// The daily-limit check in front of the purchase factory: validates the cap, keystore path and state folder,
+// previews every counted spend ledger without taking a lock or writing, and refuses an effective zero limit.
+import {realpathSync} from 'node:fs';
+import {isAbsolute} from 'node:path';
+import {SpendLedger} from '../dist/spend.js';
 import {markRefusalProof} from './seller-output.mjs';
-const refusal = code => markRefusalProof(Object.assign(new Error(code), {code}), 'before-approval');
+
+const refusal = (code, cause) => markRefusalProof(Object.assign(new Error(code, cause && {cause}), {code}), 'before-approval');
 
 /**
- * Throws `purchase_limit_invalid` unless `dailyCapOs` is a bigint of zero or more, in the smallest unit, and `keystore_path_required`
- * without a keystore path. There is no default limit. Other wallet options, such as `stateDir` and `now`, may be passed along; they are not used.
+ * Throws `purchase_limit_invalid` unless `dailyCapOs` is a non-negative bigint, `stateDir` is an absolute path, and every counted
+ * spend ledger is readable and well formed; `keystore_path_required` without a keystore path; `keystore_address_unavailable` (with the
+ * system error as `cause`) when `keystorePath` cannot be resolved; `purchase_budget_cap_exceeded` when the onboarding limit is missing,
+ * malformed, exceeded or effectively zero. Preserves other typed ledger holds. Takes no lock and creates no file or folder.
  */
-export function assertDailyLimit({keystorePath, dailyCapOs} = {}) {
+export function assertDailyLimit({stateDir, keystorePath, dailyCapOs} = {}, now = () => new Date()) {
   if (typeof dailyCapOs !== 'bigint' || dailyCapOs < 0n) throw refusal('purchase_limit_invalid');
   if (typeof keystorePath !== 'string' || !keystorePath) throw refusal('keystore_path_required');
+  if (typeof stateDir !== 'string' || !isAbsolute(stateDir)) throw refusal('purchase_limit_invalid');
+  let realKeystorePath;
+  try {
+    realKeystorePath = realpathSync(keystorePath);
+  } catch (cause) {
+    throw refusal('keystore_address_unavailable', cause);
+  }
+  const buyerDir = `${realKeystorePath}.purchase-budget`;
+  try {
+    new SpendLedger(buyerDir, dailyCapOs, now, stateDir).checkPurchase(0n, 'purchase');
+  } catch (error) {
+    if (error?.code === 'purchase_budget_reconciliation_required' && error?.step === 'spend-ledger') {
+      throw refusal('purchase_limit_invalid', error);
+    }
+    if (typeof error?.code === 'string' && error.code) throw refusal(error.code, error);
+    throw error;
+  }
+  if (new SpendLedger(stateDir, dailyCapOs, now).capOs === 0n) throw refusal('purchase_budget_cap_exceeded');
 }

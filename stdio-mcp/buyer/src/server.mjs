@@ -175,7 +175,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     assertPurchaseRuntime();
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
     assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
-    assertDailyLimit(purchaseConfig, clock());
+    assertDailyLimit(purchaseConfig, () => new Date(clock()));
     try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
     if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
