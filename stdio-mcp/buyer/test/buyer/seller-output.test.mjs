@@ -517,7 +517,7 @@ const LISTING_REASONS = [...new Set([...resultCodes('dacs_get_listing').filter(c
   ...computedCodes('listing.mjs'), 'directory_unavailable', 'funded_purchase_unavailable'])];
 const DIRECTORY_CAUSES = words('required invalid mismatch').map(name => 'directory_origin_' + name).concat(words('timeout network_failed http_status redirect_refused content_type_invalid encoding_invalid json_invalid response_too_large list_oversize listing_not_found listing_ambiguous response_invalid cause_unknown').map(name => 'directory_' + name));
 const STATUSES = [...Object.keys(PURCHASE_STATUS_HELP), 'order_recorded_never_paid'], FLAG = [[true, false], ['true', 1]], COUNT = [[0, 7], [-1, 1.5, '0']];
-const APPROVAL_STATES = [words('none open approved'), ['given', true, HOSTILE]], REASONS = [LISTING_REASONS, ['listing_ineligible', 'directory_timeout', HOSTILE]];
+const APPROVAL_STATES = [words('none open approved'), ['given', true, HOSTILE]], REASONS = [LISTING_REASONS, ['listing_ineligible', 'directory_timeout', ...CHECK_NAMES, HOSTILE]];
 const VIEW_RULES = {
   purchaseId: [[PID], ['pur_short', PID + 'x', HOSTILE]],
   'outcome.class': [OUTCOME_CLASSES, ['sold', 'Result', HOSTILE]],
