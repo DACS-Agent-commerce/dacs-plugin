@@ -4,6 +4,7 @@ import {lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync,
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {STDIO_PURCHASE_ACTIVATION} from '../../src/activation.mjs';
 import {TOOL_NAMES} from '../../src/server.mjs';
@@ -50,6 +51,8 @@ async function withEntry(options, work) {
   const entry = await startEntry({...HELD, ...options});
   try { return await work(entry); } finally { await entry.close(); }
 }
+/** The answer of a call that has to answer by itself. */
+const soon = answer => Promise.race([answer, wait(5_000, undefined, {ref: false}).then(() => { throw new Error('no answer in time'); })]);
 const programEnv = env => Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('NODE_CHANNEL_')));
 
 test('the loader refuses wrong options before it makes a file or starts a process', async t => {
@@ -99,7 +102,7 @@ test('a program under the terminal gets exactly its settings, and the parent get
     const env = entryEnvironment({...HELD, activation: 'none', legacyRpcOnly, dailyCapDem}, root);
     const program = startUnderTerminal({command: process.execPath, args: [probe, `text ${link('A')}${link('B')} and more`], env}), {links, stdin, stdout, stderr} = program;
     try {
-      const shown = [(await links.next()).value, (await links.next()).value];
+      const shown = [(await soon(links.next())).value, (await soon(links.next())).value];
       await program.sync();
       const [{env: seen, files, pid}] = program.messages;
       assert.deepEqual(programEnv(seen), env);
@@ -108,7 +111,7 @@ test('a program under the terminal gets exactly its settings, and the parent get
       assert.deepEqual([shown, program.messages.length, await program.started], [[link('A'), link('B')], 1, pid]);
       assert.deepEqual(files.filter(file => /ptmx|\/pts\//.test(file)), [], 'no terminal descriptor');
       stdin.write('echo');
-      assert.deepEqual([String(await stdout.iterator({destroyOnReturn: false}).next().then(({value}) => value)), String(stderr.read())], ['echo', 'started']);
+      assert.deepEqual([String((await soon(stdout.iterator({destroyOnReturn: false}).next())).value), String(stderr.read())], ['echo', 'started']);
     } finally {
       assert.deepEqual(await program.stop(), {code: 0, signal: null, isLost: false, wasForced: false});
     }
@@ -146,7 +149,7 @@ test('each state folder option is in place after the start, and the first folder
     const at = name => join(dirname(countsPath), name), found = lstatSync(at('state'), {throwIfNoEntry: false}), moved = lstatSync(at('state-moved'), {throwIfNoEntry: false});
     const kind = !found ? 'missing' : found.isDirectory() ? 'directory' : found.isFile() ? 'file' : found.isSymbolicLink() ? 'symlink' : 'other';
     assert.equal(kind, stateDir);
-    if (stateDir === 'directory') assert.equal(moved, undefined); else assert.equal(moved.isDirectory(), true);
+    if (stateDir === 'directory') assert.equal(moved, undefined); else assert.equal(moved?.isDirectory(), true);
     if (stateDir === 'symlink') {
       const target = lstatSync(readlinkSync(at('state')));
       assert.deepEqual([readlinkSync(at('state')), target.isDirectory(), target.mode & 0o777], [at('state-target'), true, 0o700]);
@@ -163,11 +166,11 @@ test('the standalone entry starts, lists its tools and refuses a held purchase b
     assert.equal(client.initializeResult.serverInfo.name, 'dacs-stdio-buyer');
     assert.deepEqual((await client.listTools()).tools.map(({name}) => name), TOOL_NAMES);
     assert.deepEqual(runningIn(root).map(programEnv), [entryEnvironment({...HELD, activation}, root)]);
-    await assert.rejects(page.approve(1), unavailable, 'no purchase was asked for');
+    await assert.rejects(soon(page.approve(1)), unavailable, 'no purchase was asked for');
     if (activation === 'held') {
       const answer = await client.callTool({name: 'dacs_buy', arguments: {listingId, version, seller}});
       assert.deepEqual([answer.isError, answer.structuredContent], [true, {code: 'funded_purchase_unavailable'}]);
-      await assert.rejects(page.approve(1), unavailable, 'the purchase is over');
+      await assert.rejects(soon(page.approve(1)), unavailable, 'the purchase is over');
     }
     assert.deepEqual([page.seen, page.approved], [0, []]);
     assert.deepEqual(readBuyerTestCounts(countsPath), ZERO);
@@ -176,7 +179,7 @@ test('the standalone entry starts, lists its tools and refuses a held purchase b
     assert.equal(ends[0], ends[1]);
     await ends[0];
     await assert.rejects(client.listTools(), {message: 'the test entry is closed'});
-    await assert.rejects(page.approve(1), unavailable);
+    await assert.rejects(soon(page.approve(1)), unavailable);
   }));
   nothingLeft(folder);
 });

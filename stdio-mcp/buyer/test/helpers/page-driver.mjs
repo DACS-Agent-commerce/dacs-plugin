@@ -13,13 +13,14 @@ export function createPageDriver({links, pending, cards, hasStarted = () => true
   function finish() { isOver = true; wake(); }
   function end() { hasEnded = true; wake(); }
   Promise.resolve(pending).then(finish, finish);
+  signal.addEventListener('abort', () => wake());
   (async () => {
     for await (const link of links) { seen++; shown.push(link); wake(); }
   })().then(end, end);
 
-  /** The next link that the terminal shows. Refused once the purchase is over or no link can come any more. */
+  /** The next link that the terminal shows. Refused once the purchase is over, the driver has ended or no link can come any more. */
   async function nextLink() {
-    while (!shown.length && !isOver && !hasEnded) await new Promise(resolve => { wake = resolve; });
+    while (!shown.length && !isOver && !hasEnded && !signal.aborted) await new Promise(resolve => { wake = resolve; });
     if (isOver || !shown.length) throw unavailable();
     if (seen !== approved.length + 1) throw new Error('more pages than decisions');
     const [, origin, path] = LINK.exec(shown.shift()) ?? [];
@@ -31,7 +32,7 @@ export function createPageDriver({links, pending, cards, hasStarted = () => true
   /** Allows one selection at a time and only a known identifier. */
   async function select(card, isAllowed, work) {
     if (!ORDER.includes(card)) throw new TypeError('invalid card');
-    if (isBusy || signal.aborted || !isAllowed()) throw unavailable();
+    if (isBusy || !isAllowed()) throw unavailable();
     isBusy = true;
     try { await work(); } catch (error) { throw signal.aborted ? unavailable() : error; } finally { isBusy = false; }
   }

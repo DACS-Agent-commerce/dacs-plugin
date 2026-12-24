@@ -8,6 +8,7 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {inspect, promisify} from 'node:util';
 import {TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES} from '@kynesyslabs/dacs/wire';
@@ -196,6 +197,7 @@ test('an outgoing connection or name lookup that no double answers is recorded a
   assert.deepEqual(reasons({seen: others.slice(0, -1)}), [...Array(9).fill(REFUSED), 'reached'], 'an address is no name, so its lookup passes');
   assert.equal(others.at(-1).value.length, 1, 'a request that a double answers opens no connection');
   const targets = log.events.filter(({kind}) => kind === 'network').map(({target}) => target);
+  assert.equal(targets.length, 10, 'one event for each call');
   assert.match(targets.shift(), /^127\.0\.0\.1:\d+$/);
   assert.match(targets.splice(2, 1)[0], /counts\.json\.socket$/);
   assert.deepEqual(targets, [port, port, port, port, name, name, name, name]);
@@ -428,6 +430,9 @@ test('the page driver approves a page once and never twice', async t => {
   assert.ok(!inspect([failures, page, String(Buffer.concat(output))], {depth: 9}).includes(link.slice(-43)), 'no link in an error, the driver or the output');
 });
 
+/** The answer of a call that has to answer by itself. */
+const soon = answer => Promise.race([answer, wait(5_000, undefined, {ref: false}).then(() => { throw new Error('no answer in time'); })]);
+
 test('a page driver that is ended submits nothing more and records no decision', async t => {
   const stop = new AbortController(), page = await pageDouble(t, [200, 410]), driver = createPageDriver({links: (async function* () { yield page.link; })(), pending: new Promise(() => {}), cards, signal: stop.signal});
   await driver.approve(1);
@@ -441,6 +446,16 @@ test('a page driver that is ended submits nothing more and records no decision',
     await assert.rejects(late.approve(1), unavailable, method);
     assert.deepEqual([double.requests.filter(([name]) => name === 'POST').length, late.approved], [posts, []]);
   }
+  const end = new AbortController(), waiting = createPageDriver({links: (async function* () { yield await new Promise(() => {}); })(), pending: new Promise(() => {}), cards, signal: end.signal}), answer = waiting.approve(1);
+  end.abort();
+  await assert.rejects(soon(answer), unavailable, 'a selection that waits for its link');
+  await assert.rejects(soon(waiting.approve(1)), unavailable);
+  // Here the driver ends when the page has accepted, but before the driver has seen that.
+  const last = new AbortController(), double = await pageDouble(t, [200]), {fetch: load} = globalThis;
+  t.mock.method(globalThis, 'fetch', async (url, init) => { const response = await load(url, init); if (init.method === 'POST') last.abort(); return response; });
+  const accepted = createPageDriver({links: (async function* () { yield double.link; })(), pending: new Promise(() => {}), cards, signal: last.signal});
+  await assert.rejects(accepted.approve(1), unavailable, 'an answer that comes too late');
+  assert.deepEqual([double.requests.length, accepted.approved], [2, []]);
 });
 
 /** Serves one page that looks like the card and answers its posts with these statuses in turn. */
