@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fetchBounded } from '../../scripts/lib/fetch-bounded.mjs';
+import { makeTempRoot } from './gate-fixtures.mjs';
 
 // Hold the final close until the test fires the captured deadline callback,
 // after a complete body and correct digest have already been read.
 test('a deadline during the final close refuses success and removes the file', async (t) => {
-  const folder = await fs.mkdtemp(path.join(tmpdir(), 'download-close-'));
+  const folder = makeTempRoot('download-close-');
   t.after(() => fs.rm(folder, { recursive: true, force: true }));
   const destination = path.join(folder, 'archive.tgz');
   const payload = Buffer.from('complete and correctly hashed');

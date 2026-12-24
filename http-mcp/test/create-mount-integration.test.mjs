@@ -373,6 +373,42 @@ test('with purchases on the passive native relay is mounted once and refuses sig
   }
 });
 
+test("the admitted app keeps the three booting compositions' routes without a duplicate mount", async (t) => {
+  const { address } = createEphemeralWallet(), NOT_CONFIGURED = [503, 'not_configured'], RELAY_DENIED = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
+  const signedPhase = { phase: 'signature', address, leaseId: 'lease', hash: 'ab'.repeat(32) }, execute = { method: 'execute', params: [{ extra: 'broadcastTx', data: {} }] };
+  const cells = [
+    { name: 'off/off', env: OFF_OFF, starts: 0, creates: 0, natives: 0, order: ['portal', 'evidence', '/mcp', 'last handler'] },
+    { name: 'off/on', env: OFF_ON, starts: 1, creates: 1, natives: 0, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
+    { name: 'on/on', env: ON_ON, starts: 1, creates: 1, natives: 1, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
+  ];
+  for (const { name, env, starts, creates, natives, order } of cells) {
+    const { h, node, origins, captured, latest } = await boot(t, env), { app } = h.app, routes = inventory(app);
+    // A path's own route is counted, not the guards in front of it, which are registered for a list of paths.
+    const perPath = (paths) => Object.fromEntries(paths.map((path) => [path, registered(routes, 'POST', path)]));
+    const each = (paths, count) => Object.fromEntries(paths.map((path) => [path, count]));
+    assert.deepEqual(perPath(START_ROUTES), each(START_ROUTES, starts), `${name}: the six Start routes`);
+    assert.deepEqual(perPath(CREATE_ROUTES), each(CREATE_ROUTES, creates), `${name}: the four CREATE routes`);
+    assert.deepEqual(NATIVE_ROUTES.map(([method, path]) => registered(routes, method, path)), NATIVE_ROUTES.map(() => natives), `${name}: the native relay routes`);
+    assert.deepEqual(mountOrder(app, captured), order, `${name}: the mount order`);
+    if (!starts) assert.deepEqual(routes.filter(({ path }) => /\/(?:intent|agreement-create)\//.test(path)).map(({ path }) => path), EVIDENCE_ROUTES, `${name}: the evidence routes only`);
+
+    assert.equal(Object.hasOwn(latest('portal'), 'nativeTransport'), false, `${name}: the portal gets no fixed native transport`);
+    const [reads, sent] = [node.reads.length, origins.length], headers = { origin: h.origin, [RELAY_ACCESS_HEADER]: 'x'.repeat(43) };
+    if (natives) {
+      assert.deepEqual(await postJson(h, DEVNET_NATIVE_BINDING_PATH, signedPhase, headers), RELAY_DENIED, `${name}: a signed phase`);
+      assert.deepEqual(await postJson(h, DEVNET_NATIVE_RPC_PATH, execute, headers), RELAY_DENIED, `${name}: execute`);
+    } else for (const [method, path] of NATIVE_ROUTES) {
+      const response = await fetch(`${h.origin}${path}`, { method, headers });
+      assert.deepEqual({ status: response.status, body: await response.json() }, NOT_FOUND, `${name}: ${method} ${path}`);
+    }
+    if (starts && !natives) for (const path of START_ROUTES) {
+      const { status, body } = await postJson(h, at(path, 'some-purchase'), { token: 'token', ...(path === START_ROUTES[0] ? { address } : { intent: 'intent' }) });
+      assert.deepEqual([status, body.error], NOT_CONFIGURED, `${name}: ${path} is served and refuses`);
+    }
+    assert.deepEqual([node.reads.length, origins.length], [reads, sent], `${name}: no request leaves the app`);
+  }
+});
+
 test('a retained disabled CREATE keeps the same evidence journal after restart', async (t) => {
   const { h, node, origins, latest, purchase, saved, before } = await retainedOffApp(t), { services } = h.app;
   assert.equal(services.clientJournalOpens, 1, 'one opener');
