@@ -187,41 +187,103 @@ test('buyer guide places Repeat purchases and the seller receipt directly after 
   assert.ok(toolsIndex > repeatIndex, `"${REPEAT_HEADING}" must precede "Tools"`);
 });
 
+/** Extract the opening line and titled `- **Title.** ...` bullets of a section. */
+function parseRepeatSection(rawSection: string): { opening: string; bullets: Map<string, string> } {
+  const lines = rawSection.split('\n').map((line) => line.trim()).filter(Boolean);
+  const opening = lines[0] ?? '';
+  const bullets = new Map<string, string>();
+  for (const line of lines.slice(1)) {
+    const match = line.match(/^- \*\*([^*]+)\*\*\s+(.+)$/);
+    assert.ok(match, `unexpected line in "${REPEAT_HEADING}": ${line}`);
+    bullets.set(match[1]!, match[2]!.replace(/\s+/g, ' '));
+  }
+  return { opening, bullets };
+}
+
+/** Verify the resume-status honesty rule against the buyer adapter source. */
+function assertResumeHonesty(sectionText: string, statusBullet: string, adapterSource: string): void {
+  const resumeUnbuilt = /async\s+resume\s*\([^)]*\)\s*\{\s*refuse\(\s*'resume_unbuilt'\s*\);\s*\}/.test(adapterSource);
+  if (resumeUnbuilt) {
+    assert.match(
+      statusBullet,
+      /Continuing an existing purchase is not built in this version \(`resume` refuses with `resume_unbuilt`, and `dacs_buy` does not accept `purchaseId`\)\./,
+    );
+  } else {
+    assert.doesNotMatch(sectionText, /\bresume_unbuilt\b/);
+    assert.doesNotMatch(statusBullet, /Continuing an existing purchase is not built/i);
+  }
+}
+
 test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, and read-only status', () => {
   const rawSection = sectionBody(read(GUIDE), REPEAT_HEADING);
   assert.ok(rawSection, `${GUIDE} is missing "${REPEAT_HEADING}"`);
-  const section = rawSection.replace(/\s+/g, ' ');
-  assert.match(section, /returns the first purchase and its `purchaseId` without creating a second purchase/i);
-  assert.match(section, /`purchase_in_progress`/);
-  assert.match(section, /after a restart,.*first `purchaseId`.*status read back.*does not continue/i);
-  assert.match(section, /only explicit `new_purchase: true` starts another purchase/i);
-  assert.match(section, /declined or expired first approval/i);
-  assert.match(section, /Start that ended before it was saved for payment/i);
-  assert.match(section, /bootstrap definitely failed/i);
-  assert.match(section, /`dacs_purchase_status` only reads/i);
+  const { opening, bullets } = parseRepeatSection(rawSection);
+
+  assert.equal(opening, 'These rules apply to the purchase flow once funded purchases open.');
+
+  const repeatBullet = bullets.get('Repeat calls of the same Listing.');
+  assert.ok(repeatBullet, `${GUIDE} is missing the repeat-calls bullet`);
+  assert.match(
+    repeatBullet,
+    /Calling `dacs_buy` again for the same `listingId`, `version` and `seller` returns the first purchase and its `purchaseId` without creating a second purchase\./,
+  );
+  assert.match(
+    repeatBullet,
+    /While that purchase is still open, a repeat starts nothing new\. It answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded\./,
+  );
+  assert.match(
+    repeatBullet,
+    /After a restart, a repeat still returns that first `purchaseId` with its saved status, which is not checked on the network, and does not continue the purchase\./,
+  );
+  assert.doesNotMatch(repeatBullet, /status read back/i);
+
+  const secondBullet = bullets.get('Starting a second purchase.');
+  assert.ok(secondBullet, `${GUIDE} is missing the second-purchase bullet`);
+  assert.match(secondBullet, /Only explicit `new_purchase: true` starts another purchase of the same Listing\./);
+  assert.match(
+    secondBullet,
+    /Use it to buy again only when the first purchase has ended: its status is `cancelled`, `expired` or `agreement_rejected`, or its answer says `retry: 'explicit-new'` together with an ended status \(not while its status is still open, such as `agreement_pending`\)\./,
+  );
+  assert.match(secondBullet, /Every call with `new_purchase: true` starts one more purchase\./);
+  assert.match(secondBullet, /A repeat without it always returns the first one, never a later one\./);
+  assert.match(secondBullet, /Keep the later `purchaseId` and check it before you buy again\./);
+  assert.doesNotMatch(secondBullet, /ended before it was saved for payment/i);
+
+  const statusBullet = bullets.get('Reading versus continuing.');
+  assert.ok(statusBullet, `${GUIDE} is missing the reading-versus-continuing bullet`);
+  assert.match(
+    statusBullet,
+    /`dacs_purchase_status` only reads one saved purchase by `purchaseId`; it asks for no approval and sends nothing\./,
+  );
 
   const adapter = read('buyer/src/buyer-adapter.mjs');
-  if (/async resume\(\)\s*\{\s*refuse\('resume_unbuilt'\);\s*\}/.test(adapter)) {
-    assert.match(section, /`resume_unbuilt`/);
-    assert.match(section, /`dacs_buy` does not accept `purchaseId`/);
-  }
+  assertResumeHonesty(rawSection, statusBullet, adapter);
+  assert.throws(
+    () => assertResumeHonesty(rawSection, statusBullet, 'async resume(id) { return resumePurchase(id); }'),
+    assert.AssertionError,
+  );
 });
 
 test('buyer guide states the seller receipt range rule, single Start reservation, and no obsolete claims or second spending cap', () => {
   const guide = read(GUIDE);
   const rawSection = sectionBody(guide, REPEAT_HEADING);
   assert.ok(rawSection, `${GUIDE} is missing "${REPEAT_HEADING}"`);
-  const section = rawSection.replace(/\s+/g, ' ');
+  const { bullets } = parseRepeatSection(rawSection);
+  const receiptBullet = bullets.get('The seller receipt before Pay.');
+  assert.ok(receiptBullet, `${GUIDE} is missing the seller-receipt bullet`);
 
-  assert.match(section, /Start makes the single reservation/i);
-  assert.match(section, /Pay makes no reservation call/i);
-  assert.match(section, /missing,\s*malformed,\s*differently bound,\s*too small/i);
-  assert.match(section, /below the price plus the payment's network fee/i);
-  assert.match(section, /too large \(above the price plus both fee ceilings\)/i);
-  assert.match(section, /over-daily-limit/i);
-  assert.match(section, /stops Pay before Approval 2, any payment payload or any wallet signature/i);
-  assert.match(section, /reservation Start made stays held under the existing rules/i);
-  assert.match(section, /anchor fee already spent stays spent/i);
+  assert.match(
+    receiptBullet,
+    /Start makes the single reservation for both stages \(the order record and the payment\); Pay makes no reservation call\./,
+  );
+  assert.match(
+    receiptBullet,
+    /When Pay runs, a missing, malformed, differently bound, too small \(below the price plus the payment's network fee\), too large \(above the price plus both fee ceilings\) or over-cap \(above the smaller of the configured daily limit and 4,000 DEM, not what is left today; there is no separate second spending-cap setting\) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent\./,
+  );
+  assert.match(
+    receiptBullet,
+    /Pay itself is not built in the buyer adapter yet \(a Start ends once the order is recorded\)\./,
+  );
 
   assert.doesNotMatch(guide, /\bbuyerMandateCapOs\b/);
   assert.doesNotMatch(guide, /\bsimulated-only\b|\b3 DEM\b.*\bprototype\b|\bprototype\b.*\b3 DEM\b/i);
