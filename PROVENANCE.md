@@ -757,7 +757,7 @@ Files: 1048 (verbatim 372, edited 242, changed here 121, added 313).
 | `http-mcp/test/purchase-decline-release.test.mjs` | `8b13d11e428d216c9e3fc7842b385cd018f7dc31` | added: check that a payment the wallet stopped can be cancelled, and that a signed step, a failed read or a late request frees nothing |
 | `http-mcp/test/purchase-model-view.test.mjs` | `6d9e34f181d9fcf16bf22e4c9369c92431482411` | edited: comments and test names: internal review and process references removed; then changed here: the test that read `paymentEvidence` fields raw from the model copy now decodes the seller-data envelope and asserts the same values; then changed here: identification of seller data in purchase fields |
 | `http-mcp/test/purchase-plugin-stores.test.mjs` | `874309b63b91cd9f15a878e4b4ebfeec1da9f2ee` | added: check purchase replay, concurrent requests and approval binding |
-| `http-mcp/test/purchase-poll.test.mjs` | `db51d5c05e91f6be1734026b450db76a0ac9561c` | changed here after a verbatim import: tests of a payment report |
+| `http-mcp/test/purchase-poll.test.mjs` | `9b87a2a52736f81da12b80c81ab3ddb455e1ff76` | changed here after a verbatim import: tests of a payment report |
 | `http-mcp/test/purchase-readback-cache.test.mjs` | `3834900cf08748ad9c935a1e1c1904abc49d095d` | changed here after a verbatim import: test expectations for the switched modules |
 | `http-mcp/test/purchase-receipt.test.mjs` | `e1cfe4977b26a51002382ec092b0afe17005dee1` | edited: address replaced by a documentation address |
 | `http-mcp/test/purchase-reviewed-body.test.mjs` | `1c33ec5827b1e30c06872d861e7942e4ed439427` | verbatim |

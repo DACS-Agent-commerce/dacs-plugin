@@ -51,6 +51,17 @@ test('while another check of the purchase runs, a report is answered only when i
   ends[2]({stage:'settled'});assert.deepEqual(await next,{result:{stage:'settled'},pending:false});
 });
 
+test('two reports with different hashes at once are each answered by their own work, and an unsaved hash is never answered early',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),ends={},answers=[];let hash=null;
+  const report=(own)=>poll.report('purchase',()=>new Promise((resolve,reject)=>{ends[own]={resolve,reject};}),()=>({hash}),(result)=>result.hash===own)
+    .then((value)=>answers.push([own,value]),(error)=>answers.push([own,error.code]));
+  const first=report('h1'),second=report('h2');await tick();clock.advance(1000);await tick();assert.deepEqual(answers,[]);
+  hash='h2';clock.advance(1000);await tick();assert.deepEqual(answers,[],'the next poll would join the work of the other hash');
+  ends.h1.reject(Object.assign(new Error('another hash is saved'),{code:'hash_conflict'}));await first;ends.h2.resolve({hash:'h2',stage:'paid'});await second;
+  assert.deepEqual(answers,[['h1','hash_conflict'],['h2',{result:{hash:'h2',stage:'paid'},pending:false}]]);
+  const next=poll.poll('purchase',async()=>({stage:'verified'}),()=>({hash}));assert.deepEqual(await next,{result:{stage:'verified'},pending:false});assert.equal(clock.timers.size,0);
+});
+
 // Fake clock: timers fire only when the test advances time.
 function fakeClock(){
   const timers=new Map();let time=0,seq=0;
