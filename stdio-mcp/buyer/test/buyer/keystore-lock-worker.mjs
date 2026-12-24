@@ -40,18 +40,48 @@ async function heldPurchaseStart(keystorePath, stateDir) {
     }}).catch(() => process.disconnect());
 }
 
-/** Loaded before the purchase server itself: answers its two admission reads, so that it starts without a network. */
+/** Loaded before the purchase server or purchase wallet worker: answers admission reads without a network. */
 async function admitWithoutNetwork() {
   const {DEC16_TESTNET, DEC16_BLOCK_ONE_HASH} = await import('../../src/admission.mjs');
+  const BLOCK_TWO_HASH = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
   globalThis.fetch = async (url, {body}) => {
-    const {blockNumber} = JSON.parse(body).params[0].data;
-    const answer = new Response(JSON.stringify(blockNumber === 0
-      ? {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false}
-      : {result: 200, response: {id: 2, number: 1, hash: DEC16_BLOCK_ONE_HASH, status: 'confirmed', content: {previousHash: DEC16_TESTNET.chainIdentity}}}));
-    return {url, status: 200, redirected: false, headers: answer.headers, body: answer.body};
+    const {message, data} = JSON.parse(body).params[0];
+    let payload;
+    if (message === 'getBlockByNumber') {
+      const n = data.blockNumber, hashes = [DEC16_TESTNET.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+      payload = n === 0 ? {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false}
+        : n === '0' ? {result: 200, require_reply: false, extra: '', response: {number: 0, hash: DEC16_TESTNET.chainIdentity}}
+        : {result: 200, require_reply: false, extra: '', response: {id: n + 1, number: n, hash: hashes[n], status: 'confirmed', proposer: '', next_proposer: '',
+          validation_data: {}, attrs: {}, content: {previousHash: hashes[n - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {},
+            per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {}}}};
+    } else payload = {result: 200, response: 2, require_reply: false, extra: ''};
+    const answer = new Response(JSON.stringify(payload), {status: 200, headers: {'content-type': 'application/json'}});
+    return Object.defineProperty(answer, 'url', {value: String(url)});
   };
 }
 
+/** Opens the purchase wallet in a child process and prints the same operator-facing refusals as server startup. */
+async function purchaseWallet() {
+  const [{createPurchaseRuntime}, {createKeystoreWalletActions}] = await Promise.all([
+    import('../../src/runtime.mjs'), import('../../src/wallet-seam.mjs'),
+  ]);
+  const shown = error => ['journal_locked', 'journal_folder_not_writable'].includes(error?.code) || error?.earlierVersion;
+  try {
+    const runtime = await createPurchaseRuntime(process.env);
+    await runtime.admission.admit();
+    await createKeystoreWalletActions({stateDir: runtime.config.stateDir, config: runtime.config,
+      admitTestnet: () => runtime.admission.admit(), bindTestnet: () => runtime.admission.bind(), fences: runtime.admission.fences});
+  } catch (error) {
+    console.error('Buyer startup refused' + (shown(error) ? ': ' + error.message : ''));
+    process.exitCode = 1;
+  }
+}
+
 const main = process.argv[1];
-if (main === fileURLToPath(import.meta.url)) await ({older, heldPurchaseStart})[process.argv[2]](...process.argv.slice(3));
-else if (main === fileURLToPath(new URL('../../src/server.mjs', import.meta.url))) await admitWithoutNetwork();
+if (main === fileURLToPath(import.meta.url)) {
+  if (!globalThis.__admitReady) {
+    globalThis.__admitReady = true;
+    if (process.argv[2] === 'purchaseWallet') await admitWithoutNetwork();
+    await ({older, heldPurchaseStart, purchaseWallet})[process.argv[2]](...process.argv.slice(3));
+  }
+} else if (main === fileURLToPath(new URL('../../src/server.mjs', import.meta.url))) await admitWithoutNetwork();

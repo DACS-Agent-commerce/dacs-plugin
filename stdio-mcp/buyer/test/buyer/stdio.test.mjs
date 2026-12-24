@@ -416,7 +416,7 @@ test('the shipped keystore start answers the held refusal before any page, store
   const { env, clock, requests, runtimeDeps } = keyless(directory(t)), calls = [], observe = ({ fn, phase }) => calls.push([fn.name, phase]);
   const s = await session(t, { env, deps: { clock, terminal: { acquire() { throw Error('a terminal was opened'); } }, runtimeDeps: { ...runtimeDeps, observe } } });
   const files = () => readdirSync(env.DEMOS_STATE_DIR, { recursive: true }).sort(), before = [requests.length, calls.length, files()], valid = 'pur_' + '0'.repeat(16);
-  assert.ok(requests.length > 0 && calls.length > 0, 'the start-up admission was read and seen');
+  assert.ok(requests.length === 0 && calls.length > 0, 'the start makes no node request while settings were read');
   for (const more of [{}, { new_purchase: false }, { new_purchase: true }]) expectResult(await s.call('dacs_buy', { ...coords, ...more }), held, true);
   expectResult(await s.call('dacs_buy', { ...coords, version: '1' }), inputRefusal('version:wrong'), true);
   // No store is open, so a valid ID is never called unknown.
@@ -542,7 +542,7 @@ test('without a terminal, dacs_buy refuses with approval_terminal_unavailable an
 test('keystore setup shares the admission endpoint and refuses a missing verifier without fallback', async t => {
   const register = t.mock.method(McpServer.prototype, 'registerTool');
   for (const fault of ['none', 'predecessor', 'admission', 'rpcUrl', 'fetchImpl', 'admit', 'url', 'fetch']) {
-    const block = Error('verifier unavailable'), s = reset({ block, modify(value) {
+    const block = Error('verifier unavailable'), s = reset({ block: fault === 'predecessor' ? undefined : block, modify(value) {
       const copy = { ...value };
       if (fault === 'url') copy.rpcUrl = 'https://other.invalid/';
       else if (fault === 'fetch') copy.fetchImpl = false;
@@ -551,11 +551,20 @@ test('keystore setup shares the admission endpoint and refuses a missing verifie
       return copy;
     } });
     const { env, clock, admission, runtimeDeps } = keyless(directory(t), fault === 'predecessor');
+    if (fault === 'predecessor') {
+      const server = await compose(env, { clock, runtimeDeps });
+      await server.close();
+      register.mock.resetCalls();
+      assert.equal(s.runtime.actions, undefined);
+      await assert.rejects(s.reader.admission.admit(), { message: 'testnet_admission_refused' });
+      continue;
+    }
     await assert.rejects(compose(env, { clock, runtimeDeps }), error =>
       fault === 'none' ? error === block : error.message === 'testnet_admission_refused');
     assert.deepEqual(s.events, fault === 'none' ? ['keystore', 'reader', 'import'] : ['keystore']);
     assert.equal(register.mock.callCount(), 0);
     assert.equal(s.adapter, undefined);
+    assert.equal(s.runtime.actions, undefined);
     assert.equal(admission.length, 2);
     if (s.reader) for (const obj of [s.runtime, s.reader]) {
       assert.equal(obj.admission, admission[1].value);

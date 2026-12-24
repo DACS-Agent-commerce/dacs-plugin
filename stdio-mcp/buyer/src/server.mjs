@@ -88,13 +88,13 @@ export function watchClientClose({ server: protocol }, controller) {
 }
 
 async function verifiedInputs(runtime, now) {
-  const { admission, rpcUrl, fetchImpl, directory, actions, config } = runtime;
+  const { admission, rpcUrl, fetchImpl, directory, config } = runtime;
   if (typeof admission?.admit !== 'function' || typeof fetchImpl !== 'function' ||
       typeof rpcUrl !== 'string' || rpcUrl !== config.rpcUrl) throw Error('testnet_admission_refused');
   const { createChainReader } = await import('./chain-reader.mjs');
   const chain = createChainReader({ admission, rpcUrl, fetchImpl });
   const { createListingVerifier } = await import('./listing.mjs');
-  const verifier = createListingVerifier({ directory, chain, now, walletMode: actions.mode });
+  const verifier = createListingVerifier({ directory, chain, now, walletMode: 'keystore' });
   return { directory, verifier };
 }
 

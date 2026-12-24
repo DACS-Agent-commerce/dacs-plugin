@@ -44,7 +44,8 @@ async function runtime(real, env, deps) {
   const s = state;
   record(env.DACS_BUYER_WALLET_MODE);
   const original = await real(env, deps ?? { fetchImpl: localReplies() });
-  assert.equal(original.actions.mode, 'keystore-purchase-only');
+  assert.equal(original.actions, undefined);
+  assert.equal(original.purchaseConfig.walletMode, 'keystore');
   s.runtime = recordedRuntime(original, record, s.simulated);
   return s.modify?.(s.runtime) ?? s.runtime;
 }

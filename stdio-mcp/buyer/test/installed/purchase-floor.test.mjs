@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createPurchaseRuntime} from '../../src/runtime.mjs';
+import {createPurchaseFactory} from '../../src/runtime.mjs';
 import {createKeystoreWalletActions} from '../../src/wallet.mjs';
 
 test('Node 20 refuses Start, Pay and resume before state, key or wallet access', async t => {
   assert.equal(process.versions.node.split('.')[0], '20');
-  const refusal = {code: 'runtime_unsupported', message: /20\.19\./};
+  const refusal = {code: 'runtime_unsupported', message: new RegExp(process.versions.node.replaceAll('.', '\\.'))};
   let accesses = 0;
   const unexpected = () => { accesses++; throw Error('unexpected access'); };
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'purchase-floor-'))), stateDir = join(dir, 'state'), keystorePath = join(dir, 'wallet');
@@ -16,10 +16,10 @@ test('Node 20 refuses Start, Pay and resume before state, key or wallet access',
   mkdirSync(stateDir);
   /** Every file with its bytes and the time of its last change. */
   const files = () => readdirSync(dir, {recursive: true}).sort().map(name => { const path = join(dir, name), found = statSync(path); return [name, found.mtimeMs, found.isFile() ? readFileSync(path, 'hex') : null]; });
-  // The start of the server is the only way to a purchase or to a saved one. It reads the wallet mode, and no other setting.
-  const start = () => createPurchaseRuntime(new Proxy({}, {get(_, name) { return name === 'DACS_BUYER_WALLET_MODE' ? 'keystore' : unexpected(); }}), {fetchImpl: unexpected, now: unexpected});
-  const settings = {DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_KEYSTORE: keystorePath, DEMOS_STATE_DIR: stateDir, DEMOS_NETWORK: 'testnet', DACS_DIRECTORY_ORIGIN: 'https://directory.example', DEMOS_RPC_URL: 'https://rpc.example/'};
-  const startOverFiles = () => createPurchaseRuntime(settings, {fetchImpl: unexpected, now: unexpected});
+  // The purchase factory refuses Node 20 before reading any config member, seam or file.
+  const start = () => createPurchaseFactory(new Proxy({}, {get() { return unexpected(); }}), {fetchImpl: unexpected, clock: {now: unexpected}}).get();
+  const config = {walletMode: 'keystore', keystorePath, stateDir, network: 'testnet', directoryOrigin: 'https://directory.example', chainRpcUrl: 'https://rpc.example/'};
+  const startOverFiles = () => createPurchaseFactory(config, {fetchImpl: unexpected, clock: {now: unexpected}}).get();
 
   await assert.rejects(createKeystoreWalletActions({stateDir, config: {get keystorePath() { return unexpected(); }}}), refusal);
   // Without any purchase.

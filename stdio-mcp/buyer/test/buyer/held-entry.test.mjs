@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {DEC16_BLOCK_ONE_HASH, DEC16_TESTNET} from '../../src/admission.mjs';
 import {STDIO_PURCHASE_ACTIVATION} from '../../src/activation.mjs';
 import {createPurchaseRuntime} from '../../src/runtime.mjs';
-import {FUNDED_HOLD} from '../../src/wallet-seam.mjs';
+import {createKeystoreWalletActions, FUNDED_HOLD} from '../../src/wallet-seam.mjs';
 import {setup} from './fixtures/listing.mjs';
 
 /** Opens the buyer on an approved testnet node. `requests` holds the blocks it asked for. */
@@ -24,9 +24,14 @@ async function openBuyer(t) {
     const response = new Response(JSON.stringify(answer));
     return {url, status: 200, redirected: false, headers: response.headers, body: response.body};
   };
-  const {actions} = await createPurchaseRuntime({DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
+  const runtime = await createPurchaseRuntime({DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key, DEMOS_RPC_URL: rpcUrl, DACS_DIRECTORY_ORIGIN: 'https://directory.invalid'},
   {fetchImpl, now: () => 1_700_000_000_000});
+  assert.equal(runtime.actions, undefined);
+  assert.deepEqual(requests, []);
+  await runtime.admission.admit();
+  const actions = await createKeystoreWalletActions({stateDir: runtime.config.stateDir, config: runtime.config,
+    admitTestnet: () => runtime.admission.admit(), bindTestnet: () => runtime.admission.bind(), fences: runtime.admission.fences});
   // Everything the buyer saves, its journal with the approvals and its day's budget included, is a file in this folder.
   const saved = () => fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(join(dir, name), 'utf8')]);
   return {actions, key, requests, saved};

@@ -207,7 +207,11 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   // The wallet that the shipped start opens, asked for the most that one paid write may cost.
   async function composed(cap) {
     const { env, clock, runtimeDeps } = keyless(directory(t));
-    const { runtime: { actions } } = await session(t, { env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
+    const { runtime } = await session(t, { env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
+    assert.equal(runtime.actions, undefined);
+    const { createKeystoreWalletActions } = await import('../../src/wallet-seam.mjs');
+    const actions = await createKeystoreWalletActions({ stateDir: runtime.config.stateDir, config: runtime.config,
+      admitTestnet: () => runtime.admission.admit(), bindTestnet: () => runtime.admission.bind(), fences: runtime.admission.fences });
     assert.equal(actions.mode, 'keystore-purchase-only');
     return (anchor, id) => actions.checkBudget(terms, PAID_WRITE_FEE_CEILING_OS, anchor, id);
   }

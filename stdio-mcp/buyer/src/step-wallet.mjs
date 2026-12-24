@@ -45,6 +45,31 @@ export function createStepBoundaryRouter() {
   });
 }
 
+const bridgeScope = new AsyncLocalStorage();
+/** Installs pass-scoped lookup on a mutable router draft `{withSession, trackStep, closing}` and returns frozen `{bridgeWalletFactory, getPublicAccount, getWriteProfile}`. */
+export function stepBridgeFor(router) {
+  requireAll({router: isObject(router), 'router.withSession': has(router, 'withSession'), 'router.trackStep': has(router, 'trackStep'), 'router.closing': has(router, 'closing')});
+  const {withSession, trackStep, closing} = router, registered = new WeakMap();
+  router.trackStep = composition => {
+    const release = trackStep.call(router, composition), boundary = composition?.effectBoundary;
+    let released = false;
+    if (isObject(boundary)) registered.set(boundary, composition);
+    return () => { if (!released) { released = true; if (isObject(boundary) && registered.get(boundary) === composition) registered.delete(boundary); release(); } };
+  };
+  router.withSession = (effectBoundary, work) => withSession.call(router, effectBoundary, () => {
+    const scope = {router, effectBoundary};
+    return bridgeScope.run(scope, async () => { try { return await work(); } finally { scope.effectBoundary = null; } });
+  });
+  const current = (field, ok) => {
+    const scope = bridgeScope.getStore(), c = scope?.router === router && scope.effectBoundary ? registered.get(scope.effectBoundary) : undefined;
+    if (!c || closing.call(router) || c.wallet?.isLocked?.() !== false || !ok(c)) throw invalid(field);
+    return c;
+  };
+  return Object.freeze({ bridgeWalletFactory: o => current('bridgeWalletFactory', c => isFunction(c.walletFactory)).walletFactory(o),
+    getPublicAccount: () => current('getPublicAccount', c => isFunction(c.wallet?.getPublicAccount)).wallet.getPublicAccount(),
+    getWriteProfile: () => current('getWriteProfile', c => isFunction(c.wallet?.getWriteProfile)).wallet.getWriteProfile() });
+}
+
 /** The step's own values, with copies of its two lists, so that a later change by the caller has no effect. */
 function checkedStep(lockOwner, {purchaseId, operationId, priceOs, stages, deadlineAt, approval, approve, synchronousChecks}) {
   const [kept, checks] = [stages, synchronousChecks].map(list => Object.freeze(Array.isArray(list) ? Array.from(list) : [undefined]));

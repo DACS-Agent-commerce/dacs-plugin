@@ -71,7 +71,11 @@ test('without a wallet only search reads the Directory', async t => {
 });
 test('composed runtime, server and keyless real seam expose identity and hold before approvals/loader', async t => {
   const { env, clock, runtimeDeps } = keyless(directory(t));
-  const s = await session(t, { env, deps: { clock, runtimeDeps } }), { actions } = s.runtime;
+  const s = await session(t, { env, deps: { clock, runtimeDeps } });
+  assert.equal(s.runtime.actions, undefined);
+  const { createKeystoreWalletActions } = await import('../../src/wallet-seam.mjs');
+  const actions = await createKeystoreWalletActions({ stateDir: s.runtime.config.stateDir, config: s.runtime.config,
+    admitTestnet: () => s.runtime.admission.admit(), bindTestnet: () => s.runtime.admission.bind(), fences: s.runtime.admission.fences });
   assert.equal(actions.buyerClaim(), 'did:demos:agent:' + 'b'.repeat(64));
   assert.equal((await s.buy()).structuredContent.code, 'funded_purchase_unavailable');
   assert.deepEqual(s.events, ['keystore', 'reader']);

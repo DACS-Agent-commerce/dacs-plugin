@@ -14,7 +14,6 @@ import {createPurchaseJournal} from '../../src/journal.mjs';
 import {PASSPHRASE} from './keystore-lock-worker.mjs';
 
 const worker = new URL('./keystore-lock-worker.mjs', import.meta.url);
-const purchaseServer = fileURLToPath(new URL('../../src/server.mjs', import.meta.url));
 const MNEMONIC = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
 const PAYEE = '0x' + 'ab'.repeat(32);
 const LIMIT = {timeout: 90_000};
@@ -104,12 +103,12 @@ async function world(t) {
     assert.equal(isError, false, text);
     return {prepared_id: JSON.parse(text).prepared_id, confirmation_code: code};
   };
-  /** Start the real purchase server. It is stopped once the file `written` exists (its marker), and otherwise ends by itself. */
+  /** Open the purchase factory's wallet in a separate process. It is stopped once the file `written` exists (its marker), and otherwise ends by itself. */
   w.startPurchaseServer = async (written = w.marker) => {
     const env = {PATH: process.env.PATH, HOME: dir, TMPDIR: tmpdir(), NODE_ENV: 'test', DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet',
-      DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: key,
+      DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: key,
       DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid'};
-    const started = child(t, ['--import', worker.href, purchaseServer], {env, stdio: ['pipe', 'ignore', 'pipe']});
+    const started = child(t, ['--import', worker.href, fileURLToPath(worker), 'purchaseWallet'], {env, stdio: ['pipe', 'ignore', 'pipe']});
     let ended = false;
     started.exited.then(() => { ended = true; });
     while (!ended && !existsSync(written)) await delay(20);
