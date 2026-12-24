@@ -102,7 +102,7 @@ test('production start.mjs covers only a matching testnet purchase once SDK purc
   assert.equal(start.covers({ provider, terms: { ...terms, protocol: { ...terms.protocol, wireProfile: { ...terms.protocol.wireProfile, revision: 'TP-1.1' } } } }), false);
   await assert.rejects(run(testnet, { feeCeilingOs: null }), { code: 'bounded_shape' });
   assert.deepEqual([w.dialogs, w.signed], [[], []]);
-  await assert.rejects(run(testnet), /stop after the first signature/);
+  await assert.rejects(run(testnet), (err) => err.outcomeUnknown === true && /outcome unknown/i.test(err.message) && /stop after the first signature/.test(err.cause?.message ?? ''));
   assert.deepEqual([w.dialogs.length, w.signed.length], [1, 1]);
 });
 
