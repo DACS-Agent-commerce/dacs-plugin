@@ -950,3 +950,58 @@ test('a request of the buyer whose client call meets the stop saves the pause on
     }
   }
 });
+
+test('a guarded route under the stop file reads a body of up to 65,536 bytes for its token and saves no pause for a larger one', async (t) => {
+  const world = makeMountedPortal(t), server = await listenApp(world.app), p = world.seed('body-size');
+  t.after(() => server.close());
+  const sized = (bytes) => { const body = JSON.stringify({ token: p.token, pad: '' }); return body.replace('"pad":"', `"pad":"${'a'.repeat(bytes - body.length)}`); };
+  writeFileSync(join(world.dataDir, 'KILL'), '');
+  for (const [bytes, rows] of [[65_537, 0], [65_536, 1]]) {
+    const body = sized(bytes);
+    assert.equal(Buffer.byteLength(body), bytes);
+    const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, body);
+    assert.deepEqual([res.status, res.body.error], [409, 'writes_stopped'], `${bytes} bytes`);
+    assert.equal(world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').all(p.id).length, rows, `${bytes} bytes`);
+  }
+});
+
+test('a pause that another request saves for the same purchase while a click runs outlives that click, and one of another purchase does not count', async (t) => {
+  let during = null;
+  const world = makeMountedPortal(t, { purchasesOverride: { async prepareHandoff({ operationId, token }) {
+    world.stopGuard.commitObservation({ operationId: during.id, route: 'view' });
+    return { operation: world.purchases.portalOperation(operationId, token), payload: { TEST: 'payment' } };
+  } } });
+  const server = await listenApp(world.app), own = world.seed('own'), other = world.seed('other');
+  t.after(() => server.close());
+  for (const [saved, stays] of [[own, true], [other, false]]) {
+    world.stopGuard.commitObservation({ operationId: own.id, route: 'view' });
+    during = saved;
+    assert.equal((await postRaw(server.origin, `/portal/api/purchase/${own.id}/handoff`, { token: own.token })).status, 200);
+    assert.equal(world.stopGuard.isSuspended(own.id), stays, saved === own ? 'the same purchase' : 'another purchase');
+  }
+});
+
+test('without a configured purchase service a guarded route saves the pause for an open token of the purchase and for no other', async (t) => {
+  const world = makeMountedPortal(t, {
+    purchasesOverride: { portalOperation() { throw new OperationError('not_configured', 'TEST'); } },
+    routerOptions: { operations: { getByHandoff: (id, token) => world.ops.getByHandoff(id, token) } },
+  });
+  const server = await listenApp(world.app), p = world.seed('no-service'), other = world.seed('no-service-other');
+  t.after(() => server.close());
+  const rows = () => world.db.prepare('SELECT operation_id FROM stop_suspensions').all().map((row) => row.operation_id);
+  const send = (token) => postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, { token });
+  const set = (column, value) => world.db.prepare(`UPDATE operations SET ${column} = ? WHERE id = ?`).run(value, p.id);
+  const { handoff_expires_at: open } = world.db.prepare('SELECT handoff_expires_at FROM operations WHERE id = ?').get(p.id);
+  writeFileSync(join(world.dataDir, 'KILL'), '');
+
+  const first = await send('x'.repeat(43));
+  assert.deepEqual([first.status, first.body.error], [409, 'writes_stopped']);
+  assert.deepEqual([await send(other.token), rows()], [first, []], 'the token of another purchase');
+  set('handoff_expires_at', new Date(Date.now() - 1).toISOString());
+  assert.deepEqual([await send(p.token), rows()], [first, []], 'an expired token');
+  set('handoff_expires_at', open);
+  set('kind', 'identity');
+  assert.deepEqual([await send(p.token), rows()], [first, []], 'an operation that is no purchase');
+  set('kind', 'purchase');
+  assert.deepEqual([await send(p.token), rows()], [first, [p.id]], 'the open token');
+});
