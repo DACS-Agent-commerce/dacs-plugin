@@ -840,7 +840,7 @@ test('a payment is refused when its agreement transaction cannot be read back', 
   rollback(w, () => p.send(confirm(p.tx)));
   for (const sql of ["DELETE FROM signed_relay_auth; DELETE FROM signed_relay_grants WHERE kind='create'",
     "UPDATE signed_relay_grants SET confirmed_hash=null WHERE kind='create'",
-    "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DELETE FROM agreement_create_deliveries']) {
+    "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DROP TRIGGER agreement_create_deliveries_no_delete; DELETE FROM agreement_create_deliveries']) {
     rollback(w, () => { w.db.exec(sql); missing(); });
   }
   w.db.exec('DELETE FROM agreement_create_events');

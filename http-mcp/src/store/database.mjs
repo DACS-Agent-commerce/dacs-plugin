@@ -139,6 +139,8 @@ const PLUGIN_SCHEMA = [
      start_record_id TEXT, claim_expires_at TEXT, journal_capability_hash TEXT,
      created_at TEXT NOT NULL, claimed_at TEXT
    )`,
+  `CREATE TRIGGER IF NOT EXISTS agreement_create_deliveries_no_delete BEFORE DELETE ON agreement_create_deliveries
+     BEGIN SELECT RAISE(ABORT, 'agreement_create_deliveries row cannot be deleted'); END`,
   `CREATE TABLE IF NOT EXISTS agreement_create_events (
      delivery_id TEXT NOT NULL, seq INTEGER NOT NULL,
      kind TEXT NOT NULL CHECK (kind IN ('pass','browser-stage','result','retirement')),

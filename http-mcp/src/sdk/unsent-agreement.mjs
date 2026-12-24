@@ -58,10 +58,9 @@ export function shownPurchase({ ops, delivery, accountId, operationId, status, n
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) return { status };
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
   if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {
-    // The client sets its mark before it gives the request to the server. The stored request then says whether a wallet fetched it;
-    // with the mark but no stored request nothing says so.
+    // Request bytes leave the server only from a stored row that cannot be deleted, so an absent row means no wallet got it.
     const request = fetchState(delivery, { accountId, operationId });
-    if (request === 'waiting' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status };
+    if (request === 'waiting' || request === 'absent') return { status: 'expired' };
   }
   return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
 }
@@ -99,9 +98,9 @@ export async function releaseUnsentAgreement({ act, end, delivery, ops, accountI
   const tell = state => Object.freeze({ state, purchaseId });
   try {
     for (const { operation } of plannedPurchases({ ops, accountId, wallet })) {
+      if (isAnchored(operation)) return unread;
       const ended = ENDED.has(operation.status), args = { accountId, operationId: operation.id };
       if (!ended && !elapsed(operation, now)) continue;
-      if (isAnchored(operation)) return unread;
       purchaseId = operation.id;
       const fetched = fetchState(delivery, args);
       if (fetched === 'fetched') return tell('may-have-been-sent');

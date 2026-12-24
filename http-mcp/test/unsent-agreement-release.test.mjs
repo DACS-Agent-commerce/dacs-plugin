@@ -96,6 +96,17 @@ test('an Agreement that was handed to the wallet stays locked, and cancel and pr
   w.h.app.db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.agreement', json('{\"hash\":\"TEST\"}')) WHERE id = ?").run(fetched.operationId);
   assert.equal(await w.nextPrepare(buyer), undefined);
 
+  await t.test('an open purchase whose Agreement is already on the chain stops the walk before older ended purchases', async () => {
+    const walker = await w.linkBuyer(), older = await strandedAgreement(w, walker);
+    w.end(walker, older, 'cancelled');
+    const anchored = await strandedAgreement(w, walker, { read: 'plan' });
+    w.h.app.db.prepare("UPDATE operations SET status = 'awaiting_approval', state = json_set(state, '$.protocol.agreement', json('{\"hash\":\"TEST\"}')) WHERE id = ?").run(anchored.operationId);
+    const seen = w.asked.length;
+    await assert.rejects(w.nextPrepare(walker), /1 unpaid purchase/);
+    assert.deepEqual(w.asked.slice(seen), []);
+    assert.equal(await stageOf(older), 'prepared');
+  });
+
   await t.test('a newer purchase that made no plan does not hide the older one that holds the wallet', async () => {
     const other = await w.linkBuyer(), order = await openPurchase(w, other, { expiresAt: Date.now() + PAST });
     const newer = await strandedAgreement(w, other, { read: 'plan' }), older = await strandedAgreement(w, other, { purchase: order }), seen = w.asked.length;

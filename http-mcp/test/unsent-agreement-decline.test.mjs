@@ -199,19 +199,29 @@ test('an Agreement page that ran out before the fetch ends and frees the wallet 
   assert.deepEqual(await at(fetched.expiresAt, () => w.nextPrepare(buyer)), released('may-have-been-sent', fetched));
 });
 
-test('a page that ran out shows one outcome: its end when nobody fetched the stored request, and only the unknown outcome when that record is gone', async t => {
-  const w = await releaseWorld(t), buyer = await w.linkBuyer(), { db } = w.h.app;
-  for (const [name, gone, expected] of [['nobody fetched the stored request', false, ['expired', undefined, { state: 'ended', text: NO_TRANSACTION }]],
-    ['the record of the request is gone', true, ['agreement_pending', true, undefined]]]) await t.test(name, async () => {
-    const purchase = await strandedAgreement(w, buyer, { read: null }), { operationId } = purchase;
+test('a page that ran out shows one outcome: its end when nobody fetched the stored request or when request() refused before storing one, and a row delete is refused', async t => {
+  const w = await releaseWorld(t), { db } = w.h.app;
+  for (const [name, refuseRequest] of [['nobody fetched the stored request', false], ['the mark was saved and request() refused before storing a row', true]]) await t.test(name, async () => {
+    const buyer = await w.linkBuyer();
+    const purchase = await strandedAgreement(w, buyer, { read: null,
+      beforeRequest: refuseRequest ? p => { w.clock.at = Date.parse(w.stored(buyer, p).handoffExpiresAt); } : undefined });
+    w.clock.at = null;
+    const { operationId } = purchase;
     // The client marks the purchase before it gives the request to the server.
     db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.walletAnchorClaimed', json('true')), expires_at = ? WHERE id = ?").run(new Date(Date.now() + PAST).toISOString(), operationId);
     assert.equal(w.stored(buyer, purchase).state.protocol.walletAnchorClaimed, true);
-    if (gone) assert.equal(db.prepare('DELETE FROM agreement_create_deliveries WHERE operation_id = ?').run(operationId).changes, 1);
+    if (refuseRequest) {
+      assert.equal(w.delivered(purchase), undefined, 'request() refused before storing a row');
+    } else {
+      assert.throws(() => db.prepare('DELETE FROM agreement_create_deliveries WHERE operation_id = ?').run(operationId), /agreement_create_deliveries/);
+      assert.ok(w.delivered(purchase), 'the database refused the delete and kept the row');
+    }
+    const beforeSave = await toolRaw(w.h, buyer.user, 'get_account_status', {});
+    assert.equal(beforeSave.structuredContent.purchases.find(row => row.operationId === operationId).status, 'expired', 'get_account_status shows expired before the expiry is saved');
     for (const read of ['the first read', 'after the end is saved']) {
       const page = await post(w, purchase, 'view');
-      assert.deepEqual([page.status, page.evidence.outcomeUnknown, page.ended], expected, read);
-      assert.equal(JSON.stringify(page).includes('It is not known whether'), gone, read);
+      assert.deepEqual([page.status, page.evidence.outcomeUnknown, page.ended], ['expired', undefined, { state: 'ended', text: NO_TRANSACTION }], read);
+      assert.equal(JSON.stringify(page).includes('It is not known whether'), false, read);
     }
   });
 });
