@@ -24,6 +24,8 @@ const { until } = await import('./helpers/paid-readback-world.mjs');
 
 const { chainIdentity: CHAIN, network: NETWORK } = TP1_APPROVED_IDENTITY_RECORD;
 const HELD = 'recovery_readback_only';
+// A server with SDK purchases on has these two settings; the page's sign and recheck then ask the saved delivery first.
+const SERVED = { intentApproval: 'on', portalAutoAdvance: 'off' };
 const asSigner = (role, wallet) => ({ role, address: wallet.address, primaryClaim: wallet.claim, signBytes: wallet.signBytes });
 
 function createNode(clock) {
@@ -55,10 +57,10 @@ function createNode(clock) {
 }
 
 /** Prepares an Agreement purchase, issues and claims its CREATE request, writes the signed lane record, and restarts. */
-async function claimedCreateWorld(t, { withLane = true, olderLane = false, withdraw = false } = {}) {
+async function claimedCreateWorld(t, { withLane = true, olderLane = false, withdraw = false, settings = {} } = {}) {
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000);
   const node = createNode(clock);
-  const w = await admittedSessionWorld(t, { appOptions: { fetchImpl: routedFetch(node) } });
+  const w = await admittedSessionWorld(t, { settings, appOptions: { fetchImpl: routedFetch(node) } });
   const buyer = await w.linkBuyer();
   const { prepared, journal, sourceCapability } = await w.openSession(buyer);
   const { accountId, wallet } = buyer, operationId = prepared.id;
@@ -121,7 +123,7 @@ async function claimedCreateWorld(t, { withLane = true, olderLane = false, withd
   if (withdraw) assert.equal((await postJson(w.h, `/portal/api/purchase/${operationId}/withdraw-approval`, { token: services().ops.handoffTokenFor(operationId) })).body.withdrawn, true);
   await w.restart();
   const token = services().ops.handoffTokenFor(operationId);
-  return { w, node, clock, buyer, accountId, wallet, operationId, token, lane, logicalAddress, agreementHash, signedCreate, services };
+  return { w, node, clock, buyer, accountId, wallet, operationId, token, lane, logicalAddress, agreementHash, signedCreate, signedRecord: baseRecord, services };
 }
 
 test('a claimed Agreement CREATE not found on chain leaves the journal and purchase untouched and stays held', async (t) => {
@@ -185,7 +187,7 @@ test('a claimed Agreement CREATE with no signed lane record is not read from the
   c.node.storage.include(c.signedCreate);
   const readsBefore = c.node.storageReads, journalBefore = await c.services().clientJournal.entries();
 
-  // There is nothing to read back, so each click gets the refusal of the hold, and none counts as a try.
+  // There is nothing to read back, so each click gets the refusal of the hold.
   for (const click of [{}, {}, { resume: true }]) {
     const res = await postJson(c.w.h, `/portal/api/purchase/${c.operationId}/protocol/recheck`, { token: c.token, ...click });
     assert.deepEqual([res.status, res.body.error], [409, 'recovery_held']);
@@ -197,7 +199,7 @@ test('a claimed Agreement CREATE with no signed lane record is not read from the
 });
 
 test('a fetched request that no signed copy proves keeps the refusal of the hold, also past the time to approve, and nothing ends the purchase', async (t) => {
-  const c = await claimedCreateWorld(t, { withLane: false }), { db } = c.w.h.app;
+  const c = await claimedCreateWorld(t, { withLane: false, settings: SERVED }), { db } = c.w.h.app;
   const post = (route, body = {}) => postJson(c.w.h, `/portal/api/purchase/${c.operationId}/${route}`, { token: c.token, ...body });
   const state = () => [c.services().ops.get(c.accountId, c.operationId).status, db.prepare('SELECT state FROM agreement_create_deliveries WHERE operation_id = ?').get(c.operationId).state];
   const journalBefore = await c.services().clientJournal.entries();
@@ -211,10 +213,17 @@ test('a fetched request that no signed copy proves keeps the refusal of the hold
     assert.deepEqual(state(), ['agreement_pending', 'claimed'], `over=${over}`);
   }
   assert.deepEqual([await c.services().clientJournal.entries(), c.node.storageReads, c.node.sent], [journalBefore, 0, []]);
+
+  // None of these clicks is a try: once a signed record is stored, the next check has the first and shortest pause.
+  const { rc, op, real } = checkOver(t, c);
+  for (let click = 0; click <= RECHECK_BOUNDS.limit; click++) assert.deepEqual(await rc.recheck(op), { outcome: 'no_signed_copy', retryAfterMs: null, nothingToRead: true });
+  await createLaneView({ journal: real }).put(c.lane, c.signedRecord);
+  const { outcome, retryAfterMs, nothingToRead } = await rc.recheck(op);
+  assert.deepEqual([retryAfterMs, nothingToRead], [RECHECK_BOUNDS.basePauseMs, undefined], outcome);
 });
 
 test('a purchase whose approval was withdrawn before the restart has its included CREATE read back, and stays withdrawn and held', async (t) => {
-  const c = await claimedCreateWorld(t, { withdraw: true });
+  const c = await claimedCreateWorld(t, { withdraw: true, settings: SERVED });
   c.node.storage.include(c.signedCreate);
   const post = (route, body = {}) => postJson(c.w.h, `/portal/api/purchase/${c.operationId}/${route}`, { token: c.token, ...body });
   const row = () => ({ ...c.w.h.app.db.prepare('SELECT status, withdrawn_at FROM operations WHERE id = ?').get(c.operationId) }), saved = row();
