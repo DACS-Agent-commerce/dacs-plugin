@@ -216,7 +216,8 @@ test('the root test:all project exercises delivered checker and W-6 rows and kee
   for (const [label, env] of Object.entries(answers)) {
     subtest(`without a full commit id (${label}) neither row starts the wrapper, and the run root is removed`, async () => {
       const folder = makeTempDir('import-run');
-      await assertImportRun(makeImportProject(), { env: { ...env, TMPDIR: folder }, checker: NO_SETUP, imports: NO_SETUP, steps: ['git'], label });
+      // npm would keep its compile cache in this folder too.
+      await assertImportRun(makeImportProject(), { env: { ...env, TMPDIR: folder, NODE_DISABLE_COMPILE_CACHE: '1' }, checker: NO_SETUP, imports: NO_SETUP, steps: ['git'], label });
       assert.deepEqual(readdirSync(folder), [], label);
     });
   }
