@@ -346,3 +346,8 @@ export function openDatabase(path) {
   if (state.difference) throw new PurchaseStateSchemaError(state.difference);
   return connect(path);
 }
+
+/** Returns whether any signed relay grant row exists for `operationId`. */
+export function hasSignedRelayGrant(db, operationId) {
+  return Boolean(db.prepare('SELECT 1 FROM signed_relay_grants WHERE operation_id = ? LIMIT 1').get(operationId));
+}

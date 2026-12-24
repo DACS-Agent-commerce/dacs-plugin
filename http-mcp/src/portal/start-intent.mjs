@@ -25,6 +25,7 @@ import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
 
 export const START_INTENT_TTL_MS = 10 * 60 * 1000;
+const CLOSED_STATUSES = new Set(['cancelled', 'declined', 'expired', 'failed']);
 
 export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
   const records = new Map();
@@ -75,7 +76,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
 
   function admit(operationId, token, recordId) {
     const operation = purchases.portalOperation(operationId, token);
-    if (operation.status !== 'agreement_pending') throw refused('this purchase is no longer open');
+    if (CLOSED_STATUSES.has(operation.status)) throw refused('this purchase is no longer open');
     const record = typeof recordId === 'string' ? records.get(recordId) : undefined;
     // arrive() drops a purchase's previous record, so a replaced one is unknown.
     if (!record) throw refused('this purchase start is unknown or was replaced');
@@ -107,7 +108,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       // No await from here to issue(): still the newest Start, still open, still linked.
       if (arrivals.get(operation.id) !== mine) throw refused('a newer start for this purchase arrived');
       const current = purchases.portalOperation(operation.id, req.body?.token);
-      if (current.status !== 'agreement_pending') throw refused('this purchase is no longer open');
+      if (current.status !== r.operation.status || CLOSED_STATUSES.has(current.status)) throw refused('this purchase is no longer open');
       if (!linked(current, wallet)) throw refused('the wallet is no longer linked to this purchase account');
       arrivals.delete(operation.id);
       const record = issue(current, wallet);
