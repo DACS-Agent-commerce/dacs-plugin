@@ -62,7 +62,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
 
   await t.test('every mounted action answers a foreign purchase as an unknown one', async () => {
     const mounted = actions(h);
-    assert.ok(mounted.length >= 23, `${mounted.length} actions`);
+    assert.ok(mounted.length >= 24, `${mounted.length} actions`);
     for (const action of mounted) {
       const asked = (id) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { token: yours.token, address: b.address })));
       const foreign = await asked(mine.id);

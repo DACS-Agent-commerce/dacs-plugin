@@ -430,10 +430,13 @@ async function api(path, body) {
 // the old 70 s long-poll bound, inside a tunnel's 100 s response limit) and
 // returns the latest view marked deadlineReached. Polls only read: the
 // server runs one workflow per purchase, and nothing is resent.
-async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now() } = {}) {
+async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now(), resume = false, resumeSuspensionId } = {}) {
   const deadline = now() + deadlineMs;
+  let first = true;
   for (;;) {
-    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, { token });
+    const body = first && resume ? { token, resume: true, ...(resumeSuspensionId ? { resumeSuspensionId } : {}) } : { token };
+    first = false;
+    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, body);
     if (!view.poll?.pending) return view;
     if (now() >= deadline) return { ...view, poll: { ...view.poll, deadlineReached: true } };
     onPending?.(view);
@@ -784,9 +787,12 @@ async function purchaseFlow(id) {
   // Show each new pending view while the server is still checking; actions
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
+  let lastSuspensionId = null, explicitRecheck = false;
   async function recheckUntilSettled() {
+    const resume = explicitRecheck;
+    explicitRecheck = false;
     let shown = '';
-    const view = await recheckPurchase(id, token, { onPending: (pending) => {
+    const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
       if (next === shown) return;
       shown = next;
@@ -796,7 +802,10 @@ async function purchaseFlow(id) {
     if (view.poll?.deadlineReached) log('Still checking the DACS steps. Nothing was resent; the server keeps checking. Use “Re-check DACS steps” to look again.', 'warn');
     return view;
   }
-  const recheckAction = () => action('Re-check DACS steps', async () => render(await recheckUntilSettled()), { cls: 'secondary', id: 'dacs-recheck' });
+  const recheckAction = () => action('Re-check DACS steps', async () => {
+    explicitRecheck = true;
+    try { render(await recheckUntilSettled()); } finally { explicitRecheck = false; }
+  }, { cls: 'secondary', id: 'dacs-recheck' });
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
     needWallet();
@@ -845,6 +854,7 @@ async function purchaseFlow(id) {
     ];
   };
   const render = (view) => {
+    lastSuspensionId = view.sellerSuspension?.id ?? null;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
     else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
     if (ENDED.has(view.status)) approvedPayments.remove(id);
@@ -924,6 +934,8 @@ async function purchaseFlow(id) {
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (note) nodes.push(...paymentWarning(note));
     if (proven) nodes.push(el('p', { class: 'warn', role: 'alert' }, unsentText(view.status)));
+    // A native payment paused by a stop is checked further only when the buyer asks for it.
+    const resumable = view.writesSuspended === true && !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status);
     if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
@@ -993,6 +1005,7 @@ async function purchaseFlow(id) {
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
+    if (resumable) nodes.push(el('p', {}, 'Checking this payment was paused while writes were stopped. Use “Re-check DACS steps” to continue. No payment is sent again.'), recheckAction());
     const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
     for (const text of [view.ended?.text, proven ? null : statusText]) if (text) nodes.push(el('p', { role: 'status' }, text));
     flow(...compact(...nodes));
@@ -1052,7 +1065,8 @@ async function purchaseFlow(id) {
         if (proof.empty && !reported.evidence?.reportedTxHash && ['payment_handoff', 'payment_uncertain', 'cancelled'].includes(reported.status)) {
           if (server && !proof.local && proof.pending?.()) paymentNotes.clear(id);
           if ((proof.local || server) && !paymentNotes.read(id))
-            unsent = { kind: handoff && reported.verification === null ? 'terms' : 'wallet', status: reported.status };
+            // A report kept while writes are stopped or paused has no verification either, and says nothing about the terms.
+            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status };
         }
         render(reported);
         if (unsent && !unsent.ended) return;
@@ -1064,6 +1078,8 @@ async function purchaseFlow(id) {
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
     log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
+    // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
+    if (reported.poll?.pending) render(await recheckUntilSettled());
   }
   window.addEventListener('storage', (event) => {
     if (unsent && !unsent.ended && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);

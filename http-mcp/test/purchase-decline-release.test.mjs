@@ -123,6 +123,26 @@ test('one wallet\'s signature keeps no other buyer waiting for a cancel or a sta
   assert.equal(w.node.broadcasts.length, broadcasts + 1, 'only the signing wallet sent something');
 });
 
+test('a reported hash is saved and answered soon while another wallet signs, and the page\'s check collects the same read', async (t) => {
+  const w = await declinedPaymentWorld(t), signing = await w.handedOut('first');
+  const sent = await declinedPaymentWorld(t, { beside: w }), b = await sent.handedOut('first');
+  const { hash, refused: unpaid } = await sent.pay(b);
+  assert.equal(unpaid, null);
+  const broadcasts = w.node.broadcasts.length;
+  const { refused } = await w.pay(signing, { async whileSigned() {
+    const from = performance.now(), answer = await sent.reportHash(b, hash);
+    assert.ok(performance.now() - from < 5_000, 'the answer does not wait for the signature');
+    assert.deepEqual([answer.status, answer.verification, answer.poll], ['broadcast_reported', { outcome: 'unavailable' }, { pending: true, afterMs: 1000 }]);
+    assert.match(answer.paymentStatus, /Do not pay again/);
+    const { reportedTxHash, verifiedAt } = sent.coordinates(b);
+    assert.deepEqual([reportedTxHash, verifiedAt], [hash, null]);
+    await assert.rejects(sent.prepare('next'), unresolved(b));
+  } });
+  assert.equal(refused, null);
+  assert.equal((await sent.recheck(b)).status, 'settled_verified');
+  assert.equal(w.node.broadcasts.length, broadcasts + 1, 'only the signing wallet sent something');
+});
+
 test('a reader that fails keeps the wallet held until it answers again', async (t) => {
   const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), rename = (from, to) => w.h.app.db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
   await w.pay(a, { fails: { step: 'fee', code: 'upstream_unavailable' } });

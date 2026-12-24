@@ -52,7 +52,7 @@ const ROUTES = [
   ...rows('identity', EVERY, ['view', 'connected', 'proof', 'request', 'report', 'cancel'].map((action) => `POST /portal/api/identity/:id/${action}`)),
   ...rows('relay', [ON], [`POST ${BINDING_PATH}`, `POST ${RPC_PATH}`]),
   // Reads, and what changes nothing but the buyer's own row.
-  ...rows('purchase read', EVERY, ['view', 'report', 'withdraw-approval', 'protocol/recheck'].map((action) => `POST ${PURCHASE}/${action}`)),
+  ...rows('purchase read', EVERY, ['view', 'report', 'withdraw-approval', 'native-payment/readback', 'protocol/recheck'].map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('purchase read', [AUTO], [`POST ${PURCHASE}/auto/recheck`]),
   ...rows('purchase action', EVERY, ['challenge', 'approve', 'handoff', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign', 'completion/request', 'completion/countersign'].map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('purchase action', [ON], [`POST ${PURCHASE}/decline`]),
@@ -195,7 +195,7 @@ test('with purchases on each buyer reads its own purchase and no other', async (
   });
 
   await t.test('the buyer\'s own token passes the same check, also from the other buyer\'s browser', async () => {
-    const owned = actionsOf(ON, ['purchase read', 'purchase action']), answers = { view: [200, undefined], 'withdraw-approval': [200, undefined] };
+    const owned = actionsOf(ON, ['purchase read', 'purchase action']), answers = { view: [200, undefined], 'withdraw-approval': [200, undefined], 'native-payment/readback': [409, 'native_payment_lane_held'] };
     for (const action of owned) {
       const own = await act(h, mine.id, action, { token: mine.token, address: a.address });
       assert.deepEqual([own.status, own.body.error], answers[action] ?? [409, 'purchase_path_held'], action);
@@ -250,7 +250,7 @@ test('with purchases on each buyer reads its own purchase and no other', async (
 });
 
 // The stop file is written after the start: a start that finds it keeps a row of its own.
-test('while writes are stopped a foreign purchase answers as an unknown one and nothing is saved for it', async (t) => {
+test('while writes are stopped a foreign purchase answers as an unknown one and only its own suspension is kept', async (t) => {
   const { h, counters, a, b } = await enabled(t), mine = await prepared(a), yours = await prepared(b);
   writeFileSync(join(h.dataDir, 'KILL'), '');
   const suspensions = () => h.app.db.prepare('SELECT operation_id FROM stop_suspensions').all().map((row) => row.operation_id);
@@ -259,8 +259,8 @@ test('while writes are stopped a foreign purchase answers as an unknown one and 
   const others = () => JSON.parse(snapshot(h).rows).filter(([name]) => name !== 'stop_suspensions'), before = others(), counted = counters();
 
   const foreign = await recheck(mine.id);
-  assert.deepEqual([foreign.status, foreign.body.error], [404, 'not_found']);
-  assert.deepEqual(suspensions(), []);
+  assert.deepEqual([foreign.status, foreign.body.error], [409, 'writes_stopped']);
+  assert.deepEqual(suspensions(), [mine.id]);
   await withoutEffect(h, counters, 'a repeat', async () => assert.deepEqual(await recheck(mine.id), foreign));
   await withoutEffect(h, counters, 'an unknown purchase', async () => assert.deepEqual(await recheck(UNKNOWN), foreign));
   assert.deepEqual(others(), before, 'no other table changed');

@@ -167,6 +167,8 @@ export async function declinedPaymentWorld(t, { beside = null } = {}) {
     coordinates: ({ id }) => services().coordinates.get(id),
     /** The page's report that the wallet stopped with `code`. */
     report: (order, code) => portalPost(order, 'report', { walletError: `TEST ${code}`, walletErrorCode: code }),
+    /** The page's report of the payment's hash. */
+    reportHash: (order, txHash) => portalPost(order, 'report', { txHash }),
     recheck: (order) => portalPost(order, 'protocol/recheck'),
     /** The status the buyer's client reads. */
     async readStatus({ id }) {

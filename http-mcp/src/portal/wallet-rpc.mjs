@@ -56,6 +56,25 @@ const RESPONSE_LIMIT = 4 * 1024 * 1024;
 // The wallet phases that need signed admission: the two signing phases and the claim of a confirmed hash for broadcast.
 const SIGNED_BINDING_PHASES = new Set(['bind', 'signature', 'broadcast']);
 const PLAIN_CODE = /^[a-z0-9_]{1,64}$/;
+const WRITES_STOPPED = Object.freeze({ error: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' });
+
+// The relay's own stop, before a request is admitted. A stop met later, on the way to the node, keeps the answer that the outcome is unknown.
+class RelayStopped extends Error {
+  constructor() { super(WRITES_STOPPED.message); this.code = WRITES_STOPPED.error; }
+}
+
+function validateStoppedNow(stoppedNow) {
+  if (stoppedNow === null) return () => false;
+  if (typeof stoppedNow !== 'function' || Object.prototype.toString.call(stoppedNow) === '[object AsyncFunction]') {
+    throw new TypeError('stoppedNow must be a synchronous function');
+  }
+  const check = () => { try { return stoppedNow() !== false; } catch { return true; } };
+  let first;
+  try { first = stoppedNow(); } catch { return check; }
+  if (typeof first?.then === 'function') Promise.resolve(first).catch(() => {});
+  if (typeof first !== 'boolean') throw new TypeError('stoppedNow must return a boolean synchronously');
+  return check;
+}
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -82,6 +101,7 @@ const authHeaders = (req) => {
 // A confirmation or broadcast already taken for its grant is the one refusal with a code of its own, as its first request may
 // have reached the node.
 function relayFailure(res, error, unknown) {
+  if (error instanceof RelayStopped) return res.status(409).json(WRITES_STOPPED);
   if (error instanceof RelayAccessError && error.causeCode === ALREADY_FORWARDED) {
     return res.status(error.httpStatus).json({ error: ALREADY_FORWARDED, message: 'this request was already taken for this grant; read back, never resend' });
   }
@@ -134,7 +154,7 @@ function embeddedProfileAnswer(config) {
 // capability's: the owner of its purchase and of the wallet the purchase is bound to. The proof is read before the queue, at the
 // turn, before the transport is called and before the answer leaves. A missing, failed or foreign proof is the capability's own
 // refusal.
-function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, requestAccount, operations, accounts, signedAdmission, signedTransport }) {
+function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, requestAccount, operations, accounts, signedAdmission, signedTransport, isStopped = () => false }) {
   if (nativeTransport !== null && (nativeTransportFor !== null || !isDevnetAgreementTransport(nativeTransport))) {
     throw new TypeError('the native wallet relay requires one registered transport or one resolver');
   }
@@ -216,6 +236,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   // before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
   async function signedRelayed(req, res, { wallet, phase }, admitSigned, send) {
     if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
+    if (isStopped()) throw new RelayStopped();
     if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
     const headers = { identity: req.get('identity'), timestamp: req.get('timestamp'), signature: req.get('signature') };
     const admit = () => {
@@ -225,7 +246,9 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     };
     const first = ownedBy(await provenAccount(req, res), admit());
     return inQueue(first.operationId, async () => {
-      const access = sameAccess(ownedBy(await provenAccount(req, res), admit()), first);
+      const account = await provenAccount(req, res);
+      if (isStopped()) throw new RelayStopped();
+      const access = sameAccess(ownedBy(account, admit()), first);
       const { requestHash } = admitSigned({ access, rawBody: req.rawBody, body: req.body, headers });
       return checkedAfter(() => send({ access, headers, requestHash }), async () => {
         if (await provenAccount(req, res) !== access.accountId) throw Object.assign(new Error('the account proof ended before the answer'), { code: 'account_proof_ended' });
@@ -311,11 +334,12 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
  */
 export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null,
   nativeTransport = null, nativeTransportFor = null, relayAccess = null, nativeProfile = null, requestAccount = null, operations = null, accounts = null,
-  signedAdmission = null, signedTransport = null }) {
+  signedAdmission = null, signedTransport = null, stoppedNow = null }) {
+  const isStopped = validateStoppedNow(stoppedNow);
   if ((signedAdmission === null) !== (signedTransport === null)) throw new TypeError('signed relay needs both signedAdmission and signedTransport');
   if (signedTransport !== null && nativeTransport === null && nativeTransportFor === null) throw new TypeError('the signed relay requires the native wallet relay');
   if (nativeTransport !== null || nativeTransportFor !== null) {
-    return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, requestAccount, operations, accounts, signedAdmission, signedTransport });
+    return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, requestAccount, operations, accounts, signedAdmission, signedTransport, isStopped });
   }
   const router = express.Router();
   const enabled = config.embeddedWallet?.writes === 'simulated-loopback' && Boolean(config.chain);
@@ -360,6 +384,10 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
   router.post(WALLET_RPC_PATH, json, async (req, res) => {
     const kind = relayedCall(req.body);
     if (!kind) return res.status(403).json({ result: 403, response: 'not relayed', require_reply: false, extra: null });
+    if (kind.startsWith('execute:') && isStopped()) {
+      logger?.warn('wallet_rpc_writes_stopped', { call: kind });
+      return res.status(409).json(WRITES_STOPPED);
+    }
     if (kind.startsWith('execute:') && !fixtureObserved) {
       return res.status(409).json({ result: 409, response: 'not_simulated: the configured chain has not been observed as a simulated fixture', require_reply: false, extra: null });
     }

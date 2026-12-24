@@ -23,7 +23,8 @@ const invalid = field => refusal('purchase_composition_invalid', {field});
  * one over its limit fails with purchase_close_timeout. A pass or a close that is still stuck a second after `close()` ends, and keeps the
  * program running, ends with it through `exit(code)` with a non-zero exit code. The lock it holds then stays, as after a stop.
  * - own(name, closeFn) registers a part under a new name, trackStep(handle) an open step session until the returned `release()`, and
- *   enterPass() a running pass until the returned `leave()`.
+ *   enterPass() a running pass until the returned `leave()`. trackRenewal(operationId) returns the `release()` that revokes and lets go of the
+ *   renewals of this operation that are approved by now. A link that cannot be revoked stays, and the close tries it again and reports it.
  * - close() returns the same promise each time. Before its first await it revokes every open approval link. Then it closes `guard` and `page`,
  *   waits for the running passes, and closes `transportOwner`, the step sessions, every part with another name (newest first) and the
  *   records. A journal that fails to close is tried once more. A failure stops nothing: the promise rejects at the end with
@@ -32,7 +33,8 @@ const invalid = field => refusal('purchase_composition_invalid', {field});
  */
 export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
   for (const [field, value] of Object.entries({delay, partDelay, exit})) if (typeof value !== 'function') throw invalid(field);
-  const parts = new Map(), steps = new Map(), passes = new Set(), links = new Set(), stuck = new Set(), failures = [];
+  // `renewed` has the operation of each approved renewal that is still in `links`.
+  const parts = new Map(), steps = new Map(), passes = new Set(), links = new Set(), renewed = new WeakMap(), stuck = new Set(), failures = [];
   let ending = null, lastPassLeft;
   const requireOpen = () => { if (ending) throw refusal('purchase_composition_closed'); };
 
@@ -78,6 +80,7 @@ export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
     let settle;
     ending = new Promise(resolve => { settle = resolve; });
     for (const handle of links) try { revoke(handle); } catch (error) { failures.push({name: 'approval', error}); }
+    links.clear();
     settle(run().then(() => {
       // This timer keeps nothing running. It fires only while something else does.
       if (allowExit) setTimeout(() => { if (stuck.size || passes.size) exit(Number(process.exitCode) || 1); }, EXIT_MS).unref();
@@ -107,6 +110,10 @@ export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
       passes.add(pass);
       return () => { if (passes.delete(pass) && !passes.size) lastPassLeft?.(); };
     },
+    trackRenewal(operationId) {
+      const held = [...links].filter(handle => renewed.has(handle) && renewed.get(handle) === operationId);
+      return () => { for (const handle of held) if (links.has(handle)) try { revoke(handle); links.delete(handle); } catch { /* it stays registered */ } };
+    },
     closing: () => ending !== null,
     close: () => begin(async () => {
       await end(FIRST);
@@ -120,7 +127,7 @@ export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
       throw error;
     },
   });
-  approvals.set(closer, {links, requireOpen});
+  approvals.set(closer, {links, renewed, requireOpen});
   return closer;
 }
 
@@ -136,13 +143,13 @@ function faultOf({activate, cancel, decision, takeSelection}, isRenewal) {
  * The approval page with every link it prepares registered on `closer`. Returns `{prepare}`, with `prepareReapproval` when the page has it.
  * Both pass their input on unchanged. They hand out nothing once the close has begun (purchase_composition_closed) or when the page's handle
  * is malformed (purchase_composition_invalid). An answered or cancelled link is let go; an approved renewal is held until its caller cancels
- * it, because its selection can still be used.
+ * it or its step ends (`trackRenewal`), because its selection can still be used.
  */
 export function trackPageApprovals(page, closer) {
-  const {links, requireOpen} = approvals.get(closer) ?? {};
+  const {links, renewed, requireOpen} = approvals.get(closer) ?? {};
   if (!links) throw invalid('closer');
   if (typeof page?.prepare !== 'function') throw invalid('page');
-  function register(handle, isRenewal) {
+  function register(handle, isRenewal, operationId) {
     try {
       const field = faultOf(handle ?? {}, isRenewal);
       if (field) throw invalid(field);
@@ -154,11 +161,11 @@ export function trackPageApprovals(page, closer) {
     }
     links.add(handle);
     const letGo = () => { links.delete(handle); };
-    handle.decision.then(answer => { if (!isRenewal || answer !== 'approved') letGo(); }, letGo);
+    handle.decision.then(answer => { if (isRenewal && answer === 'approved') renewed.set(handle, operationId); else letGo(); }, letGo);
     return isRenewal ? {...handle, cancel() { handle.cancel(); letGo(); }} : handle;
   }
   const tracked = {async prepare(input) { requireOpen(); return register(await page.prepare(input), false); }};
   if (typeof page.prepareReapproval === 'function')
-    tracked.prepareReapproval = async input => { requireOpen(); return register(await page.prepareReapproval(input), true); };
+    tracked.prepareReapproval = async input => { requireOpen(); const operationId = input?.operationId; return register(await page.prepareReapproval(input), true, operationId); };
   return Object.freeze(tracked);
 }

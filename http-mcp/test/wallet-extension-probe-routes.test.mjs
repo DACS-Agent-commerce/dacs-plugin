@@ -41,8 +41,9 @@ const legacy = {
   // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
+  // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
   // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
-  'portal.js': 'f130913e6e6c6a7abaa7899aace3ec2ea64e42f02e64f6611f31e76ef2d1c6ac',
+  'portal.js': '09f90af6d781f59b3414e6495ccd603e643ccf4d14ce648a27cc5790d0619a28',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

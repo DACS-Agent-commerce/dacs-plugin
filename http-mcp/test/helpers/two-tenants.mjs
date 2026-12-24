@@ -74,6 +74,7 @@ const HEX64 = 'ab'.repeat(32), PURCHASE_FIELDS = {
   decline: { page: 'start' },
   report: { txHash: HEX64 },
   'native-payment/lane': { key: 'lane' },
+  'native-payment/readback': { key: 'lane' },
   'agreement/identity': { address: null },
   'agreement/plan': { signature: 'signature', delegationSignature: 'signature' },
   'agreement/sign': { agreementSignature: 'signature', anchorSignature: 'signature' },
