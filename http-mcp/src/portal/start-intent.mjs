@@ -387,13 +387,16 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }), checks('context')));
 
     router.post('/portal/api/purchase/:id/intent/sign', json, api((req) => staged(req, 'sign', async (step) => {
-      const kept = step.read(), { p, plan } = kept;
-      step.need(['accepted', 'signed'].includes(plan?.kind));
-      step.signs(plan.kind === 'accepted', p.signatures?.agreement);
+      function fits() {
+        const { p, plan } = step.read();
+        step.need(['accepted', 'signed'].includes(plan?.kind));
+        step.signs(plan.kind === 'accepted', p.signatures?.agreement);
+      }
+      fits();
       step.guard();
       // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
-      // waited for another call of the purchase, so the Start, the purchase, the stop and the pause are read again.
-      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); step.read(); });
+      // waited for another call of the purchase, so the stop, the pause, the Start, the purchase and its saved signature are read again.
+      const { row, plan: reached } = await askClient(step.record.operationId, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); fits(); });
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));
