@@ -49,6 +49,20 @@ export async function openWalletJournal({path, journalIdentity, recordIdentity, 
   }
 }
 
+const TRANSFER_CLAIMS = 'devnet/transfer-claims/';
+/**
+ * Builds `walletRecords(work)`, which resolves what `work(rows)` returns, run with the wallet's lane held. `rows` is every record of the wallet's
+ * journal, or null while a transfer is claimed for a signature. The empty list that a released claim leaves behind is no record. A lane or a
+ * journal that cannot be read rejects.
+ */
+export function createWalletRecords({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
+  const lane = nativeWalletLaneKey({network, chainIdentity}, address);
+  return work => durableJournal.withOwnedOrAcquiredLane(lane, async () => {
+    const rows = (await durableJournal.entries()).filter(([key, value]) => !(key.startsWith(TRANSFER_CLAIMS) && value?.claims?.length === 0));
+    return work(rows.some(([key]) => key.startsWith(TRANSFER_CLAIMS)) ? null : rows);
+  });
+}
+
 /**
  * The four read-only ports of a recovery: `operation` and `history` of the saved purchase, `withEffectHistory(purchaseId, stage, work)`, which
  * runs `work` with the client's checked records of that purchase while the wallet's lane is held, and `passiveVerification(purchaseId, stage)`,

@@ -21,7 +21,8 @@
 // Nothing is deleted: the archive is written first, and the journal drops only what it reads back there.
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
-// may change or remove it. Only releaseIssuedPayment may, for a payment that is proven to be paid.
+// may change or remove it. Only releaseIssuedPayment may, for a payment that is proven to be paid, and
+// withdrawPaymentClaim, for one that is proven not to be signed.
 import {deepFreeze} from './purchase-record.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import * as nodeFs from 'node:fs';
@@ -490,6 +491,8 @@ async function withWalletLock(fs, lockPath, fn) {
  *   the only `to` there is, and changes nothing else. Resolves {revision}. Refuses purchase_lane_owner_required, then
  *   purchase_journal_conflict, then purchase_journal_active_holder_invalid for another entry or `to`, or unless isProven()
  *   returns exactly true directly before the write.
+ * - withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven}) takes back the claim of a payment that was not signed: in one write
+ *   the entry's payment and its slot go from `issued` to `approved` and `active` to null, and nothing else changes. Same answer and refusals.
  * While the payment of one purchase may be out, a save for another purchase that would take the room its result still
  * needs refuses purchase_history_full, and so does a further renewal of it.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
@@ -604,9 +607,11 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   async function change(p, next, mutator, owner, checks) {
     const {revision} = next, held = heldEntry(next), id = paying(next);
     // A release is compared with the held entry like any other write. Only the payment it ends may differ.
-    if (held && checks?.release) held.entry.payment = 'done';
+    if (held && checks?.release) held.entry.payment = checks.to;
     const out = id && {id, others: bytesWithout(next, id), round: next.approvals?.[id]?.R?.round ?? 0};
-    const previous = structuredClone({...approvalSection(next), approvalArchive: next.approvalArchive});
+    const previous = structuredClone({...approvalSection(next), approvalArchive: next.approvalArchive}), claimed = previous.useIntents[held?.id]?.['2:payment'];
+    // A claim that is taken back is compared as if it had not been made. Nothing else of the approvals may differ.
+    if (claimed && checks?.to === 'approved') claimed.writeState = 'approved';
     if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
     try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
     // With a payment out, a save over a bound says what became of that payment and what to do.
@@ -667,16 +672,26 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     requireOwner(owner);
     return queueOwnerUpdate(owner, mutator);
   }
+  // A promise, another truthy value, a throw or a missing function proves nothing.
+  const provenBy = isProven => () => { try { return isProven() === true; } catch { return false; } };
   async function releaseIssuedPayment(owner, {purchaseId, to, expectedRevision, isProven} = {}) {
     requireOwner(owner);
-    // A promise, another truthy value, a throw or a missing function proves nothing.
-    const release = () => { try { return isProven() === true; } catch { return false; } };
     // Without a revision there is nothing to compare, so null matches none.
     const {revision} = await queueOwnerUpdate(owner, document => {
       const entry = document.entries[purchaseId];
       if (entry?.payment !== 'issued' || to !== 'done') throw journalError('purchase_journal_active_holder_invalid');
       entry.payment = to;
-    }, expectedRevision ?? null, {release});
+    }, expectedRevision ?? null, {release: provenBy(isProven), to: 'done'});
+    return {revision};
+  }
+  async function withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven} = {}) {
+    requireOwner(owner);
+    const {revision} = await queueOwnerUpdate(owner, document => {
+      const entry = document.entries[purchaseId], slot = document.useIntents?.[purchaseId]?.['2:payment'];
+      if (document.active !== purchaseId || entry?.payment !== 'issued' || slot?.writeState !== 'issued' || slot.closed) throw journalError('purchase_journal_active_holder_invalid');
+      entry.payment = slot.writeState = 'approved';
+      document.active = null;
+    }, expectedRevision ?? null, {release: provenBy(isProven), to: 'approved'});
     return {revision};
   }
   async function updateApprovals(owner, transition, newPurchase, purchaseId) {
@@ -747,7 +762,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     });
   }
   return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals,
-    archiveApprovals, archivedApproval, releaseIssuedPayment});
+    archiveApprovals, archivedApproval, releaseIssuedPayment, withdrawPaymentClaim});
 }
 
 const compositionInvalid = field => journalError('purchase_composition_invalid', undefined, {details: {field}});

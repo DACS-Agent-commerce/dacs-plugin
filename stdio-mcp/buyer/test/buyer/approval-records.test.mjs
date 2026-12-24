@@ -1360,6 +1360,9 @@ test('a stale unsigned approval gets a fresh preview and exactly one later write
         }
         for (const key of ['originalRequest', 'material'])
           await h.refuses(() => h.update(world.replace({...fresh, [key]: {...fresh[key], extra: true}})), spent);
+        const lower = reload(fresh);
+        lower.request.content.content.referenceBlock = example.request.content.content.referenceBlock - 1;
+        await h.refuses(() => h.update(world.replace(lower)), invalid);
         await h.raw(doc => { doc.useIntents[purchaseId][slot] = slotOf(sectionOf(fresh), slot); });
         await h.raw(doc => { doc.useIntents[purchaseId][replacedSlot(slot, 1)] = closedSlot(before); });
       }

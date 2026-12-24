@@ -211,7 +211,8 @@ async function createFactoryWorld(t, {
         return reply(url, accepted({
           number: blk.number, status: 'confirmed', hash: sha256Hex('block-' + blk.number),
           content: { timestamp: blk.timestamp, ordered_transactions: [blk.signed.hash] },
-          validation_data: { chainIdentity: blk.signed.content.chainIdentity },
+          // Only a CREATE names its chain. A block has its chain either way.
+          validation_data: { chainIdentity: blk.signed.content.chainIdentity ?? TP1_APPROVED_IDENTITY_RECORD.chainIdentity },
         }));
       }
       return reply(url, { result: 400, response: 'error', require_reply: false, extra: 'unknown block' });
@@ -416,8 +417,13 @@ function watchOutput(t) {
 }
 
 test('a real purchase runs through createPurchaseFactory up to the recorded Agreement with no test-supplied dacsProtocol members', async t => {
-  const w = await createFactoryWorld(t);
-  const built = await w.factory.get();
+  let built = null, atPay = null;
+  const w = await createFactoryWorld(t, { answer({ number, node }) {
+    // The third page asks for the payment. The order is recorded by then.
+    if (number === 3) atPay = { op: built.readers.operation(w.budgetLedger().keyedAll()[0].purchaseId), effects: [w.sigs.transactions, node.confirms, node.broadcasts] };
+    return 'approve';
+  } });
+  built = await w.factory.get();
   assert.equal(w.factory.built(), true);
   assert.deepEqual(Object.keys(built), ['adapter', 'reconciliation', 'readers']);
 
@@ -425,20 +431,19 @@ test('a real purchase runs through createPurchaseFactory up to the recorded Agre
   await Promise.allSettled(w.visits);
 
   assert.equal(answer.code, null, answer.message);
-  const view = answer.value;
-  const op = built.readers.operation(view.purchaseId);
-  assert.equal(view.status, 'awaiting_approval', JSON.stringify(view));
-  assert.equal(view.outcome.class, 'progress', JSON.stringify(view));
+  const view = answer.value, { op, effects } = atPay;
+  assert.equal(op.id, view.purchaseId);
   assert.equal(op.status, 'awaiting_approval');
   assert.ok(op.state.protocol.agreement?.anchorReceipt, 'Agreement CREATE receipt is recorded');
   assert.ok(op.state.protocol.sellerReceipt, 'seller commitment receipt is recorded');
-  assert.equal(w.sigs.transactions, 1, 'exactly one CREATE transaction signed');
-  assert.equal(w.node.confirms, 1);
-  assert.equal(w.node.broadcasts, 1);
+  assert.deepEqual(effects, [1, 1, 1], 'exactly one CREATE transaction signed and sent before the payment is asked');
   assert.ok(w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.context), 'seller context step succeeded');
   assert.ok(w.node.proofs.length >= 1, 'enrollment proof was verified through the factory');
-  // Continuation point for Approval 2 and payment once wired:
-  // resume from view.purchaseId through Approval 2 and payment settlement.
+  // The public reader of the chain does not confirm a native payment, so a sent payment is shown as unknown here.
+  assert.deepEqual([view.status, view.outcome.class, view.outcome.retry], ['broadcast_reported', 'unknown', 'resume'], JSON.stringify(view));
+  const paid = w.budgetLedger().keyedAll().find(row => row.stage === 'payment');
+  assert.deepEqual(paid.settlements.at(-1)?.retained ?? paid.remaining, paid.parts, 'the whole amount stays counted');
+  assert.deepEqual([w.links.length, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [4, 2, 2, 2], 'four pages, and exactly one payment signed and sent');
 
   await w.factory.close();
   assert.equal(w.factory.built(), false);
@@ -592,8 +597,8 @@ for (const [name, { isDefaultKeystore = false, fileOf, settings, put = (file, te
     const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.equal(answer.code, null, answer.message);
-    assert.equal(answer.value.status, 'awaiting_approval', JSON.stringify(answer.value));
-    assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [1, 1], 'the wallet opened and signed one CREATE');
+    assert.equal(answer.value.status, 'broadcast_reported', JSON.stringify(answer.value));
+    assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [2, 2], 'the wallet opened for the CREATE and for the payment, and signed each once');
     await w.factory.close();
     const everything = output.stdout + output.stderr + inspect(answer, { depth: Infinity });
     for (const secret of [PASSPHRASE, EARLIER]) assert.ok(!everything.includes(secret), 'the password is nowhere');
@@ -628,7 +633,7 @@ test('with both sources set the setting is used, right or wrong, as the other se
     return { code: answer.code, signed: w.sigs.transactions, text: inspect(answer, { depth: Infinity }) };
   };
   const right = await buy(both(PASSPHRASE, 'TEST-another-password'));
-  assert.deepEqual([right.code, right.signed], [null, 1]);
+  assert.deepEqual([right.code, right.signed], [null, 2]);
   const wrong = await buy(both('TEST-another-password', PASSPHRASE));
   assert.deepEqual([wrong.code, wrong.signed], ['keystore_unlock_failed', 0]);
   for (const { text } of [right, wrong]) for (const secret of [PASSPHRASE, 'TEST-another-password']) assert.ok(!text.includes(secret));
@@ -703,14 +708,14 @@ test('only a new purchase needs the password, and a stop file is answered first'
   const w = await createFactoryWorld(t, { password: folders => { putFile(file = named.fileOf(folders), PASSPHRASE); return named.settings(file); } });
   const { adapter } = await w.factory.get(), first = await settle(adapter.buy(w.request)), another = { ...w.request, newPurchase: true };
   await Promise.allSettled(w.visits);
-  assert.equal(first.value?.status, 'awaiting_approval', inspect(first));
+  assert.equal(first.value?.status, 'broadcast_reported', inspect(first));
   rmSync(file);
   const repeat = await settle(adapter.buy(w.request));
-  assert.deepEqual([repeat.code, repeat.value?.purchaseId, repeat.value?.status], [null, first.value.purchaseId, 'awaiting_approval'], 'the saved purchase is only read');
+  assert.deepEqual([repeat.code, repeat.value?.purchaseId, repeat.value?.status], [null, first.value.purchaseId, 'broadcast_reported'], 'the saved purchase is only read');
   assert.equal((await settle(adapter.buy(another))).code, NO_PASSWORD.code);
   writeFileSync(join(w.stateDir, 'STOP'), '');
   assert.equal((await settle(adapter.buy(another))).code, 'writes_stopped');
-  assert.equal(w.links.length, 2, 'nobody was asked again');
+  assert.equal(w.links.length, 4, 'nobody was asked again');
 });
 
 test('runtime wires stopWithClient onto the approval page so a client disconnect ends an open page without approval', async t => {

@@ -76,6 +76,13 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
 const PAYMENT_TRACES = ['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'payment_uncertain'];
 const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. `
   + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
+/** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
+export const UNSIGNED_PAYMENT_TEXT = 'The payment was not signed or sent.';
+/** The network fee kept changing: the purchase ended, or it could not be ended yet. */
+export const FEE_CHANGED_TEXT = 'The network fee changed three times before the payment was sent.';
+export const FEE_CHANGED_OPEN_TEXT = `${FEE_CHANGED_TEXT} ${UNSIGNED_PAYMENT_TEXT} This purchase is still open. Your next purchase ends it first if it can.`;
+/** Follows an ending text when the payment page was not approved. The amount stays reserved on its day. */
+export const KEPT_AMOUNT_TEXT = 'The amount reserved for this payment counts toward your daily limit until midnight UTC.';
 /** The five fixed ending texts for one purchase ID. */
 export const endingTexts = id => Object.freeze([
   ORDER_ENDED(id),
@@ -84,6 +91,8 @@ export const endingTexts = id => Object.freeze([
   `Purchase ${id} was cancelled before its order was recorded. Nothing was paid.`,
   `Purchase ${id} ran out of time and has ended. Nothing was paid.`,
 ]);
+/** Every other text that a payment which was not made can show for one purchase ID. */
+export const unpaidTexts = id => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`)];
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
 export function endingOf({ id, status, state }, history) {
   const { nativePaymentLaneIssued, planned, walletAnchor, agreement, commitment } = state?.protocol ?? { nativePaymentLaneIssued: true };

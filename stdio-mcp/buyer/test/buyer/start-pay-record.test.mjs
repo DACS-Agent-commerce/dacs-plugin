@@ -16,7 +16,7 @@ test('Start saves the full Pay record only after the authenticated anchor readba
     assert.deepEqual([reread.entry, reread.record, reread.approval1.closed, reread.held], [record, record, true, BOTH]);
     const names = world.names('journal.updateUnderOwner', 'savedPurchases.savePurchase', 'guard.closeBinding', 'bridgeWallet.request');
     assert.deepEqual(names, ['bridgeWallet.request', 'journal.updateUnderOwner', 'savedPurchases.savePurchase', 'guard.closeBinding']);
-    assert.deepEqual([view.outcome.class, view.outcome.code, view.next, world.count('lane.releaseUnsentStart')], ['progress', 'awaiting_approval', 'resume', 0]);
+    assert.deepEqual([view.outcome.code, view.next, world.count('lane.releaseUnsentStart')], ['start_only_cut', 'resume', 0]);
     // Closing Approval 1 drops the large bodies of the CREATE.
     assert.ok(!JSON.stringify(saved.slots).includes('exactCreate'));
   });
@@ -32,7 +32,7 @@ test('Start saves the full Pay record only after the authenticated anchor readba
     async 'the saved record fails'(t) { unsaved(await runStart(t, { before(world) { world.on('savedPurchases.savePurchase', () => { throw coded('purchase_store_full'); }); } }), 'purchase_store_full', run => [recordOf(run), null]); },
     async 'an equal entry is there already'(t) {
       const run = await runStart(t, { before: beforeRecord(world => world.journal.updateUnderOwner(ownerOf(world), document => { document.entries[world.newest().id] = recordOf({ id: world.newest().id, operation: world.newest() }); })) });
-      assert.deepEqual([run.view?.outcome.class, run.saved.entry, run.saved.record, run.world.count('journal.updateUnderOwner')], ['progress', recordOf(run), recordOf(run), 0]);
+      assert.deepEqual([run.view?.outcome.code, run.saved.entry, run.saved.record, run.world.count('journal.updateUnderOwner')], ['start_only_cut', recordOf(run), recordOf(run), 0]);
     },
     async 'another record is there already'(t) {
       const other = run => ({ ...recordOf(run), payee: '0x' + 'd'.repeat(64) });

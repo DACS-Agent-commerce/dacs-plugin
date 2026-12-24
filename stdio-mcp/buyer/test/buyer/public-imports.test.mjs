@@ -81,8 +81,9 @@ test('the replaced purchase engine cannot be loaded or packed', async () => {
   assert.ok(files.length > shipped.length);
   for (const url of files) {
     assert.doesNotMatch(read(url), names, url.pathname);
-    // The wallet's budget check has no caller here. The removed one asked it without a storage reserve.
-    assert.doesNotMatch(read(url), /\.checkBudget\b\s*(?:\?\.)?\(/, url.pathname);
+    // The wallet's budget check has no caller here. Only engine-pay.mjs calls lane.checkBudget with the saved storage reserve.
+    if (url.pathname.endsWith('/engine-pay.mjs')) assert.doesNotMatch(read(url), /\bwallet\.checkBudget\b\s*(?:\?\.)?\(/, url.pathname);
+    else assert.doesNotMatch(read(url), /\.checkBudget\b\s*(?:\?\.)?\(/, url.pathname);
   }
   for (const manifest of ['../package.json', '../../package.json']) assert.doesNotMatch(JSON.stringify(JSON.parse(read(source(manifest))).files), /(?:engine|adapters)\.mjs/, manifest);
   const {files: packed} = JSON.parse(read(source('../package.json')));
