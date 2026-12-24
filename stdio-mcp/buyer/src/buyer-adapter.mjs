@@ -676,11 +676,8 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       };
     } catch (error) { throw beforeApproval(error); }
     let answer;
-    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) {
-      if (error instanceof DeadlineRefused) throw error;
-      // The page has the same code when its time runs out before its link works.
-      throw error?.code === 'approval_expired' ? new DeadlineRefused(error.code, error.code) : beforeSigning(error);
-    }
+    // The code is the same when the deadline has passed before the page and when the page's time runs out before its link works.
+    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw error?.code === 'approval_expired' ? new DeadlineRefused(error.code, error.code) : beforeSigning(error); }
     if (answer === 'approved') {
       try { assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage); }
       catch (error) { throw beforeSigning(error); }

@@ -7,7 +7,7 @@ import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, REFUSAL, runStart }
 import { connectTools } from '../helpers/tool-client.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client');
-const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
+const { createPurchaseTools, startOwnTexts } = await import('../../src/buyer-adapter.mjs');
 const { SELLER_DATA_LABEL } = await import('../../src/seller-output.mjs');
 const { createBuyerServer } = await import('../../src/server.mjs');
 
@@ -88,6 +88,10 @@ test('a declined or expired order-record answer tells the buyer in plain words t
 });
 
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
+const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
+const DECLINED = 'You declined the order record. It was not sent to the network. Nothing was paid.';
+const EXPIRED = 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.';
+const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** The registered tools of a server over `buyer`. */
 const registerBuyer = async (sub, buyer) => connectTools(sub, createBuyerServer({
   buyer,
@@ -119,12 +123,51 @@ test('registered buy leaves the recorded-order sentence unwrapped while the comm
   });
 });
 
-test('registered buy leaves Start step fixed sentences unwrapped for their view states and keeps a seller copy of approval_declined wrapped', async t => {
-  const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
-  const DECLINED = 'You declined the order record. It was not sent to the network. Nothing was paid.';
-  const EXPIRED = 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.';
-  const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+test('a fixed Start sentence leaves unwrapped only in its own view state', async t => {
+  let shown;
+  const call = await registerBuyer(t, { buy: async () => shown, resume: async () => shown, status: async () => shown });
+  const messageOf = async (message, [status, stage, cls, code, retry]) => {
+    shown = { purchaseId: 'pur_' + 'c'.repeat(16), status, stage, approvals: { 1: 'approved', 2: 'none' }, labels: { network: 'genesis ' + 'd'.repeat(64) }, outcome: { class: cls, code, retry, transportInvoked: true }, next: 'none', message };
+    const { isError, structuredContent } = await call('dacs_buy', { listingId: 'fixture-report', version: 1, seller: 'did:demos:agent:' + 'a'.repeat(64) });
+    assert.equal(isError, false);
+    return structuredContent.message;
+  };
+  // The own state of each sentence, and states that differ from it in what their name says.
+  for (const [sentence, own, others] of [
+    [ORDER_RECORDED, ['agreement_pending', 'agreement-anchored', 'progress', 'agreement_pending', 'none'], {
+      'the order is not recorded': ['agreement_pending', 'agreement-signing', 'progress', 'agreement_pending', 'none'],
+      'the payment was handed over': ['payment_handoff', 'agreement-anchored', 'progress', 'agreement_pending', 'none'],
+      'the outcome is unknown': ['awaiting_approval', 'agreement-anchored', 'unknown', 'agreement_pending', 'none'],
+      'the purchase has ended': ['awaiting_approval', 'agreement-anchored', 'progress', 'order_recorded_never_paid', 'none'],
+    }],
+    [PAGE_ENDED, ['agreement_pending', 'agreement-signing', 'unknown', 'buyer_operation_refused', 'none'], {
+      'the order is recorded': ['agreement_pending', 'agreement-anchored', 'unknown', 'buyer_operation_refused', 'none'],
+      'another code': ['agreement_pending', 'agreement-signing', 'unknown', 'seller_unavailable', 'none'],
+      'the purchase is held': ['agreement_pending', 'agreement-signing', 'held', 'buyer_operation_refused', 'none'],
+      'another status': ['awaiting_approval', 'agreement-signing', 'unknown', 'buyer_operation_refused', 'none'],
+    }],
+    [UNSENT_ENDED, ['cancelled', 'agreement-signing', 'refused', 'seller_unavailable', 'none'], {
+      'the order is recorded and waits for its payment': ['awaiting_approval', 'agreement-anchored', 'progress', 'awaiting_approval', 'none'],
+      'the order is recorded': ['cancelled', 'agreement-anchored', 'refused', 'seller_unavailable', 'none'],
+      'the purchase goes on': ['agreement_pending', 'agreement-signing', 'refused', 'seller_unavailable', 'none'],
+      'the outcome is unknown': ['cancelled', 'agreement-signing', 'unknown', 'seller_unavailable', 'none'],
+      'an ending with a text of its own': ['cancelled', 'agreement-signing', 'refused', 'cancelled_unpaid', 'none'],
+    }],
+  ]) for (const text of [sentence, `${sentence} ${KEPT}`]) {
+    assert.equal(await messageOf(text, own), text);
+    for (const [name, state] of Object.entries(others)) assert.equal((await messageOf(text, state)).label, SELLER_DATA_LABEL, `${name}: ${text}`);
+  }
 
+  await t.test('the sentence of a declined page needs the view that this buyer made for it', async sub => {
+    const bought = async options => { const world = await createStartWorld(sub, { answer: page => page.kind === 'start' ? 'approve' : 'deny' }); options?.(world); return world.buyer.buy(world.requestOf()); };
+    const declined = await bought(), refused = await bought(world => world.seller.refuse('begin', { status: 409, error: 'approval_declined', message: DECLINED }));
+    const own = { status: 'cancelled', outcomeClass: 'refused', retry: 'explicit-new', isPostCreate: false, ending: null };
+    const has = (source, more) => startOwnTexts({ code: 'approval_declined', view: { ...own, ...more }, source }).includes(DECLINED);
+    assert.deepEqual([has(declined), has(declined, { retry: 'none' }), has({ ...declined }), has(refused)], [true, false, false, false]);
+  });
+});
+
+test('registered buy leaves Start step fixed sentences unwrapped for their view states and keeps a seller copy of approval_declined wrapped', async t => {
   await t.test('recorded order', async sub => {
     const view = await buyRegistered(sub, { onAnchor: () => 'approve' });
     assert.equal(view.status, 'awaiting_approval');
