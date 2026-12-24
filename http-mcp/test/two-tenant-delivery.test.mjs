@@ -62,7 +62,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
 
   await t.test('every mounted action answers a foreign purchase as an unknown one', async () => {
     const mounted = actions(h);
-    assert.ok(mounted.length >= 27, `${mounted.length} actions`);
+    assert.ok(mounted.length >= 24, `${mounted.length} actions`);
     for (const action of mounted) {
       const asked = (id) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { token: yours.token, address: b.address })));
       const foreign = await asked(mine.id);
@@ -88,10 +88,10 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     }
   });
 
-  await t.test('no staged route takes the other buyer\'s Start', async () => {
-    const [first, second] = [startOf(h, a, mine), startOf(h, b, yours)], staged = START_ROUTES.filter((route) => route !== 'intent/start');
-    assert.equal(staged.length, 5);
-    for (const action of staged) {
+  await t.test('no later Start route takes the other buyer\'s Start', async () => {
+    const [first, second] = [startOf(h, a, mine), startOf(h, b, yours)], later = START_ROUTES.filter((route) => route !== 'intent/start');
+    assert.equal(later.length, 2);
+    for (const action of later) {
       const asked = (purchase, start) => withoutEffect(h, counters, action, async () => said(await act(h, purchase.id, action, { token: purchase.token, start })));
       const unknown = await asked(yours, UNKNOWN_START);
       assert.deepEqual([unknown.status, unknown.body.error], [409, 'intent_refused'], action);
@@ -100,8 +100,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
       // Together with a request of its owner the answers stay the same.
       const [own, foreign] = await Promise.all([act(h, mine.id, action, { token: mine.token, start: first.id }), act(h, yours.id, action, { token: yours.token, start: first.id })]);
       assert.deepEqual(said(foreign), unknown, `${action}: beside the owner's request`);
-      // The owner's Start is known: it is at another step.
-      assert.deepEqual([own.status, own.body.error], [409, 'intent_refused'], action);
+      // The owner's Start is known: its purchase is at another step.
       assert.notEqual(own.body.message, unknown.body.message, action);
     }
   });

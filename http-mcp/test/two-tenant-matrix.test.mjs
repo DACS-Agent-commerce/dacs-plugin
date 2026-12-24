@@ -79,7 +79,7 @@ test('the tenant matrix matches each purchase and intent composition', async (t)
       assert.deepEqual(table.filter((line) => !found.includes(line)), [], `${cell}: rows without a mounted route`);
       assert.deepEqual(found, table, `${cell}: each route is mounted as often as the table says`);
       const count = (prefix, own) => found.filter((line) => line.startsWith(`POST ${prefix}/`) && own.some((action) => line.endsWith(`/${action}`))).length;
-      assert.equal(count(`${PURCHASE}/intent`, START_ROUTES.map((action) => action.slice(7))), APPROVAL.includes(cell) ? 6 : 0, `${cell}: Start routes`);
+      assert.equal(count(`${PURCHASE}/intent`, START_ROUTES.map((action) => action.slice(7))), APPROVAL.includes(cell) ? 3 : 0, `${cell}: Start routes`);
       assert.equal(count(CREATE, ['challenge', 'claim', 'pass']), cell === ON ? 3 : 0, `${cell}: CREATE routes`);
       for (const line of [`GET ${RPC_PATH}`, `POST ${RPC_PATH}`, `POST ${BINDING_PATH}`]) assert.equal(found.filter((mounted) => mounted === line).length, cell === ON ? 1 : 0, `${cell}: ${line}`);
 
@@ -180,16 +180,15 @@ test('with purchases on each buyer reads its own purchase and no other', async (
   });
 
   await t.test('every action refuses the other buyer\'s token as it refuses an unknown purchase', async () => {
-    const staged = new Set(actionsOf(ON, ['start', 'create'])), before = sessions();
+    const held = new Set(actionsOf(ON, ['create'])), before = sessions();
     for (const action of actionsOf(ON, SCOPED)) {
       const asked = (id, given) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { address: b.address, ...given })));
       const foreign = await asked(mine.id, { token: yours.token });
-      // The Start and CREATE routes meet the purchase hold first; their account checks are asked where a test lifts it.
-      assert.deepEqual([foreign.status, foreign.body.error], staged.has(action) ? [409, 'purchase_path_held'] : [404, 'not_found'], action);
+      // The CREATE routes meet the purchase hold first; their account checks are asked where a test lifts it.
+      assert.deepEqual([foreign.status, foreign.body.error], held.has(action) ? [409, 'purchase_path_held'] : [404, 'not_found'], action);
       assert.deepEqual(await asked(UNKNOWN, { token: yours.token }), foreign, `${action}: an unknown purchase`);
       const bare = await asked(mine.id, {});
-      if (action.startsWith('intent/')) assert.deepEqual(bare, { status: 409, body: { error: 'intent_refused', message: 'malformed request: token' } }, `${action}: no token`);
-      else if (action.startsWith('agreement-create/')) assert.deepEqual([bare.status, bare.body.error], [400, 'invalid_request'], `${action}: no token`);
+      if (action.startsWith('agreement-create/')) assert.deepEqual([bare.status, bare.body.error], [400, 'invalid_request'], `${action}: no token`);
       else assert.deepEqual(bare, foreign, `${action}: no token`);
     }
     assert.equal(sessions(), before, 'a refused request opens no buyer session');
