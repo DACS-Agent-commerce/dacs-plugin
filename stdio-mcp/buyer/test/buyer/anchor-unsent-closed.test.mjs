@@ -72,6 +72,10 @@ test('a restart after the closing mark of a signed order record sends nothing an
   const { world, id } = await marked(t);
   const { home } = world;
   await world.close();
+  // A start that cannot end the purchase either holds it at the same place.
+  const again = await reopen(t, home, { hooks: { 'service.retireUnsentAgreementPlan': () => { throw coded('store_unavailable'); } } });
+  assert.deepEqual([await standing(again, id), sentOf(again.effects())], [stillHeld({ status: 'agreement_rejected', writeState: 'unsent', heldStep: 'anchor-readback-unavailable' }), NOTHING]);
+  await again.close();
   const next = await reopen(t, home);
   assert.deepEqual([await standing(next, id), sentOf(next.effects()), next.node.included.length], [released('agreement_rejected'), NOTHING, 0]);
   await assertBuysNext(next, id);
@@ -118,7 +122,7 @@ test('a start that stops at any save of its release is followed by one that fini
   });
 });
 
-test('a claimed order record stays held while the wallet history shows a request, or while its ledger does not agree', async t => {
+test('a claimed order record stays held while the wallet history shows a request, its ledger does not agree, or the client has its Agreement', async t => {
   const seed = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' });
   await t.test('the wallet history shows a request', async t => {
     const records = [{ artifactHash: 'a'.repeat(64), passId: 'p1', state: 'confirm-started', kind: 'create' }], home = copyHome(t, seed), file = `${home}/wallet.purchases.json`, text = readFileSync(file, 'utf8');
@@ -134,6 +138,14 @@ test('a claimed order record stays held while the wallet history shows a request
   await t.test('the ledger does not agree', async t => {
     const home = copyHome(t, seed), world = await reopen(t, home, { skipReconcileRun: true }), { id } = world.newest(), file = `${home}/wallet.purchases.json`, text = readFileSync(file, 'utf8');
     world.ledger.settle(world.ledger.keyedAll().find(({ stage }) => stage === 'anchor').key, 'TEST-lost', { priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n }, { release: true });
+    assert.equal(await world.journal.withLock(owner => world.reconciliation.release(owner, id)), false);
+    assert.deepEqual([readFileSync(file, 'utf8'), (await standing(world, id)).status], [text, 'agreement_pending']);
+    await assertBlocksNext(world, id);
+    await world.close();
+  });
+  await t.test('the client has its Agreement', async t => {
+    const home = copyHome(t, seed), world = await reopen(t, home, { skipReconcileRun: true }), { id } = world.newest(), file = `${home}/wallet.purchases.json`, text = readFileSync(file, 'utf8');
+    world.changeSaved(protocol => { protocol.agreement = { anchorReceipt: { hash: 'a'.repeat(64) } }; });
     assert.equal(await world.journal.withLock(owner => world.reconciliation.release(owner, id)), false);
     assert.deepEqual([readFileSync(file, 'utf8'), (await standing(world, id)).status], [text, 'agreement_pending']);
     await assertBlocksNext(world, id);
