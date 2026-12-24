@@ -11,6 +11,8 @@ const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world
 const { pageWallet } = await import('./helpers/page-wallet.mjs');
 const { fetchRequest, releaseWorld, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
+const { tokenFrom } = await import('./helpers/flows.mjs');
+const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 
 const UNKNOWN = /Payment status: unknown\. Do not pay again\./;
 // What no text may say about a payment that nobody has read back yet.
@@ -151,6 +153,39 @@ test('after a restart the page\'s recheck of a paid purchase only reads', async 
   assert.deepEqual(answers.map(({ operation, verification }) => [operation.status, verification.outcome]), Array(4).fill(['settled_verified', 'readback_only']));
   assert.deepEqual(await kept(), before);
   assert.deepEqual(before.left, sentOnce(hash));
+});
+
+test('after a restart a purchase nobody approved is not paid by a check or a repeated request, and a new purchase pays once', async (t) => {
+  const w = await startToDeliveryWorld(t, { settings: { purchaseLimits: { ...PURCHASE_LIMITS, maxUnpaidPerAccount: 3, maxUnpaidPerWallet: 3 } } }), p = await pageWallet(w);
+  const { operation: { id }, approvalUrl } = await w.prepare('waiting'), order = { id, token: tokenFrom(approvalUrl) }, { accountId, wallet } = w.buyer;
+  // The seller's commitment is saved, and the purchase waits for its buyer's approval.
+  const { state } = w.purchase(order).operation, at = new Date().toISOString();
+  Object.assign(state.protocol, { stage: 'seller-committed', commitment: { contentHash: 'c'.repeat(64), committedAt: at, verifiedAt: at } });
+  w.h.app.db.prepare("UPDATE operations SET status = 'awaiting_approval', state = ? WHERE id = ?").run(JSON.stringify(state), id);
+  await w.restartApp();
+  const { purchases } = w.h.app.services, sellers = w.counters.sellerRequests;
+  const unpaid = (what) => assert.deepEqual([w.status(order), w.coordinates(order), w.counters.sellerRequests], ['awaiting_approval', null, sellers], what);
+  for (const ask of [async (work) => [await work(), await work()], (work) => Promise.all([work(), work()])]) {
+    for (const { operation } of await ask(() => purchases.verifyDeal({ accountId, operationId: id, attachOnly: true }))) assert.equal(operation.status, 'awaiting_approval');
+    unpaid('the automatic check');
+    const refused = { handoff: {}, challenge: { address: wallet }, approve: { challengeId: 'chl_unknown', signature: '00'.repeat(64) } };
+    for (const [action, given] of Object.entries(refused)) {
+      for (const { status, body } of await ask(() => w.route(order, action, given))) assert.deepEqual([status, body.error, body.payload ?? null], [409, 'recovery_held', null], action);
+      unpaid(action);
+    }
+    for (const { body } of await ask(() => w.route(order, 'protocol/recheck'))) assert.equal(body.payload ?? null, null);
+    unpaid('the recheck');
+    for (const read of await ask(() => w.statusTools(order))) for (const { status } of Object.values(read)) assert.equal(status, 'awaiting_approval');
+    unpaid('the status tools');
+  }
+  assert.deepEqual(left(w, p), NOTHING_SENT);
+  // The next purchase's own Agreement CREATE is the first of its two transactions, and its one payment the second.
+  const next = await w.handedOut('next');
+  assert.deepEqual(left(w, p), { ...NOTHING_SENT, nodeCalls: { confirmTx: 1, broadcastTx: 1 } });
+  const answer = await p.pay(next);
+  assert.equal((await p.report(next, answer)).status, 'settled_verified');
+  assert.deepEqual(left(w, p), { ...sentOnce(answer.data.hash), nodeCalls: { confirmTx: 2, broadcastTx: 2 } });
+  unpaid('the paid purchase beside it');
 });
 
 test('reading the payment status while buying is off or the purchase is held changes nothing and answers unknown when it cannot be read', async (t) => {
