@@ -142,7 +142,7 @@ their link there.
 These rules apply to the purchase flow once funded purchases open.
 
 - **Repeat calls of the same Listing.** Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status, which is not checked on the network, and does not continue the purchase.
-- **Starting a second purchase.** Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.
+- **Starting a second purchase.** Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected`, `claim-rejected`, `evidence-rejected`, `delivery-rejected` or `bundle-rejected`), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.
 - **Reading versus continuing.** `dacs_purchase_status` only reads one saved purchase by `purchaseId`; it asks for no approval and sends nothing. Continuing an existing purchase is not built in this version (`dacs_buy` takes a `purchaseId` alone for it, and `resume` refuses with `resume_unbuilt`).
 - **The seller receipt before Pay.** Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay itself is not built in the buyer adapter yet (a Start ends once the order is recorded).
 
@@ -175,9 +175,9 @@ both cases.
 ## Two approvals
 
 `dacs_buy` takes `listingId`, `version`, `seller`, and an optional boolean
-`new_purchase` (left out, it is `false`; a repeated call returns the first purchase
-of that Listing, and `new_purchase: true` starts another purchase of it on
-purpose). It is built around two separate local approvals, **Start** and **Pay**,
+`new_purchase` (left out, it is `false`; a repeated call returns the purchase of that
+Listing that was started without `new_purchase`, and `new_purchase: true` starts
+another purchase of it on purpose). It is built around two separate local approvals, **Start** and **Pay**,
 though Start and Pay are not built yet (after the first approval the buyer stops
 with `start_stage_unbuilt`, and resume refuses with `resume_unbuilt`). Funded
 purchases are closed, so keystore mode checks the input (`buy_input_invalid`) and
@@ -217,9 +217,9 @@ its `purchaseId`. No tool lists purchases.
 When the server cannot tell whether a step took effect, the purchase view never
 reports `result`, never marks the purchase paid from local records, and does not
 repeat the step. It usually reports `outcome.class: 'unknown'` with
-`retry: 'resume'`. Three other classes can also mean that something is still open:
+`retry: 'resume'`. Other classes can also mean that something is still open:
 `held` after a stop that came later than earlier work, `suspended` when a stop was
-recorded, and `readback-only`, for example `ended_record_unknown` when a purchase has
+recorded, `not-started` or `refused` with `retry: 'resume'`, and `readback-only`, for example `ended_record_unknown` when a purchase has
 ended and this computer cannot tell whether its order was recorded. No tool on
 this server resumes or settles an unknown purchase (`resume` refuses with
 `resume_unbuilt`).

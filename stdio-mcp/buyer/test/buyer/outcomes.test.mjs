@@ -508,5 +508,17 @@ test('an open purchase never answers retry explicit-new and maps it to resume wi
     const endedView = saved({ status: 'agreement_rejected', history: events(...START) }).view({ clientResult: given, historyMark: 3 });
     assert.deepEqual([endedView.outcome, endedView.next], [{ ...expected, retry: 'explicit-new' }, 'none'], `${name} ended view`);
   }
-  assert.equal(outcome({ answerClass: 'not-started', code: 'seller_not_ready' }, some).retry, 'resume');
+  const later = { answerClass: 'not-started', code: 'seller_not_ready' };
+  for (const [purchaseEnded, retry] of [[undefined, 'resume'], [false, 'resume'], [true, 'explicit-new']]) assert.equal(outcome(later, some, { purchaseEnded }).retry, retry, `earlier work, ended ${purchaseEnded}`);
+});
+
+test('an ended purchase with a recorded suspension shows its end and offers no resume', () => {
+  const protocol = { sellerSuspension: { id: 'TEST', cause: 'seller_stopped', path: '/', at: '' } }, history = events(...START, 'seller_suspended');
+  const shown = purchase => {
+    const { outcome: { class: cls, code, retry }, next } = saved({ history, ...purchase, protocol: { ...protocol, ...purchase.protocol } }).view();
+    return [cls, code, retry, next];
+  };
+  for (const status of ['payment_failed', 'payment_mismatch', 'terms_changed', 'superseded', 'agreement_rejected']) assert.deepEqual(shown({ status }), ['readback-only', status, 'none', 'none']);
+  assert.deepEqual(shown({ status: 'settled_verified', protocol: { stage: 'delivery-rejected' } }), ['readback-only', 'settled_verified', 'none', 'none']);
+  for (const status of ['agreement_pending', 'awaiting_approval', 'payment_uncertain']) assert.deepEqual(shown({ status }), ['suspended', 'seller_stopped', 'resume', 'resume']);
 });

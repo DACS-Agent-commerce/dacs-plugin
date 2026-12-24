@@ -70,7 +70,7 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const cause = CAUSES.find(known => known === given?.causeCode), more = cause && { cause };
   if (isUnsent) return outcome('refused', code, 'none', more);
   if (!answer || (hasEarlier && answer[0] === 'refused')) return outcome('unknown', code, 'resume', more);
-  const retry = answer[1] === 'explicit-new' && (hasEarlier || purchaseEnded === false) ? 'resume' : answer[1];
+  const retry = answer[1] === 'explicit-new' && purchaseEnded !== true && (hasEarlier || purchaseEnded === false) ? 'resume' : answer[1];
   return outcome(answer[0], code, retry, more);
 }
 

@@ -195,6 +195,7 @@ function parseRepeatSection(rawSection: string): { opening: string; bullets: Map
   for (const line of lines.slice(1)) {
     const match = line.match(/^- \*\*([^*]+)\*\*\s+(.+)$/);
     assert.ok(match, `unexpected line in "${REPEAT_HEADING}": ${line}`);
+    assert.ok(!bullets.has(match[1]!), `second bullet with the title "${match[1]}" in "${REPEAT_HEADING}"`);
     bullets.set(match[1]!, match[2]!.replace(/\s+/g, ' '));
   }
   return { opening, bullets };
@@ -232,6 +233,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
     'Reading versus continuing.',
     'The seller receipt before Pay.',
   ]);
+  assert.throws(() => parseRepeatSection(`${opening}\n- **Starting a second purchase.** Another text.\n${rawSection.trim().split('\n').slice(1).join('\n')}`), assert.AssertionError);
 
   const repeatBullet = bullets.get('Repeat calls of the same Listing.');
   assert.equal(
@@ -242,7 +244,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const secondBullet = bullets.get('Starting a second purchase.');
   assert.equal(
     secondBullet,
-    "Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.",
+    "Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected`, `claim-rejected`, `evidence-rejected`, `delivery-rejected` or `bundle-rejected`), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.",
   );
 
   const statusBullet = bullets.get('Reading versus continuing.');
@@ -255,6 +257,17 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const builtBullet = `${READ_ONLY_STATUS_SENTENCE} Continuing an existing purchase uses the resume flow.`;
   assert.throws(() => assertResumeHonesty(staleBullet, staleBullet, builtAdapter), assert.AssertionError);
   assert.doesNotThrow(() => assertResumeHonesty(builtBullet, builtBullet, builtAdapter));
+});
+
+test('buyer guide names the purchase that a repeated call returns and every class that can leave something open', () => {
+  const guide = read(GUIDE);
+  const flat = (heading: string) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' ');
+  assert.ok(flat('Two approvals').includes(
+    '(left out, it is `false`; a repeated call returns the purchase of that Listing that was started without `new_purchase`, and `new_purchase: true` starts another purchase of it on purpose)',
+  ));
+  assert.ok(flat('Check a purchase').includes(
+    "Other classes can also mean that something is still open: `held` after a stop that came later than earlier work, `suspended` when a stop was recorded, `not-started` or `refused` with `retry: 'resume'`, and `readback-only`, for example",
+  ));
 });
 
 test('buyer guide states the seller receipt range rule, single Start reservation, and no obsolete claims or second spending cap', () => {
