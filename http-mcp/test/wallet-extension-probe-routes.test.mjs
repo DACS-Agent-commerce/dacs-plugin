@@ -42,7 +42,8 @@ const legacy = {
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
   // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
-  'portal.js': '16c2200f5ee68d9bbfa85dae9e569958f2d8c008822f135bd0a4c4f1586b4529',
+  // Fence-wait timeouts never prove nothing was sent, and an unknown-outcome view ends any unsent proof.
+  'portal.js': 'f0e6b734632daa4c633c5d4b09891ad523517a67cf1bf7a38c2fe7bb0ea6b487',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

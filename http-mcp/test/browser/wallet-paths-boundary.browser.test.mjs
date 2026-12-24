@@ -264,6 +264,8 @@ test('lost confirmation and broadcast answers close their stages without retry',
   }
 });
 
+import { setImmediate as turn } from 'node:timers/promises';
+import { FENCE_TIMEOUT_MS } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
 import { readFile } from 'node:fs/promises';
 import { transactionWallet as wallet } from '../helpers/tp1-transaction-wallet.mjs';
 import { memoryAnchorJournal, digest } from '../helpers/dacs-storage-anchor-wallet-fixture.mjs';
@@ -1388,5 +1390,146 @@ test('a browser that clears wallet storage mid-send or lacks strict durability k
     assert.match(text + log, /may have been sent|Do not pay again/);
   } finally {
     w.restore();
+  }
+});
+
+test('the page keeps the warning for unreadable records, same-lane concurrency and fence timeouts, and says nothing was sent when another tab works on another purchase', async (t) => {
+  const TERMS_HASH = 'a'.repeat(64);
+  const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
+  const NOT_SENT = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: purchase.';
+  const NATIVE = { protocol: { stage: 'agreement-anchored', nativePayment: {} } };
+  const DIRECT = { status: 'payment_handoff', verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN };
+  const holdPhases = (w, ...names) => {
+    const held = Object.fromEntries(names.map((name) => [name, { reached: Promise.withResolvers(), go: Promise.withResolvers() }]));
+    w.phase = async (phase) => { held[phase]?.reached.resolve(); await held[phase]?.go.promise; };
+    return held;
+  };
+  async function warmConnect(w) {
+    w.declined = true;
+    try { assert.equal((await w.send()).error.code, 'user_rejected'); } finally { w.declined = false; }
+  }
+  async function separateTab(w) {
+    const { indexedDB, journal, locks } = w, own = indexedDB.restart(), ownLocks = locks.tab();
+    Object.assign(w, { indexedDB: own, journal: memoryAnchorJournal(), locks: ownLocks });
+    const session = await w.tab();
+    Object.assign(w, { indexedDB, journal, locks });
+    return session;
+  }
+  async function openPage(w) {
+    const address = w.request.content.from, to = w.request.content.to, amountOs = w.request.content.amount;
+    const domain = { mode: 'public-chain-read', network: w.binding.network, chainIdentity: w.binding.chainIdentity };
+    const terms = { buyer: { wallet: address }, listing: { listingId: 'TEST', version: 1, contentHash: 'x' },
+      seller: { claim: 'TEST-seller', payee: to }, price: { amount: '2.5', amountOs }, domain,
+      network: w.binding.network, rail: 'demos-native:DEM', approvalExpiresAt: Date.now() + 100000 };
+    const shared = tabStorage();
+    saveApproval({ storage: shared, id: 'purchase', terms, termsHash: TERMS_HASH, address });
+    const h = portalHarness({ status: 'approved', evidence: NATIVE }, async (path, _body, enrich) => {
+      if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', evidence: NATIVE }), payload: w.request } };
+      return { ok: true, data: enrich({ evidence: NATIVE, ...DIRECT }) };
+    }, { auto: false, shared, approval: false, domain, fixture: { id: 'purchase', address, terms, termsHash: TERMS_HASH } });
+    let reply = null;
+    h.context.fakeProvider.writeProfile = () => w.session.getWriteProfile();
+    h.context.fakeProvider.setRelayAccess = () => {};
+    h.context.fakeProvider.request = async (req) => {
+      h.wallet.push(req);
+      const answer = await w.session.request(req);
+      if (req.method === 'sendTransaction') reply = answer;
+      return answer;
+    };
+    await h.start('purchase');
+    const flow = h.document.getElementById('flow');
+    const click = () => flow.querySelectorAll('button').find((button) => button.text === 'Send payment from wallet').fire('click');
+    return { click, shared, reply: () => reply, text: () => flow.text, log: () => h.document.getElementById('log').text,
+      buttons: () => flow.querySelectorAll('button').map((button) => button.text), wallet: h.wallet };
+  }
+  function checkUnknownPage(page, label) {
+    const text = page.text(), log = page.log();
+    assert.match(text, /This payment may have been sent/, label);
+    assert.ok(text.includes(PAYMENT_UNKNOWN), `${label}: ${text}`);
+    assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid|Send payment from wallet/, label);
+    assert.deepEqual(page.buttons(), ['Check this payment in your wallet'], label);
+    assert.deepEqual(JSON.parse(page.shared.getItem('dacs:payment:purchase')), { nonce: 1, txHash: null }, label);
+  }
+
+  // 1. Unreadable wallet history before signing answers hashless outcome_unknown and keeps the warning.
+  const unreadable = await wallet(t, 'pay');
+  try {
+    unreadable.indexedDB.failReads();
+    const page = await openPage(unreadable);
+    await page.click();
+    assert.deepEqual([page.reply().error.code, page.reply().data.state, page.reply().data.hash], ['outcome_unknown', 'unknown', undefined]);
+    assert.deepEqual([unreadable.inputs, unreadable.posts], [[], []]);
+    checkUnknownPage(page, 'unreadable history');
+  } finally {
+    unreadable.restore();
+  }
+
+  // 2. Another tab holding this payment's lane lock causes a decline here to answer unknown and keep the warning.
+  const sameLane = await wallet(t, 'pay');
+  try {
+    await warmConnect(sameLane);
+    const otherSession = await separateTab(sameLane);
+    const { bind } = holdPhases(sameLane, 'bind');
+    const other = sameLane.send(sameLane.effect, otherSession);
+    await bind.reached.promise;
+    sameLane.declined = true;
+    const page = await openPage(sameLane);
+    await page.click();
+    assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'user_rejected', 'unknown']);
+    checkUnknownPage(page, 'same-lane concurrent tab');
+    bind.go.resolve();
+    assert.equal((await other).success, true);
+  } finally {
+    sameLane.restore();
+  }
+
+  // 3. A fence-wait timeout answers outcome_unknown with cause tp1_fence_timeout and keeps the warning.
+  const timedOut = await wallet(t, 'pay');
+  try {
+    await warmConnect(timedOut);
+    const otherSession = await separateTab(timedOut);
+    const { bind, signature } = holdPhases(timedOut, 'bind', 'signature');
+    const other = timedOut.send({ ...timedOut.effect, operationId: 'other' }, otherSession);
+    await bind.reached.promise;
+    const page = await openPage(timedOut);
+    const beforeLocks = timedOut.locks.requests;
+    const pending = page.click();
+    for (let i = 0; i < 1000 && timedOut.locks.requests === beforeLocks; i += 1) await turn();
+    assert.equal(timedOut.locks.requests, beforeLocks + 1);
+    timedOut.clock.advance(FENCE_TIMEOUT_MS - 3000);
+    bind.go.resolve();
+    await signature.reached.promise;
+    timedOut.clock.advance(3000);
+    await pending;
+    assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'tp1_fence_timeout', 'unknown']);
+    checkUnknownPage(page, 'fence wait timeout');
+    signature.go.resolve();
+    assert.equal((await other).success, true);
+  } finally {
+    timedOut.restore();
+  }
+
+  // 4. Another tab working on a different purchase does not hold this payment's own lane lock, so a decline here proves nothing was sent.
+  const otherPurchase = await wallet(t, 'pay');
+  try {
+    await warmConnect(otherPurchase);
+    const otherSession = await separateTab(otherPurchase);
+    const { bind } = holdPhases(otherPurchase, 'bind');
+    const other = otherPurchase.send({ ...otherPurchase.effect, operationId: 'other' }, otherSession);
+    await bind.reached.promise;
+    otherPurchase.declined = true;
+    const page = await openPage(otherPurchase);
+    await page.click();
+    assert.deepEqual([page.reply().error.code, page.reply().data], ['user_rejected', { lane: otherPurchase.lane, state: 'held' }]);
+    assert.equal(page.text().split(NOT_SENT).length - 1, 1, page.text());
+    assert.ok(!page.text().includes(PAYMENT_UNKNOWN) && !page.log().includes(PAYMENT_UNKNOWN));
+    assert.doesNotMatch(page.text() + page.log(), /may have been sent|Do not pay again|Send payment from wallet/);
+    assert.deepEqual(page.buttons(), []);
+    assert.deepEqual(page.shared.notes(), []);
+    assert.equal(page.wallet.filter((req) => req.method === 'readEffectHistory').length, 1);
+    bind.go.resolve();
+    assert.equal((await other).success, true);
+  } finally {
+    otherPurchase.restore();
   }
 });
