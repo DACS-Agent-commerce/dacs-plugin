@@ -118,7 +118,7 @@ async function countWalletSignatures(t, onMessageSigned) {
  * `password({dir, stateDir})` returns the settings that say where the keystore's password is. With `isDefaultKeystore` the keystore lies where
  * the server looks for it when `DEMOS_KEYSTORE` is unset. `moreListings` are the IDs of further Listings of the same seller, `enroll(request)` may
  * change the node's answer about a seller, `settings` are more settings of the purchase, and `around` wraps parts of the factory (factory-parts.mjs).
- * `reopen()` closes the factory and builds a new one over the same files.
+ * `reopen()` closes the factory and builds a new one over the same files, `later(ms)` moves the clock on.
  */
 async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
@@ -405,7 +405,8 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, offers, factory, network, port, reopen, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
+  const later = ms => { offset += ms; };
+  return { dir, stateDir, keystorePath, address, clock, later, node, sigs, seller, offers, factory, network, port, reopen, disconnect, links, visits, request, purchaseConfig, budgetLedger, serverTools };
 }
 
 const NO_PASSWORD = {
@@ -1318,5 +1319,62 @@ test('a seller request reads the current approval at each stop check', async t =
     assert.equal(answer.value?.outcome.code, code, inspect(answer));
     assert.deepEqual(w.seller.requests, isAtPage ? [] : ['begin', 'bootstrap', 'identity', contextChallenge], 'nothing more is sent to the seller');
     assert.deepEqual([w.sigs, w.node.broadcasts], [{ messages: isAtPage ? 1 : 3, logins: 0, transactions: 0 }, 0], 'and nothing more is signed');
+  });
+});
+
+test('the signed seller session ends when the purchase approval ends', async t => {
+  /** A world whose session policy goes through `policy(own, operation)`. */
+  const withPolicy = (t, policy, more = {}) => createFactoryWorld(t, { ...more, around: { createSourceDemoSellerTransport: (make, given) => make({ ...given, sessionPolicyFor: operation => policy(given.sessionPolicyFor, operation) }) } });
+  const invalid = { code: 'seller_delegation_invalid' }, endAt = approvalExpiresAt => ({ terms: { approvalExpiresAt } }), iso = ms => new Date(ms).toISOString();
+  await t.test('thirty minutes after the purchase was prepared', async t => {
+    let P, asked = 0;
+    const w = await withPolicy(t, (own, operation) => { asked++; return own(operation); }, { answer({ kind }) {
+      // The purchase is prepared at P and approved four minutes later. A page stays open for five.
+      if (kind === 'start') { w.clock.now = now; w.later(P + 240_000 - now()); }
+      return 'approve';
+    } }), { now } = w.clock;
+    P = now();
+    w.clock.now = () => P;
+    const { id } = await buyOnce(w), { readers } = await w.factory.get(), operation = readers.operation(id), { sessionBegin, sessionDelegation } = operation.state.protocol, end = P + 1_800_000;
+    assert.ok(now() >= P + 240_000, 'the session began four minutes after P');
+    assert.equal(operation.terms.approvalExpiresAt, iso(end));
+    const signedProof = JSON.parse(sessionBegin.buyerProofMessage.slice(sessionBegin.buyerProofMessage.indexOf('{')));
+    assert.deepEqual([sessionBegin.scope.expiresAt, sessionBegin.proofPayload.expiresAt, signedProof.expiresAt, sessionDelegation.payload.expiresAt], [end, end, end, end], 'the request, its signed proof and the signed delegation');
+    assert.equal(asked, 1);
+
+    // The policy itself, ten minutes after P.
+    const T = P + 600_000, { sessionPolicyFor } = parts.made.createSourceDemoSellerTransport.given[0];
+    w.clock.now = () => T;
+    assert.deepEqual(sessionPolicyFor(operation), { expiresAt: end });
+    assert.deepEqual(sessionPolicyFor(endAt(iso(T + 1))), { expiresAt: T + 1 }, 'any end after now');
+    for (const wrong of [undefined, null, end, 'soon', '', iso(T), iso(T - 1)]) assert.throws(() => sessionPolicyFor(endAt(wrong)), invalid, String(wrong));
+    for (const wrong of [undefined, {}]) assert.throws(() => sessionPolicyFor(wrong), invalid);
+    for (const wrong of [NaN, -1, T + 0.5, Infinity, String(T)]) { w.clock.now = () => wrong; assert.throws(() => sessionPolicyFor(operation), invalid, `a clock that says ${wrong}`); }
+    w.clock.now = now;
+  });
+  for (const [name, change] of Object.entries({
+    'a clock without a time': (w, own, operation) => { const { now } = w.clock; w.clock.now = () => NaN; try { return own(operation); } finally { w.clock.now = now; } },
+    'an approval that ends now': (w, own, operation) => { const { now } = w.clock, T = now(); w.clock.now = () => T; try { return own({ ...operation, ...endAt(iso(T)) }); } finally { w.clock.now = now; } },
+  })) await t.test(name, async t => {
+    const w = await withPolicy(t, (own, operation) => change(w, own, operation)), { adapter, readers } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.equal(answer.code ?? answer.value.outcome.code, 'seller_delegation_invalid', inspect(answer));
+    assert.deepEqual([w.sigs, w.seller.requests, w.node.confirms, w.node.broadcasts], [{ messages: 0, logins: 0, transactions: 0 }, [], 0, 0], 'nothing was signed or sent');
+    assert.equal(readers.operation(savedRows(t, w).lastId()).state.protocol.sessionBegin ?? null, null, 'and no request was saved');
+  });
+  await t.test('after a restart', async t => {
+    let asked = 0;
+    const w = await withPolicy(t, (own, operation) => { asked++; return own(operation); });
+    w.seller.before('begin', () => { throw new TypeError('fetch failed'); });
+    const { adapter, readers } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    const id = savedRows(t, w).lastId(), { sessionBegin } = readers.operation(id).state.protocol, signed = { ...w.sigs };
+    assert.deepEqual([answer.value?.outcome.class, asked, w.seller.requests, signed.messages], ['unknown', 1, ['begin'], 1], inspect(answer));
+    w.later(60_000);
+    const next = await w.reopen(), { service } = parts.made.createBuyerAdapter.given[0];
+    const { message } = await service.agreementBeginRequest({ operationId: id, token: next.readers.token(id), address: w.address });
+    assert.equal(message, sessionBegin.buyerProofMessage);
+    assert.deepEqual(next.readers.operation(id).state.protocol.sessionBegin, sessionBegin, 'the saved request and its end are the same');
+    assert.deepEqual([asked, w.seller.requests, w.sigs], [1, ['begin'], signed], 'the policy was not asked again, and nothing was signed or sent');
   });
 });
