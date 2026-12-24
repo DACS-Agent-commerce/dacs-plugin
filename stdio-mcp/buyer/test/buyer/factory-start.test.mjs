@@ -996,3 +996,35 @@ test('only a pinned operator list admits a seller on testnet', async t => {
   }
   assert.deepEqual([w.sigs, w.seller.requests, w.links], [{ messages: 0, logins: 0, transactions: 0 }, [], []], 'no answer signed, asked the seller or opened a page');
 });
+
+/** Everything the files of a world hold, as one text. */
+const filesOf = ({ dir }) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(file => file.isFile()).map(file => readFileSync(join(file.parentPath, file.name), 'latin1')).join('\n');
+
+test('a payee outside the allowed list is refused and both checks are the same function', async t => {
+  // Every other test of this file buys without a list.
+  const other = '0x' + 'c'.repeat(64);
+  for (const [name, { list, setting, isAllowed }] of Object.entries({
+    'a list with another payee': { list: [other], isAllowed: false },
+    'an empty list': { list: [], isAllowed: false },
+    'a setting with the payee in upper case and without its prefix': { setting: `${other},${SELLER.address.slice(2).toUpperCase()}`, isAllowed: true },
+  })) await t.test(name, async t => {
+    const w = await createFactoryWorld(t, { settings: list ? { recipientAllowlist: list } : {}, password: () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, ...(setting && { DEMOS_RECIPIENT_ALLOWLIST: setting }) }) });
+    const { adapter } = await w.factory.get(), checks = ['createApprovalGuard', 'createBuyerAdapter'].map(part => parts.made[part].given[0].assertPayeeAllowed);
+    assert.ok(typeof checks[0] === 'function' && checks[0] === checks[1], 'the guard and the adapter ask the same function');
+    // The list was read once. What its caller adds later changes nothing.
+    list?.push(SELLER.address);
+    const before = w.budgetLedger().remainingToday(), answer = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    if (isAllowed) {
+      assert.equal(answer.value?.status, 'awaiting_approval', inspect(answer));
+      assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [1, 1]);
+    } else {
+      assert.equal(answer.code, 'purchase_payee_not_allowed', inspect(answer));
+      assert.deepEqual([w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests, w.links], [{ messages: 0, logins: 0, transactions: 0 }, 0, 0, [], []], 'nobody was asked, and nothing was signed or sent');
+      assert.deepEqual([w.budgetLedger().remainingToday(), w.budgetLedger().keyedAll()], [before, []], 'nothing is reserved');
+    }
+    await w.factory.close();
+    const files = filesOf(w).toLowerCase();
+    assert.ok(files.includes(w.address.slice(2)) && !files.includes(other.slice(2)), 'the files name the wallet, and no address of the list');
+  });
+});
