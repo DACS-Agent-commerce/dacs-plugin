@@ -43,11 +43,11 @@ function feeReader(networkFeeOs) {
 
 /** Adds `wallet`'s linked account and its purchase 'purchase', whose Agreement is ready to sign. */
 export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'testnet' }) {
-  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt });
+  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt, linkId: 'link-challenge' });
   const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId: 'job-purchase' } };
   db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
-  db.prepare("INSERT INTO wallets VALUES (?, 'acct-relay', 'ed25519', ?, 'link-challenge')").run(wallet.address, new Date(at).toISOString());
+  db.prepare('UPDATE wallets SET linked_at = ? WHERE address = ?').run(new Date(at).toISOString(), wallet.address);
 }
 
 /** The purchase `id` as the operation store returns it, or undefined. */

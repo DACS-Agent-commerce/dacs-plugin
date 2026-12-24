@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { startDevnetHarness } from './helpers/devnet-purchase-harness.mjs';
 import { addSeller } from './dacs-loopback-fixture.test.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
+import { openWalletLink } from './helpers/wallet-link.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { launchTestChrome, openRecordedPage, createCleanupStack, freshPassword, uiCreate, uiUnlock, UI, assertNoSecrets } from './helpers/embedded-wallet-fixtures.mjs';
 import { DEVNET_PURCHASE_PROFILE, DEVNET_HELD_GATES } from '../src/dacs/devnet-purchase-consumer.mjs';
@@ -39,7 +40,7 @@ test('Chrome (simulated): built-in wallet trusted approvals complete the purchas
   };
   const buyer = await linkedUser(h), other = await linkedUser(h);
   const password = freshPassword();
-  await page.goto((await tool(h, buyer, 'start_wallet_link')).linkUrl);
+  await openWalletLink(page, await tool(h, buyer, 'start_wallet_link'));
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   await walletUi.getByRole('button', { name: /^(create wallet|unlock)$/i }).first().waitFor({ timeout: 15000 });
   const address = await uiCreate(walletUi, password);
