@@ -1103,11 +1103,11 @@ test("the purchase verifier wrapper registers the verdict's own content hash and
   atNode = null;
   assert.deepEqual(noted.splice(0), [pinOf(second), pinOf(first)], 'each check registers its own Listing');
 
-  // A Listing that cannot be bought: its bytes on the chain are not the ones that the Directory shows.
+  // A Listing that cannot be bought: the Directory and the chain show the same title, which is not the signed one.
   const { listing } = first;
   first.listing = { ...listing, offering: { ...listing.offering, title: 'Another title' } };
   const verdict = await settle(check());
-  assert.notEqual(verdict.value?.transactable, true, inspect(verdict));
+  assert.deepEqual(verdict.value?.checks.filter(({ ok }) => !ok).map(({ name }) => name), ['standard-reader-verified'], inspect(verdict));
   first.listing = listing;
   assert.deepEqual(noted, []);
 
@@ -1136,14 +1136,14 @@ test('the new purchase check calls the same wrapped verifier instance the protoc
 
 test('each enrollment reader closes once', async t => {
   const opened = [];
-  let atOpen = null, atProof = null;
+  let atOpen = null, atRead = null, atProof = null;
   const w = await createFactoryWorld(t, { enroll: () => atProof?.(), around: { openStdioEnrollmentSource(make, given) {
     const source = make(given);
     return { async openEnrollmentReader(...asked) {
       await atOpen?.();
       const reader = await source.openEnrollmentReader(...asked), seen = { claim: asked[0], closed: 0 };
       opened.push(seen);
-      return { entriesFor: (...args) => reader.entriesFor(...args), close() { seen.closed++; return reader.close(); } };
+      return { async entriesFor(...args) { await atRead?.(); return reader.entriesFor(...args); }, close() { seen.closed++; return reader.close(); } };
     } };
   } } });
   await w.factory.get();
@@ -1159,20 +1159,23 @@ test('each enrollment reader closes once', async t => {
   assert.equal(await discover(), 'enrollment_unverified');
   closedOnce(1, 'a proof that fails');
 
-  // The factory closes while one reader is being opened and another one reads.
-  const gates = { open: Promise.withResolvers(), proof: Promise.withResolvers() }, reached = { open: Promise.withResolvers(), proof: Promise.withResolvers() };
-  atProof = () => { reached.proof.resolve(); return gates.proof.promise; };
+  // The factory closes while one reader is being opened and another one has a read that does not end.
+  const gates = { open: Promise.withResolvers(), read: Promise.withResolvers() }, reached = { open: Promise.withResolvers(), read: Promise.withResolvers() };
+  t.after(() => { gates.open.resolve(); gates.read.resolve(); });
+  atProof = null;
+  atRead = () => { reached.read.resolve(); return gates.read.promise; };
   const reading = discover();
-  await reached.proof.promise;
+  await reached.read.promise;
   atOpen = () => { reached.open.resolve(); return gates.open.promise; };
   const opening = discover();
   await reached.open.promise;
   const closing = w.factory.close();
   gates.open.resolve();
-  gates.proof.resolve();
-  const answers = await Promise.all([reading, opening, closing]);
-  assert.ok(answers.slice(0, 2).every(code => code !== null), 'a factory that closes admits nobody');
-  closedOnce(2, 'a factory that closes');
+  await closing;
+  assert.deepEqual(opened.map(({ closed }) => closed), [1, 1], 'the close of the factory closes both, although neither read has ended');
+  gates.read.resolve();
+  assert.ok((await Promise.all([reading, opening])).every(code => code !== null), 'a factory that closes admits nobody');
+  closedOnce(2, 'a read that ends after the close');
   assert.notEqual(await discover(), null);
   assert.deepEqual(opened, [], 'a closed factory opens no reader');
 });
