@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setImmediate} from 'node:timers/promises';
+import {isDeepStrictEqual} from 'node:util';
 import {TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
 import * as client from '@kynesyslabs/dacs-client';
 import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -520,6 +521,45 @@ test('a newly committed wallet journal reopens once with its checked paid histor
   assert.deepEqual((await second.entries()).map(([, record]) => record), rows, 'opening adds no row');
   await restarted.withLock(owner => recordWalletJournalIdentity(restarted, owner, first.journalId));
   assert.deepEqual(readFileSync(w.file), bytes, 'the same name is not written again');
+});
+
+test('the largest journal records reopen whole and an extra byte leaves them unchanged', async t => {
+  const record = (name, length) => ({purchaseId: 'pur_ABCDEFGHIJKLMNOP', data: name.padStart(length, 'x')}), sizeOf = value => Buffer.byteLength(JSON.stringify(value));
+  assert.equal(sizeOf(record('', 0)), 47);
+  // This test is about the limits and the bytes that are read back, so its thousands of writes do not wait for the disk.
+  const {exec} = DatabaseSync.prototype;
+  t.mock.method(DatabaseSync.prototype, 'exec', function unhurried(sql) { if (sql === 'BEGIN IMMEDIATE') exec.call(this, 'PRAGMA synchronous = OFF'); return exec.call(this, sql); });
+  await t.test('256 KiB in each of 128 records, for the wallet and for its history', async t => {
+    const w = await sendWorld(t), first = await w.open(), rows = new Map(['native/', 'eb/'].flatMap(space => Array.from({length: 128}, (_, i) => [`${space}${i}/`.padEnd(512, 'k'), record(`the end of ${space}${i}`, 262_097)])));
+    assert.ok([...rows].every(([key, value]) => Buffer.byteLength(key) === 512 && sizeOf(value) === 262_144));
+    for (const [key, value] of rows) await first.put(key, value);
+    first.close();
+    /** Every record as it was written, read one by one and together. A difference is too long to print. */
+    async function isWhole(when) {
+      const restarted = w.another();
+      await restarted.open();
+      const handle = await w.open({recordIdentity: () => assert.fail('a known journal is not recorded again')}, restarted);
+      assert.equal(handle.journalId, first.journalId);
+      for (const [key, value] of rows) assert.ok(isDeepStrictEqual(await handle.get(key), value), `${when}: ${key.slice(0, 12)}`);
+      assert.ok(isDeepStrictEqual(await handle.entries(), [...rows]), `${when}: all records`);
+      return handle;
+    }
+    const second = await isWhole('after a restart'), [key] = rows.keys();
+    for (const [name, code, more, value] of [
+      ['a key of 513 bytes', 'journal-invalid', key + 'k', {}],
+      ['a value of 262,145 bytes', 'journal-capacity', key, record('longer', 262_098)],
+      ['one more record of the wallet', 'journal-capacity', 'native/more', {}],
+      ['one more record of the history', 'journal-capacity', 'eb/more', {}],
+    ]) await assert.rejects(second.put(more, value), {code}, name);
+    second.close();
+    (await isWhole('after the refusals')).close();
+  });
+  await t.test('4,096 small records', async t => {
+    const w = await sendWorld(t), journal = await w.open();
+    for (let i = 0; i < 4096; i++) await journal.put(`native/${i}`, {i});
+    await assert.rejects(journal.put('native/4096', {i: 4096}), {code: 'journal-capacity'});
+    assert.deepEqual(await journal.entries(), Array.from({length: 4096}, (_, i) => [`native/${i}`, {i}]));
+  });
 });
 
 /** A process that dies while it holds the lane. Its lock row stays, and `isProvable: false` also removes its lease file. */
