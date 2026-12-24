@@ -33,7 +33,7 @@ A held purchase remains read-back-only, with five exceptions. A purchase whose p
 the server verifies after the restart leaves the hold (see the last section). The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
 that no wallet fetched it, also after a restart, and also after a changed wallet
-link while no payment was handed out. The buyer's No, or the end of its time,
+link while no payment was handed out. While buying is open, the buyer's No, or the end of its time,
 also ends an open held purchase when no wallet fetched its Agreement request.
 The buyer can also withdraw the approval of a held purchase, which only saves
 the withdrawal. From the chat (`cancel_wallet_handoff`), behind the purchase hold,
@@ -91,13 +91,13 @@ another way it refuses, says that it is already cancelled, and the hold stays.
 
 A purchase without a row was prepared by a version that did not write one with it. No row is added
 later. Startup holds it with the cause `recovery_row_missing`, and every purchase action on it refuses
-with `recovery_held`, with or without a restart. Taking an approval back and the buyer's No on the
-purchase page are not refused. The No keeps its own rules and texts: it ends such a purchase while no
-wallet has fetched its Agreement request, and opening the page after the time to approve ends it under
-the same condition. The refusal, `get_purchase_status`, `verify_deal`, a repeated `prepare_purchase`
+with `recovery_held`, with or without a restart. Taking an approval back is not refused. While buying is
+open, the buyer's No on the purchase page is not refused either. It keeps its own rules and texts: it
+ends such a purchase while no wallet has fetched its Agreement request, and opening the page after the
+time to approve ends it under the same condition. The refusal, `get_purchase_status`, `verify_deal`, a repeated `prepare_purchase`
 and the purchase page say that the purchase was started with an earlier version, that it is held, cannot
-go on and cannot be cancelled from the chat, that the No can end it, and that the server does not know
-whether something was signed or paid. The warnings that a wallet may have the request and that a purchase
+go on and cannot be cancelled from the chat, that the No can end it (said only while buying is open), and
+that the server does not know whether something was signed or paid. The warnings that a wallet may have the request and that a purchase
 is on hold after a restart stay beside it. In the status answers and on the page, a purchase whose payment
 is verified keeps its own text.
 
@@ -133,7 +133,8 @@ wallet journal and decides on a copy of the purchase first.
   of the next check. A CREATE that is not found leaves the journal unchanged and stays held, and
   opening failures return `chain_unavailable`. Without a matching signed lane record there is nothing to
   read back: the recheck refuses with `recovery_held`, as for every other held purchase, and the try does
-  not count.
+  not count. The refusal says that the purchase is on hold after a restart, that a wallet may have its
+  request, and that it must not be started or paid a second time.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
   constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no

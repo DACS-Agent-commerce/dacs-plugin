@@ -31,7 +31,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { EARLIER_VERSION_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
+import { WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -424,7 +424,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...extra,
   });
   const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, deliveryOpen, earlierVersion } = shown,
-    told = earlierVersion ? EARLIER_VERSION_TEXT : deliveryOpen ? deliveryOpenText(operation.id, { held: purchasePathHeld() }) : null) => ({
+    told = earlierVersion ? earlierVersionText({ held: purchasePathHeld() }) : deliveryOpen ? deliveryOpenText(operation.id, { held: purchasePathHeld() }) : null) => ({
     ...answerView(operation, {}, sellerIdentity, shown),
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
@@ -446,12 +446,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const readOnly = Boolean(stopGuard?.rawStopped());
     if (readOnly) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
     else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
-    const recheckWork = async () => {
-      const held = !readOnly && restartCheck ? await restartCheck.recheck(operation) : null;
-      if (held) return { operation: purchases.portalOperation(operation.id, req.body?.token),
-        verification: { outcome: held.outcome, ...(held.retryAfterMs != null ? { retryAfterMs: held.retryAfterMs } : {}) } };
-      return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, ...(readOnly ? {} : { txHash: req.body?.txHash, attachOnly: true }) });
-    };
+    const recheckWork = () => purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, ...(readOnly ? {} : { txHash: req.body?.txHash, attachOnly: true }) });
     const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',recheckWork),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
     // Both routes can join the same poll. Check this caller before showing even a retained result.
     purchases.portalOperation(operation.id, req.body?.token);

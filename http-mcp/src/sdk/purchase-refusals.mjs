@@ -17,8 +17,13 @@ export const WALLET_RELEASE_STATES = Object.freeze(['free', ...Object.keys(RELEA
 // The statuses with a payment that may have been sent. The client allows a cancel at the first and the last.
 export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
 
-/** The text of a purchase from before recovery rows were written by `prepare`. The server doesn't know how far it got, so it says no more. */
-export const EARLIER_VERSION_TEXT = 'This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat. While no wallet has fetched its request, you can end it with No on its page. The server does not know whether something was signed or paid for it. Do not pay again.';
+/**
+ * Returns the text of a purchase from before recovery rows were written by `prepare`. The server doesn't know how far it got, so it
+ * says no more. `held` is the purchase hold, which refuses the No.
+ */
+export const earlierVersionText = ({ held = false } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
+/** The text of a refused step of a purchase that is held after a restart. */
+export const RESTART_HELD_TEXT = 'This purchase is on hold after a restart. A wallet may have its request. Do not start or pay it a second time.';
 
 /** Returns the fixed text of a purchase refusal code, or null for a code that keeps the client's message. */
 export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : null);

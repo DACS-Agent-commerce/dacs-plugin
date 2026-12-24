@@ -11,13 +11,14 @@ import './helpers/lift-purchase-hold.mjs';
 
 const installedClient = await import('@kynesyslabs/dacs-client');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
-const { EARLIER_VERSION_TEXT, deliveryOpenText, outcomeUnknownText } = await import('../src/sdk/purchase-refusals.mjs');
+const { deliveryOpenText, earlierVersionText, outcomeUnknownText } = await import('../src/sdk/purchase-refusals.mjs');
 const { LISTING, SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { tool, toolRaw } = await import('./helpers/flows.mjs');
 const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { postJson, recoveryRow, recoveryWorld } = await import('./helpers/switch-on-world.mjs');
 
+const EARLIER_VERSION_TEXT = earlierVersionText();
 const WORKER = fileURLToPath(new URL('./fixtures/prepare-row-worker.mjs', import.meta.url));
 const LATER_ACTIONS = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
 const MISSING = { code: 'recovery_held', message: EARLIER_VERSION_TEXT, details: { cause: 'recovery_row_missing' } };
