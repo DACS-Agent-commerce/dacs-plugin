@@ -19,13 +19,13 @@ import { OperationError } from '../operations.mjs';
 import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
 import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
-import { RELAY_PHASES, RelayAccessError, handoffExpiry } from '../wallet/relay-access.mjs';
+import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
 import { savedEvidenceView, savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
 import { createStopStateRouter } from './stop-state.mjs';
-import { WritesStopped } from '../stop-guard.mjs';
+import { WritesStopped, createStopOwner } from '../stop-guard.mjs';
 import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
@@ -229,21 +229,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     body.message = savedField(body.message);
     return { status, body };
   };
-  const authorizeStop = (req, token) => {
-    try {
-      let operation = null;
-      try { operation = purchases.portalOperation(req.params.id, token); }
-      catch (error) {
-        if (error?.code !== 'not_configured' || !operations) return null;
-        operation = operations.getByHandoff(req.params.id, token);
-        if (!operation || operation.kind !== 'purchase' || !(handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now()))) return null;
-      }
-      if (!operation || operation.id !== req.params.id) return null;
-      if (accounts && accounts.walletOwner(operation.terms?.buyer?.wallet) !== operation.accountId) return null;
-      return operation.id;
-    } catch { return null; }
-  };
-  const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError, authorize: authorizeStop }) : (_req, _res, next) => next();
+  const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError, authorize: createStopOwner({ purchases, operations, accounts, now }) }) : (_req, _res, next) => next();
   if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, stopMiddleware);
   if (stopGuard && startIntents) router.post(GUARDED_START_ROUTES, stopMiddleware);
   const resumeExplicit = (req, route) => {

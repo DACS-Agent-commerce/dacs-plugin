@@ -423,7 +423,7 @@ async function assembleApp(options, cleanup) {
         ...native, timeline: purchaseSteps, startIntents, createDelivery, journal, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
       agreementCreate: createDelivery
-        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
+        ? Object.freeze({ delivery: createDelivery, challenges, purchases, operations: ops, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
         : null,
     });
     const portalRouter = routerFactories.portal(routeInputs.portal);
