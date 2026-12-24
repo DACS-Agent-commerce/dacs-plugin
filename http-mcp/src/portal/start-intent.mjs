@@ -51,6 +51,8 @@ const OPENS = { begin: 'begin', 'reuse-delegation': 'delegation', accepted: 'sig
 const UNFINISHED = { plan_in_progress: 'plan_in_progress', agreement_context_held: 'context_attempt_pending' };
 
 const refused = (reason) => new OperationError('intent_refused', `${reason}. Start again to go on from the saved steps.`);
+// A purchase past its time that nothing has ended yet: it may still have an unknown outcome, and no new Start goes on with it.
+const timeOver = () => new OperationError('intent_refused', 'The time to approve this purchase is over. Open the saved purchase to see where it stands.');
 const malformed = (field) => new OperationError('intent_refused', `malformed request: ${field}`);
 const notConfigured = (part, cause) => new OperationError('not_configured', `this server cannot run the purchase start: ${part} is unavailable`, undefined, { cause });
 const unfinished = (code, cause) => Object.assign(new OperationError(code, 'this step has not finished; ask again without a new signature', undefined, { cause }), { httpStatus: 202 });
@@ -179,8 +181,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {
-      if (saved(operation).bootstrapEnd || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed'
-        || (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now())))) throw refused('the purchase ended or moved on');
+      if (saved(operation).bootstrapEnd || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed') throw refused('the purchase ended or moved on');
+      if (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now()))) throw timeOver();
       return operation;
     }
     // The body and the purchase hold come before any read of the purchase.

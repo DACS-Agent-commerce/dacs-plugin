@@ -216,7 +216,9 @@ test('an agreement_pending purchase whose time is over and that ranOut did not e
   });
   const openExpiry = world.row().expiresAt;
   world.clock.at += 31 * MINUTE;
-  assert.deepEqual(refused(await world.start()), REFUSED, 'elapsed by the server clock');
+  const elapsed = await world.start();
+  assert.deepEqual(refused(elapsed), REFUSED, 'elapsed by the server clock');
+  assert.equal(elapsed.body.message, 'The time to approve this purchase is over. Open the saved purchase to see where it stands.');
   assert.deepEqual([endedCalls, reserved, world.record()], [1, 0, null]);
   world.quiet();
   world.clock.at -= 31 * MINUTE;
@@ -233,6 +235,16 @@ test('an agreement_pending purchase whose time is over and that ranOut did not e
   world.write({ expires_at: openExpiry });
   const started = await world.start();
   assert.deepEqual([started.status, started.body.start.intent.id, reserved], [200, 'reserved-start-id', 1]);
+});
+
+test('a purchase in a later status past its time is refused by its own Start record, not as one that still waits for its Agreement', async (t) => {
+  const world = await stagedWorld(t);
+  world.write({ status: 'awaiting_approval' });
+  world.clock.at += 31 * MINUTE;
+  const answer = await world.start();
+  assert.deepEqual(refused(answer), REFUSED);
+  assert.match(answer.body.message, /^this purchase start expired\./);
+  assert.deepEqual([world.actions(), world.sends, world.nonces], [[], [], []], 'no client step, seller message or nonce read');
 });
 
 test('a missing buyer binding after the purchase closed or its link ended answers 409 or 404 and not 503', async (t) => {
