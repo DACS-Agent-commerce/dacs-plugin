@@ -95,7 +95,10 @@ test('a restart ends an unsent Start only after its saved deadline and only when
   const seedId = seedProbe.newest().id, seedDeadline = Date.parse(seedProbe.newest().expiresAt);
   // The real reconciliation gate must not hold a bound, never-claimed CREATE after restart.
   assert.equal(seedProbe.reconciliation.heldStep(seedId), null);
+  assert.deepEqual((await seedProbe.saved(seedId)).held, BOTH);
   await seedProbe.close();
+  /** No stage is held any more, and the ledger freed each one once. */
+  const assertFreedOnce = (saved, ended) => assert.deepEqual([ended.diagnostics.reservation, saved.held, saved.debits.map(({ settlements }) => settlements.length)], ['released', [], [1, 1]]);
 
   await t.test('ends: case 1 (anchor page open), case 2 (after recordPreparedWrite), pre-capture bound, case 3 (before reserve), case 4 (budget refusal)', async t => {
     // Case 2 from seed copy
@@ -108,9 +111,10 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       const saved = await w.saved(seedId);
       assert.deepEqual([ended.status, saved.approval1.closed, w.count('service.retireUnsentAgreementPlan'), ended.diagnostics?.plan, w.count('adapter.walletFor'), sentOf(w.effects())], ['expired', true, 1, 'retired', 0, NOTHING]);
       assert.ok(!JSON.stringify(saved.slots).includes('exactCreate'));
-      const bytesAfter = readFileSync(w.journalFile, 'utf8');
+      assertFreedOnce(saved, ended);
+      const after = durableState(w);
       await rs({ purchaseId: seedId, operationId: seedId, stage: 'cleanup' });
-      assert.equal(readFileSync(w.journalFile, 'utf8'), bytesAfter);
+      assert.deepEqual(durableState(w), after);
     }
     // Case 1 (anchor page open), pre-capture bound, case 3 (before reserve)
     for (const [label, job] of [
@@ -131,7 +135,13 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       assert.deepEqual([ended.status, saved.approval1.closed, w.count('adapter.walletFor'), sentOf(w.effects())], ['expired', true, 0, NOTHING], label);
       if (label === 'pre-capture bound') assert.deepEqual([saved.held, w.count('lane.releaseUnsentStart')], [[], 1], label);
       if (label.startsWith('case 3')) assert.deepEqual([saved.held, w.count('lane.releaseUnsentStart')], [[], 0], label);
-      if (label.startsWith('case 1')) assert.equal(w.count('service.retireUnsentAgreementPlan'), 1);
+      if (label.startsWith('case 1')) {
+        assert.equal(w.count('service.retireUnsentAgreementPlan'), 1);
+        assertFreedOnce(saved, ended);
+        const after = durableState(w);
+        await rs({ purchaseId: id, operationId: id, stage: 'cleanup' });
+        assert.deepEqual(durableState(w), after);
+      }
     }
     // Case 4: budget refusal after Approval 1 is recorded (intents closed-refused, zero debits).
     {

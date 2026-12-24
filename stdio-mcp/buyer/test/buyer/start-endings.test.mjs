@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
-import { anchorPages, assertHeld, assertReleased, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, assertHeld, assertReleased, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, ONE_CREATE, REFUSAL, refuseRelease, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
 
@@ -16,7 +16,7 @@ const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)
 /** The seller does not take up the first request, so the start ends right after its reservation. */
 const refuseBegin = world => { world.seller.refuse('begin', REFUSAL); };
 
-test('a seller refusal at begin accept or a declined anchor page ends Start with nothing sent and closes Approval 1, and frees both reserved stages when no CREATE was asked for', async t => {
+test('a seller refusal at begin accept or a declined anchor page ends Start, closes Approval 1 and releases both reserved stages with nothing sent', async t => {
   const ENDS = ['service.cancel', 'service.retireUnsentAgreementPlan', 'guard.closeBinding', 'lane.releaseUnsentStart'], endsOf = world => world.names(...ENDS);
   await each(t, {
     async 'a seller refusal'(t) {
@@ -43,6 +43,13 @@ test('a seller refusal at begin accept or a declined anchor page ends Start with
     async 'a declined page, and the plan cannot be retired'(t) {
       const run = await runStart(t, { onAnchor: () => 'deny', before(world) { world.on('service.retireUnsentAgreementPlan', () => { throw coded('agreement_plan_busy'); }); } });
       assert.deepEqual([run.view?.outcome.code, run.view?.diagnostics.plan, endsOf(run.world), run.saved.approval1.closed], ['approval_declined', 'agreement_plan_busy', ENDS, true]);
+      // The plan that stays in the wallet says nothing about the amounts. The client's own record does.
+      assert.deepEqual([run.view.diagnostics.reservation, run.saved.held], ['released', []]);
+    },
+    async 'a declined page, and the lane refuses the release'(t) {
+      const run = await runStart(t, { onAnchor: () => 'deny', before: refuseRelease });
+      assertUnsent(run, 'approval_declined', { isKept: true });
+      assert.deepEqual(endsOf(run.world), ENDS);
     },
     async 'another caller cancels the purchase before its page opens'(t) {
       const run = await runStart(t, { before(world) {
@@ -52,8 +59,8 @@ test('a seller refusal at begin accept or a declined anchor page ends Start with
       assert.deepEqual([run.operation.status, anchorPages(run.world).length, sentOf(run.effects), run.saved.approval1.closed], ['cancelled', 0, NOTHING, true]);
       assert.deepEqual(endsOf(run.world), ENDS);
       assert.equal(run.world.history(run.id).filter(type => type === 'protocol_wallet_anchor_not_issued').length, 1);
-      assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
-      assertSaysKept(run.view);
+      assert.deepEqual([run.view.diagnostics.reservation, run.saved.held], ['released', []]);
+      assert.doesNotMatch(run.view.message ?? '', /still counts/);
     },
     async 'yes on the CREATE page at the last moment when the client saves expiry before the claim'(t) {
       const run = await runStart(t, {
@@ -69,8 +76,8 @@ test('a seller refusal at begin accept or a declined anchor page ends Start with
         onAnchor: () => 'approve',
       });
       assert.deepEqual([run.operation.status, sentOf(run.effects), run.saved.approval1.closed], ['expired', NOTHING, true]);
-      assert.equal(run.view.diagnostics.reservation, 'purchase_release_unproven');
-      assertSaysKept(run.view);
+      assert.deepEqual([run.view.diagnostics.reservation, run.saved.held], ['released', []]);
+      assert.doesNotMatch(run.view.message ?? '', /still counts/);
     },
   });
 });
@@ -125,7 +132,8 @@ test('a purchase whose records do not match is shown as held at each end of its 
   };
   await each(t, {
     async 'a declined page, with both amounts kept'(t) {
-      const run = await runStart(t, { onAnchor: () => 'deny', before: unmatched });
+      // The lane frees nothing while the journal and the ledger do not match.
+      const run = await runStart(t, { onAnchor: () => 'deny', before(world) { unmatched(world); refuseRelease(world); } });
       assertHold(run);
       assert.deepEqual([run.view.diagnostics, sentOf(run.effects)], [{ ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }, NOTHING]);
     },
