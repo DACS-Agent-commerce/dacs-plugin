@@ -30,7 +30,7 @@ async function countSignatures(t) {
 /**
  * Create the world. `inputs` replaces inputs of the opener.
  * - open(owner, step) is the opener itself and walletFor(owner, step) the function a step frame calls. `trace` has each check of a pass as
- *   `guard:phase` or `reservation:phase`. While `lane.unbound` is true, walletFor's lane alone says that a stage is not bound.
+ *   `guard:phase` or `reservation`, and `save:phase` where the pass waits for the guard's save. While `lane.unbound` is true, walletFor's lane alone says that a stage is not bound.
  * - openStep(owner, more) registers a step under Approval 1 and opens its wallet, and register(owner, options) only registers one. `step(more)` are
  *   the step's own fields.
  * - payStep(owner, options) opens a payment step up to its permit. `claim()`, `check()` and `request()` are what a caller does inside its pass,
@@ -45,7 +45,7 @@ export async function createProductionOpenerWorld(t, { inputs = {} } = {}) {
     stepFeeCeilings(asked) { fees.calls.push(asked); return { sessionCeilingOs: fees.limitOs, passCeilingOs: fees.limitOs }; },
     readOperation(id) { reads.push(id); return world.readOperation(id); }, ...inputs };
   const open = stepWallet.createStepSessionOpener(given);
-  const guard = { ...world.guard, finalCheck(input) { trace.push(`guard:${input.phase}`); return world.guard.finalCheck(input); } };
+  const guard = { ...world.guard, startSending(input) { trace.push(`save:${input.phase}`); return world.guard.startSending(input); }, finalCheck(input) { trace.push(`guard:${input.phase}`); return world.guard.finalCheck(input); } };
   const walletFor = createWalletFor({ guard, openStepSession: open, lane: { ...world.lane, egressAllowed(request) {
     trace.push('reservation');
     if (lane.unbound) throw Object.assign(new Error('purchase_reservation_unbound'), { code: 'purchase_reservation_unbound' });
@@ -54,7 +54,7 @@ export async function createProductionOpenerWorld(t, { inputs = {} } = {}) {
   t.after(() => given.closer.close?.());
 
   const step = (more = {}) => ({ purchaseId: PURCHASE, operationId: PURCHASE, priceOs: world.priceOs, stages: ['anchor'], deadlineAt: world.clock.now() + STEP_MS, approval: 1,
-    approve: world.guard.approve, synchronousChecks: [world.guard.finalCheck, () => {}], ...more });
+    approve: world.guard.approve, startSending: world.guard.startSending, synchronousChecks: [world.guard.finalCheck, () => {}], ...more });
   async function openStep(owner, more) {
     await world.openApproval1(owner, world.binding1(PURCHASE));
     const { registration, stillCovers } = world.openStep(owner, { stages: ['anchor'] });

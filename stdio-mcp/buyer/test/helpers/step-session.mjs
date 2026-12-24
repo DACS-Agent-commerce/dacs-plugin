@@ -195,7 +195,7 @@ export function createStepSessionRig(t, { clock, guards, home, seller = SELLER, 
           const pass = composition.effectPass({
             fence, deadline: clock.now() + PASS_MS, synchronousChecks, feeCeilingOs, context: passContext(),
             refreshAuthority: () => assertTp1Binding(composition.binding, owner.currentLocal()),
-            finalStop: async request => { if (guards.effectsStopped()) throw new Error('stopped'); await startSending?.(request); },
+            finalStop: async request => { if (guards.effectsStopped()) throw new Error('stopped'); await startSending(request); },
           });
           passes.push(feeCeilingOs);
           return await composition.runInEffectPass(pass, work);
