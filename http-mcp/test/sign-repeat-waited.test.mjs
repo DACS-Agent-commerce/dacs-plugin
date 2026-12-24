@@ -143,15 +143,23 @@ test('a call gives up after the limit of its wait and changes nothing, and the c
   await challenged(w);
   await pause(w);
   const before = await facts(w), rows = pauseRows(w), calls = asked(w), other = running(w), click = w.stopGuard.beginResume({ operationId: w.purchase.id, route: 'TEST' });
+  let answer;
   try {
     for (const name of ['clicked re-check', 'step-by-step sign']) {
-      const { http, error, message } = await WAYS[name](w);
+      const late = Promise.withResolvers(), timer = setTimeout(late.resolve, 10_000, { error: 'TEST no answer after the limit' });
+      answer = WAYS[name](w);
+      const { http, error, message } = await Promise.race([answer, late.promise]);
+      clearTimeout(timer);
       assert.deepEqual([http, error, message], [409, ...BUSY], name);
       assert.deepEqual([await facts(w), pauseRows(w), asked(w), w.ended], [before, rows, calls, []], name);
     }
     assert.doesNotThrow(() => click.still(), 'no pause was saved for it');
     assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'the first call still runs');
-  } finally { await other.end(); }
+  } finally {
+    await other.end();
+    // A call that did not give up ends now, so the file ends with it.
+    await answer;
+  }
 });
 
 test('the wait has a limit of 30 seconds, and a call that gave up lets no later one overtake the first', async t => {
@@ -168,9 +176,9 @@ test('the wait has a limit of 30 seconds, and a call that gave up lets no later 
   await turn();
   assert.deepEqual([order, settled], [['first'], []]);
   t.mock.timers.tick(1);
-  await second;
   await turn();
   assert.deepEqual([order, settled], [['first'], ['purchase_busy']], 'the third call still waits for the first');
   first.resolve('done');
+  await second;
   assert.deepEqual([await running, await third, order], ['done', 'asked', ['first', 'third']]);
 });

@@ -176,6 +176,11 @@ test('any other signed lane is not retired, and nothing is saved', async (t) => 
     assert.deepEqual([answer.status, answer.body.error], [409, code]);
     assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
   });
+  await t.test('a signed history comes without its hash', async (t) => {
+    const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
+    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: null, history: signedHistory, lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }), { code: RECOVERY });
+    assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
+  });
   await t.test('the lane cannot be read', async (t) => {
     const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
     const unreadable = createAgreementCreateDelivery({ db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: () => { throw new Error('TEST lane unreadable'); }, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false } });
