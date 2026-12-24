@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1034 (verbatim 388, edited 242, changed here 105, added 299).
+Files: 1035 (verbatim 388, edited 242, changed here 105, added 300).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -1059,6 +1059,7 @@ Files: 1034 (verbatim 388, edited 242, changed here 105, added 299).
 | `stdio-mcp/test/unit/confirmation.test.ts` | `f640b29fe6ecd72a4adf79995e9317e04ee6fc5a` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/dacs.test.ts` | `2c47ef0f00fedf5574f4507966d56e211d856931` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added for ordinary, wrong-message and small-order keys on a domain signature |
 | `stdio-mcp/test/unit/directory.test.ts` | `bf9a2096f5d6f36108cf078536d87c053af0ed82` | edited: use the Directory storage-program kind for Listing and revocation marker test anchors |
+| `stdio-mcp/test/unit/entry-tools.test.ts` | `09c04097196c6b7e0aee0511cbeb684552b8062e` | added: starts the plugin entry over stdio and keyless HTTP for each accepted wallet-mode and buyer-wallet-mode combination and checks the exact tool list and the absence of the four buyer tools |
 | `stdio-mcp/test/unit/guard.test.ts` | `21da5541cc58f8fce07313f3c4b821d411134a33` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/keyless-http.test.ts` | `9574b7eaceef3f45a1f00da924317a4532234dbf` | verbatim |
 | `stdio-mcp/test/unit/keystore-and-reads.test.ts` | `d8e40a28f796868c2cd55a0b34f4eb8cb60f67d2` | verbatim |
