@@ -430,7 +430,7 @@ async function withWalletLock(fs, lockPath, fn) {
       if (['EACCES', 'EPERM', 'EROFS'].includes(cause.code)) throw journalError('journal_folder_not_writable', cause);
       throw cause;
     }
-    const token = {held: true};
+    const token = {held: true, isOwn: () => isOpenFile(fs, fd, lockPath)};
     try {
       // The pid is a hint for the operator; the lock holds by the file existing.
       try { fs.writeSync(fd, JSON.stringify({pid: process.pid})); } catch { /* see above */ }
@@ -472,7 +472,8 @@ async function withWalletLock(fs, lockPath, fn) {
  *   frozen document after the directory sync.
  * - withLock(fn, {owner}): runs fn under the lock, reusing an explicit live owner when supplied.
  *   A new lock passes fn a capability only for an initialized journal. It expires on return.
- * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
+ * - isLive(owner) checks that capability, and each time that the lock path still names the held file. isInOwnerCallback(owner) also checks the async context.
+ * - isLockLost() is true while a capability is out and the lock path does not clearly name the held file.
  * - liveView() returns frozen entries and reservation state or throws purchase_lane_owner_required.
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
  * - updateApprovals(owner, transition, newPurchase, purchaseId) returns {revision, unchanged} or rejects on owner or record errors.
@@ -630,7 +631,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   }
   let active;
   const writing = new AsyncLocalStorage();
-  const isLive = owner => !!active?.view && active.owner === owner;
+  const isLockLost = () => !!active && !active.token.isOwn();
+  const isLive = owner => !!active?.view && active.owner === owner && !isLockLost();
   const isInOwnerCallback = owner => isLive(owner) && active.token === heldLocks.getStore()?.get(paths.lock);
   // Lane writes require a live owner. Explicit revision checks also require its callback context.
   function requireOwner(owner, {ownerCode = 'purchase_lane_owner_required', inCallback = false} = {}) {
@@ -746,7 +748,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       try { return await fn(active.owner); } finally { active = undefined; }
     });
   }
-  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals,
+  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isLockLost, isInOwnerCallback, liveView, approvalView, updateApprovals,
     archiveApprovals, archivedApproval, releaseIssuedPayment});
 }
 

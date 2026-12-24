@@ -790,10 +790,17 @@ test("Wallet owners nest explicitly, queue outside callers and expire on return"
 });
 
 test("journal owner callback guard rejects an escaped live owner", async t => {
-  let calls = 0;
+  // The identity of the held lock file is all that these checks may read. Every other call to node:fs counts.
+  let calls = 0, lockFd = null;
+  const isLockRead = (name, target) => (name === 'fstatSync' && lockFd !== null && target === lockFd) || (name === 'lstatSync' && target === paths.lock);
   const counted = Object.fromEntries(Object.entries(fs).map(([k, v]) =>
-    [k, typeof v !== 'function' ? v : (...args) => { calls++; return v(...args); }]));
-  const {journal: j, another} = setup(t, counted), foreign = another();
+    [k, typeof v !== 'function' ? v : (...args) => {
+      if (!isLockRead(k, args[0])) calls++;
+      const result = v(...args);
+      if (k === 'openSync' && args[0] === paths.lock) lockFd = result;
+      return result;
+    }]));
+  const {journal: j, another, paths} = setup(t, counted), foreign = another();
   await j.open();
   const start = Promise.withResolvers(), end = Promise.withResolvers();
   const held = j.withLock(async owner => {
@@ -815,6 +822,32 @@ test("journal owner callback guard rejects an escaped live owner", async t => {
   end.resolve();
   await held;
   assert.equal(j.isInOwnerCallback(owner), false);
+});
+
+test('an owner is live only while the lock path names the held file, and nothing is written after that', async t => {
+  const h = setup(t), {journal: j, paths} = h, moved = paths.lock + '.moved';
+  await j.open();
+  assert.equal(j.isLockLost(), false, 'no lock is held');
+  await j.withLock(async owner => {
+    const before = readFileSync(paths.journal, 'utf8');
+    fs.renameSync(paths.lock, moved);
+    for (const replace of [() => {}, () => writeFileSync(paths.lock, '{"pid":1}')]) {
+      replace();
+      assert.deepEqual([j.isLockLost(), j.isLive(owner), j.isInOwnerCallback(owner)], [true, false, false]);
+      assert.throws(j.liveView, ownerRequired);
+      assert.throws(() => j.approvalView(owner), ownerRequired);
+      await assert.rejects(j.withLock(assert.fail, {owner}), ownerRequired);
+      await assert.rejects(j.updateUnderOwner(owner, assert.fail), ownerRequired);
+    }
+    assert.equal(readFileSync(paths.journal, 'utf8'), before);
+    fs.renameSync(moved, paths.lock);
+    assert.deepEqual([j.isLockLost(), j.isLive(owner)], [false, true], 'the held file is back at its path');
+    // The file goes away while the mutator runs, so the save after it is refused.
+    await assert.rejects(j.updateUnderOwner(owner, () => { fs.renameSync(paths.lock, moved); }), ownerRequired);
+    assert.equal(readFileSync(paths.journal, 'utf8'), before);
+    assert.deepEqual(temps(h.dir), []);
+  });
+  assert.equal(j.isLockLost(), false, 'the lock was given back');
 });
 
 test("Owner writes publish only durable revisions and reconcile an uncertain rename on reacquisition", async t => {

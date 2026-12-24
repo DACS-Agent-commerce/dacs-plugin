@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -84,7 +84,8 @@ async function createBuyerKeystore(dir, fetchImpl, clock, keystorePath) {
   }
 }
 
-/** Count wallet key signatures (both message signs and transaction signs) without weakening anything. `onMessageSigned(count)` runs right after each message signature. */
+/** Count wallet key signatures (both message signs and transaction signs) without weakening anything. `onMessageSigned(count)` runs right after each message signature.
+ * `logins` counts the messages among them that are the client's own node logins, each over one bare hash. */
 async function countWalletSignatures(t, onMessageSigned) {
   const { Demos } = await import('@kynesyslabs/demosdk/websdk');
   const proto = Object.getPrototypeOf(new Demos().crypto);
@@ -92,12 +93,13 @@ async function countWalletSignatures(t, onMessageSigned) {
   const origMsgSign = Demos.prototype.signMessage;
   const origKeySign = proto.sign;
   const txScope = new AsyncLocalStorage();
-  const counts = { messages: 0, transactions: 0 };
+  const counts = { messages: 0, logins: 0, transactions: 0 };
   t.mock.method(Demos.prototype, 'sign', function countedTx(...args) {
     return txScope.run(true, () => Reflect.apply(origTxSign, this, args));
   });
   t.mock.method(Demos.prototype, 'signMessage', function countedMsg(...args) {
     const count = ++counts.messages, signing = Reflect.apply(origMsgSign, this, args);
+    if (/^[0-9a-f]{64}$/.test(args[0])) counts.logins++;
     return onMessageSigned ? signing.then(signed => { onMessageSigned(count); return signed; }) : signing;
   });
   t.mock.method(proto, 'sign', function countedKey(...args) {
@@ -120,6 +122,7 @@ async function createFactoryWorld(t, {
   onPagePrepared = null,
   onBroadcast = null,
   onMessageSigned = null,
+  onNodeRequest = null,
   wrapStopWithClient = null,
   nodeMode = 'answer',
 } = {}) {
@@ -161,6 +164,7 @@ async function createFactoryWorld(t, {
   let statusReads = 0;
 
   async function nodeFetch(input, init) {
+    onNodeRequest?.(init?.body);
     const url = new URL(input?.url ?? input);
     const progLocator = url.pathname.split('/storage-program/')[1];
     if (progLocator) {
@@ -572,6 +576,41 @@ test('a client that leaves right after a wallet signature stops the next request
     assert.deepEqual([w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [number, 0, 0, 0]);
     // The wallet asks for the stop once more before it hands a signature over, so this one stays with it.
     assert.deepEqual([answer.value?.outcome.code, answer.value?.message], ['wallet_signature_refused', KEPT], inspect(answer));
+  });
+});
+
+test('a lock file that is replaced during the last node read before a wallet signature stops that signature', async t => {
+  // The client's node logins are counted apart, because the purchase has no check right before them.
+  const signed = ({ sigs }) => sigs.messages - sigs.logins + sigs.transactions;
+  async function start(t, onRequest) {
+    let w, requests = 0;
+    w = await createFactoryWorld(t, { onNodeRequest(body) { if (w) onRequest(w, ++requests, body && JSON.parse(body).params[0].message); } });
+    const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    return { w, answer };
+  }
+  // A whole Start notes the last node request before each of its four message signatures and before its CREATE signature.
+  const last = [];
+  await t.test('with its own lock a Start makes all five signatures', async t => {
+    const { w, answer } = await start(t, (world, number, message) => { last[signed(world)] = [number, message]; });
+    assert.equal(answer.value?.status, 'awaiting_approval', inspect(answer));
+    assert.deepEqual([w.sigs.messages - w.sigs.logins, w.sigs.transactions, w.node.broadcasts], [4, 1, 1]);
+  });
+  for (const count of [0, 1, 2, 3, 4]) await t.test(`the lock file is replaced before signature ${count + 1}`, async t => {
+    let lock = null;
+    const { w, answer } = await start(t, (world, number, message) => {
+      if (number !== last[count][0]) return;
+      assert.deepEqual([message, signed(world)], [last[count][1], count], 'this is the last read before the signature');
+      lock = `${world.keystorePath}.purchase-lock`;
+      rmSync(lock);
+      putFile(lock, '{"pid":1}');
+    });
+    assert.ok(lock, 'the lock file was replaced');
+    assert.equal(signed(w), count, inspect(answer));
+    assert.deepEqual([w.node.confirms, w.node.broadcasts], [0, 0]);
+    assert.equal(readFileSync(lock, 'utf8'), '{"pid":1}', 'the other lock file stays');
+    const reserved = w.budgetLedger().keyedAll().filter(record => !record.released).map(record => record.stage).sort();
+    assert.deepEqual(reserved, ['anchor', 'payment'], 'the amount stays reserved');
   });
 });
 

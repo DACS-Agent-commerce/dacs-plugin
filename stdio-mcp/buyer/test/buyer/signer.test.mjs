@@ -438,6 +438,50 @@ row('KILL created during the fence read refuses the message signature, because t
   });
 });
 
+/** Put another file at the path of the wallet lock, as a second process would after someone removed the first. */
+const replaceLock = w => {
+  const path = w.keystorePath + '.purchase-lock';
+  fs.rmSync(path);
+  fs.writeFileSync(path, '{"pid":1}');
+};
+row('a lock file that is replaced during the fence read refuses every message signature', async t => {
+  for (const kind of MESSAGE_KINDS) {
+    const w = await createWorld(t);
+    await inStep(w, approvalOf(kind), async ({owner, purchase}) => {
+      const input = await w.input(purchase, kind);
+      w.onFence = () => replaceLock(w);
+      await refuses(w, 'purchase_lane_owner_required', () => w.sign(owner, input));
+    });
+  }
+});
+
+row('a lock file that is replaced during the last authority check of a phase refuses that phase of both paid writes', async t => {
+  for (const kind of PAID_KINDS) await stopsSends(t, 'purchase_lane_owner_required', ({w}) => replaceLock(w), PHASES.map(phase => [kind, phase]));
+});
+
+row('a lock file whose identity cannot be read refuses a message signature and both paid writes', async t => {
+  for (const method of ['fstatSync', 'lstatSync']) {
+    const unclear = () => {
+      const state = {fails: false};
+      return {state, fsImpl: {...fs, [method](target, ...rest) {
+        if (state.fails && (method === 'fstatSync' || String(target).endsWith('.purchase-lock'))) throw Object.assign(new Error('injected EIO'), {code: 'EIO'});
+        return fs[method](target, ...rest);
+      }}};
+    };
+    const {state, fsImpl} = unclear(), w = await createWorld(t, {fsImpl});
+    await inStep(w, 1, async ({owner, purchase}) => {
+      const input = await w.input(purchase, 'delegation');
+      w.onFence = () => { state.fails = true; };
+      await refuses(w, 'purchase_lane_owner_required', () => w.sign(owner, input));
+    });
+    for (const kind of PAID_KINDS) {
+      const {state: paidState, fsImpl: paidFs} = unclear();
+      await paidStep(await createWorld(t, {fsImpl: paidFs}), kind, async ({w: world, owner, input}) =>
+        stopsAt(world, await world.runPaid(owner, input), 'sign', 'purchase_lane_owner_required', () => { paidState.fails = true; }));
+    }
+  }
+});
+
 row('an approval revision change during the fence read refuses the message signature', async t => {
   const w = await createWorld(t);
   await everyKind(w, async ({owner, purchase, sign}) => {
