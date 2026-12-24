@@ -683,7 +683,7 @@ const pendingRetirement = retirement('pending-retirement'), retired = retirement
 async function retirementWorld(t, answers = [], options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'retirement-')), databasePath = join(dir, 'app.db');
   const path = join(dir, 'journal.db'), spy = answers && retireSpy(answers), jobId = options.jobId ?? '1'.repeat(26);
-  let w = deliveryWorld({ path: databasePath, jobId }), journal = openDurableWalletJournal({ path, mode: 'create' });
+  let w = deliveryWorld({ path: databasePath, jobId }), journal = openDurableWalletJournal({ path, mode: 'create', ...options.journalOptions });
   // Health selects purchase ids and requires a creation event.
   const operationId = 'pur_' + 'a'.repeat(16);
   w.db.prepare('UPDATE operations SET id = ?').run(operationId);
@@ -701,7 +701,8 @@ async function retirementWorld(t, answers = [], options = {}) {
     const recorder = options.recorder === undefined
       ? createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal })
       : typeof options.recorder === 'function' ? options.recorder(journal) : options.recorder;
-    origin = await mountEvidence(t, { delivery, accounts, journal, recorder, now: clock.now, readRetirementNonce: spy,
+    const routerJournal = options.routerJournal ? options.routerJournal(journal) : journal;
+    origin = await mountEvidence(t, { delivery, accounts, journal: routerJournal, recorder, now: clock.now, readRetirementNonce: spy,
       readPurchase: (id, token) => token === seed.token ? { ...purchases.portalOperation(id, token), kind: 'purchase' } : null });
   }
   await mount();
@@ -742,12 +743,13 @@ async function retirementWorld(t, answers = [], options = {}) {
     },
     view: async () => (await post('view', { token: seed.token }, { id: operationId })).body.delivery,
     health: () => opsHealth({ databasePath, now: w.clock.now() }).purchases.find(row => row.purchaseId === operationId).createRetirement,
-    async restart() {
+    async restart(overrides = {}) {
       await unchanged();
       journal.close();
       w.close();
       w = deliveryWorld({ path: databasePath, seed: false, wallet: w.wallet, clock: w.clock, jobId });
-      journal = openDurableWalletJournal({ path, mode: 'open' });
+      journal = openDurableWalletJournal({ path, mode: 'open', ...options.journalOptions });
+      if ('recorder' in overrides) options = { ...options, recorder: overrides.recorder };
       await mount();
     } };
 }
@@ -1087,10 +1089,20 @@ test('a wallet result recorded during the nonce read or under the result lock pr
   await refused(pending, 'readback_only');
   assert.deepEqual(w.events(), []);
 
-  const locked = await retirementWorld(t, [observed(8)], { expectJournalUnchanged: false });
-  const lane = `purchase-evidence/${locked.jobId}`;
+  const nonceCalled = Promise.withResolvers(), lockAsked = Promise.withResolvers();
+  let nonceReadCalled = false, lockAskedFor = false;
+  const lane = `purchase-evidence/${'1'.repeat(26)}`;
+  const locked = await retirementWorld(t, [{ then(resolve) { nonceReadCalled = true; nonceCalled.resolve(); resolve(observed(8)); } }], {
+    expectJournalUnchanged: false,
+    routerJournal: j => ({
+      ...j,
+      withWalletLock(key, work) {
+        if (key === lane) { lockAskedFor = true; lockAsked.resolve(); }
+        return j.withWalletLock(key, work);
+      },
+    }),
+  });
   const other = openDurableWalletJournal({ path: locked.journalPath, mode: 'open' });
-  t.after(() => other.close());
   const heldLock = Promise.withResolvers(), release = Promise.withResolvers();
   const writer = other.withWalletLock(lane, async () => {
     heldLock.resolve();
@@ -1098,13 +1110,77 @@ test('a wallet result recorded during the nonce read or under the result lock pr
     await other.appendUnderLock(lane, `${lane}/result/1`,
       { kind: 'unverified-wallet-result', deliveryId: locked.jobId, hash: SIGNED_HASH, nonce: locked.planned, state: 'submitted', seq: 1 });
   });
+  t.after(async () => { release.resolve(); await writer.catch(() => {}); other.close(); });
   await heldLock.promise;
   const response = locked.retire();
-  await new Promise(resolve => setTimeout(resolve, 60));
+  await Promise.race([Promise.all([nonceCalled.promise, lockAsked.promise]), response]);
   release.resolve();
   await writer;
+  assert.equal(nonceReadCalled, true);
+  assert.equal(lockAskedFor, true);
   await refused(response, 'readback_only');
   assert.deepEqual(locked.events(), []);
+});
+
+test('retirement answers journal_locked and writes nothing when another holder keeps the result lock past its limit', async t => {
+  const w = await retirementWorld(t, [observed(8)], { journalOptions: { lockTimeoutMs: 80, pollMs: 10 } });
+  const lane = `purchase-evidence/${w.jobId}`;
+  const other = openDurableWalletJournal({ path: w.journalPath, mode: 'open' });
+  const heldLock = Promise.withResolvers(), release = Promise.withResolvers();
+  const holder = other.withWalletLock(lane, async () => {
+    heldLock.resolve();
+    await release.promise;
+  });
+  t.after(async () => { release.resolve(); await holder.catch(() => {}); other.close(); });
+  await heldLock.promise;
+  await refused(w.retire(), 'journal_locked', 503);
+  await refused(w.retire(signed), 'journal_locked', 503);
+  assert.deepEqual(w.events(), []);
+  assert.deepEqual([w.health(), (await w.view()).retirement], ['none', null]);
+  release.resolve();
+  await holder;
+});
+
+test('a repeated retire request after retired answers retired and writes nothing, also after a late wallet result is saved', async t => {
+  const w = await retirementWorld(t, [observed(8), observed(9)], { expectJournalUnchanged: false });
+  assert.deepEqual(await w.retire(), retired);
+  assert.deepEqual(await w.retire(), retired);
+  assert.deepEqual(await w.retire(signed), retired);
+  assert.equal(w.spy.calls.length, 1);
+  assert.deepEqual(w.events(), expectedEvents(w, 'retired'));
+
+  assert.deepEqual(await w.result(), { status: 200, recorded: true, count: 1 });
+  for (const round of ['before', 'after']) {
+    if (round === 'after') await w.restart();
+    assert.deepEqual(await w.retire(), retired);
+    assert.deepEqual(await w.retire(signed), retired);
+    assert.equal(w.spy.calls.length, 1);
+    assert.deepEqual(w.events(), expectedEvents(w, 'retired'));
+    assert.deepEqual([w.health(), (await w.view()).retirement], ['retired', 'retired']);
+  }
+  await w.restart({ recorder: null });
+  assert.deepEqual(await w.retire(), retired);
+  assert.equal(w.spy.calls.length, 1);
+  assert.deepEqual(w.events(), expectedEvents(w, 'retired'));
+
+  const read = heldRead(), race = await retirementWorld(t, [read.read, observed(8)], { expectJournalUnchanged: false });
+  const slow = race.retire();
+  await Promise.race([read.started, slow]);
+  assert.deepEqual(await race.retire(), retired);
+  assert.deepEqual(await race.result(), { status: 200, recorded: true, count: 1 });
+  read.resolve(observed(8));
+  assert.deepEqual(await slow, retired);
+  assert.deepEqual(race.events(), expectedEvents(race, 'retired'));
+});
+
+test('retirement refuses readback_only and writes nothing when the configured journal has no withWalletLock', async t => {
+  for (const routerJournal of [j => ({ get: j.get, put: j.put, entries: j.entries }), () => null]) {
+    const w = await retirementWorld(t, [observed(8)], { routerJournal });
+    await refused(w.retire(), 'readback_only');
+    await refused(w.retire(signed), 'readback_only');
+    assert.deepEqual(w.events(), []);
+    assert.deepEqual([w.health(), (await w.view()).retirement], ['none', null]);
+  }
 });
 
 // The native transport owns a separate issuance journal. Here we can
