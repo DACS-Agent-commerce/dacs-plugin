@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,7 @@ import { createCloser } from '../../src/composition-close.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from '../../src/directory.mjs';
 import { createKeystoreWalletActions } from '../../src/wallet-seam.mjs';
 import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
+import { runEntry } from '../helpers/entry-child.mjs';
 import { createProductionOpenerWorld, entry as openerEntry, stepWallet } from '../helpers/production-opener-world.mjs';
 
 const origin = 'https://directory.invalid', rpcUrl = 'https://rpc.invalid/', approvalOrigin = 'https://buyer.invalid';
@@ -1660,6 +1661,73 @@ test('a missing, unreadable, malformed, zero or relative daily limit refuses eve
     assert.equal(secondFactory.built(), false);
     await factory.close();
   }
+});
+
+/** Every entry below `dir`: a folder, the target of a link, or the bytes of a file. */
+function treeOf(dir) {
+  return Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).map(entry => [join(entry.parentPath, entry.name), entry]).sort(([a], [b]) => a < b ? -1 : 1)
+    .map(([path, entry]) => [path, entry.isDirectory() ? 'folder' : entry.isSymbolicLink() ? 'link to ' + readlinkSync(path) : readFileSync(path, 'base64')]));
+}
+
+test('through the real server a purchase without a usable daily limit gives its listed refusal, asks no node and writes no file', async t => {
+  const { OUTWARD_REFUSALS } = await import('../../src/seller-output.mjs'), { expectResult } = await import('../helpers/tool-client.mjs');
+  const purchaseId = 'pur_' + 'a'.repeat(16), coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
+  const cases = [], add = (name, code, { change = () => {}, settings = {}, status = 'purchase_not_found', isAsked = false } = {}) => {
+    const h = setup(t);
+    const env = { ...h.env, ...settings, ...change(h) };
+    cases.push({ name, code, status, isAsked, h, env, before: treeOf(h.dir) });
+  };
+  const limits = text => ({ change: h => writeFileSync(join(h.dir, 'limits.json'), text) });
+  const limit = more => limits(JSON.stringify({ version: 1, dailyCapOs: String(100n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z', ...more }) + '\n');
+  const damages = { malformed: path => writeFileSync(path, '{broken'), 'of an unknown version': path => writeFileSync(path, JSON.stringify({ version: 99, days: {} })), 'a link to nothing': path => symlinkSync(path + '.gone', path) };
+  const budgetOf = key => { mkdirSync(key + '.purchase-budget', { mode: 0o700 }); return join(key + '.purchase-budget', 'spend-ledger.json'); };
+
+  for (const cap of [undefined, '', '${user_config.daily_cap_dem}']) add(`limit setting ${cap}`, 'purchase_limit_invalid', { settings: { DEMOS_DAILY_CAP_DEM: cap } });
+  for (const [how, damage] of Object.entries(damages)) {
+    add(`the older spend file is ${how}`, 'purchase_limit_invalid', { change: h => damage(join(h.dir, 'spend-ledger.json')) });
+    add(`the buyer's spend file is ${how}`, 'purchase_limit_invalid', { change: h => damage(budgetOf(h.key)) });
+    add(`a listed spend file is ${how}`, 'purchase_limit_invalid', { change: h => {
+      const file = budgetOf(join(h.dir, 'peer.keystore'));
+      writeFileSync(join(h.dir, 'purchase-budgets.json'), JSON.stringify({ version: 1, directories: [join(file, '..')] }));
+      damage(file);
+    } });
+  }
+  add('no limits file', 'purchase_budget_cap_exceeded', { change: h => rmSync(join(h.dir, 'limits.json')) });
+  add('a malformed limits file', 'purchase_budget_cap_exceeded', limits('{broken'));
+  add('a limits file with a malformed count', 'purchase_budget_cap_exceeded', limit({ dailyPurchases: '0' }));
+  add('a saved limit of zero', 'purchase_budget_cap_exceeded', limit({ dailyCapOs: '0' }));
+  add('a limit setting of zero', 'purchase_budget_cap_exceeded', { settings: { DEMOS_DAILY_CAP_DEM: '0' } });
+  add('a damaged list of spend files', 'purchase_budget_reconciliation_required', { change: h => writeFileSync(join(h.dir, 'purchase-budgets.json'), '{broken') });
+  // The settings may name a link. The spend file that counts lies beside the keystore itself.
+  // A later step refuses the link itself, which shows that the limit was passed.
+  const linked = damaged => ({ status: 'keystore_address_unavailable', change: h => {
+    const target = join(h.dir, 'target'), link = join(h.dir, 'link');
+    for (const dir of [target, link]) mkdirSync(dir, { mode: 0o700 });
+    const real = join(target, 'real.keystore'), alias = join(link, 'alias.keystore');
+    writeFileSync(real, readFileSync(h.key));
+    symlinkSync(real, alias);
+    writeFileSync(budgetOf(damaged === 'target' ? real : alias), '{broken');
+    return { DEMOS_KEYSTORE: alias };
+  } });
+  add('a damaged spend file beside the target of the link', 'purchase_limit_invalid', linked('target'));
+  add('no keystore', 'keystore_address_unavailable', { change: h => { rmSync(h.key); }, status: 'keystore_address_unavailable' });
+  add('a damaged spend file beside the link', 'keystore_address_unavailable', linked('link'));
+  // The controls pass the limit, read the keystore's address and ask the node, which does not answer here.
+  for (const cap of ['10', '4000']) add(`limit setting ${cap}`, 'testnet_admission_refused', { isAsked: true, settings: { DEMOS_DAILY_CAP_DEM: cap } });
+
+  const results = await runEntry({ watched: cases.map(({ h }) => h.dir), startAt: 1_700_000_000_000, trustedNode, approvalOrigin,
+    jobs: cases.map(({ env }) => ({ env, calls: [['dacs_buy', coords], ['dacs_buy', { purchaseId }], ['dacs_purchase_status', { purchaseId }]] })) });
+  for (const [index, { name, code, status, isAsked, h, env, before }] of cases.entries()) await t.test(name, () => {
+    const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = OUTWARD_REFUSALS[code];
+    for (const { answer, opened, databases, requests, links } of buys) {
+      expectResult(answer, text ? { code, message: text } : { code }, true);
+      assert.deepEqual([requests > 0, databases, links, opened.includes(env.DEMOS_KEYSTORE)], [isAsked, [], 0, isAsked]);
+    }
+    // A saved purchase is still looked up, whatever the limit is.
+    expectResult(saved.answer, { code: status }, true);
+    assert.equal(saved.requests, 0);
+    assert.deepEqual(treeOf(h.dir), before);
+  });
 });
 
 test('createPurchaseFactory.get() refuses Node 23.3 in a fresh child before opening any purchase file or sqlite', async t => {
