@@ -28,6 +28,7 @@ const SELLER = 'did:demos:agent:' + 'a'.repeat(64);
 const COORDS = { listingId: 'report', version: 1, seller: SELLER };
 const PID = 'pur_' + 'a'.repeat(16);
 const LINK = 'https://evil.invalid/approval/secret-token';
+const ALL_TOOLS = [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }], ['dacs_search', {}], ['dacs_get_listing', COORDS]];
 
 function stripComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
@@ -255,6 +256,11 @@ function checkInventory({ buyerSources, sdkSources, serverSources, fixture, outw
   if (guardPayeeCount !== 1) throw new Error(`expected 1 purchase_payee_not_allowed site in buyer/src/approval-guard.mjs, got ${guardPayeeCount}`);
   const gatesPayeeCount = countEmittingSites(byFile.get('buyer/src/purchase-gates.mjs') ?? '', 'purchase_payee_not_allowed');
   if (gatesPayeeCount !== 1) throw new Error(`expected 1 purchase_payee_not_allowed site in buyer/src/purchase-gates.mjs, got ${gatesPayeeCount}`);
+  const runtimePayeeCount = countEmittingSites(byFile.get('buyer/src/runtime.mjs') ?? '', 'purchase_payee_not_allowed');
+  if (runtimePayeeCount !== 1) throw new Error(`expected 1 purchase_payee_not_allowed site in buyer/src/runtime.mjs, got ${runtimePayeeCount}`);
+  // The code of a held purchase leaves by its constant: once in an outcome and once in a refusal.
+  const heldCount = stripComments(byFile.get('buyer/src/outcomes.mjs') ?? '').split('code: HELD_UNMATCHED').length - 1;
+  if (heldCount !== 2) throw new Error(`expected 2 purchase_held_unmatched sites in buyer/src/outcomes.mjs, got ${heldCount}`);
   const keystoreAddrCount = countEmittingSites(byFile.get('buyer/src/keystore-address.mjs') ?? '', 'keystore_address_unavailable');
   if (keystoreAddrCount !== 1) throw new Error(`expected 1 keystore_address_unavailable site in buyer/src/keystore-address.mjs, got ${keystoreAddrCount}`);
 
@@ -314,6 +320,17 @@ test('every refusal code the engine can return is shown to the buyer or hidden o
   // Independent site count control: removing approval-guard.mjs site fails even though purchase-gates.mjs and OUTWARD_REFUSALS remain.
   const withoutGuardPayee = buyerSources.map(([rel, text]) => rel === 'buyer/src/approval-guard.mjs' ? [rel, text.replace(/.*purchase_payee_not_allowed.*\n?/, '')] : [rel, text]);
   assert.throws(() => checkInventory({ buyerSources: withoutGuardPayee, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), /approval-guard\.mjs/);
+
+  // Each other counted site, taken out alone, fails and names its file, while the other sites and the list keep the code.
+  for (const [file, site, count] of [['purchase-gates.mjs', "refuse('purchase_payee_not_allowed')", 1], ['runtime.mjs', "refusal('purchase_payee_not_allowed')", 1],
+    ['keystore-address.mjs', "'keystore_address_unavailable'", 1], ['outcomes.mjs', 'code: HELD_UNMATCHED', 2]]) {
+    const rel = `buyer/src/${file}`, lines = new Map(buyerSources).get(rel).split('\n'), at = lines.flatMap((line, i) => line.includes(site) ? [i] : []);
+    assert.equal(at.length, count, file);
+    for (const each of at) {
+      const withoutSite = buyerSources.map(([name, text]) => [name, name === rel ? lines.filter((_, i) => i !== each).join('\n') : text]);
+      assert.throws(() => checkInventory({ buyerSources: withoutSite, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), new RegExp(`expected ${count} \\w+ sites? in ${rel}, got ${count - 1}`));
+    }
+  }
 
   // Each code of the page and the wallet is listed: without its entry the scan names it.
   const without = code => Object.fromEntries(Object.entries(OUTWARD_REFUSALS).filter(([each]) => each !== code));
@@ -397,7 +414,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   });
   const call = await connectTools(t, server);
 
-  // Every entry of OUTWARD_REFUSALS through registered dacs_buy and dacs_purchase_status:
+  // Every entry of OUTWARD_REFUSALS through each of the four registered tools:
   // without the explicit local proof mark, only STEP_SAFE codes carry their fixed sentence;
   // whole-call sentences leave ONLY when our own code explicitly marks the error.
   // Raw purchase_ledger_outdated is rejected unless raised as purchase_budget_reconciliation_required + step: 'older-ledger'.
@@ -411,7 +428,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
       Object.assign(Error('hostile ' + LINK, { cause: Error(LINK) }), { code, text: LINK, detail: LINK, approvalUrl: LINK }),
     ]) {
       thrown = err;
-      for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
+      for (const [tool, args] of ALL_TOOLS) {
         const res = await call(tool, args);
         expectResult(res, expectedUnmarked, true);
         assert.ok(!res.content[0].text.includes(LINK), `${tool} ${code} leaked hostile text`);
@@ -429,7 +446,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
         sellerOutput.markRefusalProof(Object.assign(Error('hostile ' + LINK), { code }), 'before-approval'),
       ]) {
         thrown = err;
-        for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
+        for (const [tool, args] of ALL_TOOLS) {
           expectResult(await call(tool, args), { code, message: text }, true);
         }
       }
@@ -603,7 +620,49 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   expectResult(res.listing, { code: 'buyer_operation_refused' }, true);
 });
 
-test('whole-call sentences never leave after Start, after Approval 1, or on a seller 409, and controls with proof keep their sentence', async t => {
+test('the sentences about the setup, the payee, the Agreement mode and a blocked wallet read as written here through every tool', async t => {
+  let thrown;
+  const fail = () => { throw thrown; };
+  const call = await connectTools(t, createBuyerServer({ buyer: { buy: fail, resume: fail, status: fail }, directoryClient: { search: fail }, getListing: fail, projectListing: async r => r }));
+  const sentences = {
+    runtime_unsupported: `This server runs on Node ${process.version}. Purchases need a supported Node version, listed in BUYER.md. This call sent nothing.`,
+    rpc_endpoint_mismatch: 'DACS_CHAIN_RPC_URL is missing or is not a plain node origin. Purchases need an HTTPS origin with no path, query or login. This call sent nothing.',
+    purchase_https_required: 'Purchases need an HTTPS node. DACS_CHAIN_RPC_URL uses plain HTTP, which is for reading only. This call sent nothing.',
+    purchase_limit_invalid: "The daily purchase limit is missing, unreadable or malformed, so no purchase can start. Check DEMOS_DAILY_CAP_DEM and the plugin's and the buyer's spend files. This call sent nothing.",
+    purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
+    agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',
+    purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
+  };
+  for (const [code, message] of Object.entries(sentences)) {
+    thrown = sellerOutput.markRefusalProof(Object.assign(Error('private ' + LINK), { code }), 'before-approval');
+    for (const [tool, args] of ALL_TOOLS) expectResult(await call(tool, args), { code, message }, true);
+  }
+});
+
+test('the search alone names a Directory refusal, and no source of a tool can give the answers that the server keeps for itself', async t => {
+  let behavior;
+  const run = async () => behavior(), call = await connectTools(t, createBuyerServer({ buyer: { buy: run, resume: run, status: run }, directoryClient: { search: run }, getListing: run, projectListing: async r => r }));
+  for (const [code, causeCode, more] of [['directory_unavailable', 'directory_timeout'], ['directory_unavailable', 'directory_http_status', { status: 503 }], ['directory_origin_refused', 'directory_origin_mismatch']]) {
+    behavior = () => { throw Object.assign(Error(code), { code, causeCode, ...more }); };
+    for (const [tool, args] of ALL_TOOLS) expectResult(await call(tool, args), tool === 'dacs_search' ? { code, causeCode, ...more } : { code: 'buyer_operation_refused' }, true);
+  }
+  // The refusal without a wallet mode and the refusal of an output are no codes that an error or a result can carry.
+  for (const code of ['wallet_mode_required', 'seller_output_refused']) {
+    behavior = () => { throw new OperationError(code, LINK); };
+    for (const [tool, args] of ALL_TOOLS) expectResult(await call(tool, args), { code: 'buyer_operation_refused' }, true);
+    behavior = () => ({ code });
+    for (const [tool, args] of ALL_TOOLS) {
+      const { isError, structuredContent } = await call(tool, args);
+      assert.equal(isError, false, tool);
+      assert.equal('code' in structuredContent, false, tool);
+      // A search and a Listing keep the foreign member in an envelope. A purchase view leaves it out.
+      if (tool === 'dacs_search' || tool === 'dacs_get_listing') assert.deepEqual([structuredContent.extra.label, structuredContent.extra.text.includes(code)], [sellerOutput.SELLER_DATA_LABEL, true], tool);
+      else assert.deepEqual(structuredContent, {}, tool);
+    }
+  }
+});
+
+test('whole-call sentences never leave after Start,after Approval 1, or on a seller 409, and controls with proof keep their sentence', async t => {
   let behavior;
   const run = async () => behavior();
   const server = createBuyerServer({
