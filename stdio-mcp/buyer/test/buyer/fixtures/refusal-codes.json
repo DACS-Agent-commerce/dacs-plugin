@@ -13,6 +13,7 @@
         "buyer_required",
         "chain_reader_config_invalid",
         "chain_reader_required",
+        "client_disconnected",
         "dacs_protocol_unavailable",
         "directory_client_required",
         "directory_fetch_unavailable",

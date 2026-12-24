@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -587,6 +587,11 @@ test('a purchase needs a valid daily limit, keystore path, writesEnabled, allowl
     await assert.rejects(createPurchaseFactory(base, h.factorySeams({ [field]: bad })).get(),
       { code: 'purchase_composition_invalid', details: { field } });
   }
+  // disconnect without stopWithClient, or stopWithClient without disconnect, refuses before any node request or file touch.
+  await assert.rejects(createPurchaseFactory(base, h.factorySeams({ disconnect: { signal: new AbortController().signal } })).get(),
+    { code: 'purchase_composition_invalid', details: { field: 'stopWithClient' } });
+  await assert.rejects(createPurchaseFactory(base, h.factorySeams({ stopWithClient: page => page })).get(),
+    { code: 'purchase_composition_invalid', details: { field: 'disconnect' } });
   // Null allows any payee; empty array refuses every payee; listed payee passes in upper case or without 0x; mutating caller array has no effect.
   assert.equal(createPayeeAllowlist(null)(OTHER_PAYEE), undefined);
   assert.throws(() => createPayeeAllowlist([])(OTHER_PAYEE), { code: 'purchase_payee_not_allowed' });
@@ -676,7 +681,7 @@ test('listingPortFor shares one port per config object, validates transport inpu
   await c1;
   await assert.rejects(p1.ready(), { code: 'purchase_composition_closed' });
 
-  // Bad transport inputs refuse purchase_composition_invalid naming the field before owner creation.
+  // Bad transport inputs refuse purchase_composition_invalid naming the field before owner creation, and say to restart the server.
   for (const [field, override] of [
     ['network', { network: 'mainnet' }],
     ['expectedChainIdentity', { expectedChainIdentity: foreign }],
@@ -686,7 +691,18 @@ test('listingPortFor shares one port per config object, validates transport inpu
     ['chainRpcUrl', { chainRpcUrl: 'https://rpc.invalid/#f' }],
   ]) {
     const badPort = listingPortFor({ ...cfg, ...override }, h.factorySeams());
-    await assert.rejects(badPort.ready(), { code: 'purchase_composition_invalid', details: { field } });
+    await assert.rejects(badPort.ready(), error => {
+      assert.equal(error.code, 'purchase_composition_invalid');
+      assert.deepEqual(error.details, { field });
+      assert.match(error.message, /restart the server/i);
+      return true;
+    });
+    // Repeated ready() keeps the failure and still states that the server must be restarted.
+    await assert.rejects(badPort.ready(), error => {
+      assert.equal(error.code, 'purchase_composition_invalid');
+      assert.match(error.message, /restart the server/i);
+      return true;
+    });
     await badPort.close();
   }
   assert.deepEqual(h.requests, []);
@@ -1138,4 +1154,36 @@ test('registered status follows live heldStep before publication, on unmatched h
   assert.notEqual(r.afterClose.outcome.code, 'purchase_held_unmatched');
   assert.equal(r.afterClose.message, null);
   assert.ok(r.closeCalls >= 1);
+});
+
+test('close during the window before activePort is set still closes the shared transport port', async t => {
+  const h = setup(t), cfg = await h.factoryConfig();
+  let closing = null, block1Seen = 0, closedBeforePort = false;
+  const baseFetch = h.options.fetchImpl;
+  const waitForJournal = () => {
+    // Once wallet-journal.sqlite exists and the lock is released, durableJournal is registered on closer and activePort is not yet set.
+    if (existsSync(h.key + '.wallet-journal.sqlite') && !existsSync(h.key + '.purchase-lock')) {
+      closedBeforePort = block1Seen === 1;
+      closing = factory.close();
+      return;
+    }
+    queueMicrotask(waitForJournal);
+  };
+  const fetchImpl = async (url, init) => {
+    const parsed = JSON.parse(init.body), { message, data } = parsed.params[0];
+    const reply = await baseFetch(url, init);
+    // Right after admission's block 1 reply returns, construct() awaits wallet/store/durableJournal before setting activePort.
+    if (message === 'getBlockByNumber' && data.blockNumber === 1 && ++block1Seen === 1) {
+      queueMicrotask(waitForJournal);
+    }
+    return reply;
+  };
+  const sharedPort = listingPortFor(cfg, h.factorySeams({ fetchImpl }));
+  const factory = createPurchaseFactory(cfg, h.factorySeams({ fetchImpl }));
+  await assert.rejects(factory.get(), { code: 'purchase_composition_closed' });
+  assert.ok(closing && closedBeforePort, 'close() fired after durableJournal opened and before activePort was set');
+  await closing;
+  await assert.rejects(sharedPort.ready(), { code: 'purchase_composition_closed' });
+  assert.equal(factory.built(), false);
+  assert.equal(readdirSync(h.dir).includes('buyer.keystore.purchase-lock'), false);
 });

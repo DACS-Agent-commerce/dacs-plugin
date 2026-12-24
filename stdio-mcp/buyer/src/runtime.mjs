@@ -228,8 +228,15 @@ function createListingPort(config, seams, display) {
       return Object.freeze({ owner: createdOwner, binding, reader: readAuthority, verifier, endpoint });
     } catch (error) { owner = null; await Promise.resolve(createdOwner.close()).catch(() => {}); throw error; }
   }
+  const withRestartNote = error => {
+    if (!(error instanceof Error) || error.code === 'purchase_composition_closed' || error.message.includes('restart the server')) return error;
+    const message = `${error.message}; restart the server to retry`;
+    try { error.message = message; return error; } catch {
+      return Object.assign(new Error(message, { cause: error }), error.code !== undefined && { code: error.code }, error.details !== undefined && { details: error.details });
+    }
+  };
   const port = Object.freeze({
-    ready: () => (closed ? Promise.reject(closedNow()) : (pending ??= init())),
+    ready: () => (closed ? Promise.reject(closedNow()) : (pending ??= init().catch(error => { throw withRestartNote(error); }))),
     close: () => closePromise ??= (closed = true, currentAtt && (currentAtt.open = false, currentAtt = null),
       (async () => { if (pending) await pending.catch(() => {}); const target = owner; owner = null; if (target) await target.close(); })()),
   });
@@ -281,6 +288,7 @@ export function createPurchaseFactory(config, seams = {}) {
       terminal: seams.terminal === undefined || isFn(seams.terminal?.acquire), getListing: seams.getListing === undefined || isFn(seams.getListing),
       disconnect: seams.disconnect === undefined || seams.disconnect?.signal instanceof AbortSignal,
       stopWithClient: seams.stopWithClient === undefined || isFn(seams.stopWithClient), exit: seams.exit === undefined || isFn(seams.exit) });
+    if ((seams.disconnect === undefined) !== (seams.stopWithClient === undefined)) throw invalid(seams.disconnect === undefined ? 'disconnect' : 'stopWithClient');
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
     assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, clock.now());
@@ -328,9 +336,15 @@ export function createPurchaseFactory(config, seams = {}) {
         if (dec?.purchaseId !== purchaseId || dec?.operationId !== operation.id || !walletJournal.isLive(lockOwner) || closeSignal.aborted) throw refusal('purchase_release_unproven');
         return Object.freeze({ operation, history, approval1: Object.freeze({ purchaseId, operationId: operation.id, closed: true, revision: rec.closedRevision }) });
       };
-      const { journal, ledger, guards, lane, settlementEvidence } = await createKeystoreWalletActions({ config: { ...config, dailyCapOs: capOs }, stateDir: config.stateDir,
+      const { journal, ledger, guards: walletGuards, lane, settlementEvidence } = await createKeystoreWalletActions({ config: { ...config, dailyCapOs: capOs }, stateDir: config.stateDir,
         settlementEvidence: ({ journal, ledger }) => createSettlementEvidence({ readers: forwardingReaders, journal, ledger }),
         readUnsentStart, purchaseStore: forwardingStore, now: () => new Date(clock.now()), admitTestnet, bindTestnet: () => nodeAdmission.bind(), fences: nodeAdmission.fences });
+      const clientGone = () => seams.disconnect?.signal.aborted === true;
+      const guards = seams.disconnect ? Object.freeze({
+        stopCheck: () => walletGuards.stopCheck() || clientGone(),
+        effectsStoppedReason: () => walletGuards.effectsStoppedReason() ?? (clientGone() ? 'client_disconnected' : null),
+        effectsStopped: () => walletGuards.effectsStopped() || clientGone(),
+      }) : walletGuards;
       walletJournal = journal;
       const { db, store, savedPurchases, coordinates } = await journal.withLock(async lockOwner => {
         const opened = await openPurchaseStore({ owner: lockOwner, journal, keystoreRealPath, clock });
@@ -365,14 +379,15 @@ export function createPurchaseFactory(config, seams = {}) {
         { createWalletFor }, { createSourceDemoSellerTransport }, { createPurchaseWalletBridge }, { createBuyerAdapter, createAnchorPermitPort }] = await Promise.all([
         import('./approval-guard.mjs'), import('./page.mjs'), import('./step-wallet.mjs'), import('./wallet-for.mjs'),
         import('./seller-client.mjs'), import('@kynesyslabs/dacs-client/purchase/wallet-bridge'), import('./buyer-adapter.mjs')]);
+      const protocolNetwork = sourceCapability.pins.network;
       const servicePublicChain = demosSub.createDemosPublicChainReader({ rpcUrl: endpoint, network: config.network, pinnedIdentity: config.expectedChainIdentity, fetchImpl: chainFetchImpl }), evidenceChain = evidenceSourceCapability.chainReader();
       if (!isFn(evidenceChain?.observePassiveTransfer)) throw invalid('chain.observePassiveTransfer');
-      const serviceChain = Object.freeze({ ...servicePublicChain, get evidenceMode() { return servicePublicChain.evidenceMode; }, observePassiveTransfer: (hash, options) => evidenceChain.observePassiveTransfer(hash, options) });
+      const serviceChain = Object.freeze({ ...servicePublicChain, network: protocolNetwork, get evidenceMode() { return servicePublicChain.evidenceMode; }, observePassiveTransfer: (hash, options) => evidenceChain.observePassiveTransfer(hash, options) });
       const baseRouter = createStepBoundaryRouter(), draftRouter = { signerFor: (...a) => baseRouter.signerFor(...a), withSession: (...a) => baseRouter.withSession(...a), trackStep: (...a) => closer.trackStep(...a), closing: (...a) => closer.closing(...a) };
       const { bridgeWalletFactory, getPublicAccount, getWriteProfile } = stepBridgeFor(draftRouter), router = Object.freeze({ signerFor: baseRouter.signerFor, withSession: draftRouter.withSession }), openerCloser = Object.freeze({ ...closer, trackStep: draftRouter.trackStep });
       if (!isFn(createAnchorPermitPort)) throw invalid('anchorPermit');
       const anchorPermit = createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getPublicAccount, getWriteProfile }), rpcUrl = sourceCapability.pins.endpoint;
-      const bridgeFor = () => createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network: config.network, journal: durableJournal, sourceCapability, requestWallet: anchorPermit.requestWallet, obtainPaidWritePermit: anchorPermit.obtainPaidWritePermit }) });
+      const bridgeFor = () => createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, requestWallet: anchorPermit.requestWallet, obtainPaidWritePermit: anchorPermit.obtainPaidWritePermit }) });
       const sessionPolicyFor = operation => {
         const now = clock.now(), expiresAt = typeof operation?.terms?.approvalExpiresAt === 'string' ? Date.parse(operation.terms.approvalExpiresAt) : NaN;
         if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(expiresAt) || expiresAt <= now) throw new dacsClient.OperationError('seller_delegation_invalid', 'seller_delegation_invalid');
@@ -382,9 +397,10 @@ export function createPurchaseFactory(config, seams = {}) {
         sellerTransport: createSourceDemoSellerTransport({ authority, binding, effectBoundary: router, sessionPolicyFor,
           endpointProofFor: () => { throw new dacsClient.OperationError('endpoint_proof_unavailable', 'no seller endpoint proof is available'); },
           delegatedCommandsFor: makeDelegatedCommands({ db, accountId, address, ownClaim, binding: sdkAdmission.binding, closer, stopped, createDelegatedPurchaseApprovalReader: dacsClient.createDelegatedPurchaseApprovalReader }) }),
-        walletAgreement: Object.freeze({ rpcUrl, network: config.network, journal: durableJournal, sourceCapability, bridgeFor }), nativeAgreementPayment: sourceCapability,
+        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor }), nativeAgreementPayment: sourceCapability,
         nativePaymentEvidence: dacsClient.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability, fetchImpl: owner.fetchImpl, now: () => clock.now() }),
         nativeSellerCommitment: dacsClient.createDevnetNativeCommitmentCapability({ authority, binding }),
+        demDeliveryContext: dacsClient.createDemDeliveryContextRouteCaller({ authority, binding }),
       });
       const buyerAccess = Object.freeze({ assertWallet(candidate) { if (candidate !== address) throw new dacsClient.OperationError('buyer_access_closed', 'buyer_access_closed'); } });
       const builtService = buildPurchaseService({ db, store, coordinates, admission: sdkAdmission, wallet: address, origin: config.approvalOrigin, stopped, chain: serviceChain, verifier, service: FIXED_TEXT_SERVICE,
@@ -417,12 +433,13 @@ export function createPurchaseFactory(config, seams = {}) {
     get: () => (closed ? Promise.reject(closedNow()) : published ? Promise.resolve(published) : (pending ??= construct().finally(() => { if (!published) pending = null; }))),
     close() {
       if (closePromise) return closePromise;
-      closed = true; published = null; const inflight = pending, closerToEnd = activeCloser, portToEnd = activePort;
+      closed = true; published = null; const inflight = pending, closerToEnd = activeCloser;
       pending = null; clearForwarding?.(); activeAbort?.abort();
       return closePromise = (async () => {
         let err;
         if (closerToEnd) try { await closerToEnd.close(); } catch (e) { err = e; }
         if (inflight) await inflight.catch(() => {});
+        const portToEnd = activePort; activePort = null;
         if (portToEnd) try { await portToEnd.close(); } catch (e) { err ??= e; }
         if (err) throw err;
       })();

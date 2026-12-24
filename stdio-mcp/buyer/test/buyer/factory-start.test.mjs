@@ -1,0 +1,563 @@
+// Real-factory purchase start tests: createPurchaseFactory -> factory.get() -> adapter.buy() through Approval 1,
+// the authenticated seller exchange, the CREATE approval page, broadcast/readback and seller commitment, with every
+// member of dacsProtocol built by the factory itself. Also covers client disconnect and stopWithClient wiring.
+import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { doubles } from '../helpers/purchase-doubles.mjs';
+
+process.env.NODE_ENV = 'test';
+process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
+await import('../helpers/activation-hook.mjs');
+
+const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
+const { PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
+const { composeNodeWalletSession, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
+const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+const { DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
+const { entropyToMnemonic } = await import('@scure/bip39');
+const { wordlist } = await import('@scure/bip39/wordlists/english.js');
+const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
+const { SpendLedger } = await import('../../dist/spend.js');
+const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
+const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
+const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
+const { stopWithClient } = await import('../../src/server.mjs');
+const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
+const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
+const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
+const { party } = await import('./purchase-world.mjs');
+const { row: listingRow } = await import('./fixtures/listing.mjs');
+
+const RPC_URL = 'https://rpc.example.invalid/';
+const DIRECTORY_ORIGIN = 'https://directory.example.invalid';
+const APPROVAL_ORIGIN = 'https://buyer.example.invalid';
+const SELLER_ORIGIN = 'https://seller.example.com';
+const LISTING_ID = 'fixture-report';
+const PASSPHRASE = 'TEST-factory-passphrase';
+const BLOCK_TWO_HASH = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
+const ENROLL_BLOCK = { height: 1200, blockHash: 'c'.repeat(64) };
+const FIRST_BLOCK = 10;
+const DEM = 1_000_000_000n;
+const START = 1_793_102_400_000;
+const SELLER = party('factory start seller');
+const nativeFetch = globalThis.fetch;
+
+const accepted = response => ({ result: 200, response, require_reply: false, extra: '' });
+const reply = (url, body, status = 200) => Object.defineProperty(Response.json(body, { status }), 'url', { value: String(url) });
+const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => ({ code: error?.code ?? error?.name, message: error?.message, error }));
+
+/** Derive a deterministic buyer keystore through the client's own wallet loader (never preloading demosdk). */
+async function createBuyerKeystore(dir, fetchImpl, clock) {
+  const phrase = entropyToMnemonic(new Uint8Array(32).fill(5), wordlist);
+  const key = new TextEncoder().encode(phrase);
+  const bootDir = join(dir, 'boot');
+  mkdirSync(bootDir, { recursive: true, mode: 0o700 });
+  const owner = createNodeTransportOwner({ endpoint: RPC_URL, transportAuthority: 'dacs-stdio-buyer', fetchImpl });
+  const journal = openDurableWalletJournal({ path: join(bootDir, 'boot.sqlite'), mode: 'create' });
+  let bootstrap;
+  try {
+    bootstrap = await composeNodeWalletSession({
+      owner, journal, key, identityRecord: TP1_APPROVED_IDENTITY_RECORD, clock,
+      stopped: () => false, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
+      listings: { isRegistered: () => false }, purchases: { findByJobId: () => null },
+      participantImplementations: { entriesFor: () => [] }, approve: async () => false,
+    });
+    const address = bootstrap.wallet.getPublicAccount().address;
+    const keystorePath = join(dir, 'buyer.keystore');
+    writeKeystore(keystorePath, encryptMnemonic(phrase, PASSPHRASE, { N: 2 ** 14, address }));
+    return { keystorePath, address };
+  } finally {
+    key.fill(0);
+    await bootstrap?.close();
+    journal.close();
+    await owner.close();
+    rmSync(bootDir, { recursive: true, force: true });
+  }
+}
+
+/** Count wallet key signatures (both message signs and transaction signs) without weakening anything. */
+async function countWalletSignatures(t) {
+  const { Demos } = await import('@kynesyslabs/demosdk/websdk');
+  const proto = Object.getPrototypeOf(new Demos().crypto);
+  const origTxSign = Demos.prototype.sign;
+  const origMsgSign = Demos.prototype.signMessage;
+  const origKeySign = proto.sign;
+  const txScope = new AsyncLocalStorage();
+  const counts = { messages: 0, transactions: 0 };
+  t.mock.method(Demos.prototype, 'sign', function countedTx(...args) {
+    return txScope.run(true, () => Reflect.apply(origTxSign, this, args));
+  });
+  t.mock.method(Demos.prototype, 'signMessage', function countedMsg(...args) {
+    counts.messages++;
+    return Reflect.apply(origMsgSign, this, args);
+  });
+  t.mock.method(proto, 'sign', function countedKey(...args) {
+    if (txScope.getStore()) counts.transactions++;
+    return Reflect.apply(origKeySign, this, args);
+  });
+  return counts;
+}
+
+/**
+ * Stand up a real purchase factory with a scripted node, Directory and seller.
+ * Every member of `dacsProtocol` is built by `createPurchaseFactory` itself.
+ */
+async function createFactoryWorld(t, {
+  answer = () => 'approve',
+  onPagePrepared = null,
+  onBroadcast = null,
+  wrapStopWithClient = null,
+  nodeMode = 'answer',
+} = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-')));
+  chmodSync(dir, 0o700);
+  const stateDir = join(dir, 'state');
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const began = performance.now();
+  let offset = 0;
+  // Clock moves at real pace with performance.now() so the approval guard's two-clock check stays aligned.
+  const clock = { now: () => Math.floor(START + (performance.now() - began) + offset) };
+  t.mock.method(Date, 'now', clock.now);
+  new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
+
+  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: START });
+  const locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
+  const listingAnchor = { kind: 'storage-program', locator };
+  const listings = new Map([[LISTING_ID, listing]]);
+  const blocks = [];
+  const node = {
+    nonce: 7,
+    height: FIRST_BLOCK,
+    networkFee: 1,
+    rpcFee: 0,
+    mode: nodeMode,
+    confirms: 0,
+    broadcasts: 0,
+    applied: [],
+    proofs: [],
+  };
+
+  const broadcastOf = data => data?.response?.data?.transaction ?? data;
+  const programOf = ({ signed: { hash, content } }) => {
+    const { data, metadata, programName, storageAddress } = content.data[1];
+    return { success: true, storageAddress, programName, owner: content.from, data, metadata, createdByTx: hash, interactionTxs: [hash] };
+  };
+  let statusReads = 0;
+
+  async function nodeFetch(input, init) {
+    const url = new URL(input?.url ?? input);
+    const progLocator = url.pathname.split('/storage-program/')[1];
+    if (progLocator) {
+      if (progLocator === locator) return reply(url, { success: true, storageAddress: locator, owner: SELLER.address, data: listing });
+      const prog = blocks.map(programOf).find(({ storageAddress }) => storageAddress === progLocator);
+      return reply(url, prog ?? { success: false }, prog ? 200 : 404);
+    }
+    const { method, params: [{ message, extra, data }] } = JSON.parse(init.body);
+    if (method === 'execute') {
+      if (extra === 'confirmTx') node.confirms++;
+      if (extra === 'broadcastTx') {
+        node.broadcasts++;
+        node.applied.push(data);
+        node.nonce++;
+        const number = Math.max(node.height + 1, FIRST_BLOCK);
+        if (node.mode !== 'lost') {
+          blocks.push({ signed: structuredClone(broadcastOf(data)), number, timestamp: Math.floor(clock.now() / 1000) });
+          node.height = number;
+        }
+        onBroadcast?.(node);
+        if (node.mode === 'lost') throw new TypeError('fetch failed');
+      }
+      return reply(url, accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: data } }));
+    }
+    if (method !== 'nodeCall') return reply(url, { result: 400, response: 'error', require_reply: false, extra: '' });
+    if (message === 'getBlockByNumber') {
+      const n = data.blockNumber;
+      // The pinned enrollment reader observes block 0 without reviewed Node2 fallback, while admission requires the
+      // literal-error fallback or id: 1. Serve the Node2 400 fallback to admission and the plain block-0 record to SDK readers.
+      if (n === 0) {
+        return Object.keys(init?.headers ?? {})[0] === 'content-type'
+          ? reply(url, { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false })
+          : reply(url, accepted({ number: 0, status: 'confirmed', hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity }));
+      }
+      if (n === '0') return reply(url, accepted({ number: 0, hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity }));
+      if (n === 1 || n === 2) {
+        const hashes = [TP1_APPROVED_IDENTITY_RECORD.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+        return reply(url, accepted({
+          id: n + 1, number: n, hash: hashes[n], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
+          content: {
+            previousHash: hashes[n - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {},
+            per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {},
+          },
+        }));
+      }
+      if (n === ENROLL_BLOCK.height) return reply(url, accepted({ number: ENROLL_BLOCK.height, hash: ENROLL_BLOCK.blockHash }));
+      const blk = blocks.find(({ number }) => number === n);
+      if (blk) {
+        return reply(url, accepted({
+          number: blk.number, status: 'confirmed', hash: sha256Hex('block-' + blk.number),
+          content: { timestamp: blk.timestamp, ordered_transactions: [blk.signed.hash] },
+          validation_data: { chainIdentity: blk.signed.content.chainIdentity },
+        }));
+      }
+      return reply(url, { result: 400, response: 'error', require_reply: false, extra: 'unknown block' });
+    }
+    if (message === 'getLastBlockNumber') return reply(url, accepted(node.height));
+    if (message === 'getAddressNonce') return reply(url, accepted(node.nonce));
+    if (message === 'getAddressInfo') return reply(url, accepted({ balance: String(10n ** 20n) }));
+    if (message === 'getNetworkParameters') return reply(url, accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }));
+    if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
+    if (message === 'getStorageProgram') {
+      if (data?.storageAddress === locator) return reply(url, accepted({ storageAddress: locator, owner: SELLER.address, data: listing }));
+      return reply(url, accepted(null));
+    }
+    if (message === 'getParticipantEnrollmentProof') {
+      const { version, ...request } = data;
+      assert.equal(version, 1);
+      node.proofs.push(request);
+      return reply(url, signEnrollmentAnswer({ request, block: ENROLL_BLOCK }));
+    }
+    if (message === 'searchStoragePrograms') {
+      const found = blocks.map(programOf).filter(({ programName }) => programName === data.query)
+        .map(({ storageAddress, programName }) => ({ storageAddress, programName }));
+      return reply(url, accepted(found));
+    }
+    if (message === 'getTransactionStatus') {
+      const found = blocks.find(({ signed }) => signed.hash === data.hash);
+      if (found) return reply(url, accepted({ state: 'included', blockNumber: found.number }));
+      if (++statusReads >= 3) throw new TypeError('fetch failed');
+      return reply(url, accepted({ state: 'unknown' }));
+    }
+    if (message === 'getTxByHash') {
+      const found = blocks.find(({ signed }) => signed.hash === data.hash);
+      return reply(url, accepted(found ? { ...found.signed, blockNumber: found.number, status: 'confirmed' } : null));
+    }
+    throw new Error(`unexpected node message: ${message}`);
+  }
+
+  async function directoryFetch(input) {
+    const url = new URL(input?.url ?? input);
+    if (url.pathname === `/api/dacs/sellers/${encodeURIComponent(SELLER.claim)}`) {
+      const summary = listingRow(listing, {
+        anchor: listingAnchor,
+        catalogObservedAt: START - 3_600_000,
+        offering: { title: listing.offering.title },
+        pricing: { kind: 'fixed' },
+      });
+      return reply(url, { identity: listing.seller.identity, reputation: {}, deals: [], listings: [summary] });
+    }
+    if (url.pathname === `/api/dacs/listings/${LISTING_ID}/1` && url.searchParams.get('seller') === SELLER.claim) {
+      return reply(url, listing);
+    }
+    if (url.pathname === '/api/dacs/listings') {
+      const summary = listingRow(listing, {
+        anchor: listingAnchor,
+        catalogObservedAt: START - 3_600_000,
+        offering: { title: listing.offering.title },
+        pricing: { kind: 'fixed' },
+      });
+      return reply(url, { listings: [summary] });
+    }
+    return reply(url, { error: 'not_found' }, 404);
+  }
+
+  t.mock.method(globalThis, 'fetch', (input, init) => {
+    const origin = new URL(input?.url ?? input).origin;
+    if (origin === new URL(RPC_URL).origin) return nodeFetch(input, init);
+    return nativeFetch(input, init);
+  });
+
+  const { keystorePath, address } = await createBuyerKeystore(dir, nodeFetch, clock);
+  const sigs = await countWalletSignatures(t);
+  const disconnect = new AbortController();
+  const links = [], visits = [];
+  const terminal = createApprovalTerminal({
+    openSync: () => 9,
+    writeSync(_fd, link) {
+      links.push(link);
+      const kind = links.length === 1 ? 'start' : 'anchor';
+      // Visit once the link is active on the next tick.
+      const visit = Promise.resolve().then(async () => {
+        const html = await (await nativeFetch(link)).text();
+        const action = await answer({ kind, number: links.length, link, html, disconnect, node });
+        if (action === 'approve' || action === 'deny') {
+          await nativeFetch(`${link}/${action}`, { method: 'POST', headers: { origin: new URL(link).origin } });
+        }
+      }).catch(() => {});
+      visits.push(visit);
+      return Buffer.byteLength(link);
+    },
+    closeSync() {},
+  });
+
+  const { purchaseConfig } = await createPurchaseRuntime({
+    DACS_BUYER_WALLET_MODE: 'keystore',
+    DEMOS_NETWORK: 'testnet',
+    DEMOS_WALLET_MODE: 'purchase-only',
+    DEMOS_MCP_ENABLE_WRITES: '1',
+    DEMOS_DAILY_CAP_DEM: '1000',
+    DEMOS_STATE_DIR: stateDir,
+    DEMOS_KEYSTORE: keystorePath,
+    DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE,
+    DEMOS_RPC_URL: RPC_URL,
+    DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
+  }, {
+    fetchImpl: nodeFetch,
+    now: clock.now,
+    purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN },
+  });
+
+  const stopFn = wrapStopWithClient
+    ? (page, signal) => wrapStopWithClient(stopWithClient(page, signal), page, signal)
+    : onPagePrepared
+      ? (page, signal) => {
+          const wrapped = stopWithClient(page, signal);
+          return {
+            ...wrapped,
+            async prepare(input) {
+              const handle = await wrapped.prepare(input);
+              onPagePrepared(handle, input, disconnect);
+              return handle;
+            },
+          };
+        }
+      : stopWithClient;
+
+  const factory = createPurchaseFactory(purchaseConfig, {
+    fetchImpl: nodeFetch,
+    directoryFetchImpl: directoryFetch,
+    chainFetchImpl: nodeFetch,
+    clock,
+    stepFeeCeilings,
+    terminal,
+    disconnect,
+    stopWithClient: stopFn,
+    exit: () => assert.fail('unexpected exit'),
+  });
+  t.after(() => factory.close());
+
+  const port = listingPortFor(purchaseConfig, { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock });
+  const { binding, owner: transportOwner } = await port.ready();
+
+  const seller = createStartSeller({
+    party: SELLER,
+    listings,
+    binding,
+    currentLocal: transportOwner.currentLocal,
+    clock,
+    origin: SELLER_ORIGIN,
+    committed(jobId, anchored) {
+      const { data, storageAddress, metadata } = anchored.content.data[1];
+      const saved = {
+        hash: metadata.contentHash,
+        nativeAddress: storageAddress,
+        createHash: anchored.hash,
+        calls: {},
+        unread: false,
+        commitment: {
+          address: `dacs2:commitment:${jobId}`,
+          contentHash: sha256Hex(`commitment ${data.jobId}`),
+          signer: SELLER.claim,
+          committedAt: new Date(clock.now()).toISOString(),
+          anchored: { jobId, by: SELLER.claim },
+        },
+      };
+      doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
+    },
+  });
+  doubles.sellers.set(SELLER_ORIGIN, seller);
+  t.after(() => {
+    doubles.sellers.delete(SELLER_ORIGIN);
+    doubles.agreements.clear();
+  });
+
+  const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
+  const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
+  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger };
+}
+
+test('a real purchase runs through createPurchaseFactory up to the recorded Agreement with no test-supplied dacsProtocol members', async t => {
+  const w = await createFactoryWorld(t);
+  const built = await w.factory.get();
+  assert.equal(w.factory.built(), true);
+  assert.deepEqual(Object.keys(built), ['adapter', 'reconciliation', 'readers']);
+
+  const answer = await settle(built.adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+
+  assert.equal(answer.code, null, answer.message);
+  const view = answer.value;
+  const op = built.readers.operation(view.purchaseId);
+  assert.equal(view.status, 'awaiting_approval', JSON.stringify(view));
+  assert.equal(view.outcome.class, 'progress', JSON.stringify(view));
+  assert.equal(op.status, 'awaiting_approval');
+  assert.ok(op.state.protocol.agreement?.anchorReceipt, 'Agreement CREATE receipt is recorded');
+  assert.ok(op.state.protocol.sellerReceipt, 'seller commitment receipt is recorded');
+  assert.equal(w.sigs.transactions, 1, 'exactly one CREATE transaction signed');
+  assert.equal(w.node.confirms, 1);
+  assert.equal(w.node.broadcasts, 1);
+  assert.ok(w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.context), 'seller context step succeeded');
+  assert.ok(w.node.proofs.length >= 1, 'enrollment proof was verified through the factory');
+  // Continuation point for Approval 2 and payment once wired:
+  // resume from view.purchaseId through Approval 2 and payment settlement.
+
+  await w.factory.close();
+  assert.equal(w.factory.built(), false);
+  assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
+});
+
+test('factory.get() builds to completion and factory.close() closes every opened resource so a fresh factory can reopen', async t => {
+  const w = await createFactoryWorld(t);
+  const built = await w.factory.get();
+  assert.equal(w.factory.built(), true);
+  assert.deepEqual(Object.keys(built), ['adapter', 'reconciliation', 'readers']);
+  const files = readdirSync(w.dir);
+  assert.ok(files.includes('buyer.keystore.purchases.sqlite'), 'purchase store opened');
+  assert.ok(files.includes('buyer.keystore.wallet-journal.sqlite'), 'wallet journal opened');
+  assert.equal(files.includes('buyer.keystore.purchase-lock'), false, 'no stray lock after get()');
+
+  await w.factory.close();
+  assert.equal(w.factory.built(), false);
+  assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
+  await assert.rejects(w.port.ready(), { code: 'purchase_composition_closed' });
+
+  // A fresh factory over the same keystore and state reopens the store and wallet journal cleanly.
+  const cfg2 = Object.freeze({ ...w.purchaseConfig });
+  const factory2 = createPurchaseFactory(cfg2, {
+    fetchImpl: globalThis.fetch,
+    directoryFetchImpl: async () => { throw new Error('unexpected directory call'); },
+    chainFetchImpl: globalThis.fetch,
+    clock: w.clock,
+    stepFeeCeilings,
+    exit: () => assert.fail('unexpected exit'),
+  });
+  t.after(() => factory2.close());
+  await factory2.get();
+  assert.equal(factory2.built(), true);
+  await factory2.close();
+  assert.equal(factory2.built(), false);
+  assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
+});
+
+test('when the client leaves after a yes, no later step runs and an uncertain send stays uncertain with amount held', async t => {
+  await t.test('client leaves after yes on Approval 1: no further signature or send', async t => {
+    const w = await createFactoryWorld(t, {
+      onPagePrepared(handle, input, disconnect) {
+        if (input.card.headline.startsWith('START')) {
+          handle.decision.then(ans => { if (ans === true) disconnect.abort(); }, () => {});
+        }
+      },
+    });
+    const built = await w.factory.get();
+    const answer = await settle(built.adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+
+    // After Approval 1 resolves 'approved', disconnect aborts before any signature or seller request.
+    if (answer.code !== null) {
+      assert.equal(answer.code, 'writes_stopped');
+    } else {
+      assert.equal(answer.value.outcome.code, 'writes_stopped');
+    }
+    assert.equal(w.sigs.messages, 0, 'no message signed after disconnect');
+    assert.equal(w.sigs.transactions, 0, 'no transaction signed after disconnect');
+    assert.equal(w.node.confirms, 0);
+    assert.equal(w.node.broadcasts, 0);
+    assert.deepEqual(w.seller.requests, []);
+  });
+
+  await t.test('client leaves after yes on the CREATE page: no CREATE signature and no send', async t => {
+    const w = await createFactoryWorld(t, {
+      onPagePrepared(handle, input, disconnect) {
+        if (!input.card.headline.startsWith('START')) {
+          handle.decision.then(ans => { if (ans === true) disconnect.abort(); }, () => {});
+        }
+      },
+    });
+    const built = await w.factory.get();
+    const answer = await settle(built.adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+
+    assert.equal(answer.code, null, answer.message);
+    const op = built.readers.operation(answer.value.purchaseId);
+    assert.equal(answer.value.outcome.class, 'held', JSON.stringify({ view: answer.value, attempts: op.state.protocol.attempts }));
+    assert.equal(answer.value.outcome.code, 'writes_stopped', JSON.stringify(answer.value));
+    assert.equal(w.sigs.transactions, 0, 'CREATE must not be signed after disconnect');
+    assert.equal(w.node.confirms, 0);
+    assert.equal(w.node.broadcasts, 0);
+    // Both stages remain reserved (not treated as released/unsent during a stop).
+    const debits = w.budgetLedger().keyedAll().filter(r => r.purchaseId === answer.value.purchaseId);
+    assert.deepEqual(debits.filter(r => !r.released).map(r => r.stage).sort(), ['anchor', 'payment']);
+  });
+
+  await t.test('client leaves after the send: no further signature, outcome stays unknown, amount stays held', async t => {
+    let w;
+    w = await createFactoryWorld(t, {
+      nodeMode: 'lost',
+      onBroadcast() {
+        // Client disconnects right after broadcastTx was sent and the reply is lost.
+        w.disconnect.abort();
+      },
+    });
+    const built = await w.factory.get();
+    const answer = await settle(built.adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+
+    assert.equal(answer.code, null, answer.message);
+    const view = answer.value;
+    assert.equal(view.outcome.class, 'unknown', JSON.stringify(view));
+    assert.notEqual(view.outcome.class, 'refused');
+    assert.equal(view.status, 'agreement_pending');
+    assert.equal(w.sigs.transactions, 1, 'no second transaction signed');
+    assert.equal(w.node.broadcasts, 1);
+    // Seller commitment was never called after the lost send and disconnect.
+    assert.equal(w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.commitments), false);
+    const op = built.readers.operation(view.purchaseId);
+    assert.equal(op.status, 'agreement_pending');
+    assert.equal(op.state.protocol.walletAnchorClaimed, true);
+    const debits = w.budgetLedger().keyedAll().filter(r => r.purchaseId === view.purchaseId);
+    assert.deepEqual(debits.filter(r => !r.released).map(r => r.stage).sort(), ['anchor', 'payment']);
+  });
+});
+
+test('runtime wires stopWithClient onto the approval page so a client disconnect ends an open page without approval', async t => {
+  let stopWithClientCalls = 0, wrappedPrepareCalls = 0, seenSignal = null;
+  const w = await createFactoryWorld(t, {
+    wrapStopWithClient(wrapped, _rawPage, signal) {
+      stopWithClientCalls++;
+      seenSignal = signal;
+      return {
+        ...wrapped,
+        prepare(input) {
+          wrappedPrepareCalls++;
+          return wrapped.prepare(input);
+        },
+      };
+    },
+    answer({ link, disconnect }) {
+      // Client disconnects while Approval 1 page is open and unanswered, then an attempt to approve arrives late.
+      return (async () => {
+        disconnect.abort();
+        await nativeFetch(`${link}/approve`, { method: 'POST', headers: { origin: new URL(link).origin } }).catch(() => {});
+        return 'leave';
+      })();
+    },
+  });
+  const built = await w.factory.get();
+  const answer = await settle(built.adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+
+  assert.equal(stopWithClientCalls, 1, 'createPurchaseFactory must wrap rawPage with seams.stopWithClient');
+  assert.equal(seenSignal, w.disconnect.signal);
+  assert.equal(wrappedPrepareCalls, 1, 'adapter must use the stopWithClient-wrapped page');
+  assert.notEqual(answer.code, null, 'open page ended by client disconnect must refuse');
+  assert.equal(w.sigs.messages, 0);
+  assert.equal(w.sigs.transactions, 0);
+  assert.equal(w.node.confirms, 0);
+  assert.equal(w.node.broadcasts, 0);
+  assert.deepEqual(w.seller.requests, []);
+});
