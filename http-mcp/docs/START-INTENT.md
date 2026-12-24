@@ -149,7 +149,19 @@ for the wallet to fetch it. Until then `sign` asked again and “Re-check DACS
 steps” only read the saved purchase and answer it: they sign, save and send
 nothing, and a pause stays. Both need a purchase that is open and in time and a
 saved request that is the one the purchase client claimed for it, held by no
-other Start. In every other case the purchase client decides.
+other Start.
+
+Once a wallet has fetched the request, it is only read back. “Re-check DACS
+steps” asks the purchase client when the wallet's signed CREATE is stored here
+in the form that client takes, and answers the saved purchase otherwise: whether
+the wallet signed is then not known, so the purchase stays open until its time is
+over and the wallet stays held. While the purchase client works on a purchase,
+no wallet gets its request, and the claim is refused with `claim_conflict`. The
+step-by-step `agreement/sign` follows the same rules.
+
+In every other case the purchase client decides. It can end a purchase whose
+request no wallet fetched, or whose request is proven never signed. A Start of an
+ended purchase is refused, and the saved purchase shows where it stands.
 
 A purchase that met the stop file stays paused after the file is removed. Only
 the buyer's click on Start lifts the pause, once that Start is accepted. A Start

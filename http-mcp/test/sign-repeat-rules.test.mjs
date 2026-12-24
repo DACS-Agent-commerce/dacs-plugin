@@ -76,7 +76,7 @@ for (const status of ['agreement_rejected', 'cancelled', 'expired']) test(`a pur
   const w = await waiting(t);
   w.ops.transition(w.purchase.id, 'agreement_pending', status);
   const answer = await sign(w), view = await w.recheck();
-  assert.deepEqual([answer.http, answer.error, answer.message], [409, 'intent_refused', 'the purchase ended or moved on. Start again to go on from the saved steps.']);
+  assert.deepEqual([answer.http, answer.error, answer.message], [409, 'intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
   assert.deepEqual([view.http, view.status, w.purchase.status()], [200, status, status]);
   assert.deepEqual([asked(w), w.sent()], [[1, 1], [0, 0]], 'the client decides the re-check');
 });

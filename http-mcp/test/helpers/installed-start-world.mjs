@@ -18,7 +18,8 @@ import { sellerTextLine } from '../../public/portal/seller-text.mjs';
 import { tp1WireProfile } from '../../public/portal/tp1-profile.mjs';
 import { createIntentGate } from '../../public/portal-intent/gate.mjs';
 import { runStart } from '../../public/portal-intent/start-flow.mjs';
-import { createAgreementCreateDelivery } from '../../src/portal/agreement-create-delivery.mjs';
+import { CREATE_JOURNAL_HEADER, createAgreementCreateDelivery } from '../../src/portal/agreement-create-delivery.mjs';
+import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
@@ -52,14 +53,19 @@ function completeRow({ opened: { db }, purchase, seller }) {
  * Opens the world with one purchase whose Agreement waits for the buyer's signature, and serves it on loopback. `submits` and
  * `rechecks` list the client's calls, `requests` counts what the client handed to the delivery store, `agreements` the Agreement
  * messages that the wallet signed, `signAnswers` what the server answered the page's sign steps. `afterSave` runs once, right after
- * the delivery is saved and before the client has its answer.
+ * the delivery is saved and before the client has its answer. `beforeSellerAnswer` runs once, before the seller's next answer.
  */
 export async function installedStart(t) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
-  const w = { submits: [], rechecks: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, loseSignAnswer: false, logs: [] };
+  const w = { submits: [], rechecks: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
   const wallet = () => delivery.walletFactoryFor(world.purchase.id)();
-  world = await openInstalledPurchases(t, { accountId: ACCOUNT, signedVet: true, walletFactory(options) {
+  async function sellerAnswered() {
+    const then = w.beforeSellerAnswer;
+    w.beforeSellerAnswer = null;
+    await then?.();
+  }
+  world = await openInstalledPurchases(t, { accountId: ACCOUNT, signedVet: true, sellerAnswered, walletFactory(options) {
     ({ anchorJournal } = options);
     return { getPublicAccount: () => wallet().getPublicAccount(), getWriteProfile: () => wallet().getWriteProfile(), async request(input, given) {
       w.requests += 1;
@@ -82,7 +88,8 @@ export async function installedStart(t) {
   stopGuard.start();
   delivery = createAgreementCreateDelivery({ db, starts, now: clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false } });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
-  const server = http.createServer(express().use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, startIntents: starts,
+  const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
+  const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts,
     config: { publicOrigin: PUBLIC_ORIGIN, intentApproval: 'on', portalAutoAdvance: 'off' }, timeline: { record() {} },
     shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, accountId, operationId, status, now: clock.now }) })));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -90,8 +97,8 @@ export async function installedStart(t) {
   const origin = `http://127.0.0.1:${server.address().port}`;
 
   /** Posts to a route of the purchase, by default as its own buyer. Returns the status with the answer's members. */
-  async function post(route, body = {}, { id = purchase.id, token = purchase.token } = {}) {
-    const response = await fetch(`${origin}/portal/api/purchase/${id}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: canonicalize({ token, ...body }) });
+  async function post(route, body = {}, { id = purchase.id, token = purchase.token, headers = {} } = {}) {
+    const response = await fetch(`${origin}/portal/api/purchase/${id}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: canonicalize({ token, ...body }) });
     return { http: response.status, ...await response.json() };
   }
 
@@ -137,6 +144,19 @@ export async function installedStart(t) {
       const challenge = await post('agreement-create/challenge', { start: starts.current(purchase.id).id });
       if (challenge.http !== 200) return challenge;
       return post('agreement-create/claim', { challengeId: challenge.challengeId, signature: buyer.signHex(challenge.message), feeCeilingOs: challenge.delivery.feeCeilingOs });
+    },
+    /** Signs a fetched `request` as the wallet does. Returns the first record that the browser stores for it. */
+    signRequest: request => signedCreateRecord(buyer, JSON.parse(Buffer.from(request, 'base64')), CREATE_FEE_OS),
+    /** Stores a wallet `record` in the server's lane over the journal route, with the capability of the fetch. */
+    storeRecord: (journalCapability, record) => post('agreement-create/journal', { op: 'put', lane: record.lane, record }, { headers: { [CREATE_JOURNAL_HEADER]: journalCapability } }),
+    /** Sends a stored `record` through the held transport: one confirmation and one broadcast. */
+    async broadcast({ signedTransaction }) {
+      clock.at += 1000;
+      await issueCreate(world.held.transport, buyer, signedTransaction, clock);
+    },
+    /** The stage of the client's own plan for this purchase's CREATE, or null. The wallet is held until it is `verified` or `denied-unsigned`. */
+    async planStage() {
+      return (await opened.journal.entries()).find(([key, plan]) => key.startsWith('sr2/adapter/') && plan.artifact.jobId === purchase.jobId)?.[1].stage ?? null;
     },
     /** The wallet's one CREATE of a fetched `request`: signed, recorded in the wallet's journal and sent through the held transport. */
     async sendCreate(request) {

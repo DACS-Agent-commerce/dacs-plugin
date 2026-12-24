@@ -69,14 +69,15 @@ function signedPayment(buyer, { content: draft }) {
  * `reopen()` closes the database and the wallet journal and opens the same files again. `stop.on` is the host stop, and
  * `stop.atSigned` turns it on once the transport has recorded a signed payment, before the node is asked to confirm it, and
  * `stop.atSend` between the transport's record of a payment and its last check before the send. `node.fail = { message, after }` lets `after` more
- * requests with that message through and fails the rest.
+ * requests with that message through and fails the rest. While `node.hide` is true the node accepts a broadcast and shows it nowhere
+ * until `node.show()`. `sellerAnswered()` runs before each answer of the seller leaves it.
  * `service.prepare` starts another purchase from the seller's Listing; only the Listing's own chain and directory checks are left out.
  * `calls` lists, in order, what the service asked of the chain reader and the Listing verifier. `sellerRequests` lists the seller's.
  */
-export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false } = {}) {
+export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, sellerAnswered = null } = {}) {
   // The client checks an approval link against the real time too, so the test clock starts there, on a whole second as block times are.
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), storage = createStorageNode(clock), buyer = createEphemeralWallet();
-  const node = { ...storage, fail: null, reads: [] }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
+  const node = { ...storage, fail: null, reads: [], hide: false, hidden: [], show() { node.hide = false; for (const signed of node.hidden.splice(0)) storage.include(signed); } }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
   const held = await openHeldTransport({ clock, stopped, feeCeilingOs: WIDE_CEILING_OS,
     onPut(key, { stage, kind, state }) {
       if (stop.atSend && key.startsWith(ISSUED_TRANSFERS) && stage === 'broadcast-started') stop.on = true;
@@ -85,9 +86,14 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     readNode(url, call) {
       node.reads.push(call.message ?? call.extra);
       const fails = node.fail !== null && node.fail.message === (call.message ?? call.extra) && node.fail.after-- <= 0;
+      if (node.hide && call.extra === 'broadcastTx') { node.hidden.push(call.data.response.data.transaction); return { result: 200, response: {} }; }
       return fails ? { result: 500, response: 'TEST node failure' } : storage.readNode(url, call) ?? bridgeReads(url, call);
     } });
-  const seller = createAnsweringSeller({ held, clock, node, price, limits, signedVet }), { requests } = await serveSeller(t, seller.answer);
+  const seller = createAnsweringSeller({ held, clock, node, price, limits, signedVet }), { requests } = await serveSeller(t, async request => {
+    const answer = await seller.answer(request);
+    await sellerAnswered?.();
+    return answer;
+  });
   const dir = mkdtempSync(join(tmpdir(), 'installed-purchases-')), payable = payableParts(held, limits), { network, chainIdentity, endpoint: rpcUrl } = held.transport.pins;
   const page = pageWallet({ held, buyer, clock }), wallets = [], fees = { networkFeeOs, once: [] }, calls = [];
   const recorded = members => Object.fromEntries(Object.entries(members).map(([name, answer]) => [name, async (...args) => { calls.push(name); return answer(...args); }]));

@@ -407,7 +407,7 @@ async function assembleApp(options, cleanup) {
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
         stopSync, stopGuard, purchaseReportRecorder,
         authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
-        ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
+        ...native, timeline: purchaseSteps, startIntents, createDelivery, journal, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
       agreementCreate: createDelivery
         ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })

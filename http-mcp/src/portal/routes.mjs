@@ -129,9 +129,10 @@ function sameSecret(expected, given) {
 // endPurchase({ accountId, operationId, why }): with SDK purchases on, ends a purchase whose request no wallet fetched and
 // frees its wallet. Without it the decline route is not mounted and a page that ran out only shows its status.
 // shownPurchase({ accountId, operationId, status }): with SDK purchases on, how a purchase read as `status` is shown.
+// journal: the client's wallet journal, which createDelivery reads before the client is asked about a fetched CREATE request.
 // requestAccount(req, res): the existing account the request's own sign-in or bearer names, or null; it rejects for a failed or
 // a second one. The link routes and, with `operations` (the operation store) and `accounts`, the native wallet relay ask it.
-export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, requestAccount = null, operations = null, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
+export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, requestAccount = null, operations = null, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null, journal = null,
   nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
   stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null,
   startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null }) {
@@ -594,8 +595,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
 
   // One Start approval for the embedded wallet (switch on only).
-  const awaitsFetch = (operationId) => createDelivery?.awaitsFetch?.(operationId) === true;
-  startIntents?.mount(router, { api, json, answerView, address, ranOut, awaitsFetch, stopGuard });
+  const askClient = (operationId, ask, readBack) => createDelivery?.askClient?.({ operationId, journal, ask, readBack }) ?? ask();
+  const savedOnly = (req) => ({ operation: purchases.portalOperation(req.params.id, req.body?.token), verification: { outcome: 'readback_only' } });
+  startIntents?.mount(router, { api, json, answerView, address, ranOut, askClient, stopGuard });
 
   // ---- DACS protocol purchase steps (offline fixture builds only) ----
   // Each returns the exact messages the bound wallet signs next; the server
@@ -617,8 +619,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/sign');
-    const r = await purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) });
-    resume?.taken();
+    const r = await askClient(id(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) }), () => savedOnly(req));
+    if (r.verification) resume?.kept(); else resume?.taken();
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/completion/request', json, api(async (req) => {
@@ -645,9 +647,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
     const check = () => {
       if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
-      // While the saved request waits for the wallet there is nothing to submit: this reads the purchase and leaves a pause in place.
-      if (awaitsFetch(operation.id)) return { operation: purchases.portalOperation(operation.id, token(req)), verification: { outcome: 'readback_only' } };
-      return purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) });
+      // While the saved request is with the wallet there is nothing to submit: this reads the purchase and leaves a pause in place.
+      return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) }), () => savedOnly(req));
     };
     // The click's own call. The suspended row goes only when the client took it: a refusal, a failure or a mere read leaves the row.
     const resumed = async () => {

@@ -1,0 +1,179 @@
+// A purchase whose Agreement CREATE a wallet has fetched is only read back until the CREATE's outcome is known, whichever way the
+// server is asked about it again. The purchase client is the installed one behind the mounted routes.
+import './helpers/lift-purchase-hold.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const { installedStart } = await import('./helpers/installed-start-world.mjs');
+const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored } = await import('./helpers/sign-repeat-matrix.mjs');
+const { signingNode } = await import('./helpers/create-evidence-world.mjs');
+const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+
+const UNKNOWN = 'agreement-anchor: outcome_unknown', UNSEEN = 'agreement-anchor: indeterminate';
+const asked = w => w.submits.length + w.rechecks.length;
+const requestOf = claim => JSON.parse(Buffer.from(claim.request, 'base64'));
+const laneOf = (w, { network, transaction }) => walletLane({ network, chainIdentity: transaction.content.chainIdentity, address: w.buyer.address });
+const laneKey = (w, claim) => `sr2/wallet/${laneOf(w, requestOf(claim))}`;
+/** Asserts that the purchase still waits for the outcome of its one fetched request, with everything as in `before`. */
+async function assertReadOnly(w, before, view, what) {
+  assert.deepEqual([view.http, view.status, view.delivery?.state], [200, 'agreement_pending', 'claimed'], what);
+  assert.deepEqual(await facts(w), { ...before, attempt: UNKNOWN }, what);
+}
+
+for (const action of Object.keys(ACTIONS)) test(`a request that no wallet fetched, held by an older Start: ${action}`, async t => {
+  const { w, before, answer, after, calls } = await runCell(t, 'a challenge of an older Start', action);
+  assert.deepEqual([after, w.saved()[0].state], [{ ...before, status: 'agreement_rejected', attempt: 'agreement-anchor: authorization-required' }, 'issued'], 'nothing was signed, sent or paid');
+  assert.deepEqual([calls.client, calls.node], [1, []]);
+  if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, 'agreement_rejected', 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.']);
+  else assert.deepEqual([answer.error, answer.message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
+  assert.equal((await w.fetchRequest()).delivery?.state ?? 'refused', 'refused', 'no wallet gets the request of an ended purchase');
+});
+
+for (const state of ['fetched, nothing reported', 'the signed record is stored', 'broadcast, not visible', 'broadcast and visible']) {
+  for (const action of Object.keys(ACTIONS)) test(`${state}: ${action}`, async t => {
+    const { w, before, answer, after, calls, suspension, suspensionAfter } = await runCell(t, state, action);
+    const recheck = action.endsWith('re-check'), asks = recheck && state !== 'fetched, nothing reported', settled = recheck && state === 'broadcast and visible';
+    assert.deepEqual([answer.http, answer.error ?? answer.status], action === 'sign step' ? [409, 'intent_refused'] : [200, settled ? 'awaiting_approval' : 'agreement_pending']);
+    if (!suspension) assert.equal(before.attempt, UNKNOWN);
+    assert.deepEqual(after, { ...before, ...(settled ? { status: 'awaiting_approval', plan: 'verified', attempt: null } : asks ? { plan: 'authorization-issued', attempt: UNSEEN } : {}) });
+    assert.equal(calls.client, asks ? 1 : 0);
+    if (!asks) assert.deepEqual([calls.node, calls.seller, suspensionAfter], [[], 0, suspension], 'only the saved purchase was read');
+    assert.equal(await nextPurchase(w), settled ? 'nothing' : STATES[state].next);
+  });
+}
+
+for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['re-check', w => w.recheck()], ['step-by-step sign', w => w.post('agreement/sign')]]) {
+  test(`no wallet gets the request while a ${name} is with the purchase client`, async t => {
+    const w = await installedStart(t);
+    let fetch;
+    await challenged(w);
+    w.beforeSellerAnswer = async () => { fetch = await w.fetchRequest(); };
+    await ask(w);
+    assert.deepEqual([fetch?.http, fetch?.error], [409, 'claim_conflict']);
+    assert.deepEqual([w.purchase.status(), w.saved()[0].state], ['agreement_rejected', 'issued']);
+  });
+}
+
+test('the wallet gets the request once the last call to the purchase client is over', async t => {
+  const w = await installedStart(t), calls = [Promise.withResolvers(), Promise.withResolvers()], { id: operationId } = w.purchase;
+  await challenged(w);
+  const running = calls.map(({ promise }) => w.delivery.askClient({ operationId, journal: w.opened.journal, ask: () => promise, readBack: () => assert.fail('the client is asked') }));
+  assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'both run');
+  calls[0].resolve('first');
+  assert.equal(await running[0], 'first');
+  assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'the second still runs');
+  calls[1].reject(new Error('TEST the second failed'));
+  await assert.rejects(running[1], { message: 'TEST the second failed' });
+  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
+});
+
+test('a step-by-step sign reads a saved request back, waiting or fetched, and leaves the pause', async t => {
+  const w = await installedStart(t), sign = () => w.post('agreement/sign', { resume: true });
+  await w.clickStart();
+  const waiting = await facts(w), calls = asked(w), first = await sign();
+  assert.deepEqual([first.http, first.status, first.delivery.state], [200, 'agreement_pending', 'issued']);
+  assert.deepEqual(await facts(w), waiting);
+  await w.fetchRequest();
+  w.stopFile.create();
+  await w.recheck();
+  w.stopFile.remove();
+  assert.equal(w.paused(), true);
+  const before = await facts(w);
+  await assertReadOnly(w, before, await sign(), 'the fetched request');
+  assert.deepEqual([w.paused(), asked(w)], [true, calls]);
+});
+
+test('a report that reached the purchase and not the wallet journal is not taken for a missing signature', async t => {
+  const w = await installedStart(t), claim = await fetched(w), record = await w.signRequest(claim.request), { journal } = w.opened, { put } = journal;
+  journal.put = async () => { throw new Error('TEST the journal write is lost'); };
+  assert.equal((await w.storeRecord(claim.journalCapability, record)).http, 500);
+  journal.put = put;
+  assert.deepEqual([await journal.get(laneKey(w, claim)), w.delivery.events(claim.delivery.id).map(({ kind }) => kind)], [undefined, ['browser-stage']]);
+  const before = await facts(w);
+  await assertReadOnly(w, before, await w.recheck({ resume: true }), 'the re-check');
+});
+
+/** The wallet's record in the key order in which it signed, which is not the sorted one. */
+async function signedInOwnOrder(w, claim) {
+  const { transaction, ...request } = requestOf(claim), { nonce } = transaction.content, node = new (signingNode(w.buyer, nonce, 7, undefined, '1000000000'))();
+  const signedTransaction = await node.sign(structuredClone(transaction));
+  return { lane: laneOf(w, { ...request, transaction }), stage: 'broadcast-started', hash: signedTransaction.hash, nonce, signedTransaction, approved: { ...request, transaction, nonce } };
+}
+
+test('a signed record is taken in the key order that was signed, and only read back in any other', async t => {
+  const w = await installedStart(t), claim = await fetched(w), record = await signedInOwnOrder(w, claim), { journal } = w.opened, { put } = journal, key = laneKey(w, claim);
+  journal.put = async () => { throw new Error('TEST the journal write is lost'); };
+  await w.storeRecord(claim.journalCapability, record);
+  journal.put = put;
+  // The next read of the wallet journal writes the record again from the purchase's own events, whose keys are sorted.
+  const { record: rebuilt } = await w.post('agreement-create/journal', { op: 'get', lane: record.lane }, { headers: { 'x-dacs-create-journal': claim.journalCapability } });
+  assert.deepEqual([rebuilt, JSON.stringify(rebuilt) === JSON.stringify(record)], [record, false]);
+  const before = await facts(w);
+  await assertReadOnly(w, before, await w.recheck({ resume: true }), 'the sorted record');
+  await journal.withWalletLock(key, () => journal.put(key, record));
+  const view = await w.recheck({ resume: true });
+  assert.deepEqual([view.status, w.purchase.status(), await w.planStage(), w.attempt()], ['agreement_pending', 'agreement_pending', 'authorization-issued', UNSEEN]);
+});
+
+test('a record that the purchase client would not take for this request is only read back', async t => {
+  const w = await installedStart(t), claim = await fetched(w), record = await w.signRequest(claim.request), { journal } = w.opened, key = laneKey(w, claim), { get } = journal;
+  const { approved, signedTransaction: signed } = record, without = name => ({ ...approved, [name]: undefined }), other = name => ({ ...approved, [name]: 'TEST-other' });
+  const records = {
+    ...Object.fromEntries(['owner', 'logicalAddress', 'contentHash', 'envelopeHash', 'artifactKind'].flatMap(name => [[`no approved ${name}`, { approved: without(name) }], [`another approved ${name}`, { approved: other(name) }]])),
+    'no approved transaction': { approved: without('transaction') },
+    'another approved transaction': { approved: { ...approved, transaction: { content: { ...approved.transaction.content, timestamp: 1 } } } },
+    'nothing approved': { approved: undefined },
+    'no transaction': { signedTransaction: undefined },
+    'another hash': { hash: '0'.repeat(64) },
+    'another content': { signedTransaction: { ...signed, content: { ...signed.content, timestamp: 1 } } },
+    'another kind of signature': { signedTransaction: { ...signed, signature: { ...signed.signature, type: 'falcon' } } },
+    'the signature of another wallet': { signedTransaction: { ...signed, signature: { type: 'ed25519', data: w.seller.wallet.signHex(signed.hash) } } },
+    'the settled CREATE of an earlier purchase': { nonce: record.nonce - 1, stage: 'broadcast-accepted', hash: '0'.repeat(64), approved: other('envelopeHash') },
+  };
+  const before = await facts(w), calls = asked(w);
+  for (const [name, changed] of Object.entries(records)) {
+    await journal.put(key, JSON.parse(JSON.stringify({ ...record, ...changed })));
+    await assertReadOnly(w, before, await w.recheck({ resume: true }), name);
+  }
+  await journal.put(key, record);
+  journal.get = async name => { if (name === key) throw new Error('TEST the journal cannot be read'); return get(name); };
+  await assertReadOnly(w, before, await w.recheck({ resume: true }), 'the journal cannot be read');
+  journal.get = get;
+  assert.equal(asked(w), calls, 'the client was never asked');
+  await w.recheck({ resume: true });
+  assert.deepEqual([asked(w), w.purchase.status(), w.attempt()], [calls + 1, 'agreement_pending', UNSEEN], 'the record itself is taken');
+});
+
+test('a purchase whose CREATE is settled goes on after a later CREATE of the wallet', async t => {
+  const w = await installedStart(t), claim = await stored(w, await fetched(w)), { journal } = w.opened, key = laneKey(w, claim);
+  await w.broadcast(claim.record);
+  // The seller answers the two requests before the CREATE's readback, and not the commitment after it.
+  w.beforeSellerAnswer = () => { w.beforeSellerAnswer = () => { w.beforeSellerAnswer = () => { throw new Error('TEST the seller is away'); }; }; };
+  await w.recheck({ resume: true });
+  assert.deepEqual([w.purchase.status(), await w.planStage()], ['agreement_pending', 'verified'], w.attempt());
+  await journal.withWalletLock(key, async () => journal.put(key, { ...await journal.get(key), nonce: claim.record.nonce + 1, hash: '0'.repeat(64), approved: { envelopeHash: 'TEST-later' } }));
+  assert.equal((await w.recheck({ resume: true })).status, 'awaiting_approval', w.attempt());
+});
+
+test('a request that is proven never signed may end as rejected', async t => {
+  const w = await installedStart(t), claim = await fetched(w), request = requestOf(claim), { nonce: planned } = request.transaction.content;
+  assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), nonceProof: { planned, observed: planned } }), { state: 'pending-retirement' });
+  const before = await facts(w);
+  await assertReadOnly(w, before, await w.recheck({ resume: true }), 'without the proof');
+  assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), nonceProof: { planned, observed: planned + 1 } }), { state: 'retired' });
+  assert.equal((await w.recheck({ resume: true })).status, 'agreement_rejected');
+  assert.deepEqual([w.saved()[0].state, w.sent()], ['claimed', [0, 0]]);
+});
+
+test('a fetched request whose time is over is shown as unknown, and the wallet stays held', async t => {
+  const w = await installedStart(t);
+  await fetched(w);
+  const over = Date.parse(w.purchase.read().expiresAt);
+  // The purchase link stays open longer than the time to approve.
+  w.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(new Date(over + 3600_000).toISOString(), w.purchase.id);
+  w.clock.at = over;
+  const view = await w.recheck({ resume: true });
+  assert.deepEqual([view.status, view.evidence.outcomeUnknown, view.evidence.next], ['agreement_pending', true,
+    `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${w.purchase.id}. This page shows the result once the server finds it on the chain.`]);
+  assert.deepEqual([w.purchase.status(), await w.planStage(), w.saved()[0].state], ['expired', 'handoff-issued', 'claimed']);
+});

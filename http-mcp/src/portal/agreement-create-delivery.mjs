@@ -7,8 +7,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { agreementRequestHash, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
-import { walletLane } from './agreement-create-lane.mjs';
+import { createLaneView, walletLane } from './agreement-create-lane.mjs';
 import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
+import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
 import { transaction } from '../store/database.mjs';
 
 /** Maximum recovery passes retained for one delivery. */
@@ -129,6 +130,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     WHERE operation_id = ? AND state = 'issued' AND start_record_id = ?`);
   const eventRows = db.prepare('SELECT * FROM agreement_create_events WHERE delivery_id = ? ORDER BY seq');
   const eventInsert = db.prepare('INSERT INTO agreement_create_events VALUES (?, ?, ?, ?, ?)');
+  const asking = new Set();
   const expiry = (operation, start) => Math.min(start.expiresAt, Date.parse(operation.handoff_expires_at), Date.parse(operation.expires_at));
   const live = (operation, start) => Boolean(operation && start && starts.current(operation.id)?.id === start.id && starts.get(start.id)
     && start.operationId === operation.id && start.accountId === operation.account_id && start.termsHash === operation.terms_hash
@@ -220,6 +222,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       const state = closed(operation) ? 'closed' : row.state === 'claimed' ? 'claimed'
         : !live(operation, start) || row.start_record_id !== start.id || row.claim_expires_at <= now() ? 'expired' : null;
       if (state) return { delivery: { id: row.delivery_id, state } };
+      if ([...asking].some(call => call.operationId === operationId)) fail('claim_conflict');
       consume();
       const journalCapability = random(32).toString('base64url');
       if (take.run(capabilityHash(journalCapability), new Date(now()).toISOString(), operationId, start.id).changes !== 1) fail('claim_conflict');
@@ -292,6 +295,25 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
         && (row.start_record_id === null || (row.start_record_id === starts.current(operationId)?.id && row.claim_expires_at > now()));
     } catch { return false; }
   }
+  // Whether a wallet has the request and its lane in `journal` holds neither the signed CREATE as the client takes it nor a later
+  // one. The client would end such a purchase as rejected. A failed read counts, a request proven never signed does not.
+  async function fetchedUnproven(operationId, journal) {
+    const row = stored.get(operationId), operation = purchase.get(operationId);
+    if (row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
+    try {
+      const request = JSON.parse(Buffer.from(row.request_bytes)), { content } = request.transaction;
+      const { nonce, hash, approved, signedTransaction: signed } = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));
+      return !(nonce > content.nonce || (['owner', 'logicalAddress', 'contentHash', 'envelopeHash', 'artifactKind'].every(key => approved[key] === request[key])
+        && canonicalize(approved.transaction.content) === canonicalize(content) && signed.hash === hash && sha256Hex(JSON.stringify(signed.content)) === hash
+        && signed.signature.type === 'ed25519' && verifyDemosSignature({ address: row.wallet, message: hash, signature: signed.signature.data })));
+    } catch { return true; }
+  }
+  /** Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet. No wallet fetches the request before `ask()` is over. */
+  async function askClient({ operationId, journal, ask, readBack }) {
+    const call = { operationId };
+    asking.add(call);
+    try { return await (awaitsFetch(operationId) || await fetchedUnproven(operationId, journal) ? readBack() : ask()); } finally { asking.delete(call); }
+  }
   /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
   function provenUnfetched(operationId) {
     const operation = purchase.get(operationId);
@@ -362,7 +384,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, awaitsFetch, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
+    forOperation, releaseRecord, awaitsFetch, askClient, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');
