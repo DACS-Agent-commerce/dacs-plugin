@@ -633,18 +633,27 @@ test('close before get constructs nothing, repeated close returns the same promi
   assert.equal(f2.heldStep('pur_0000000000000000'), null);
 });
 
-test('failed construction unwinds acquired resources in reverse order, leaves no lock, and allows retry', async t => {
-  const h = setup(t), cfg = await h.factoryConfig();
-  const factory = createPurchaseFactory(cfg, h.factorySeams());
-  // On this base buyer-adapter.mjs lacks createAnchorPermitPort, so get() reaches step 4, refuses naming anchorPermit, and unwinds cleanly.
-  await assert.rejects(factory.get(), { code: 'purchase_composition_invalid', details: { field: 'anchorPermit' } });
-  assert.equal(factory.built(), false);
-  assert.equal(factory.heldStep('pur_0000000000000000'), null);
-  // Lock file was released; store and wallet journal were created and cleanly closed so a retry reaches the same step without journal_locked.
-  assert.ok(!readdirSync(h.dir).includes('buyer.keystore.purchase-lock'));
-  await assert.rejects(factory.get(), { code: 'purchase_composition_invalid', details: { field: 'anchorPermit' } });
-  assert.equal(factory.built(), false);
+test('a construction that fails late unwinds acquired resources, leaves no lock, and allows retry', async t => {
+  const h = setup(t), cfg = await h.factoryConfig(), locked = () => readdirSync(h.dir).includes('buyer.keystore.purchase-lock');
+  // The page is wired after the store, the wallet journal, the sources and the guard are open.
+  let failure = new Error('the page was not wired');
+  const factory = createPurchaseFactory(cfg, h.factorySeams({ disconnect: { signal: new AbortController().signal },
+    stopWithClient: page => { if (failure) throw failure; return page; } }));
+  // The second attempt opens the same store and journal files again, so the first one closed them.
+  for (const attempt of ['first', 'second']) {
+    await assert.rejects(factory.get(), error => error === failure, attempt);
+    assert.equal(factory.built(), false);
+    assert.equal(factory.heldStep('pur_0000000000000000'), null);
+    assert.equal(locked(), false, attempt);
+  }
+  failure = null;
+  const built = await factory.get();
+  assert.deepEqual(Object.keys(built), ['adapter', 'reconciliation', 'readers']);
+  assert.equal(factory.built(), true);
+  assert.equal(await factory.get(), built);
   await factory.close();
+  assert.equal(factory.built(), false);
+  assert.equal(locked(), false);
 });
 
 test('a wallet journal file without a recorded identity refuses reconciliation required and unwinds store', async t => {

@@ -66,8 +66,8 @@ test('the factory checks the installed fee ceiling before service construction a
     await assert.rejects(p1, { code: 'purchase_composition_invalid', details: { field: 'feeCeilingOs' } }, String(bad));
     assert.equal(factory.built(), false);
   }
-  // Restoring the exact installed fee ceiling passes the fee check and moves past keyless source opens to the next boundary.
+  // With the exact installed fee ceiling the same factory builds.
   setPaidWriteFeeCeiling(INSTALLED);
-  await assert.rejects(factory.get(), { code: 'purchase_composition_invalid', details: { field: 'anchorPermit' } });
-  assert.equal(factory.built(), false);
+  await factory.get();
+  assert.equal(factory.built(), true);
 });
