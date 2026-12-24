@@ -201,7 +201,7 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   assert.deepEqual(importedNames('server', modules['buyer/src/server.mjs'], 'buyer-adapter.mjs'), ['createPurchaseTools', 'createBuyerAdapter', 'unboundPurchasePorts']);
   assert.deepEqual(importedNames('control', `import {${RETIRED.join(', ')}} from './adapters.mjs';`), RETIRED);
   for (const name of [...Object.keys(modules), ...under('buyer/test')]) {
-    assert.deepEqual(importedNames(name, read(name)), [], name);
+    for (const removed of ['adapters.mjs', 'engine.mjs']) assert.deepEqual(importedNames(name, read(name), removed), [], `${name} loads ${removed}`);
   }
   for (const [manifest, prefix] of [['package.json', 'buyer/'], ['buyer/package.json', '']]) {
     const {files, bin, exports, main} = JSON.parse(read(manifest));

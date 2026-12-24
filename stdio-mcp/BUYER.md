@@ -188,9 +188,13 @@ Error refusals from `dacs_buy` return `{ code, ... }` with no `purchaseId` (exce
 first approval, or a repeat of an existing purchase, returns a purchase view with
 its `purchaseId`. No tool lists purchases.
 
-When the server cannot tell whether a step took effect, the purchase view reports
-`outcome.class: 'unknown'` (with `retry: 'resume'`), never `result`, and never
-marks the purchase paid from local records. It does not repeat the step. No tool on
+When the server cannot tell whether a step took effect, the purchase view never
+reports `result`, never marks the purchase paid from local records, and does not
+repeat the step. It usually reports `outcome.class: 'unknown'` with
+`retry: 'resume'`. Three other classes can also mean that something is still open:
+`held` after a stop that came later than earlier work, `suspended` when a stop was
+recorded, and `readback-only`, for example `ended_record_unknown` when a purchase has
+ended and this computer cannot tell whether its order was recorded. No tool on
 this server resumes or settles an unknown purchase (`resume` refuses with
 `resume_unbuilt`).
 
@@ -209,7 +213,7 @@ this server resumes or settles an unknown purchase (`resume` refuses with
 
 ## Terminal
 
-The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off, `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint and writes nothing to stderr), `listing_mismatch` or `profile_not_admitted` from the Listing check, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), `purchase_wallet_blocked` (with `blockingPurchaseId`), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint and writes nothing to stderr), `listing_mismatch` or `profile_not_admitted` from the Listing check, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), `purchase_wallet_blocked` (with `blockingPurchaseId`), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
 
 ## One daily limit for both servers
 
