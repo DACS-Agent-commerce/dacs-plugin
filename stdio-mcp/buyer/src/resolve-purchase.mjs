@@ -3,14 +3,19 @@
 // once. Which part, which repair and which amounts follow from the records alone. Nothing here signs, sends, reserves or raises anything,
 // and an answer that is missing, changed or unclear repairs nothing.
 import * as fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {osToDem} from '../dist/amount.js';
 import {reservationKey} from '../dist/spend.js';
+import {createApprovalTerminal} from './approval-terminal.mjs';
+import {createColdStatus} from './cold-status.mjs';
+import {stepFeeCeilings} from './fee-ceilings.mjs';
 import {endingOf} from './outcomes.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {paymentIssued} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
+import {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} from './runtime.mjs';
 
 const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation';
 const LINE_BYTES = 256, LINE_END = 10, NAME_LENGTH = 128, CONTROLS = /[\x00-\x1f\x7f-\x9f]/;
@@ -257,4 +262,53 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
   const {code} = failures[0], text = isUncertain ? TEXT.unconfirmed : TEXT.terminalFailed;
   console.error(code === UNAVAILABLE ? `${code}: ${text}` : text);
   return isUncertain ? 'check-again' : 'stopped';
+}
+
+const REQUIRED_SETTINGS = ['DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',
+  'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_DAILY_CAP_DEM', 'DACS_DIRECTORY_ORIGIN', 'DEMOS_RPC_URL'];
+const PUBLIC_REFUSAL_SETTINGS = ['DEMOS_ALLOW_MAINNET', 'DEMOS_MNEMONIC_FILE', 'DEMOS_RECIPIENT_ALLOWLIST', 'DACS_DIRECTORY_URL'];
+const isUnset = value => typeof value !== 'string' || value.trim() === '' || value.trim().startsWith('${');
+const refused = code => Object.assign(new Error(code), {code});
+
+/** Builds one checked purchase config from named public settings only, excluding passphrase and secret inputs before parsing. */
+async function loadProductionSettings(source) {
+  if (Object.hasOwn(source, 'DACS_BUYER_FIXTURE_ORIGIN')) throw refused('fixture_origin_refused');
+  if (source.DACS_BUYER_NETWORK && source.DACS_BUYER_NETWORK !== 'demos-testnet') throw refused('non_testnet_refused');
+  const snapshot = Object.create(null);
+  for (const name of REQUIRED_SETTINGS) {
+    const value = source[name];
+    if (isUnset(value)) throw refused('purchase_configuration_refused');
+    snapshot[name] = value;
+  }
+  for (const name of PUBLIC_REFUSAL_SETTINGS) if (Object.hasOwn(source, name)) snapshot[name] = source[name];
+  const runtime = await createPurchaseRuntime(snapshot);
+  if (!isUnset(snapshot.DACS_DIRECTORY_URL) && runtime.config.directoryUrl !== runtime.directoryOrigin) throw refused('directory_origin_refused');
+  if (runtime.purchaseConfig.writesEnabled !== true) throw refused('purchase_configuration_refused');
+  if (runtime.purchaseConfig.keystorePassphrase !== undefined || runtime.config.keystorePassphraseFile !== undefined) throw refused('purchase_configuration_refused');
+  return runtime.purchaseConfig;
+}
+
+/** Opens the wallet's own recovery and lane ports over the purchase factory, closing any partial attempt on failure. */
+async function openFactoryPorts(config, clock) {
+  const factory = createPurchaseFactory(config, {stepFeeCeilings, clock});
+  try {
+    const published = await factory.get();
+    return Object.freeze({...resolutionPortsOf(published), heldStep: factory.heldStep, close: factory.close});
+  } catch (error) {
+    await factory.close().catch(() => {});
+    throw error;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const clock = {now: Date.now};
+  const answer = await resolvePurchase({
+    args: process.argv.slice(2),
+    terminal: {...createApprovalTerminal(), readTerminalLine},
+    clock,
+    loadSettings: () => loadProductionSettings(process.env),
+    createColdStatus,
+    openPorts: config => openFactoryPorts(config, clock),
+  });
+  process.exitCode = answer === 'resolved' ? 0 : 1;
 }

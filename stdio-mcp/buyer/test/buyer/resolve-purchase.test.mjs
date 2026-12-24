@@ -4,18 +4,26 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, readdirSync, readFileSync, readSync, writeSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test as nodeTest} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
 
-const self = fileURLToPath(import.meta.url), isChild = process.argv[2] === 'terminal';
+const self = fileURLToPath(import.meta.url), isChild = process.argv[2] === 'terminal' || process.argv[2] === 'pty-exec';
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
 const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
 const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
+const {createColdStatus} = isChild ? {} : await import('../../src/cold-status.mjs');
+const {stepFeeCeilings} = isChild ? {} : await import('../../src/fee-ceilings.mjs');
+const {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} = isChild ? {} : await import('../../src/runtime.mjs');
+const {DEC16_BLOCK_ONE_HASH, DEC16_TESTNET} = isChild ? {} : await import('../../src/admission.mjs');
+const {trustedNode} = isChild ? {} : await import('../helpers/enrollment-proof-fixture.mjs');
 const {readTerminalLine, resolvePurchase} = await import('../../src/resolve-purchase.mjs');
+const ENTRY = fileURLToPath(new URL('../../src/resolve-purchase.mjs', import.meta.url));
 const NAME = 'Ann Example', AT = '2026-12-24T09:00:00.000Z', LATER = '2026-12-24T11:30:00.000Z', CONFIG = Object.freeze({config: 'one'});
 const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', ANCHOR_OPEN = 'anchor-readback-unavailable';
 const NOTICE = 'Opening runs the same checks as starting the app. It can finish work already proved for any purchase, including recording a payment or freeing a reserved amount. '
@@ -60,7 +68,40 @@ async function child(given, {detached = false, input = '', env = {}, extra = []}
   return {code, stdout, stderr};
 }
 
-if (isChild) await atTerminal(JSON.parse(process.argv[3]));
+/** Runs an arbitrary Node command under this process's controlling PTY, reading everything written to `/dev/tty` via DEMO_MASTER. */
+async function ptyExec({argv, env = {}, input = ''}) {
+  const {ReadStream} = await import('node:tty');
+  const master = Number(process.env.DEMO_MASTER);
+  const masterStream = new ReadStream(master);
+  let stdout = '', stderr = '', shown = '';
+  masterStream.on('data', chunk => { shown += chunk.toString('utf8'); });
+  masterStream.on('error', () => {});
+  const childProc = spawn(process.execPath, argv, {env: {PATH: process.env.PATH, ...env}, stdio: ['pipe', 'pipe', 'pipe']});
+  childProc.stdout.on('data', chunk => { stdout += chunk; });
+  childProc.stderr.on('data', chunk => { stderr += chunk; });
+  childProc.stdin.end(input);
+  const [code, signal] = await once(childProc, 'close');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  process.stdout.write(JSON.stringify({code, signal, stdout, stderr, shown}) + '\n', () => process.exit(0));
+}
+
+/** Runs `entry` directly in a detached child (no controlling terminal) or on a real PTY via `pty-launcher.py`. */
+async function runGuarded(args, {detached = false, input = '', env = {}} = {}) {
+  const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
+  const nodeArgs = ['--disable-warning=ExperimentalWarning', ENTRY, ...args];
+  if (detached) {
+    const running = promisify(execFile)('setsid', ['--wait', process.execPath, ...nodeArgs], {env: {PATH: process.env.PATH, ...env}, timeout: 60_000});
+    running.child.stdin.end(input);
+    const {code = 0, stdout = '', stderr = ''} = await running.catch(error => error);
+    return {code, stdout, stderr, shown: ''};
+  }
+  const running = promisify(execFile)('python3', [launcher, process.execPath, '--disable-warning=ExperimentalWarning', self, 'pty-exec', JSON.stringify({argv: nodeArgs, env, input})], {env: {PATH: process.env.PATH}, timeout: 60_000});
+  const {stdout} = await running;
+  return JSON.parse(stdout);
+}
+
+if (process.argv[2] === 'terminal') await atTerminal(JSON.parse(process.argv[3]));
+if (process.argv[2] === 'pty-exec') await ptyExec(JSON.parse(process.argv[3]));
 
 const parts = (priceOs, networkFeeOs, storageFeeOs) => ({priceOs, networkFeeOs, storageFeeOs});
 const text = amounts => Object.fromEntries(Object.entries(amounts).map(([name, amount]) => [name, String(amount)]));
@@ -427,7 +468,18 @@ test('a line from the terminal is one whole line of at most 256 bytes, and nothi
 
 test("without a person's terminal the command refuses and reads nothing", async t => {
   const id = purchaseId('one'), answers = `${NAME}\n${id}\n`;
-  // No terminal: an answer on standard input, as an argument or in the environment is no answer.
+  // Real guarded start without a controlling terminal: piped answers, --yes and env answers are ignored; zero settings or purchase reads.
+  const absentDir = join(tmpdir(), `resolve-absent-${process.pid}-${Date.now()}`);
+  for (const [args, options] of [[[id], {}], [[id], {input: answers}], [[id, '--yes'], {input: answers}], [[id], {env: {DACS_RESOLVE_CONFIRM: id, YES: '1', DEMOS_STATE_DIR: absentDir, DEMOS_KEYSTORE: join(absentDir, 'k.json')}}]]) {
+    const {code, stdout, stderr} = await runGuarded(args, {detached: true, ...options});
+    assert.deepEqual([code, stdout, stderr.startsWith(`${UNAVAILABLE}: `), stderr.trimEnd().split('\n').length, existsSync(absentDir)], [1, '', true, 1, false], JSON.stringify(args));
+  }
+  // Real guarded start on a working PTY with a missing, extra or malformed argument refuses before settings.
+  for (const args of [[], [id, id], ['pur_short'], [id + '\n'], ['--yes']]) {
+    const {code, stdout, stderr, shown} = await runGuarded(args);
+    assert.deepEqual([code, stdout, stderr, shown.startsWith('purchase_id_invalid: ')], [1, '', '', true], JSON.stringify(args));
+  }
+  // No terminal on the child driver too.
   for (const [given, options] of [[{id}, {}], [{id}, {input: answers}], [{id, args: [id, '--yes']}, {input: answers, extra: ['--yes']}], [{id}, {env: {DACS_RESOLVE_CONFIRM: id, YES: '1'}}]]) {
     const {code, stdout, stderr} = await child(given, {detached: true, ...options});
     assert.deepEqual([code, JSON.parse(stdout), stderr.startsWith(`${UNAVAILABLE}: `), stderr.trimEnd().split('\n').length], [1, {answer: 'stopped', events: [], calls: [], shown: ''}, true, 1]);
@@ -473,15 +525,20 @@ test('no tool and no other module can start the command', async () => {
   const folder = new URL('../../src/', import.meta.url), names = readdirSync(folder).filter(name => name.endsWith('.mjs')), source = name => readFileSync(new URL(name, folder), 'utf8');
   const naming = word => names.filter(name => source(name).includes(word)).sort();
   assert.ok(names.length > 40);
-  assert.deepEqual([naming('resolveMismatch'), naming('resolve-purchase')], [['reservation-lane.mjs', 'resolve-purchase.mjs'], []]);
+  assert.deepEqual([naming('resolveMismatch'), naming('resolutionPortsOf'), naming('resolve-purchase')], [['reservation-lane.mjs', 'resolve-purchase.mjs'], ['resolve-purchase.mjs', 'runtime.mjs'], []]);
   const own = source('resolve-purchase.mjs');
   assert.equal(own.split('.resolveMismatch(').length, 2);
-  // Nothing here can sign, send, open a wallet or take an answer from anywhere but the terminal.
-  assert.deepEqual([...own.matchAll(/from '([^']+)'/g)].map(match => match[1]).sort(), ['../dist/amount.js', '../dist/spend.js', './outcomes.mjs', './purchase-id.mjs', './purchase-store.mjs', './reservation-lane.mjs',
-    '@kynesyslabs/dacs-client/wallet/effect-history', 'node:fs', 'node:util']);
-  assert.doesNotMatch(own, /process\.|import\(|stdin|passphrase|mnemonic/i);
+  // Nothing here can sign, send, open a wallet session, read stdin or read a keystore passphrase.
+  assert.deepEqual([...own.matchAll(/from '([^']+)'/g)].map(match => match[1]).sort(), [
+    '../dist/amount.js', '../dist/spend.js', './approval-terminal.mjs', './cold-status.mjs', './fee-ceilings.mjs',
+    './outcomes.mjs', './purchase-id.mjs', './purchase-store.mjs', './reservation-lane.mjs', './runtime.mjs',
+    '@kynesyslabs/dacs-client/wallet/effect-history', 'node:fs', 'node:url', 'node:util',
+  ]);
+  assert.doesNotMatch(own, /import\(|stdin|DEMOS_KEYSTORE_PASSPHRASE|openKeystoreWalletSession|createStepSessionOpener|step-wallet|wallet-for|\.\.\.process\.env|Object\.(?:keys|entries|values)\(process\.env/i);
   assert.deepEqual(Object.keys(await import('../../src/resolve-purchase.mjs')).sort(), ['readTerminalLine', 'resolvePurchase']);
   assert.deepEqual([...source('server.mjs').match(/dacs_\w+/g)].filter((name, index, all) => all.indexOf(name) === index).sort(), ['dacs_buy', 'dacs_get_listing', 'dacs_purchase_status', 'dacs_search']);
+  const stdioPkg = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual([stdioPkg.scripts['preresolve:purchase'], stdioPkg.scripts['resolve:purchase']], ['node buyer/scripts/stage-config.mjs', 'node buyer/src/resolve-purchase.mjs']);
 });
 
 test('an interrupted resolution is finished under the first name and time', async t => {
@@ -551,4 +608,101 @@ test('a purchase that is unknown, not held or held for another reason gets no op
   noCall(await command(w, id, {lines: [NAME, async () => { await taken(); return id; }]}), 'a wallet that is taken at the question', {asked: 2, says: CHANGED});
   await release();
   assert.equal((await command(w, id)).answer, 'resolved');
+});
+
+test('the command resolves mismatched purchases over the real purchase factory and cold status', async t => {
+  const {createLocalPurchaseAccount, createPurchaseOperations} = await import('@kynesyslabs/dacs-client');
+  const {TP1_APPROVED_IDENTITY_RECORD} = await import('@kynesyslabs/dacs/wire');
+  const {PURCHASE_ROW_TTL_MS} = await import('../../src/purchase-store.mjs');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'resolve-factory-'))), stateDir = join(dir, 'state');
+  mkdirSync(stateDir, {mode: 0o700});
+  writeFileSync(join(stateDir, 'limits.json'), JSON.stringify({version: 1, dailyCapOs: String(100n * dem), setAt: AT}) + '\n', {mode: 0o600});
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const address = '0x' + 'b'.repeat(64), payee = '0x' + 'a'.repeat(64), key = join(dir, 'buyer.keystore');
+  writeFileSync(key, JSON.stringify({version: 1, address}), {mode: 0o600});
+  const BLOCK_TWO = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
+  const blockReply = number => {
+    if (number === 0) return {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false};
+    if (number === '0') return {result: 200, require_reply: false, extra: '', response: {number: 0, hash: DEC16_TESTNET.chainIdentity}};
+    const hashes = [DEC16_TESTNET.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO];
+    return {result: 200, require_reply: false, extra: '', response: {id: number + 1, number, hash: hashes[number], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
+      content: {previousHash: hashes[number - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {}}}};
+  };
+  const fetchImpl = async (url, init) => {
+    const {message, data} = JSON.parse(init.body).params[0];
+    const body = message === 'getBlockByNumber' ? blockReply(data.blockNumber) : {result: 200, response: 2, require_reply: false, extra: ''};
+    const response = new Response(JSON.stringify(body), {status: 200, headers: {'content-type': 'application/json'}});
+    return Object.defineProperty(response, 'url', {value: String(url)});
+  };
+  const nowMs = Date.parse(AT), clock = {now: () => nowMs};
+  const {purchaseConfig} = await createPurchaseRuntime({
+    DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
+    DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: key,
+    DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid',
+  }, {fetchImpl, now: clock.now, purchaseConfig: {trustedNode, approvalOrigin: 'https://buyer.invalid'}});
+  const seams = {fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl, clock, stepFeeCeilings, exit: assert.fail};
+
+  // Seed one wallet through the real factory using a separate config object so its listing port is distinct from later runs.
+  const seed = createPurchaseFactory({...purchaseConfig}, seams), seeded = await seed.get(), ports0 = resolutionPortsOf(seeded);
+  const {openPurchaseStore} = await import('../../src/purchase-store.mjs');
+  const saveOp = async idempotencyKey => {
+    const domain = {network: 'testnet', rail: 'demos-native:DEM', mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity};
+    let id;
+    await ports0.journal.withLock(async owner => {
+      const opened = await openPurchaseStore({owner, journal: ports0.journal, keystoreRealPath: key, clock});
+      try {
+        const {secret} = opened.db.prepare('SELECT handoff_secret AS secret FROM stdio_store_identity').get();
+        const {accountId} = createLocalPurchaseAccount({db: opened.db, store: opened.store, wallet: address, now: clock.now});
+        const ops = createPurchaseOperations({db: opened.db, store: opened.store, handoffSecret: secret, handoffTtlMs: PURCHASE_ROW_TTL_MS, now: clock.now});
+        const expiresAt = new Date(nowMs + 86_400_000).toISOString();
+        const terms = {domain, approvalExpiresAt: expiresAt, buyer: {accountId, wallet: address}, seller: {claim: 'did:demos:agent:' + 'a'.repeat(64), payee},
+          listing: {listingId: idempotencyKey, version: 1, contentHash: 'd'.repeat(64)}, price: {amount: '1.5', currency: 'DEM', amountOs: String(PRICE)}, rail: 'demos-native:DEM'};
+        ({operation: {id}} = ops.createIdempotent({accountId, kind: 'purchase', idempotencyKey, request: {listingId: idempotencyKey}, status: 'agreement_pending', terms, termsHash: 'a'.repeat(64), expiresAt, state: {protocol: {stage: 'identity'}}}));
+        ops.transition(id, 'agreement_pending', 'awaiting_approval', {state: {protocol: {stage: 'seller-committed', planned: true}}, event: 'protocol_commitment', data: {stage: 'seller-committed'}});
+      } finally { opened.close(); }
+    });
+    return id;
+  };
+  const linkedId = await saveOp('factory-link'), abandonId = await saveOp('factory-abandon');
+  ports0.ledger.reserveKeyed(keyOf(linkedId, 'payment'), parts(PRICE, ceiling, 0n), 'payment');
+  await ports0.journal.withLock(owner => ports0.journal.updateUnderOwner(owner, doc => {
+    (doc.reservations ??= []).push({intentId: 'open-anchor-1', key: keyOf(abandonId, 'anchor'), purchaseId: abandonId, stage: 'anchor', state: 'open', parts: text(parts(0n, ceiling, STORAGE))});
+  }));
+  await seed.close();
+
+  const runFactoryCommand = async id => {
+    const waiting = [NAME, id], shown = [], cfgForRun = Object.freeze({...purchaseConfig});
+    const answer = await resolvePurchase({
+      args: [id], clock,
+      terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), readTerminalLine: () => waiting.shift() ?? null},
+      loadSettings: async () => cfgForRun,
+      createColdStatus,
+      async openPorts(cfg) {
+        assert.equal(cfg, cfgForRun);
+        const factory = createPurchaseFactory(cfg, seams);
+        try {
+          const published = await factory.get();
+          return Object.freeze({...resolutionPortsOf(published), heldStep: factory.heldStep, close: factory.close});
+        } catch (error) { await factory.close().catch(() => {}); throw error; }
+      },
+    });
+    return {answer, shown: shown.join('')};
+  };
+
+  const r1 = await runFactoryCommand(linkedId);
+  assert.equal(r1.answer, 'resolved', r1.shown);
+  assert.ok(r1.shown.includes(repaired('Payment to the seller', linkedId)), r1.shown);
+
+  const r2 = await runFactoryCommand(abandonId);
+  assert.equal(r2.answer, 'resolved', r2.shown);
+  assert.ok(r2.shown.includes(repaired('Order record', abandonId)), r2.shown);
+
+  // Reopening through the real factory shows neither purchase held any longer.
+  const verify = createPurchaseFactory(Object.freeze({...purchaseConfig}), seams);
+  t.after(() => verify.close());
+  const pub = await verify.get(), finalPorts = resolutionPortsOf(pub);
+  assert.deepEqual([verify.heldStep(linkedId), verify.heldStep(abandonId)], [null, null]);
+  const finalAudit = await finalPorts.journal.withLock(() => finalPorts.journal.liveView().resolutionAudit);
+  assert.deepEqual(finalAudit.map(({purchaseId: pid, kind, state, operatorId, assertedAt}) => [pid, kind, state, operatorId, assertedAt]),
+    [[linkedId, 'link-ledger-only', 'done', NAME, AT], [abandonId, 'abandoned-no-write', 'done', NAME, AT]]);
 });
