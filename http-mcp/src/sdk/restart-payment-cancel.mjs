@@ -14,6 +14,8 @@ const CANCELLED = { prefix: 'devnet/cancelled-payments/', mark: 'cancelledPaymen
 const HANDED_OUT = ['payment_handoff', 'payment_uncertain'], RESOLVED = ['observed', 'failed'];
 const UNREADABLE = 'the wallet journal is unreadable', SIGNED = 'the wallet journal holds a signed transaction that may be this payment or came before it';
 const CLAIMED = 'the wallet journal holds a claim on this payment';
+// A wallet address as the client writes the payer of each transaction that it retains.
+const PAYER = /^0x[0-9a-f]{64}$/;
 
 /** Whether a purchase with this status has its payment handed out and not settled. */
 export const paymentIsOut = (status) => HANDED_OUT.includes(status);
@@ -36,8 +38,9 @@ function signOfPayment(entries, { wallet, lane, nonce }) {
   if (claims.some((claim) => claim.nonce === nonce)) return CLAIMED;
   for (const [key, value] of entries) {
     if (key.startsWith('devnet/native-')) {
-      const tx = value?.signedTransaction;
-      if (tx?.content?.from === wallet && (reaches(tx) || !RESOLVED.includes(value.stage))) return SIGNED;
+      const tx = value?.signedTransaction, payer = tx?.content?.from;
+      if (typeof payer !== 'string' || !PAYER.test(payer)) return UNREADABLE;
+      if (payer === wallet &&(reaches(tx) || !RESOLVED.includes(value.stage))) return SIGNED;
     } else if (key.startsWith(`eb/${encodeURIComponent(lane)}/`) && value?.state === 'signed') {
       let tx;
       try { tx = JSON.parse(Buffer.from(value.bytes, 'base64').toString('utf8')); } catch { return UNREADABLE; }

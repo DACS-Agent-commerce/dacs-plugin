@@ -183,6 +183,7 @@ test('each sign that a payment may be signed, or that cannot be read, keeps the 
     ['a retained transfer with the payment\'s nonce', { inputs: { entries: [[`devnet/native-transfer/${HASH}`, native('observed')]] }, says: /holds a signed transaction/ }],
     ['a failed transfer with the payment\'s nonce', { inputs: { entries: [[`devnet/native-transfer/${HASH}`, native('failed')]] }, says: /holds a signed transaction/ }],
     ['an earlier write that is not read back yet', { inputs: { entries: [[laneKey, native('broadcast-accepted', nonce - 1)]] }, says: /holds a signed transaction/ }],
+    ['a retained record without a readable payer', { inputs: { entries: [[laneKey, { ...native('observed', nonce - 1), signedTransaction: { hash: HASH, content: { nonce: nonce - 1 } } }]] }, says: /journal is unreadable/ }],
     ['a signed record of the payment', { inputs: { entries: [signed(JSON.stringify(native('x').signedTransaction))] }, says: /holds a signed transaction/ }],
     ['a signed record that cannot be read', { inputs: { entries: [signed('TEST')] }, says: /journal is unreadable/ }],
     ['the client\'s own cancellation entry before any close', { inputs: { entries: [[cancelledKey, { cancelledPayments: 'dacs-chatgpt-plugin/cancelled-native-payments/v2', transfers: [kept] }]] } }],
