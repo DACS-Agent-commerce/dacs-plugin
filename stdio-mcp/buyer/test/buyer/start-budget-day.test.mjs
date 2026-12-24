@@ -1,9 +1,12 @@
 // Declined or expired order-record pages keep the amount reserved for that UTC budget day only, never carry it over to the next day, and
-// tell the buyer in plain words that the reserved amount still counts for its day and that nothing was paid.
+// tell the buyer in plain words that the reserved amount still counts for its day and that nothing was paid. A first page whose time is over
+// before it can be answered reserves nothing, so the whole limit of the day is there for the next purchase.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { createStartWorld, CEILING_OS, HOUR, PRICE_OS } from '../helpers/start-world.mjs';
-import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, REFUSAL, runStart } from '../helpers/start-checks.mjs';
+import { createStartWorld, CEILING_OS, HOUR, PRICE_OS, START } from '../helpers/start-world.mjs';
+import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { connectTools } from '../helpers/tool-client.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client');
@@ -109,6 +112,59 @@ async function buyRegistered(sub, { onAnchor = () => 'approve', before = () => {
   assert.deepEqual(res.content, [{ type: 'text', text: JSON.stringify(res.structuredContent) }]);
   return res.structuredContent;
 }
+
+/** The two ways in which the time of a first page is over before anyone can answer it, each with the status that the purchase ends in. */
+const LATE_FIRST_PAGES = [
+  ['the time of the purchase ends before its page is prepared', 'expired', (world, run) => { world.advance(HOUR); return run(); }],
+  ['the time of the page ends before its link works', 'cancelled', async (world, run) => { const handle = await run(); return { ...handle, activate() { world.advance(300_001); handle.activate(); } }; }],
+];
+const ledgerFolder = world => world.journalFile.replace(/\.purchases\.json$/, '.purchase-budget');
+/** What the spending ledger answers and what its files hold. */
+const ledgerOf = world => ({ rows: world.ledger.keyedAll(), today: world.ledger.spentToday(), files: readdirSync(ledgerFolder(world)).sort().map(name => [name, readFileSync(join(ledgerFolder(world), name), 'utf8')]) });
+/** Call the registered `dacs_buy` in a new world whose first page is late, and check its answer. `atPage` is the ledger right before that page. */
+async function buyLate(sub, [, status, late], options) {
+  const world = await createStartWorld(sub, options), call = await registerBuyer(sub, world.buyer);
+  const buy = async newPurchase => { const { isError, structuredContent } = await call('dacs_buy', { ...world.requestOf(), new_purchase: newPurchase }); assert.equal(isError, false); return structuredContent; };
+  let atPage;
+  world.on('page.prepare', run => { atPage = { id: world.newest().id, ...ledgerOf(world) }; return late(world, run); });
+  const view = await buy(false);
+  world.on('page.prepare', null);
+  assert.deepEqual([view.purchaseId, view.status, view.outcome.class, view.outcome.code, view.outcome.retry], [atPage.id, status, 'refused', 'approval_expired', 'explicit-new']);
+  return { world, buy, view, atPage };
+}
+
+test('a first page whose time is over before it can be answered reserves nothing, and a repeat leaves the spending ledger as it is', async t => {
+  for (const way of LATE_FIRST_PAGES) await t.test(way[0], async sub => {
+    const { world, buy, view: { purchaseId }, atPage: { id, ...atPage } } = await buyLate(sub, way), shown = world.pages.length;
+    const assertUntouched = async () => {
+      assert.deepEqual([ledgerOf(world), atPage.rows, atPage.today], [atPage, [], 0n]);
+      const { reservations, debits, approval1, slots, entry, record } = await world.saved(purchaseId);
+      assert.deepEqual([reservations, debits, approval1, slots, entry, record], [[], [], null, {}, null, null]);
+      const { signatures, confirms, broadcasts, messages, sellerRequests, pages, keystoreEntries } = world.effects();
+      assert.deepEqual([signatures, confirms, broadcasts, messages, sellerRequests, pages, keystoreEntries], [0, 0, 0, 0, 0, shown, 0]);
+      assert.deepEqual(world.names('lane.reserveForPurchase', 'lane.releaseUnsentStart', 'guard.recordApproval1', 'adapter.walletFor'), []);
+    };
+    await assertUntouched();
+    const again = await buy(false);
+    assert.deepEqual([again.purchaseId, again.outcome.code, again.outcome.retry], [purchaseId, 'approval_not_given', 'explicit-new']);
+    await assertUntouched();
+  });
+});
+
+test('after a first page whose time was over, a new purchase of the same Listing on the same day goes on to its recorded order', async t => {
+  for (const way of LATE_FIRST_PAGES) for (const [room, limitOs] of [['room for many purchases', undefined], ['room for one purchase only', ONE_PURCHASE_OS]]) await t.test(`${way[0]}, ${room}`, async sub => {
+    const { world, buy, view: ended } = await buyLate(sub, way, { limitOs }), shown = world.pages.length, day = () => new Date(world.clock.now()).toISOString().slice(0, 10);
+    const view = await buy(true), rows = world.ledger.keyedAll();
+    assert.notEqual(view.purchaseId, ended.purchaseId);
+    assert.deepEqual([view.status, view.outcome.class, view.message], ['awaiting_approval', 'progress', ORDER_RECORDED]);
+    // The new purchase asked on two pages of its own, and only its own amounts are in the ledger.
+    assert.deepEqual(world.pages.slice(shown).map(({ kind, reply }) => [kind, reply]), [['start', 200], ['anchor', 200]]);
+    assert.deepEqual(rows.map(row => [row.purchaseId, row.stage, row.day, row.released]).sort(), BOTH.map(stage => [view.purchaseId, stage, new Date(START).toISOString().slice(0, 10), false]));
+    assert.deepEqual([day(), world.ledger.spentToday(), sentOf(world.effects())], [rows[0].day, ONE_PURCHASE_OS, ONE_CREATE]);
+    if (limitOs) assert.throws(() => world.ledger.checkPurchase(1n, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
+    else assert.doesNotThrow(() => world.ledger.checkPurchase(ONE_PURCHASE_OS, 'purchase'));
+  });
+});
 
 test('registered buy leaves the recorded-order sentence unwrapped while the commitment of the seller is not read back or the purchase is suspended', async t => {
   const COMMIT = '/dacs/v1/commitments', stopDuring = world => world.seller.before(COMMIT, () => world.stop('kill'));
