@@ -4,7 +4,7 @@ import { createDirectoryClient, parseDirectoryOrigin, selectSummaryFromSellerHis
 import { createBuyerServer } from '../../src/server.mjs';
 import { connectTools, expectResult, expectSharedRegistration, watchRegistrations } from '../helpers/tool-client.mjs';
 
-const origin = 'https://directory.invalid', secret = 'private https://seller.invalid/token', closed = { error: 'buyer_operation_refused' };
+const origin = 'https://directory.invalid', secret = 'private https://seller.invalid/token', closed = { code: 'buyer_operation_refused' };
 const json = { 'content-type': 'application/json' };
 const reply = (body, { status = 200, headers = json } = {}) => async () => new Response(body, { status, headers });
 /** A reply that Response cannot build: a foreign address or a status outside HTTP. */

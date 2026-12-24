@@ -358,7 +358,7 @@ export function createPageApproval({now = Date.now} = {}) {
   }
 
   async function prepare({card, expiresAt, stopped = () => false}) {
-    if (!Number.isSafeInteger(expiresAt) || expiresAt < 0) throw Error('approval_expiry_invalid');
+    if (!Number.isSafeInteger(expiresAt) || expiresAt < 0) throw Object.assign(Error('approval_expiry_invalid'), { code: 'approval_expiry_invalid' });
     const deadline = Math.min(expiresAt, now() + MAX_LIFETIME);
     function failure() {
       if (closed) return CANCELLED;

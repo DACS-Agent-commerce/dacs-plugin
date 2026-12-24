@@ -64,6 +64,7 @@
     "src/runtime.mjs",
     "src/seller-client.mjs",
     "src/seller-data.mjs",
+    "src/seller-output.mjs",
     "src/server.mjs",
     "src/step-wallet.mjs",
     "src/start-resume.mjs",

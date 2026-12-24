@@ -8,6 +8,7 @@ import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { createBuyerAdapter, createPurchaseTools, createStepFrame, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
+import { markRefusalProof } from '../../src/seller-output.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
 import { MANY, settle } from '../helpers/buyer-world.mjs';
 import { createScenarioFixture, resultOf } from '../helpers/scenario-fixture.mjs';
@@ -285,7 +286,8 @@ test('the buyer never creates, stores or uses a session key', async t => {
     assert.deepEqual([found, effects], [[], 0]);
     codes.push(...rest.codes);
   }
-  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'start_reached', 'purchase_in_progress']);
+  // The registered tool shows the closed code in place of the internal one.
+  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
   for (const name of readdirSync(new URL('../../src/', import.meta.url))) assert.doesNotMatch(source(name), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/, name);
   // A wallet reaches the buyer only through its port.
   for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /wallet(-seam)?\.mjs/, name);
@@ -482,8 +484,9 @@ test('the two tool calls pass the agreed arguments and return only a view or a c
   for (const [thrown, result] of [
     [new OperationError('listing_mismatch', 'a private message'), { code: 'listing_mismatch' }], ...PASSED.map(code => [coded(code), { code }]), [coded('ENOENT'), { code: HELD }], [coded('seller_said_no'), { code: HELD }],
     [Error('approval_expired'), { code: HELD }], ['approval_expired', { code: HELD }], [null, { code: HELD }], [new OperationError('approval_expired', 'a private message'), { code: 'approval_expired' }],
-    [new OperationError('approval_expired', 'a private message', { beforeSigning: true }), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
-    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
+    [markRefusalProof(new OperationError('approval_expired', 'a private message'), 'before-signing'), { code: 'approval_expired', message: plainRefusal('approval_expired') }],
+    [new OperationError('approval_record_full', 'a private message'), { code: 'approval_record_full' }],
+    [markRefusalProof(new OperationError('approval_record_full', 'a private message'), 'before-approval'), { code: 'approval_record_full', message: plainRefusal('approval_record_full') }],
   ]) {
     answer = async () => { throw thrown; };
     for (const call of [tools.buy({ ...LISTING }), tools.status({ purchaseId: id })]) assert.deepEqual(await call, { result, isError: true });
