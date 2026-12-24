@@ -2,9 +2,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 // First, because its hooks must stand before anything loads the client.
 import {approve, awaitingApproval, createWorld, DAY, party, pay, prepare, READ_BACK, releaseGuard, report, setStage} from './purchase-world.mjs';
 
@@ -271,7 +273,7 @@ test('any number of status reads leaves a held purchase held, with its debit and
   w.ledger.rollover = () => { throw Error('stopped'); };
   await assert.rejects(w.locked(owner => w.lanes.rolloverIfDue(owner, {purchaseId: id, moveId: 'day-two'})), {message: 'stopped'});
   await w.start();
-  const asked = [], heldStep = purchase => { asked.push(purchase); return w.reconciliation.heldStep(purchase); }, status = statusOf(w, HTTPS, heldStep);
+  const status = statusOf(w, HTTPS, purchase => w.reconciliation.heldStep(purchase));
   const facts = () => [w.bytes(), STAGES.map(stage => w.charged(id, stage)), w.clientRows(id), w.reconciliation.heldStep(id), w.gate(id), w.saved().moves.map(row => row.state), w.transport, w.counts.signatures];
   const read = async () => { for (let time = 0; time < 10; time++) assert.deepEqual((({verified, purchaseId: shown}) => [verified, shown])(await status(id)), [false, id]); };
   const before = structuredClone(facts());
@@ -285,7 +287,131 @@ test('any number of status reads leaves a held purchase held, with its debit and
   assert.deepEqual([held[4], held[5]], [held[3], ['open', 'open']]);
   await read();
   assert.deepEqual(facts(), held);
-  assert.ok(asked.every(purchase => purchase === id));
+});
+
+test('the saved view forwards its heldStep lookup unchanged to the view mapper', async t => {
+  const w = await savedWorld(t), {id} = await prepare(w, 'one');
+  const dir = fs.mkdtempSync(join(tmpdir(), 'cold-status-held-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const src = new URL('../../src/', import.meta.url);
+  fs.symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(dir, 'node_modules'), 'dir');
+  fs.copyFileSync(fileURLToPath(new URL('cold-status.mjs', src)), join(dir, 'cold-status.mjs'));
+  for (const name of ['journal.mjs', 'keystore-address.mjs', 'outcomes.mjs', 'purchase-id.mjs', 'purchase-store.mjs']) {
+    fs.writeFileSync(join(dir, name), `export * from ${JSON.stringify(new URL(name, src).href)};\n`);
+  }
+  fs.writeFileSync(join(dir, 'buyer-adapter.mjs'),
+    `import {createPurchaseViewMapper as real} from ${JSON.stringify(new URL('buyer-adapter.mjs', src).href)};\n`
+    + 'export const forwarded = [];\n'
+    + 'export function createPurchaseViewMapper(options) { forwarded.push(options); return real(options); }\n');
+  const {forwarded} = await import(pathToFileURL(join(dir, 'buyer-adapter.mjs')).href);
+  const {createColdStatus: observedColdStatus} = await import(pathToFileURL(join(dir, 'cold-status.mjs')).href);
+  const heldStep = purchase => (purchase === id ? 'anchor' : null);
+  const view = await observedColdStatus({keystorePath: w.keystorePath, chainRpcUrl: HTTPS}, heldStep)(id);
+  assert.equal(view.purchaseId, id);
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].heldStep, heldStep);
+  assert.equal(forwarded[0].heldStep(id), 'anchor');
+});
+
+test('openSavedPurchases closes every opened handle once when a foreign or damaged store refuses', async t => {
+  const w = await savedWorld(t), other = await savedWorld(t), {id} = await prepare(w, 'one');
+  w.close();
+  other.close();
+  const at = suffix => w.keystorePath + suffix, status = statusOf(w);
+  const saved = Object.fromEntries([STORE, JOURNAL, MARKER].map(suffix => [suffix, fs.readFileSync(at(suffix))]));
+  const foreign = fs.readFileSync(other.keystorePath + STORE);
+  const withoutEvents = join(w.dir, 'damaged-schema.sqlite');
+  fs.writeFileSync(withoutEvents, saved[STORE]);
+  const damaged = new DatabaseSync(withoutEvents);
+  damaged.exec('DROP TABLE operation_events');
+  damaged.close();
+  const damagedBytes = fs.readFileSync(withoutEvents);
+  fs.rmSync(withoutEvents);
+
+  const databases = watchDatabases(t);
+  const cases = [
+    ['foreign store', foreign, MISSING],
+    ['not a database', 'not a database', UNAVAILABLE],
+    ['empty database', '', UNAVAILABLE],
+    ['damaged schema', damagedBytes, UNAVAILABLE],
+  ];
+  for (const [name, bytes, code] of cases) {
+    databases.clear();
+    fs.writeFileSync(at(STORE), bytes);
+    await assert.rejects(status(id), {code, message: code}, name);
+    assert.deepEqual(databases.all().map(({closed}) => closed), [1], name);
+  }
+});
+
+test('openSavedPurchases refuses a store identity table with no row or two rows', async t => {
+  const w = await savedWorld(t), {id} = await prepare(w, 'one'), {db} = w.store;
+  const [own] = db.prepare('SELECT identity, handoff_secret FROM stdio_store_identity').all();
+  const status = statusOf(w);
+
+  // Two rows: first matches the journal, second is foreign.
+  db.prepare('INSERT INTO stdio_store_identity VALUES (?, ?)').run('0'.repeat(32), 'f'.repeat(64));
+  await assert.rejects(status(id), {code: MISSING, message: MISSING}, 'two rows (foreign second)');
+
+  // Two identical matching rows.
+  db.prepare('DELETE FROM stdio_store_identity').run();
+  for (let i = 0; i < 2; i++) db.prepare('INSERT INTO stdio_store_identity VALUES (?, ?)').run(own.identity, own.handoff_secret);
+  await assert.rejects(status(id), {code: MISSING, message: MISSING}, 'two rows (duplicate)');
+
+  // No row at all.
+  db.prepare('DELETE FROM stdio_store_identity').run();
+  await assert.rejects(status(id), {code: MISSING, message: MISSING}, 'no row');
+
+  // Restoring the single matching row works again.
+  db.prepare('INSERT INTO stdio_store_identity VALUES (?, ?)').run(own.identity, own.handoff_secret);
+  assert.equal((await status(id)).purchaseId, id);
+});
+
+test('a saved not_found event stays resumable before the handoff limit and becomes readback-only after it', async t => {
+  const w = await savedWorld(t), before = (await prepare(w, 'before')).id, after = (await prepare(w, 'after')).id;
+  for (const id of [before, after]) w.ops().record(id, 'protocol_seller_refused', {code: 'not_found'});
+  const now = Date.now(), setCreatedAt = (id, ms) => w.store.db.prepare('UPDATE operations SET created_at = ? WHERE id = ?').run(new Date(ms).toISOString(), id);
+  setCreatedAt(before, now - PURCHASE_HANDOFF_TTL_MS + 1);
+  setCreatedAt(after, now - PURCHASE_HANDOFF_TTL_MS - 1);
+  t.mock.method(Date, 'now', () => now);
+  const status = statusOf(w), [beforeView, afterView] = await Promise.all([status(before), status(after)]);
+  assert.deepEqual([beforeView.outcome.class, beforeView.outcome.retry, beforeView.next], ['unknown', 'resume', 'resume']);
+  assert.deepEqual([afterView.outcome.class, afterView.outcome.code, afterView.outcome.retry, afterView.next], ['readback-only', 'not_found', 'none', 'none']);
+  assert.deepEqual([beforeView.verified, afterView.verified], [false, false]);
+});
+
+test('openSavedPurchases checks non-string keystoreRealPath and returns events ordered by seq', async t => {
+  const w = await savedWorld(t), {id} = await prepare(w, 'one'), {db} = w.store;
+  for (const keystoreRealPath of [undefined, null, 7, '', {}, [w.keystoreRealPath], 'ks.json']) {
+    await assert.rejects(openSavedPurchases({journal: w.journal, keystoreRealPath}),
+      error => { assert.ok(error instanceof TypeError); assert.deepEqual([error.code, error.option], ['purchase_store_option_invalid', 'keystoreRealPath']); return true; },
+      String(keystoreRealPath));
+  }
+  for (const journal of [undefined, null, {}, {read: 'no'}]) {
+    await assert.rejects(openSavedPurchases({journal, keystoreRealPath: w.keystoreRealPath}),
+      error => { assert.ok(error instanceof TypeError); assert.deepEqual([error.code, error.option], ['purchase_store_option_invalid', 'journal']); return true; },
+      String(journal));
+  }
+
+  // Store events out of seq order with a descending covering index so a query without ORDER BY seq returns them reversed.
+  const at = new Date().toISOString();
+  db.prepare('DELETE FROM operation_events WHERE operation_id = ?').run(id);
+  const insert = db.prepare('INSERT INTO operation_events (operation_id, seq, at, type, data) VALUES (?, ?, ?, ?, ?)');
+  insert.run(id, 3, at, 'protocol_seller_refused', JSON.stringify({code: 'session_gone_reapprove'}));
+  insert.run(id, 1, at, 'created', JSON.stringify({status: 'agreement_pending'}));
+  insert.run(id, 2, at, 'protocol_seller_refused', JSON.stringify({code: 'other'}));
+  db.exec('CREATE INDEX operation_events_desc_test ON operation_events (operation_id, seq DESC, at, type, data)');
+
+  const saved = await openSavedPurchases(w);
+  try {
+    const history = saved.history(id);
+    assert.deepEqual(history.map(entry => [entry.seq, entry.type, entry.data.code ?? null]), [
+      [1, 'created', null],
+      [2, 'protocol_seller_refused', 'other'],
+      [3, 'protocol_seller_refused', 'session_gone_reapprove'],
+    ]);
+  } finally { saved.close(); }
+  const view = await statusOf(w)(id);
+  assert.deepEqual([view.outcome.class, view.outcome.code, view.next], ['readback-only', 'session_gone_reapprove', 're-approve']);
 });
 
 test('the view is not built without the lookup of the holding step', () => {
