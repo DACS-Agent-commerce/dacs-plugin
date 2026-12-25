@@ -140,7 +140,7 @@ test('after a restart a recorded order is never paid', async t => {
 });
 
 test('after a restart a given approval is held and not used, whatever the clock says', async t => {
-  assert.equal(APPROVAL_TIME_HELD_TEXT, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. To cancel the purchase, ask to continue it again after those five minutes; it is cancelled only if the records prove that no payment was handed out.");
+  assert.equal(APPROVAL_TIME_HELD_TEXT, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This version cannot end the purchase yet.");
   const malformed = change => world => world.on('journal.approvalView', run => { const view = structuredClone(run()); for (const records of Object.values(view.approvals)) { const binding = JSON.parse(records[2].binding); change(binding); records[2].binding = JSON.stringify(binding); } return view; });
   const rows = [
     ['two minutes later', ({ issued }) => issued + 2 * MINUTE, null, true],

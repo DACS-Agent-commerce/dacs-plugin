@@ -108,7 +108,7 @@ export async function noUnreadCreate({ protocol, operation }) {
 
 /** What a person reads when a given approval cannot be used any more, because nothing proves its age after a restart. */
 export const APPROVAL_TIME_HELD_TEXT = "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. "
-  + 'To cancel the purchase, ask to continue it again after those five minutes; it is cancelled only if the records prove that no payment was handed out.';
+  + 'This version cannot end the purchase yet.';
 /** What a person reads when this process has asked for the payment and saved no answer. Only `resume` says it, and only for that hold. */
 export const APPROVAL_ASKED_HELD_TEXT = 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. '
   + 'This version cannot end the purchase yet, and its reserved amount stays reserved.';
