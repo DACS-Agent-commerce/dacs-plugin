@@ -179,10 +179,11 @@ export function createPaymentReads(closeSignal, limitMs = PAYMENT_READS_MS) {
     startRound(owner) { round = { owner, endsAt: performance.now() + limitMs }; },
     async read(work, owner) {
       if (closeSignal.aborted) throw closedNow();
-      const over = new AbortController(), leftMs = round !== null && round.owner === owner ? round.endsAt - performance.now() : null;
+      const over = new AbortController(), ownRound = round?.owner === owner ? round : null, leftMs = ownRound && ownRound.endsAt - performance.now();
       if (leftMs !== null && leftMs <= 0) over.abort();
       over.signal.throwIfAborted();
-      const timer = leftMs === null ? undefined : setTimeout(() => over.abort(), leftMs);
+      // A timer may fire a moment early, so it ends the round too, and no later read begins in what is left of it.
+      const timer = leftMs === null ? undefined : setTimeout(() => { ownRound.endsAt = 0; over.abort(); }, leftMs);
       try { return await paymentReadScope.run(AbortSignal.any([closeSignal, over.signal]), work); } finally { clearTimeout(timer); over.abort(); }
     },
   });
