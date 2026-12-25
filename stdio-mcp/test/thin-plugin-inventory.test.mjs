@@ -385,7 +385,7 @@ test('the signing and transmission seam keeps the purchase boundary', () => {
   const buyer = read('buyer/src/buyer-adapter.mjs'), driver = read('buyer/src/engine-pay.mjs');
   // A buy and the continuing of a purchase are each refused right after their input was read.
   assert.match(buyer, /async buy\(args, \{ isJustOpened = false \} = \{\}\) \{\n +const \{[^\n]+\} = purchaseInput\(args, 'newPurchase'\);\n +if \(STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1'\) refuse\('funded_purchase_unavailable'\);\n/);
-  assert.match(buyer, /async resume\(input\) \{\n +const view = await payDriver\.resume\(input\), /);
-  assert.match(driver, /async function resume\(input\) \{\n +const purchaseId = resumedId\(input\);\n +if \(STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1'\) refuse\('funded_purchase_unavailable'\);\n/);
+  assert.match(buyer, /async resume\(input, \{ isJustOpened = false \} = \{\}\) \{\n +const view = await payDriver\.resume\(input, \{ isJustOpened \}\), /);
+  assert.match(driver, /async function resume\(input, \{ isJustOpened = false \} = \{\}\) \{\n +const purchaseId = resumedId\(input\);\n +if \(STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1'\) refuse\('funded_purchase_unavailable'\);\n/);
   assert.ok(seamProblems('The plugin opens the wallet, calls `preparePay` and broadcasts.', refusal).length > names.length);
 });
