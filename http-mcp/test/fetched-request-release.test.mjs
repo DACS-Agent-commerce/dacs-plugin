@@ -75,6 +75,7 @@ test('a purchase that ran out before its proof reads as expired once the request
   w.clock.at = purchase.expiresAt + 1000;
   const before = await view();
   assert.deepEqual([before.status, before.evidence.outcomeUnknown, before.ended.state], ['agreement_pending', true, 'already-started']);
+  assert.deepEqual(chain.reads, [], 'a view of the page alone reads nothing about it');
   chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
   const ended = await TRIES['a No'](w, buyer, purchase);
   assert.deepEqual([ended.status, ended.evidence.outcomeUnknown, ended.ended], ['expired', undefined, { state: 'ended', text: PROVEN }]);

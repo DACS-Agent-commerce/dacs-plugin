@@ -163,11 +163,14 @@ test('a sign of a signature in the records of the server keeps the purchase held
     await set(buyer, purchase);
     chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
     const before = await w.saved();
+    chain.reads.length = 0;
     for (const why of ['a No', 'a check']) {
       wait(w);
       await TRIES[why](w, buyer, purchase);
       assert.equal(await w.saved(), before);
     }
+    // The wallet journal is read beside the chain; everything else is known before a read.
+    assert.equal(chain.reads.length > 0, name === 'the wallet journal holds a signed copy');
     assert.equal(statusOf(purchase), 'agreement_pending');
   });
   await t.test('a lane that can get no lease any more does not hold it', async () => {
@@ -299,6 +302,29 @@ test('two servers end one purchase once, and a server that dies between the proo
     assert.deepEqual([next.http, next.status, next.ended.state, next.ended.text.startsWith(PROVEN)], [200, 'cancelled', 'ended', true]);
     oneEnd(purchase, used);
   });
+});
+
+test('a retirement without any one part of the proof stays pending and leaves the purchase open', async t => {
+  const w = await installedStart(t), claim = await fetched(w), { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
+  const whole = { nonce: { planned: content.nonce, transaction: { hash: 'a'.repeat(64), blockNumber: 3 } }, absence: { storageAddress: content.to, blockNumber: 4 } };
+  const parts = {
+    'no proof': () => null,
+    'a higher number alone': proof => ({ planned: content.nonce, observed: content.nonce + 1, nonce: { planned: proof.nonce.planned, observed: content.nonce + 1 } }),
+    'no transaction': proof => { delete proof.nonce.transaction; },
+    'no hash': proof => { delete proof.nonce.transaction.hash; },
+    'no block of the transaction': proof => { delete proof.nonce.transaction.blockNumber; },
+    'another number': proof => { proof.nonce.planned += 1; },
+    'no address read': proof => { delete proof.absence; },
+    'no block of the address read': proof => { delete proof.absence.blockNumber; },
+    'an address read before the transaction': proof => { proof.absence.blockNumber = 2; },
+    'another address': proof => { proof.absence.storageAddress = 'stor-' + '0'.repeat(40); },
+  };
+  const retire = proof => w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: 'TEST', proof });
+  for (const [name, change] of Object.entries(parts)) {
+    const proof = structuredClone(whole), changed = change(proof);
+    assert.deepEqual([retire(changed === undefined ? proof : changed), w.purchase.status()], [{ state: 'pending-retirement' }, 'agreement_pending'], name);
+  }
+  assert.deepEqual([retire(whole), w.purchase.status()], [{ state: 'retired' }, 'cancelled']);
 });
 
 test('a record of the request that lands after the end leads to no payment', async t => {
