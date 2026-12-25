@@ -29,9 +29,11 @@ function settings(dir, mode) {
  * Start the entry over the doubles. `mode` is 'keystore' or 'none', `activation` what buying is set to in this child. `flags` are further
  * test variables. With `connects` false no client joins. Every wait ends with the child, after a time limit, or when the test ends.
  */
-export async function startEntry(t, doubles, { mode = 'keystore', activation = 'held', flags = {}, connects = true } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'entry-'))), env = settings(dir, mode);
+export async function startEntry(t, doubles, { mode = 'keystore', activation = 'held', flags = {}, connects = true, env: extraEnv = {}, prepare = null } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'entry-'))), baseEnv = settings(dir, mode);
   chmodSync(dir, 0o700);
+  const preparedEnv = prepare ? await prepare(dir, baseEnv) : null;
+  const env = { ...baseEnv, ...preparedEnv, ...extraEnv };
   const child = spawn(process.execPath, ['--import', activationHook, '--import', clientHook, '--import', observationHook, '--import', networkHook,
     '--disable-warning=ExperimentalWarning', entry], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: 'test', ...env,
     DACS_TEST_ENTRY_OBSERVATION: '1', DACS_TEST_ACTIVATION_FIXTURE: activation, DACS_TEST_NODE_DOUBLE: doubles.node, DACS_TEST_DIRECTORY_DOUBLE: doubles.directory,
@@ -100,6 +102,7 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
     closeTransport: () => { child.send({ id: ++commandId, command: 'closeTransport' }); },
     endInput: () => { child.stdin.end(); },
     signal: name => { assert.equal(child.kill(name), true); },
+    linksWritten: () => seen.filter(message => message.kind === 'entry-observation-link-written').length,
     files: () => readdirSync(dir, { recursive: true }).sort(),
   };
 }

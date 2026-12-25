@@ -1,7 +1,7 @@
 // What the shipped entry did, as its own imports saw it, and the commands of the test that started it. Test processes only.
 
 export const observation = {
-  redirects: { runtime: false, entryEvents: false, stdio: false, mcp: false, tools: false, fees: false },
+  redirects: { runtime: false, entryEvents: false, stdio: false, mcp: false, tools: false, fees: false, terminal: false },
   factories: [], ports: [], buyRefusals: [], transports: [], handlers: {}, wiring: [], leftBeforeListener: false, foreignRequests: 0, events: [],
 };
 /** The parts behind the numbers above. They never leave this process. */

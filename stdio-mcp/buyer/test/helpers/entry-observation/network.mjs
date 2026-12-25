@@ -11,6 +11,14 @@ globalThis.fetch = async (input, init) => {
     observation.foreignRequests++;
     throw new Error('unexpected address');
   }
-  const response = await real(double + asked.pathname + asked.search, init);
+  const headers = new Headers(init?.headers);
+  if (init?.method === 'POST' || init?.body !== undefined) {
+    // Admission sends content-type first; the display authority reader and enrollment observer both send accept first,
+    // so distinguish the enrollment observer directly so the display reader still exercises its block-2 fallback.
+    const isEnrollment = /verified-enrollment-reader/.test(new Error().stack ?? '');
+    const reader = isEnrollment ? 'enrollment' : Object.keys(init?.headers ?? {})[0] === 'content-type' ? 'admission' : 'authority';
+    headers.set('x-dacs-test-reader', reader);
+  }
+  const response = await real(double + asked.pathname + asked.search, { ...init, headers });
   return Object.defineProperty(response, 'url', { value: asked.href });
 };
