@@ -123,7 +123,7 @@ test('a payment confirmed and never broadcast keeps its exact copy with the gran
   const saved = copyEvents(s.w.db);
   assert.equal(saved.length, 1);
   const record = JSON.parse(saved[0].data);
-  assert.equal(record.txHash, p.tx.hash);
+  assert.equal(record.confirmedHash, p.tx.hash);
   assert.equal(record.canonicalHash, digest(p.tx));
   assert.deepEqual(record.transaction, p.tx);
   assert.equal(sha256Hex(JSON.stringify(record.transaction.content)), p.tx.hash);

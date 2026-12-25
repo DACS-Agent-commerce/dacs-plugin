@@ -11,7 +11,7 @@ const HASH = /^[a-f0-9]{64}$/;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
 const OS_PER_DEM = 1000000000n;
 const TX_KEYS = ['content', 'signature', 'hash', 'status', 'blockNumber'];
-const RECORD_KEYS = ['capabilityHash', 'operationId', 'wallet', 'txHash', 'canonicalHash', 'transaction'];
+const RECORD_KEYS = ['capabilityHash', 'operationId', 'wallet', 'confirmedHash', 'canonicalHash', 'transaction'];
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exactKeys = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -56,7 +56,7 @@ export function saveConfirmedPaymentCopy({ db, operationId, capabilityHash, wall
   const existing = db.prepare('SELECT 1 FROM operation_events WHERE operation_id=? AND type=? LIMIT 1')
     .get(operationId, CONFIRMED_PAYMENT_COPY_EVENT);
   if (existing) throw new Error('confirmed_payment_copy_exists');
-  const record = JSON.stringify({ capabilityHash, operationId, wallet, txHash: hash, canonicalHash, transaction });
+  const record = JSON.stringify({ capabilityHash, operationId, wallet, confirmedHash: hash, canonicalHash, transaction });
   const result = db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data)
     SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ? FROM operation_events WHERE operation_id=?`)
     .run(operationId, new Date(now()).toISOString(), CONFIRMED_PAYMENT_COPY_EVENT, record, operationId);
@@ -82,7 +82,7 @@ export function readConfirmedPaymentCopy({ db, operationId, capabilityHash, wall
     const record = JSON.parse(rows[0].data);
     if (!exactKeys(record, RECORD_KEYS)) return null;
     if (record.capabilityHash !== capabilityHash || record.operationId !== operationId
-      || !sameWallet(record.wallet, wallet) || record.txHash !== confirmedHash
+      || !sameWallet(record.wallet, wallet) || record.confirmedHash !== confirmedHash
       || record.canonicalHash !== confirmedCanonicalHash) {
       return null;
     }

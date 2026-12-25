@@ -45,7 +45,7 @@ function delegatedReads(chainReads, assertCurrent, confirmedCopy) {
     if (seen?.status !== 'included' || Object.hasOwn(seen, 'sourceDisposition')) return seen;
     const hash = args[0], options = args[1];
     if (confirmedCopy === null || typeof hash !== 'string' || !HASH.test(hash)) return NO_SIGNED_COPY;
-    let copy = null;
+    let copy;
     try { copy = confirmedCopy(hash); } catch { copy = null; }
     if (!copy) return NO_SIGNED_COPY;
     let body;
