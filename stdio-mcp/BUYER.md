@@ -272,6 +272,8 @@ recorded, `not-started` or `refused` with `retry: 'none'`, and `readback-only`, 
 this server settles an unknown purchase without proof. `dacs_buy` with its `purchaseId`
 alone reads a payment that may be out on the network again and pays nothing for it.
 
+Once the purchase client has saved a delivery at a delivery stage, `dacs_buy` (both forms) and `dacs_purchase_status` include a bounded `delivery` object with `status`, `fulfilmentId`, `deliverableRef` (where the goods are stored, or `deliverableRefOmitted: true` when the location is too long to include uncut), `payloadHash`, and `report`; an open delivery carries `status: 'delivery-ready'` while a missing one omits `delivery`. The `report` text comes from the seller and is always wrapped in a labelled seller-data envelope as untrusted data rather than instructions, and showing it does not mark the purchase completed or re-check the chain. `payloadHash` is the canonical content hash that the client matched against the delivered report and its chain receipt when saving the delivery, so you can check the saved bytes against it; it does not establish finality or acceptance.
+
 ## Limits and cost
 
 - `DEMOS_STATE_DIR` must be an absolute path. It holds `limits.json`, the daily limit that onboarding saves. A purchase is refused with `purchase_limit_missing` if that file is missing, or `purchase_limit_damaged` if it is unreadable, damaged or larger than 4096 bytes, with a fixed message that names neither the file path nor the amount.
