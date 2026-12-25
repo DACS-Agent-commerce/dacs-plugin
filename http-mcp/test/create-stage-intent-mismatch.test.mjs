@@ -46,7 +46,7 @@ function world({ arm, cover, request, feeCeilingOs = intent.fees.perWriteOs } = 
     result: () => ({ status: 200, json: { recorded: true, count: 1 } }),
     retire: () => ({ status: 200, json: { retirement: { state: 'pending-retirement' } } }),
   };
-  const boundedJson = async (url, options) => {
+  const boundedJson = async (url) => {
     const action = url.split('/').at(-1);
     posts.push(action);
     const { status, json } = answers[action]();
