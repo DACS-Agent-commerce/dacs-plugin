@@ -59,7 +59,7 @@ const legacy = {
   // The wallet link code field submits once on Enter while Continue is idle.
   // The last DACS step shows its bounded cause code and says of a saved reason only that it is not shown.
   // The link code field leaves an Enter that an input method still composes with (key code 229) alone.
-  'portal.js': 'f881c3707941b0a792f7940e7acf3b41bb33c94bcea6d524142f684b3d02f42f',
+  'portal.js': 'd4432d9aeb882dc318b9a6a7c730c664fe007ee521db78e18156cd89cc20457a',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

@@ -4,6 +4,7 @@ import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
 import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
 import { purchaseRefusalText } from '../sdk/purchase-refusals.mjs';
+import { isSellerRefusal } from '../portal/start-disposition.mjs';
 import { sellerData } from './seller-content.mjs';
 import { PURCHASES_OFF_TEXT } from './tp1-text.mjs';
 
@@ -23,8 +24,9 @@ function refusal(code, message, { fixed = false, details, cause, buyerFunding, k
 
 /** Returns the tool refusal to render. Unknown errors return a fixed message and are logged by the caller. */
 export function classifyToolError(error) {
-  if (error instanceof SellerRefusedError) {
-    return refusal('seller_refused', 'the seller refused this request', {
+  // A saved refusal can also stand for an answer the seller left open, so its sentence does not call it final.
+  if (isSellerRefusal(error)) {
+    return refusal('seller_refused', error instanceof SellerRefusedError ? 'the seller refused this request' : 'the seller did not accept this request', {
       fixed: true, cause: sellerRefusalCode(error),
       details: hasMessage(error.message) ? { sellerMessage: sellerData(error.message) } : undefined,
     });

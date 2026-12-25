@@ -458,7 +458,7 @@ test('context and planning resume from authenticated answers only', async (t) =>
     await world.openStage(stage);
     world.refuses = { [path]: code };
     const first = await world.stage(stage, world.signed[stage]());
-    assert.deepEqual([...refused(first), first.body.message], [409, code, `seller says ${code}`]);
+    assert.deepEqual([...sellerRefused(first), first.body.message], [409, 'seller_refused', code, 'the seller did not accept this request']);
     const sent = [...world.sends], calls = world.calls.length;
     assert.deepEqual(sent, [path]);
     assert.deepEqual(sellerRefused(await world.stage(stage)), [409, 'seller_refused', code], `${path}: the saved refusal is final`);

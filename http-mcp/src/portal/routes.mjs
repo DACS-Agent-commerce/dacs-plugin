@@ -97,7 +97,7 @@ function errorStatus(error) {
 const AGREEMENT_CONTEXT_DISP = /^the operator Agreement context is (absent|rejected|indeterminate) \([\s\S]*\); no Agreement was planned or signed$/;
 const AGREEMENT_CONTEXT_VET_REFS = 'the derived Agreement does not carry the bound context Vet refs; no Agreement was planned or signed';
 function planContextHeldError(error) {
-  if (!(error instanceof OperationError) || error.code !== 'agreement_context_held') return error;
+  if (isSellerRefusal(error) || !(error instanceof OperationError) || error.code !== 'agreement_context_held') return error;
   const match = AGREEMENT_CONTEXT_DISP.exec(error.message ?? '');
   const message = match
     ? `The Agreement context is ${match[1]}; no Agreement was planned or signed.`

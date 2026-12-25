@@ -127,15 +127,15 @@ export async function stagedWorld(t, { stored = false, options = {}, routerOptio
     await pass(`saved:${step}`);
   };
   const end = (code, kind = 'failed-bootstrap') => { world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind, code } }, status: 'agreement_rejected' }); throw refusal(code); };
-  // A seller refusal is saved with the step it answers and thrown again on a repeat, with nothing sent.
+  // A seller refusal is saved with the step it answers and thrown with the seller's status, as the client does, also on a repeat, with nothing sent.
   const refuse = (path, member) => {
     const answer = world.refuses?.[path];
     if (!answer) return;
     const [holder, name] = member, p = world.protocol();
     world.write({ protocol: { [holder]: { ...p[holder], [name]: { status: 403, error: answer, message: `seller says ${answer}` } } } });
-    throw refusal(answer, `seller says ${answer}`);
+    throw refusal(answer, `seller says ${answer}`, { status: 403 });
   };
-  const again = (saved) => { if (saved) throw refusal(saved.error, saved.message); };
+  const again = (saved) => { if (saved) throw refusal(saved.error, saved.message, { status: saved.status }); };
   const signs = (message, signature) => { if (signature !== world.signature(message)) throw refusal('bad_signature'); };
   world.signature = (message) => Buffer.from(wallet.signBytes(message)).toString('base64url');
 

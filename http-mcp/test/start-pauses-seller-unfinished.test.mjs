@@ -46,6 +46,18 @@ test('a context answer that the client saved as unknown and throws with the sell
   }
 });
 
+test('an error of the client\'s own on context keeps its code while the saved context answer is unknown', async (t) => {
+  for (const [details, expected] of [[undefined, [409, 'invalid_state']], [{ status: 503 }, [202, 'context_attempt_pending']]]) {
+    const world = await stagedWorld(t);
+    await world.openStage('context');
+    world.points['agreementContextAccept:entry'] = () => {
+      world.write({ protocol: pendingEntry(503, 'seller_effect_pending') });
+      throw new OperationError('invalid_state', 'TEST', details);
+    };
+    assert.deepEqual(refused(await world.stage('context')), expected);
+  }
+});
+
 for (const [causeCode, code] of [['status-5xx', 'seller_unavailable'], ['status-4xx', 'peer_expired']]) {
   const unknown = () => new SellerUnavailableError(`TEST seller ${causeCode}`, causeCode, { answerClass: 'unknown', code });
 

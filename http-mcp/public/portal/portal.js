@@ -850,7 +850,8 @@ async function purchaseFlow(id) {
   // Show each new pending view while the server is still checking; actions
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
-  const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
+  // A refusal of the seller can be saved with a suspension, which the next click must name.
+  const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout', 'seller_refused']);
   // The payment may already be out, in another tab or an earlier page.
   const GIVEN_OUT_REFUSALS = new Set(['signed_relay_recovery_unavailable', 'native_payment_already_issued']);
   // These refusals carry no view, so the saved state is drawn.
@@ -858,7 +859,7 @@ async function purchaseFlow(id) {
     if (!codes.has(error?.code)) return;
     try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
   };
-  // After a stop or a saved pause the next click resumes. A payment that may be out is not offered again.
+  // After a stop, a saved pause or a suspension the next click resumes. A payment that may be out is not offered again.
   const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
   // Asks the server for the payment of an approved purchase, by the route `action`.
   const askPayment = async (action, body) => {
