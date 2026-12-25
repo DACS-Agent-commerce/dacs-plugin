@@ -6,6 +6,8 @@
 import { closeSync, constants, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from './operations.mjs';
+import { CLOSED_PURCHASE_STATUSES } from './portal/agreement-create-delivery.mjs';
+import { hasEnded } from './sdk/unsent-agreement.mjs';
 import { transaction } from './store/database.mjs';
 import { handoffExpiry } from './wallet/relay-access.mjs';
 
@@ -15,6 +17,10 @@ const MESSAGES = Object.freeze({
   writes_stopped: 'writes are stopped while the stop file is present; readback stays available',
   writes_suspended: 'this purchase was paused while writes were stopped; open it and continue',
 });
+
+// Closed for good by its saved status alone. `settled_verified` can still wait for its delivery, and the page decides about `expired`.
+const CLOSED = [...CLOSED_PURCHASE_STATUSES].filter((status) => status !== 'settled_verified' && status !== 'expired').map((status) => `'${status}'`).join(', ');
+const MAY_HAVE_RUN_OUT = new Set(['expired', 'agreement_pending', 'awaiting_approval']);
 
 export class WritesStopped extends OperationError {
   constructor(code = 'writes_stopped', details) {
@@ -55,8 +61,15 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO UPDATE SET observed_at = excluded.observed_at, cause = excluded.cause
     WHERE excluded.cause <> 'resume_refused'`);
   const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
-  const summary = db.prepare(`SELECT MIN(observed_at) AS since,
-    SUM(CASE WHEN operation_id = '*' THEN 0 ELSE 1 END) AS purchases FROM stop_suspensions`);
+  // The saved pauses without those of purchases that are finished: closed, or paid with every protocol step done and the buyer's copy
+  // read back. A purchase whose saved text cannot be read is not finished.
+  const pauses = db.prepare(`SELECT s.operation_id, s.observed_at, o.account_id, o.status
+    FROM stop_suspensions s LEFT JOIN operations o ON o.id = s.operation_id
+    WHERE CASE WHEN o.status IN (${CLOSED}) THEN 0
+      WHEN o.status IS NOT 'settled_verified' OR NOT json_valid(o.terms) OR NOT json_valid(o.state) THEN 1
+      WHEN json_type(o.terms, '$.protocol') IS NOT 'object' THEN 0
+      ELSE json_extract(o.state, '$.protocol.stage') IS NOT 'completed' OR json_type(o.state, '$.protocol.bundle.buyerCopyReadBack') IS NOT 'true' END
+    ORDER BY s.observed_at`);
   const isoNow = () => new Date(now()).toISOString();
 
   function rawStopped() {
@@ -185,11 +198,24 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     try { ids = allPurchases.all().map((r) => r.id); } catch (error) { failCommit(error); return; }
     if (commitRows([['*', at, cause, 'startup'], ...ids.map((id) => [id, at, cause, 'startup'])]) && hadMarker) clearMarker();
   }
-  function status() {
+  /**
+   * The stop and what is still paused. Changes no row. The general row stays saved after a stop, because no saved row says whether another
+   * server process still holds one. It counts while this server sees a stop or the marker of an unsaved one.
+   * `shownAs({ accountId, operationId, status })` is how the page shows a purchase; one that ran out with an unknown outcome is not finished.
+   */
+  function status({ shownAs = null } = {}) {
     const stoppedFlag = stoppedNow();
+    const counts = ({ operation_id: operationId, account_id: accountId, status: saved }) => {
+      if (operationId === '*') return stoppedFlag || markerPresent();
+      if (!MAY_HAVE_RUN_OUT.has(saved)) return true;
+      try {
+        const shown = shownAs?.({ accountId, operationId, status: saved }) ?? { status: saved };
+        return !hasEnded(shown) || Boolean(shown.outcomeUnknown);
+      } catch { return true; }
+    };
     try {
-      const row = summary.get();
-      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded, since: row?.since ?? null, purchases: Number(row?.purchases ?? 0) } };
+      const rows = pauses.all().filter(counts);
+      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded, since: rows[0]?.observed_at ?? null, purchases: rows.filter((row) => row.operation_id !== '*').length } };
     } catch {
       return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };
     }

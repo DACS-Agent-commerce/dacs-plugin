@@ -1,0 +1,162 @@
+// What /health says about a stop that has ended: which saved pauses count, and that reading it changes no row.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CLOSED_PURCHASE_STATUSES } from '../src/portal/agreement-create-delivery.mjs';
+import { isRecoveryTerminal } from '../src/sdk/purchase-recovery.mjs';
+import { createStopGuard } from '../src/stop-guard.mjs';
+import { openDatabase } from '../src/store/database.mjs';
+import { admittedSessionWorld } from './helpers/admitted-session.mjs';
+
+const AT = '2026-12-01T10:00:00.000Z', LATER = '2026-12-02T10:00:00.000Z';
+const PROTOCOL = { protocol: { profile: 'test' } };
+const DONE = { protocol: { stage: 'completed', bundle: { buyerCopyReadBack: true } } };
+
+function seed(db, id, { status = 'agreement_pending', terms = PROTOCOL, state = {} } = {}) {
+  db.prepare('INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, ?, ?, ?)').run(`acct-${id}`, 'https://auth.example', `sub-${id}`, AT);
+  db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, terms, terms_hash, state, handoff_token_hash, expires_at, created_at, updated_at)
+    VALUES (?, ?, 'purchase', ?, 'req', ?, ?, '0000', ?, ?, ?, ?, ?)`).run(id, `acct-${id}`, `key-${id}`, status, JSON.stringify(terms), JSON.stringify(state), `tok-${id}`, AT, AT, AT);
+}
+
+// Two servers on one database, each with a data folder and a stop of its own.
+function world(t) {
+  const root = mkdtempSync(join(tmpdir(), 'dacs-stop-end-'));
+  const path = join(root, 'state.sqlite'), opened = [];
+  t.after(() => { for (const db of opened) db.close(); rmSync(root, { recursive: true, force: true }); });
+  return {
+    server({ at = AT, dataDir = root } = {}) {
+      const db = openDatabase(path), stop = { on: false };
+      opened.push(db);
+      return { db, stop, dataDir, guard: createStopGuard({ stopped: () => stop.on, db, dataDir, now: () => Date.parse(at) }) };
+    },
+    root,
+  };
+}
+const rowsOf = (db) => db.prepare('SELECT * FROM stop_suspensions ORDER BY operation_id').all().map((row) => ({ ...row }));
+
+test('a stop that has ended is shown with the oldest pause of an unfinished purchase, and as ended once none is left', (t) => {
+  const { db, stop, guard } = world(t).server();
+  seed(db, 'done', { status: 'cancelled' });
+  seed(db, 'open');
+  stop.on = true;
+  guard.start();
+  assert.deepEqual(rowsOf(db).map(({ operation_id: id }) => id), ['*', 'done', 'open']);
+  db.prepare('UPDATE stop_suspensions SET observed_at = ? WHERE operation_id = ?').run(LATER, 'open');
+  assert.deepEqual(guard.status(), { writes: 'stopped', suspension: { acknowledged: true, since: AT, purchases: 1 } }, 'the general row counts while the stop is on');
+
+  stop.on = false;
+  const before = rowsOf(db);
+  assert.deepEqual(guard.status(), { writes: 'open', suspension: { acknowledged: true, since: LATER, purchases: 1 } });
+  assert.deepEqual(rowsOf(db), before, 'reading the status changes no row');
+  assert.throws(() => guard.afterAuthorization({ operationId: 'open', automatic: true }), { code: 'writes_suspended' });
+  assert.throws(() => guard.afterAuthorization({ operationId: 'done', automatic: true }), { code: 'writes_suspended' }, 'a finished purchase keeps its own pause');
+
+  guard.beginResume({ operationId: 'open', route: 'protocol/recheck' }).taken();
+  assert.deepEqual(guard.status(), { writes: 'open', suspension: { acknowledged: true, since: null, purchases: 0 } });
+  assert.deepEqual(rowsOf(db).map(({ operation_id: id }) => id), ['*', 'done']);
+});
+
+test('every closed status and a completed purchase whose copy was read back count as finished, and every other one does not', (t) => {
+  const { db, guard } = world(t).server();
+  const cases = [
+    ...[...CLOSED_PURCHASE_STATUSES].map((status) => [status, { status }]),
+    ...['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported', 'payment_uncertain'].map((status) => [status, { status }]),
+    ['completed-read-back', { status: 'settled_verified', state: DONE }],
+    ['completed-not-read-back', { status: 'settled_verified', state: { protocol: { stage: 'completed', bundle: {} } } }],
+    ['delivered', { status: 'settled_verified', state: { protocol: { stage: 'delivered', bundle: { buyerCopyReadBack: true } } } }],
+    ['completed-while-uncertain', { status: 'payment_uncertain', state: DONE }],
+  ];
+  for (const [id, purchase] of cases) {
+    seed(db, id, purchase);
+    guard.commitObservation({ operationId: id });
+    const { status, terms = PROTOCOL, state = {} } = purchase;
+    // A cancelled purchase can still have a retained request to read. Nothing of it waits for the end of a stop.
+    const finished = status === 'cancelled' || isRecoveryTerminal({ status, terms, state });
+    assert.equal(guard.status().suspension.purchases, finished ? 0 : 1, id);
+    db.prepare('DELETE FROM stop_suspensions').run();
+  }
+});
+
+test('a paid purchase without protocol steps counts as finished, and one whose saved text cannot be read does not', (t) => {
+  const { db, guard } = world(t).server();
+  seed(db, 'plain', { status: 'settled_verified', terms: {} });
+  guard.commitObservation({ operationId: 'plain' });
+  assert.equal(guard.status().suspension.purchases, 0);
+  seed(db, 'unreadable', { status: 'settled_verified', state: DONE });
+  db.prepare("UPDATE operations SET state = '{' WHERE id = 'unreadable'").run();
+  guard.commitObservation({ operationId: 'unreadable' });
+  assert.deepEqual(guard.status().suspension, { acknowledged: true, since: AT, purchases: 1 });
+});
+
+test('a purchase that ran out counts by how the page shows it: ended is finished, an unknown outcome or a failed read is not', (t) => {
+  const { db, guard } = world(t).server();
+  for (const [id, status] of [['over', 'expired'], ['late', 'agreement_pending'], ['unknown', 'expired'], ['failing', 'expired']]) {
+    seed(db, id, { status });
+    guard.commitObservation({ operationId: id });
+  }
+  const asked = [];
+  const shownAs = ({ accountId, operationId, status }) => {
+    asked.push([accountId, operationId, status]);
+    if (operationId === 'failing') throw new Error('unreadable');
+    return operationId === 'unknown' ? { status: 'agreement_pending', outcomeUnknown: true } : { status: 'expired' };
+  };
+  assert.equal(guard.status({ shownAs }).suspension.purchases, 2);
+  assert.deepEqual(asked.sort(), [['acct-failing', 'failing', 'expired'], ['acct-late', 'late', 'agreement_pending'], ['acct-over', 'over', 'expired'], ['acct-unknown', 'unknown', 'expired']]);
+});
+
+test('a second server that starts without a stop keeps the general row of a server that still holds one', (t) => {
+  const w = world(t);
+  const first = w.server({ dataDir: join(w.root, 'missing') });
+  first.stop.on = true;
+  first.guard.start();
+  seed(first.db, 'held');
+  // The first server can save neither the pause nor its marker, so only its own memory holds this stop.
+  first.db.exec('PRAGMA query_only = ON');
+  assert.throws(() => first.guard.afterAuthorization({ operationId: 'held' }), { code: 'writes_stopped' });
+  first.stop.on = false;
+
+  const second = w.server({ at: LATER }), before = rowsOf(second.db);
+  second.guard.start();
+  assert.deepEqual(rowsOf(second.db), before);
+  assert.deepEqual(before.map(({ operation_id: id, cause }) => [id, cause]), [['*', 'stopped_at_start']]);
+  assert.deepEqual(first.guard.status().writes, 'stopped');
+  assert.equal(first.guard.status().suspension.acknowledged, false);
+  assert.equal(first.guard.status().suspension.since, AT);
+  assert.throws(() => first.guard.afterAuthorization({ operationId: 'held' }), { code: 'writes_stopped' });
+});
+
+test('the general row counts while the marker of an unsaved stop lies in the data folder', (t) => {
+  const w = world(t), { db, stop, guard } = w.server(), marker = join(w.root, 'KILL.unrecorded');
+  stop.on = true;
+  guard.start();
+  stop.on = false;
+  assert.equal(guard.status().suspension.since, null);
+  writeFileSync(marker, '');
+  assert.deepEqual(guard.status(), { writes: 'open', suspension: { acknowledged: true, since: AT, purchases: 0 } });
+  assert.equal(existsSync(marker), true);
+  assert.equal(rowsOf(db).length, 1);
+});
+
+test('/health shows the end of a stop on a server with purchases on, and asks how the page shows a purchase that ran out', async (t) => {
+  const w = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
+  const buyer = await w.linkBuyer(), kill = join(w.h.config.dataDir, 'KILL');
+  const health = async () => { const body = await (await fetch(`${w.h.origin}/health`)).json(); return [body.writes, body.suspension]; };
+  writeFileSync(kill, '');
+  await w.restart();
+  const started = w.h.app.db.prepare("SELECT observed_at FROM stop_suspensions WHERE operation_id = '*'").get().observed_at;
+  assert.deepEqual(await health(), ['stopped', { acknowledged: true, since: started }]);
+  unlinkSync(kill);
+  await w.restart();
+  assert.deepEqual(await health(), ['open', { acknowledged: true, since: null }]);
+
+  const { prepared } = await w.openSession(buyer), { db } = w.h.app;
+  db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')").run(prepared.id, LATER);
+  assert.deepEqual(await health(), ['open', { acknowledged: true, since: LATER }]);
+  // Nobody saved its end yet. No wallet was given its request, so the page shows it as expired.
+  db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', prepared.id);
+  assert.deepEqual(await health(), ['open', { acknowledged: true, since: null }]);
+  assert.equal(db.prepare('SELECT status FROM operations WHERE id = ?').get(prepared.id).status, 'agreement_pending');
+  assert.ok(db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(prepared.id), 'its own pause stays');
+});
