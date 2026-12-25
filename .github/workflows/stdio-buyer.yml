@@ -10,6 +10,16 @@ on:
       - 'scripts/ci/**'
       - 'package.json'
       - 'package-lock.json'
+  push:
+    branches: [main, phase0-completion]
+    paths:
+      - 'stdio-mcp/**'
+      - '.github/workflows/stdio-buyer.yml'
+      - 'http-mcp/src/mcp/seller-content.mjs'
+      - 'http-mcp/src/mcp/bounded-json.mjs'
+      - 'scripts/ci/**'
+      - 'package.json'
+      - 'package-lock.json'
 
 permissions:
   contents: read
@@ -37,7 +47,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/stdio-sdk-candidate
-          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
+          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'scripts/ci/sdk-required-commits.json', 'http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
       # Packs what is missing, then checks every archive's sha512 against the locks. Nothing is saved unless they match.
       - run: node scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
 
@@ -64,7 +74,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/stdio-sdk-candidate
-          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
+          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'scripts/ci/sdk-required-commits.json', 'http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
           fail-on-cache-miss: true
       # Each archive must match its sha512 in the committed lock before any install reads it.
       # Nothing skips or tolerates this step.

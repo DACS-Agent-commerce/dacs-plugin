@@ -152,10 +152,10 @@ const CHECKS = {
 
   steps(w: Workflow): void {
     const jobs = topBlock(w, 'jobs');
-    // The key covers the pin and both locks, and there is no fallback key, so another pin's archives are never restored.
+    // The key covers the pin, required commits, and all three locks that decide the archives, and there is no fallback key, so another pin's archives are never restored.
     assert.deepEqual(jobSteps(w).filter((s) => /actions\/cache/.test(s[0]!)).map((s) => block(s, 'with:')), [[
       '  path: ${{ runner.temp }}/stdio-sdk-candidate',
-      "  key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}",
+      "  key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'scripts/ci/sdk-required-commits.json', 'http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}",
     ]]);
     // The job default is the only working directory, so no step runs anywhere else.
     assert.deepEqual(block(jobs, '    defaults:'), ['      run:', '        working-directory: stdio-mcp']);
@@ -394,6 +394,8 @@ const REFUSED: [keyof typeof CHECKS, string, string, string][] = [
   ['steps', 'the archive script dropped', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"\n', ''],
   ['steps', 'the archive script tolerated', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"\n', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work" || true\n'],
   ['steps', 'a cache key without the pin', "'scripts/ci/sdk-archives.mjs', ", ''],
+  ['steps', 'a cache key without the required commits', "'scripts/ci/sdk-required-commits.json', ", ''],
+  ['steps', 'a cache key without the http-mcp lock', "'http-mcp/package-lock.json', ", ''],
   ['steps', 'a cache key without the buyer lock', ", 'stdio-mcp/buyer/package-lock.json'", ''],
   ['steps', 'the http-mcp archive folder', '          path: ${{ runner.temp }}/stdio-sdk-candidate\n', '          path: ${{ runner.temp }}/http-mcp-sdk-candidate\n'],
   ['keys', 'a fallback cache key', '          key: stdio-sdk-archives-', '          restore-keys: stdio-sdk-archives-\n          key: stdio-sdk-archives-'],
