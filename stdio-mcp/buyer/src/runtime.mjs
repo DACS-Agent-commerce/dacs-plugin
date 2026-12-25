@@ -344,7 +344,8 @@ function withFactoryStop(page, stopped) {
  * - A closed factory also closes the Listing port of this settings object, for good. A second factory with the same object refuses with
  *   purchase_composition_closed, so give it a copy of the settings.
  * - `seams.recordsOnly` is true only for the repair of saved records. The factory then opens without the keystore's password, and every
- *   later step that needs the password still refuses.
+ *   later step that needs the password still refuses. A daily limit that is missing, damaged or used up does not stop it: opening reserves
+ *   nothing, and each new reservation asks the ledger for the limit itself. Without the setting there is no cap, so that still refuses.
  */
 export function createPurchaseFactory(config, seams = {}) {
   let published = null, pending = null, closed = false, closePromise = null, activeCloser = null, activeAbort = null, activePort = null, clearForwarding = null;
@@ -363,7 +364,7 @@ export function createPurchaseFactory(config, seams = {}) {
       disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), recordsOnly: [undefined, true].includes(seams.recordsOnly), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
-    assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
+    if (!seams.recordsOnly || typeof config.dailyCapOs !== 'bigint') assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
     const assertPayeeAllowed = createPayeeAllowlist(config.recipientAllowlist);
     requireAll({ stateDir: isText(config.stateDir) && isAbsolute(config.stateDir), keystorePath: isText(config.keystorePath) && isAbsolute(config.keystorePath),
       walletMode: config.walletMode === 'keystore', directoryOrigin: isOriginUrl(config.directoryOrigin),

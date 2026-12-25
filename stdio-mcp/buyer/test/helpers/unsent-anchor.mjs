@@ -48,14 +48,15 @@ export async function assertBlocksNext(world, id) {
 export const orderRecords = async world => (await world.durableJournal.entries()).map(([, record]) => record).filter(record => record?.kind === 'create' && record.state);
 /**
  * File records of an order record as the client does: on the wallet's lane, under the ID of a pass that names no purchase, and with the signed
- * bytes in the record `signed`. `states` are `pass:state` texts. `change(content)` makes it another one than the one saved for `id`.
+ * bytes in the record `signed`. `states` are `pass:state` texts. `change(content)` makes it another one than the one saved for `id`, and `kind`
+ * names what it is.
  */
-export async function fileRecords(world, id, states, { change = () => {}, bytes } = {}) {
+export async function fileRecords(world, id, states, { change = () => {}, bytes, kind = 'create' } = {}) {
   const transaction = JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction, lane = world.walletLane;
   change(transaction.content);
   const signed = bytes ?? Buffer.from(JSON.stringify(transaction)).toString('base64'), artifactHash = createHash('sha256').update(signed).digest('hex'), operationId = randomUUID();
   for (const [passId, state] of states.map(each => each.split(':')))
-    await appendRecord(world, { operationId, lane, kind: 'create', paidWrite: true, debitOs: '0', artifactHash, passId, state, ...(state === 'signed' && { bytes: signed }) });
+    await appendRecord(world, { operationId, lane, kind, paidWrite: true, debitOs: '0', artifactHash, passId, state, ...(state === 'signed' && { bytes: signed }) });
 }
 export async function appendRecord({ durableJournal }, record) {
   const { lane, artifactHash, passId, state } = record;
