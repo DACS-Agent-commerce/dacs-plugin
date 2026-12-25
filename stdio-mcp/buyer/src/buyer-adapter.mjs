@@ -465,11 +465,13 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
       /**
        * What the step answers when it cannot go on. A purchase whose end the client has saved is over. Otherwise a fresh Start ends on any coded
        * refusal with nothing open, and a resumed step only after a declined or expired page or a signed seller refusal, new or already saved by
-       * the client. Never during a stop.
+       * the client. Never during a stop. A seller that says it is not ready after the first signed request has refused nothing: the purchase
+       * stays open with both amounts until the end that this request names. `isProven` is for a claimed order record that was never sent.
        */
-      function settle(error) {
+      function settle(error, isProven = false) {
         if (isOver(purchaseId)) return { isUnsent: !isOut };
-        const mayEnd = isResumed ? isPageEnd || error === sellerRefusal : !isUnanswered;
+        const isNotReady = !isProven && error?.code === 'seller_not_ready' && error !== sellerRefusal && !!saved().sessionBegin?.body?.buyerProof?.signature;
+        const mayEnd = isResumed ? isPageEnd || error === sellerRefusal : !isUnanswered && !isNotReady;
         const isUnsent = !isOut && mayEnd && typeof error?.code === 'string' && !isStopped();
         return { isUnsent, clientResult: error ?? undefined, historyMark: mark, refusal: isUnsent && outcomeAt(error, true) };
       }
@@ -585,7 +587,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
           if (isUnsent) {
             // The saved order record says that its first request never started, so none is without its answer. The client may name no reason.
             isUnanswered = false;
-            return settle(typeof reason?.code === 'string' ? reason : new OperationError('buyer_operation_refused', 'buyer_operation_refused'));
+            return settle(typeof reason?.code === 'string' ? reason : new OperationError('buyer_operation_refused', 'buyer_operation_refused'), true);
           }
           if (isOut || isOver(purchaseId) || !ASK_AGAIN.includes(reason?.code)) return settle(reason);
           if (!await isUnused(step.captured())) {

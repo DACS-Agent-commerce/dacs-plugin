@@ -200,7 +200,8 @@ function manageEnrollments(source) {
       let r;
       try { r = await opening; } finally { pending.delete(opening); }
       if (!isFn(r?.entriesFor) || !isFn(r?.close)) throw invalid('enrollments');
-      if (closing) { await Promise.resolve(r.close()).catch(() => {}); throw closedNow(); }
+      // The close below waits for each reader that is still being opened, and closes it.
+      if (closing) throw closedNow();
       live.add(r);
       return Object.freeze({ entriesFor: (c, { signal } = {}) => r.entriesFor(c, { signal }), close: () => closeOne(r) });
     },
@@ -478,7 +479,7 @@ export function createPurchaseFactory(config, seams = {}) {
       internal.attach(attachment);
       const sdkAdmission = Object.freeze({ binding, currentLocal: owner.currentLocal }), authority = await nodeWallet.admitTp1Authority(sdkAdmission), feeCeilingOs = dacsClient.PAID_WRITE_FEE_CEILING_OS;
       if (!isText(feeCeilingOs) || !/^[1-9][0-9]*$/.test(feeCeilingOs) || BigInt(feeCeilingOs) !== OWNER_FEE_LIMIT_OS) throw invalid('feeCeilingOs');
-      const stopped = () => closer.closing() || guards.effectsStopped(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
+      const stopped = () => closer.closing() || guards.effectsStopped() || journal.isLockLost(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
       attemptStopped = stopped;
       const { nativeTransport } = await dacsClient.createKeylessSignedRelayTransport(sourceOptions);
       await ownResource(closer, 'nativeTransport', () => nativeTransport?.close?.());

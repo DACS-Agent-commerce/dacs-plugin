@@ -145,7 +145,6 @@
         "journal-required",
         "journal_error",
         "journal_folder_not_writable",
-        "journal_locked",
         "journal_update_not_locked",
         "locked",
         "native_completion_held",

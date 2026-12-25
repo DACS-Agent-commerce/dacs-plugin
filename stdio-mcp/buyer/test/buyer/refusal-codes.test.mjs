@@ -418,7 +418,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   // without the explicit local proof mark, only STEP_SAFE codes carry their fixed sentence;
   // whole-call sentences leave ONLY when our own code explicitly marks the error.
   // Raw purchase_ledger_outdated is rejected unless raised as purchase_budget_reconciliation_required + step: 'older-ledger'.
-  const STEP_SAFE_CODES = new Set(['keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  const STEP_SAFE_CODES = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
   for (const [code, text] of Object.entries(OUTWARD_REFUSALS)) {
     const isRawOutdated = code === 'purchase_ledger_outdated';
     const expectedUnmarked = isRawOutdated ? { code: 'buyer_operation_refused' }

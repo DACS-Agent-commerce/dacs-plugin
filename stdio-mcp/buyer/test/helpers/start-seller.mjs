@@ -33,7 +33,9 @@ const pinOf = listing => ({ listingId: listing.listingId, version: listing.listi
  * - refuse(name, answer) lets the seller refuse the named request, signed, until `refuse(name, null)`. `answer` is `{status, error, message}`.
  * - before(name, fn) runs `fn` before the seller answers the named request.
  * - describe(members) puts these members into the seller's signed description of itself, in place of its own ones. An issue time gives it ten minutes.
+ *   A function gets the time of each question and returns the members.
  * - committed(jobId, anchored) is called when the seller commits, with the signed CREATE that the buyer sent it.
+ * - sessionSecrets(jobId) is what only the two ends of a session know, `capability` and the seller's key `seed`, with the key's `publicKey`.
  */
 export function createStartSeller({ party, listings, binding, currentLocal, clock, origin, committed = () => {} }) {
   const sessions = new Map(), requests = [], refusals = new Map(), hooks = new Map(), own = { claim: party.claim, sign: party.sign };
@@ -140,14 +142,18 @@ export function createStartSeller({ party, listings, binding, currentLocal, cloc
 
   const routes = {
     async [DISCOVERY]() {
-      const { issuedAt = clock.now() } = described;
+      const now = clock.now(), members = typeof described === 'function' ? described(now) : described, { issuedAt = now } = members;
       return { status: 200, headers: JSON_TYPE, body: await signDiscoveryDocument({ format: DACS_SELLER_DISCOVERY_FORMAT, profile: { ...binding.profile }, seller: party.claim, publicEndpoint: origin,
-        transport: [DACS_SELLER_HTTP_V1], listings: [...listings.values()].map(pinOf), capabilities: TP1_CAPABILITIES, ready: true, issuedAt, expiresAt: issuedAt + 600_000, ...described }, own, binding, currentLocal()) };
+        transport: [DACS_SELLER_HTTP_V1], listings: [...listings.values()].map(pinOf), capabilities: TP1_CAPABILITIES, ready: true, issuedAt, expiresAt: issuedAt + 600_000, ...members }, own, binding, currentLocal()) };
     },
     [`POST ${DACS_SELLER_SESSION_PATHS.begin}`]: sessionRoute('begin', begin),
     [`POST ${DACS_SELLER_SESSION_PATHS.bootstrap}`]: sessionRoute('bootstrap', bootstrap),
     [`POST ${DACS_SELLER_SESSION_PATHS.identity}`]: sessionRoute('identity', identity),
     [`POST ${DACS_SELLER_SESSION_PATHS.commands}`]: command,
   };
-  return { party, routes, calls: {}, requests, before: (name, fn) => hooks.set(name, fn), describe(members) { described = members; }, refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
+  function sessionSecrets(jobId) {
+    const { privateKey, capability } = sessions.get(jobId);
+    return { capability, seed: privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32), publicKey: createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(-32) };
+  }
+  return { party, routes, calls: {}, requests, sessionSecrets, before: (name, fn) => hooks.set(name, fn), describe(members) { described = members; }, refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
 }
