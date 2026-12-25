@@ -69,7 +69,7 @@ test('a closed order record that was never sent does not hold the claimed one of
   const nonceOf = async (world, id) => JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction.content.nonce;
   for (const [name, isFree, change] of [
     ['the journal has it as closed and unsent', true, () => {}],
-    ['but its request was answered', false, async world => { const { bytes, ...signed } = (await orderRecords(world))[0]; await appendRecord(world, { ...signed, state: 'confirm-acknowledged' }); }],
+    ['but its request was answered', false, async world => { const answered = { ...(await orderRecords(world))[0], state: 'confirm-acknowledged' }; delete answered.bytes; await appendRecord(world, answered); }],
   ]) await t.test(name, async t => {
     const world = await reopen(t, copyHome(t, seed), { skipReconcileRun: true }), { id } = world.newest(), records = await orderRecords(world);
     assert.notEqual(id, first.id);
