@@ -412,15 +412,14 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
     };
     if (proof) proof.asked = true;
     const res = await checked.request(request);
-    // An answer can name another transfer that the wallet keeps, or a hash without a nonce. A hash is this payment's own when the answer
-    // names this payment's nonce. Another transfer's is not noted. One without a nonce is noted and shown, but the page never reports it by itself.
+    // An answer with another nonce names another transfer that the wallet keeps, so its hash is not noted.
     const named = res?.data?.nonce ?? null, own = named === nonce, other = named !== null && !own;
-    const note = (txHash) => paymentNotes.write(id, { nonce, txHash: other ? null : txHash, ...(txHash && named === null && { unconfirmed: true }) });
     // The embedded wallet's broadcast may have reached the node: never retried.
-    // The hash goes to the server with the report of this error; one that is not this payment's own is kept apart as `reportedHash`.
+    // The hash is noted and shown, and it goes to the server with the report of this error. Without a nonce it is `unconfirmed`: the page
+    // never reports it by itself. One that is not known to be this payment's own is kept apart from `txHash` as `reportedHash`.
     if (res?.success === false && res.error?.code === 'outcome_unknown') {
-      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
-      note(findHash(res.data));
+      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown', found = other ? null : findHash(res.data);
+      paymentNotes.write(id, { nonce, txHash: found, ...(found && !own && { unconfirmed: true }) });
       const error = Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
       if (error.txHash && (other || (noted && !own))) Object.assign(error, { txHash: null, reportedHash: hash });
       throw error;
@@ -435,8 +434,9 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
       if (proof.local && proof.pending?.()) paymentNotes.clear(id);
     } else if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
     envelopeError(res);
-    if (noted) note(findHash(res));
-    return other ? null : findHash(res);
+    const txHash = other ? null : findHash(res);
+    if (noted) paymentNotes.write(id, { nonce, txHash });
+    return txHash;
   };
   if (noted) return paymentNotes.once(id, nonce, send, check);
   paymentNotes.refuseNoted(id);
