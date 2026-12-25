@@ -72,7 +72,7 @@ test('create: a released earlier order with receipt, native-read-visible observa
   w.restore();
 });
 
-test('create: a full effect lane refuses before signing-started and keeps existing records untouched', async (t) => {
+test('create: an effect lane that already holds records, here as many as it can, is answered as unknown; the records stay and nothing is signed or sent', async (t) => {
   const w = await transactionWallet(t, 'create');
   await fillLane(w, MAX_LANE_RECORDS);
   const before = w.rows();

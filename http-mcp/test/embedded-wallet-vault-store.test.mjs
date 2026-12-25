@@ -3,7 +3,7 @@
 // refuses a store that lacks a method the page calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mountEmbeddedWallet, createIndexedDbVaultStore } from '../public/portal/embedded-wallet/ui.mjs';
+import { mountEmbeddedWallet, createIndexedDbVaultStore, createMemoryVaultStore } from '../public/portal/embedded-wallet/ui.mjs';
 import { encryptVault, VaultError } from '../public/portal/embedded-wallet/vault.mjs';
 import { pageInstallRecorders } from './helpers/embedded-wallet-fixtures.mjs';
 import { createFakeIndexedDb } from './helpers/indexeddb-double.mjs';
@@ -21,6 +21,7 @@ function browserTestStore(t) {
 }
 
 const stores = {
+  'the memory store': () => createMemoryVaultStore(),
   'the IndexedDB store': () => createIndexedDbVaultStore({ indexedDB: createFakeIndexedDb() }),
   'the store of the browser tests': browserTestStore,
 };
