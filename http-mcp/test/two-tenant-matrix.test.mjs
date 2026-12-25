@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { act, assertNoEffect, routeInventory, said, snapshot, toolInventory, twoTenants, withoutEffect } from './helpers/two-tenants.mjs';
+import { act, assertNoEffect, post, routeInventory, said, snapshot, tenant, toolInventory, twoTenants, withoutEffect } from './helpers/two-tenants.mjs';
 import express from 'express';
 import { startHarness } from './helpers/harness.mjs';
 import { savedPurchase } from './helpers/saved-purchase.mjs';
@@ -384,6 +384,10 @@ async function directRelay(t) {
       await requestAccount(req, res).catch(() => {});
       res.end();
     });
+    router.post('/portal/api/test-account', async (req, res) => {
+      try { res.json({ account: await requestAccount(req, res) }); }
+      catch (error) { res.status(404).json({ error: error.code }); }
+    });
     return router;
   } } } });
   t.after(() => h.close());
@@ -466,6 +470,18 @@ test('the native relay takes a capability only with a sign-in of its own buyer',
     await admitted(a.bearer());
   });
 
+  await t.test('no operation that is not a purchase', async () => {
+    const { db } = h.app, setKind = db.prepare("UPDATE operations SET kind = ? WHERE id = 'pur_of_a'");
+    setKind.run('identity');
+    try {
+      await refused(...read(a), a.capability, a.bearer());
+      await refused(RPC_PATH, nodeRead, a.capability, a.bearer());
+    } finally {
+      setKind.run('purchase');
+    }
+    await admitted(a.bearer());
+  });
+
   await t.test('no router without the lookup, the purchases or the accounts', () => {
     const options = { config: h.config, nativeTransport: held.transport, relayAccess, requestAccount, operations: h.app.services.ops, accounts: h.app.services.accounts };
     createWalletRpcRouter(options);
@@ -540,5 +556,27 @@ test('the account lookup of a relay request leaves no cookie and writes no row',
   for (const cookie of [stale, live]) {
     const answer = await fetch(`${h.origin}/portal/api/test-cookie`, { method: 'POST', headers: { cookie } });
     assert.deepEqual(answer.headers.getSetCookie(), ['own=1; Path=/']);
+  }
+});
+
+test('the account lookup refuses an account that no longer exists', async (t) => {
+  const { h, a } = await directRelay(t), gone = await tenant(h);
+  const cookies = (buyer) => ({ cookie: buyer.jar.header(h.origin + '/portal/api') });
+  const ask = (headers) => withoutEffect(h, undefined, 'account lookup', async () => {
+    const answer = await post(h, '/portal/api/test-account', {}, headers);
+    assert.deepEqual(answer.headers.getSetCookie(), []);
+    return said(answer);
+  });
+  assert.deepEqual(await ask({}), { status: 200, body: { account: null } });
+  for (const headers of [gone.bearer(), cookies(gone), { ...gone.bearer(), ...cookies(gone) }]) {
+    assert.deepEqual(await ask(headers), { status: 200, body: { account: gone.accountId } });
+  }
+  h.app.db.prepare('DELETE FROM wallets WHERE account_id = ?').run(gone.accountId);
+  h.app.db.prepare('DELETE FROM accounts WHERE id = ?').run(gone.accountId);
+  for (const headers of [gone.bearer(), cookies(gone), { ...gone.bearer(), ...cookies(gone) }, { ...a.bearer(), ...cookies(gone) }, { ...gone.bearer(), ...cookies(a) }]) {
+    assert.deepEqual(await ask(headers), { status: 404, body: { error: 'not_found' } });
+  }
+  for (const headers of [a.bearer(), cookies(a)]) {
+    assert.deepEqual(await ask(headers), { status: 200, body: { account: a.accountId } });
   }
 });
