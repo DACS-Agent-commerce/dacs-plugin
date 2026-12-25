@@ -62,6 +62,11 @@ test('the inventory lists every retained surface that can carry outside text and
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
     [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'branch:POST ' + purchasePath + '/view#202-echo'],
     ['src/portal/start-intent.mjs', '{ delegation: draftOf(p) });', '{ echo: p, delegation: draftOf(p) });', 'portal:POST ' + purchasePath + '/intent/begin#answer.echo'],
+    ['src/portal/stop-state.mjs', 'return router;', "router.route('/portal/api/extra').get((_req, res) => res.json({})).post((_req, res) => res.json({})); return router;", 'route:GET /portal/api/extra'],
+    ['src/ops/purchase-timeline.mjs', 'export const MAX_TIMELINE_LOG_BYTES', 'export function extraOpsExport() { return ""; }\nexport const MAX_TIMELINE_LOG_BYTES', 'ops-export:src/ops/purchase-timeline.mjs#extraOpsExport'],
+    ['src/ops/purchase-timeline.mjs', "import { closeSync, fstatSync, openSync, readSync } from 'node:fs';", "import { stderr } from 'node:process';\nimport { closeSync, fstatSync, openSync, readSync } from 'node:fs';", 'output-sink:src/ops/purchase-timeline.mjs#stderr'],
+    ['src/ops/purchase-timeline.mjs', "import { closeSync, fstatSync, openSync, readSync } from 'node:fs';", "import { closeSync, fstatSync, openSync, readSync, writeSync } from 'node:fs';", 'output-sink:src/ops/purchase-timeline.mjs#writeSync'],
+    ['src/portal/stop-state.mjs', "res.set('cache-control', 'no-store').json({ stopped: blocked });", "res.set('cache-control', 'no-store').set('x-extra', '1').json({ stopped: blocked });", 'header:src/portal/stop-state.mjs#set:x-extra'],
   ]) await checkMirror([{ file, find, replace }], diagnostic);
 });
 

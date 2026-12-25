@@ -347,7 +347,101 @@ function shapeScanner(files) {
   };
 }
 
+const ROUTE_METHODS = /^(get|post|put|patch|delete|head|options|all)$/;
+const HEADER_METHODS = new Set(['set', 'setHeader', 'append', 'header', 'writeHead', 'location', 'redirect']);
+const OPS_EXPORTS = new Set([
+  ...words('STAGE_THRESHOLDS SELLER_STATUS ATTEMPT_EFFECTS INTENT_EFFECTS NO_WRITE_EVENTS NOT_SAVED_EVENT readOnlySnapshot OPEN_PUBLICATIONS PAYER_RECORD_FORMATS REFUSALS_KEPT REFUSAL_GATES BROWSER_HANDOFF_REQUEST BROWSER_HANDOFF_STAGES opsHealth formatOpsHealth').map(name => 'src/ops/health.mjs#' + name),
+  ...words('MAX_TIMELINE_LOG_BYTES readLogTail purchaseTimeline formatTimeline').map(name => 'src/ops/purchase-timeline.mjs#' + name),
+]);
+const ALLOWED_HEADERS = new Set([
+  'src/app.mjs#setHeader:set-cookie',
+  'src/app.mjs#set:access-control-allow-origin',
+  'src/app.mjs#setHeader:<dynamic>',
+  'src/portal/intent-hooks.mjs#set:accept-ranges',
+  'src/portal/intent-hooks.mjs#set:content-type',
+  'src/portal/intent-hooks.mjs#set:etag',
+  'src/portal/intent-hooks.mjs#set:last-modified',
+  'src/portal/intent-hooks.mjs#set:content-range',
+  'src/portal/routes.mjs#set:content-security-policy',
+  'src/portal/routes.mjs#set:x-content-type-options',
+  'src/portal/routes.mjs#set:referrer-policy',
+  'src/portal/routes.mjs#set:cache-control',
+  'src/portal/routes.mjs#set:cross-origin-opener-policy',
+  'src/portal/routes.mjs#append:set-cookie',
+  'src/portal/stop-state.mjs#set:cache-control',
+  'src/portal/tp1-authority.mjs#set:cache-control',
+  'src/util/rate-limit.mjs#set:retry-after',
+]);
+
+function isResponseChain(expr) {
+  let current = expr;
+  while (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression)) current = current.expression.expression;
+  return ts.isIdentifier(current) && current.text === 'res';
+}
+
+function headerNames(method, args) {
+  if (method === 'location' || method === 'redirect') return ['location'];
+  const target = method === 'writeHead' ? args.find(arg => ts.isObjectLiteralExpression(arg)) : args[0];
+  if (!target) return ['<dynamic>'];
+  if (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target)) return [target.text.toLowerCase()];
+  if (ts.isObjectLiteralExpression(target)) {
+    return target.properties.map(prop => prop.name && (ts.isStringLiteral(prop.name) || ts.isIdentifier(prop.name)) ? prop.name.text.toLowerCase() : '<dynamic>');
+  }
+  return ['<dynamic>'];
+}
+
+function exportedNames(file) {
+  const names = [];
+  for (const stmt of file.statements) {
+    const exported = stmt.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword);
+    if (exported && ts.isFunctionDeclaration(stmt) && stmt.name) names.push(stmt.name.text);
+    else if (exported && ts.isClassDeclaration(stmt) && stmt.name) names.push(stmt.name.text);
+    else if (exported && ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) if (ts.isIdentifier(decl.name)) names.push(decl.name.text);
+    } else if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) names.push(el.name.text);
+    } else if (ts.isExportAssignment(stmt)) names.push('default');
+  }
+  return names;
+}
+
+function scanWideSurfaces() {
+  const srcFiles = readdirSync(join(root, 'src'), { recursive: true })
+    .filter(file => file.endsWith('.mjs')).map(file => 'src/' + file.replaceAll('\\', '/')).sort();
+  for (const rel of srcFiles) {
+    const file = ts.createSourceFile(rel, source(rel), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    if (rel.startsWith('src/ops/')) {
+      for (const name of exportedNames(file)) {
+        const id = rel + '#' + name;
+        assert.ok(OPS_EXPORTS.has(id), 'ops-export:' + id);
+      }
+    }
+    visit(file, node => {
+      if (ts.isImportDeclaration(node) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
+        for (const el of node.importClause.namedBindings.elements) {
+          const imported = el.propertyName?.text ?? el.name.text;
+          if (imported === 'stderr' || imported === 'writeSync') assert.fail('output-sink:' + rel + '#' + imported);
+        }
+      }
+      if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer && /\b(process|fs)\b/.test(node.initializer.getText())) {
+        for (const el of node.name.elements) {
+          const key = el.propertyName?.text ?? (ts.isIdentifier(el.name) ? el.name.text : null);
+          if (key === 'stderr' || key === 'writeSync') assert.fail('output-sink:' + rel + '#' + key);
+        }
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && HEADER_METHODS.has(node.expression.name.text) && isResponseChain(node.expression.expression)) {
+        const method = node.expression.name.text;
+        for (const name of headerNames(method, node.arguments)) {
+          const id = rel + '#' + method + ':' + name;
+          assert.ok(ALLOWED_HEADERS.has(id), 'header:' + id);
+        }
+      }
+    });
+  }
+}
+
 function scan(found) {
+  scanWideSurfaces();
   const files = ['src/app.mjs', 'src/accounts.mjs', 'src/identities.mjs', 'src/wallet/challenges.mjs', 'public/portal/embedded-wallet/tp1-pin.mjs',
     ...readdirSync(join(root, 'src/portal'), { recursive: true }).filter(file => file.endsWith('.mjs')).map(file => 'src/portal/' + file)]
     .map(file => ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
@@ -379,7 +473,20 @@ function scan(found) {
         for (const action of paths(map.expression.expression)) found.add('POST ' + paths(fn.body, new Map([[fn.parameters[0].name.text, action]]))[0]);
       }
       if (!ts.isCallExpression(node)) return;
-      const match = /^(?:app|router)\.(get|post|put|delete|all|use)$/.exec(node.expression.getText());
+      if (ts.isPropertyAccessExpression(node.expression) && ROUTE_METHODS.test(node.expression.name.text)) {
+        let target = node.expression.expression;
+        while (ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression) && ROUTE_METHODS.test(target.expression.name.text)) {
+          target = target.expression.expression;
+        }
+        if (ts.isCallExpression(target) && /^(?:app|router)\.route$/.test(target.expression.getText()) && target.arguments.length >= 1) {
+          const method = node.expression.name.text.toUpperCase();
+          for (const path of paths(target.arguments[0])) {
+            found.add(method + ' ' + (file.fileName.endsWith('wallet-extension-probe.mjs') ? probe : '') + path);
+          }
+          return;
+        }
+      }
+      const match = /^(?:app|router)\.(get|post|put|patch|delete|head|options|all|use)$/.exec(node.expression.getText());
       if (!match) return;
       const [first] = node.arguments, method = match[1].toUpperCase();
       if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES', 'GUARDED_START_ROUTES'].includes(first.getText())) return;
