@@ -556,7 +556,9 @@ export function createConfirmedHashReader({ db }) {
  * Returns a frozen read-only function that looks up and verifies the signed payment copy saved
  * alongside a signed pay grant's confirmation. Optionally scoped to one `operationId` and/or
  * `wallet`. Returns the verified signed transaction object, or null when missing, damaged,
- * duplicated, ambiguous or belonging to another purchase. Invalid options throw TypeError.
+ * duplicated, ambiguous or belonging to another purchase. Without an `operationId` it is also null
+ * while another purchase with the same payer, nonce, payee and amount names the same hash, since
+ * the payment's facts then don't tell the two apart. Invalid options throw TypeError.
  */
 export function createConfirmedCopyReader({ db, operationId = null, wallet = null } = {}) {
   if (typeof db?.prepare !== 'function'
@@ -591,6 +593,11 @@ export function createConfirmedCopyReader({ db, operationId = null, wallet = nul
       if (content.nonce !== coords.expected_nonce || !sameWallet(content.to, coords.target)
         || osString(content.amount) !== coords.amount_os) {
         return null;
+      }
+      if (operationId === null) {
+        const others = db.prepare(`SELECT from_address, target FROM write_coordinates
+          WHERE reported_tx_hash=? AND operation_id<>? AND expected_nonce=? AND amount_os=?`).all(hash, grant.operation_id, coords.expected_nonce, coords.amount_os);
+        if (others.some((other) => sameWallet(other.from_address, coords.from_address) && sameWallet(other.target, coords.target))) return null;
       }
       return copy;
     } catch {

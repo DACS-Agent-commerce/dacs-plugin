@@ -118,6 +118,25 @@ test('saved coordinates with another payer, nonce, payee or amount each give no 
   }
 });
 
+test('a hash that another purchase with the same payer, nonce, payee and amount names gives no copy, except to the reader of its own purchase', async (t) => {
+  const { s, p, hash } = await landed(t), second = secondPurchase(s), { db } = s.w, wallet = s.wallet.address;
+  const copy = createConfirmedCopyReader({ db, wallet }), own = createConfirmedCopyReader({ db, wallet, operationId: 'purchase' }), { reader } = await buildChainReader(s);
+  const facts = db.prepare('SELECT from_address, expected_nonce, target, amount_os FROM write_coordinates WHERE operation_id=?').get('purchase');
+  const set = (values) => { for (const [column, value] of Object.entries(values)) assert.equal(db.prepare(`UPDATE write_coordinates SET ${column}=? WHERE operation_id=?`).run(value, second.id).changes, 1); };
+  set({ ...facts, reported_tx_hash: null });
+  assert.deepEqual(copy(hash), p.tx, 'the other purchase names no hash');
+  set({ reported_tx_hash: hash });
+  assert.deepEqual([copy(hash), await reader.observePurchaseTransfer(hash)], [null, NO_COPY]);
+  assert.deepEqual(own(hash), p.tx);
+  // One different fact tells the two apart, and the settlement then compares it with the purchase that asked.
+  for (const [column, value] of Object.entries({ from_address: OTHER_WALLET, expected_nonce: facts.expected_nonce + 1, target: wallet, amount_os: `${facts.amount_os}0`, reported_tx_hash: 'e'.repeat(64) })) {
+    set({ [column]: value });
+    assert.deepEqual(copy(hash), p.tx, column);
+    set({ ...facts, reported_tx_hash: hash });
+    assert.equal(copy(hash), null, column);
+  }
+});
+
 test('a second save for one purchase is refused and leaves the first copy, and a confirmation over a saved copy confirms nothing', async (t) => {
   const s = await signedWorld(t), p = await payable(s, await sendCreate(s)), { db, clock } = s.w;
   p.leaseId = await p.steps.lease(p.transfer);
