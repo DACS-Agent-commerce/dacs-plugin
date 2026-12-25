@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs, { existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
+import https from 'node:https';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,6 +28,8 @@ const HASH = 'ab'.repeat(32);
 const SIGNING = ['preparePay', 'prepareAttest', 'proofPayload', 'signUtf8', 'broadcast'] as const;
 const PAY = { to: ADDR_B, amount_dem: '1' };
 const GIST = `https://gist.github.com/alice/${'a'.repeat(32)}`;
+/** What the SDK asks GitHub for before it builds the attestation of `GIST`. */
+const GITHUB_USER = '/users/alice';
 const REF = { anchor: { kind: 'storage-program', locator: 'stor-' + HASH.slice(0, 40) }, contentHash: HASH };
 const OFFER = {
   role: 'seller', listing_ref: { listingId: 'weather-api', version: 1, contentHash: HASH }, self_bundle_hash: HASH, self_vet_record_ref: REF,
@@ -153,6 +156,7 @@ const DOMAIN_PROOF: (typeof PATHS)[number] = ['an identity proof text for a doma
 /**
  * The server on its real wallet opener, chain client and SDK, with a keystore file and a loopback node. Before signature number
  * `loseBefore` (from 0) the lock file is replaced, or `lose` runs, as late as this test can: right before the SDK goes on to sign.
+ * The node also answers the SDK's lookup of the GitHub user. A connection to any other address is refused, and the test fails.
  */
 async function onRealWallet(t: TestContext, loseBefore?: number, lose = (key: string): void => { unlinkSync(`${key}.purchase-lock`); writeFileSync(`${key}.purchase-lock`, 'the other server'); }) {
   const steps: string[] = [], requests: string[] = [], sent = new Map<string, any>();
@@ -177,7 +181,7 @@ async function onRealWallet(t: TestContext, loseBefore?: number, lose = (key: st
   const node = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
-    if (request.method !== 'POST') return void response.end('ok');
+    if (request.method !== 'POST') return void response.end(request.url === GITHUB_USER ? JSON.stringify({ login: 'alice', id: 4711 }) : 'ok');
     const { method, params: [call] } = JSON.parse(body), name = method === 'nodeCall' ? call.message : call.extra;
     requests.push(name);
     response.setHeader('content-type', 'application/json');
@@ -186,6 +190,18 @@ async function onRealWallet(t: TestContext, loseBefore?: number, lose = (key: st
   node.listen(0, '127.0.0.1');
   await once(node, 'listening');
   t.after(() => { node.closeAllConnections(); node.close(); });
+  const { port } = node.address() as AddressInfo, { request: httpsRequest } = https, { connect } = net.Socket.prototype, outside: string[] = [];
+  t.mock.method(https, 'request', (options: any, answered: any) => (options.hostname === 'api.github.com' && options.path === GITHUB_USER
+    ? httpRequest({ host: '127.0.0.1', port, path: GITHUB_USER }, answered) : httpsRequest(options, answered)));
+  t.mock.method(net.Socket.prototype, 'connect', function (this: net.Socket, ...args: any[]) {
+    const [first, host] = args.flat(), to = typeof first === 'object' ? first : { port: first, host };
+    if (to.host === '127.0.0.1' && Number(to.port) === port) return (connect as any).apply(this, args);
+    outside.push(`${to.host ?? 'localhost'}:${to.port ?? to.path}`);
+    const refusal = new Error(`this test connects only to its own node, not to ${outside.at(-1)}`);
+    process.nextTick(() => this.destroy(refusal));
+    return this;
+  });
+  t.after(() => assert.deepEqual(outside, [], 'this test connects only to its own node'));
 
   const now = Date.now;
   t.mock.method(Date, 'now', () => now() + skew);
@@ -204,7 +220,7 @@ async function onRealWallet(t: TestContext, loseBefore?: number, lose = (key: st
   writeKeystore(keystorePath, encryptMnemonic(MNEMONIC, PASSPHRASE, { N: 2 ** 14 }));
   Object.assign(h.config, { keystorePath, keystorePassphrase: PASSPHRASE, mnemonicFile: undefined });
   lock = `${realpathSync(keystorePath)}.purchase-lock`;
-  open = createLegacyWalletOpener(h.config, h.guard, new DemosChain(`http://127.0.0.1:${(node.address() as AddressInfo).port}`, h.guard));
+  open = createLegacyWalletOpener(h.config, h.guard, new DemosChain(`http://127.0.0.1:${port}`, h.guard));
   const { address } = await open();
   return { h: { ...h, wallet: { address } } as unknown as Locked, lock, steps, signatures: () => signatures, writes, writesAtLoss: () => writesAtLoss };
 }
