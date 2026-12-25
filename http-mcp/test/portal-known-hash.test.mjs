@@ -155,7 +155,7 @@ for (const page of PAGES) {
     const sent = { success: true, data: { hash: HASH, nonce: 7 } }, unknown = unknownOutcome({ hash: HASH, nonce: 7 });
     // A wallet that says it sent this payment answers for it, also without a nonce.
     const sentOnly = { success: true, data: { hash: HASH } };
-    for (const [answer, report, more] of [[sent, refused('hash_conflict'), []], [unknown, refused('hash_conflict'), []], [sent, lost, REPORT], [unknown, lost, REPORT], [sentOnly, lost, REPORT]]) {
+    for (const [answer, report, more] of [[sent, refused('hash_conflict'), []], [unknown, refused('hash_conflict'), []], [sent, refused('rate_limited', 429), REPORT], [unknown, refused('server_error', 500), REPORT], [sent, lost, REPORT], [unknown, lost, REPORT], [sentOnly, lost, REPORT]]) {
       const h = await open(page, { status: 'approved', note: null, wallet: () => answer, report: [report] });
       await h.click('Send payment from wallet');
       assert.deepEqual([h.reports().map(({ txHash }) => txHash), h.note()], [[HASH], { nonce: 7, txHash: HASH }]);
@@ -171,6 +171,7 @@ for (const page of PAGES) {
       const h = await open(page, { status: 'approved', note: null, wallet: ({ method }) => (method === 'sendTransaction' ? unknownOutcome({ hash: OTHER, nonce: 8 }) : history()), report: [report], recheck: stillHeld });
       await h.click('Send payment from wallet');
       assert.deepEqual(h.note(), { nonce: 7, txHash: null });
+      assert.match(h.log(), new RegExp(`may have sent transaction ${OTHER}`));
       await h.connect();
       await h.clock.advance(2000);
       await h.click(CHECK);
@@ -189,6 +190,7 @@ for (const page of PAGES) {
     const shared = tabStorage(), wallet = ({ method }) => (method === 'sendTransaction' ? unknownOutcome({ hash: HASH }) : history('signed', 'confirm-started', 'broadcast-started'));
     const h = await open(page, { status: 'approved', note: null, shared, wallet, report: [lost], recheck: stillHeld });
     await h.click('Send payment from wallet');
+    assert.match(h.log(), new RegExp(`may have sent transaction ${HASH}`));
     await h.connect();
     await h.clock.advance(2000);
     await h.click(RECHECK);
@@ -238,16 +240,45 @@ for (const page of PAGES) {
     assert.deepEqual([h.reports(), h.asked()], [REPORT, ['connect', 'readEffectHistory']]);
   });
 
-  test(`${page} page: a refused report is told once and not repeated`, async () => {
-    for (const answer of [refused('invalid_report'), refused('hash_conflict'), refused('evidence_limit'), refused('not_found', 404), refused('server_error', 500)]) {
+  test(`${page} page: a finally refused report is told once and not repeated`, async () => {
+    const finalCodes = ['agreement_payment_held', 'buyer_access_closed', 'hash_conflict', 'invalid_report', 'invalid_state', 'invalid_tx_hash', 'not_found'];
+    for (const code of finalCodes) {
+      const answer = refused(code, code === 'not_found' ? 404 : code === 'invalid_report' ? 400 : 409);
       const h = await open(page, { report: [answer, answer, answer] });
-      assert.deepEqual(h.reports(), REPORT);
-      assert.equal(h.log().split('The payment\'s transaction hash could not be reported to the server. (TEST the report was refused)').length - 1, 1, h.log());
-      assert.match(h.text(), /the wallet may have sent transaction a{64}/);
+      assert.deepEqual(h.reports(), REPORT, code);
+      assert.equal(h.log().split('The payment\'s transaction hash could not be reported to the server. (TEST the report was refused)').length - 1, 1, `${code}: ${h.log()}`);
+      assert.match(h.text(), /the wallet may have sent transaction a{64}/, code);
       await h.connect();
       await h.click(RECHECK);
-      assert.deepEqual([h.reports(), h.asked(), h.locked()], [REPORT, ['connect'], 0]);
-      assert.deepEqual(h.shared.notes(), ['dacs:payment:TEST']);
+      assert.deepEqual([h.reports(), h.asked(), h.locked()], [REPORT, ['connect'], 0], code);
+      assert.deepEqual(h.shared.notes(), ['dacs:payment:TEST'], code);
+    }
+  });
+
+  test(`${page} page: a passing refusal, a timeout or an unknown code leaves the hash to be given again after a click`, async () => {
+    const timeout = () => { throw new DOMException('TEST timed out', 'TimeoutError'); };
+    const passing = [
+      ['rate_limited', refused('rate_limited', 429), ' (TEST the report was refused)'],
+      ['evidence_limit', refused('evidence_limit'), ' (TEST the report was refused)'],
+      ['server_error', refused('server_error', 500), ' (TEST the report was refused)'],
+      ['not_configured', refused('not_configured', 503), ' (TEST the report was refused)'],
+      ['upstream_unavailable', refused('upstream_unavailable', 503), ' (TEST the report was refused)'],
+      ['seller_unavailable', refused('seller_unavailable', 503), ' (TEST the report was refused)'],
+      ['unknown_code', refused('TEST_unknown_code', 409), ' (TEST the report was refused)'],
+      ['timeout', timeout, ''],
+    ];
+    for (const [label, answer, suffix] of passing) {
+      const h = await open(page, { report: [answer, answer, answer] }), told = () => h.log().split(`The payment's transaction hash could not be reported to the server.${suffix}`).length - 1;
+      assert.deepEqual([h.reports(), told()], [REPORT, 1], label);
+      await h.connect();
+      assert.deepEqual([h.reports().length, told()], [2, 2], label);
+      await h.click(RECHECK);
+      assert.deepEqual([h.reports().length, told()], [3, 3], label);
+      await h.connect();
+      assert.deepEqual([h.reports().length, told()], [4, 3], label);
+      assert.match(h.text(), /broadcast_reported/, label);
+      await h.connect();
+      assert.deepEqual([h.reports().length, h.asked(), h.locked()], [4, ['connect', 'connect', 'connect'], 0], label);
     }
   });
 
@@ -272,6 +303,24 @@ for (const page of PAGES) {
   test(`${page} page: the report goes out under the link that this page was opened with, as the server stores a hash`, async () => {
     const h = await open(page, { token: 'TEST-link', note: { nonce: 7, txHash: `0x${HASH.toUpperCase()}` } });
     assert.deepEqual(h.reports(), [{ token: 'TEST-link', txHash: HASH }]);
+  });
+
+  test(`${page} page: a payment answered with a 0x uppercase hash is reported in its bare form until the server answers or finally refuses it`, async () => {
+    const upper = `0x${HASH.toUpperCase()}`;
+    const refusedH = await open(page, { status: 'approved', note: null, wallet: () => ({ success: true, data: { hash: upper, nonce: 7 } }), report: [refused('hash_conflict')] });
+    await refusedH.click('Send payment from wallet');
+    assert.deepEqual(refusedH.reports().map(({ txHash }) => txHash), [HASH]);
+    await refusedH.connect();
+    await refusedH.click(RECHECK);
+    assert.equal(refusedH.reports().length, 1);
+
+    const lostThenHeld = await open(page, { status: 'approved', note: null, wallet: () => ({ success: true, data: { hash: upper, nonce: 7 } }), report: [lost, stillHeld] });
+    await lostThenHeld.click('Send payment from wallet');
+    assert.deepEqual(lostThenHeld.reports().map(({ txHash }) => txHash), [HASH]);
+    await lostThenHeld.connect();
+    assert.deepEqual(lostThenHeld.reports().map(({ txHash }) => txHash), [HASH, HASH]);
+    await lostThenHeld.connect();
+    assert.equal(lostThenHeld.reports().length, 2);
   });
 }
 

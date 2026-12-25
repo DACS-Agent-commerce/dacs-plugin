@@ -66,10 +66,13 @@ after pagehide can still post the broker's one-time CREATE claim. The wallet
 is not asked, but that CREATE cannot then be approved again. A hashless uncertain
 payment can remain unresolved. With the purchase's wallet connected, the page
 reports the hash that this browser noted or that the wallet's own record names:
-once per page and alone. A refused report is not repeated. One without an answer
-is given again after the next connect or re-check click. A hash that the wallet
-names for an unknown outcome without this payment's nonce goes out only with the
-wallet's error, until the wallet's record of the payment names it. The `verify_deal` tool
+once per page and alone. A finally refused report is not repeated. A passing refusal,
+a timeout, an unknown code or one without an answer is given again after the next
+connect or re-check click. A hash that the wallet names for an unknown outcome without
+a nonce goes out with the wallet's error (first and alone without a native
+payment), and with a wallet that keeps no record the automatic checks carry it too;
+for a native payment the page reports it alone only once the wallet's record of the
+payment names it. The `verify_deal` tool
 only reads the saved purchase: a hash given to it must match the recorded one, and
 it cannot save a new hash or confirm a payment on the chain. The broker's explicit one-time CREATE approval stays a buyer action.
 

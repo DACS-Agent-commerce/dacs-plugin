@@ -139,7 +139,8 @@ stays taken refuses.
 
 The cancel also marks the approval withdrawn and the recovery row `terminal`. Only its own answer says
 that nothing was signed. Asked again, the cancel answers that the purchase is already cancelled and
-writes nothing. After another restart the cancelled purchase is held again; repeating the cancel lifts
+changes nothing of it; in the running server it may still close the open mark of a payment handout or
+finish a wallet release that is due. After another restart the cancelled purchase is held again; repeating the cancel lifts
 that hold when the saved record is the one this cancel writes.
 
 A purchase that an ordinary cancel ended says the same when it is asked again, with or without a new
@@ -156,8 +157,8 @@ purchase's Agreement lock and the payer's lane lock of the wallet journal, all o
 (`src/sdk/restart-payment-cancel.mjs`):
 
 - the hold cause, the recovery row, the account, the wallet link and the startup binding are as above, and
-  the stop file is not set. The purchase's own pause does not refuse this cancel: it stays saved and keeps
-  blocking signing and sending, also when the cancel ends halfway;
+  the stop file is not set. The purchase's own pause does not refuse this cancel and stays saved. What
+  blocks signing and sending is the hold, and then the closed grant, also when the cancel ends halfway;
 - the chain answers the payer nonce that was saved with the payment;
 - the wallet journal is readable. It holds no claim on this nonce, also none that has ended, no retained
   transaction of this wallet at this nonce or a later one, no earlier one that is not resolved, and no

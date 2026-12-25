@@ -927,23 +927,34 @@ async function purchaseFlow(id) {
     }
     await giveKnownHash();
   }
-  // The hash that the server answered for, also with a refusal: this page does not give it again. After a report without an answer the
-  // hash stays to be given, by the buyer's next connect or re-check click.
+  // The hash that the server answered for, also with a final refusal: this page does not give it again. After a passing refusal,
+  // a timeout, an unknown code or a report without an answer, the hash stays to be given by the buyer's next connect or re-check click.
+  const FINAL_REPORT_CODES = new Set([
+    'agreement_payment_held',
+    'buyer_access_closed',
+    'hash_conflict',
+    'invalid_report',
+    'invalid_state',
+    'invalid_tx_hash',
+    'not_found',
+  ]);
   let givenHash = null;
   const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
   async function sendReport(body) {
     const answered = () => { if (body.txHash) givenHash = bareHash(body.txHash); };
     let reported;
-    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...body }); } catch (error) {
-      if (typeof error.code === 'string') answered();
+    // The report of a stopped server takes a hash only in its bare form.
+    const given = body.txHash ? { ...body, txHash: bareHash(body.txHash) ?? body.txHash } : body;
+    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...given }); } catch (error) {
+      if (FINAL_REPORT_CODES.has(error.code)) answered();
       throw error;
     }
     answered();
     return reported;
   }
   // Gives the server a payment's hash that it does not have: the one this browser noted, also from the wallet's own record. It goes out
-  // alone, under this page's link, and only with the wallet and network of this purchase, until the server has answered for it. A refusal
-  // is told and not repeated. The wallet is asked for nothing.
+  // alone, under this page's link, and only with the wallet and network of this purchase, until the server has answered for it. A final
+  // refusal is told and not repeated. The wallet is asked for nothing.
   const hashToGive = () => {
     if (!['payment_handoff', 'payment_uncertain'].includes(lastView?.status) || lastView.evidence?.reportedTxHash || address !== lastView.terms.buyer.wallet) return null;
     try { needPaymentNetwork(lastView.terms); } catch { return null; }
@@ -964,9 +975,9 @@ async function purchaseFlow(id) {
   // Shown in place of every payment action while a payment may have been sent.
   const paymentWarning = ({ nonce, txHash, unconfirmed }) => compact(
     el('p', { class: 'warn', role: 'alert' }, txHash ? UNKNOWN_OUTCOME.payment(txHash, id, recheckShown)
-      : 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
-    // The wallet's record settles whether a hash without a nonce is this payment's.
-    !txHash || unconfirmed ? action('Check this payment in your wallet', () => checkPayment(nonce)) : null);
+      : `This payment may have been sent, and this page has no answer from the wallet. ${nonce === null ? CHECK_STATUS : 'Unlock the wallet that was asked and check its record before doing anything else.'}`),
+    // The wallet's record settles whether a hash without a nonce is this payment's. It is asked by the payment's nonce, so not without one.
+    nonce !== null && (!txHash || unconfirmed) ? action('Check this payment in your wallet', () => checkPayment(nonce)) : null);
   let lastSellerIdentity;
   const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
   const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);

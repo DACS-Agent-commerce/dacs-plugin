@@ -3,7 +3,7 @@ import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-
 import { createFakeIndexedDb } from './indexeddb-double.mjs';
 import { createFakeClock, createFakeLocks } from './wallet-fence-doubles.mjs';
 import { authority, transport } from './portal-tp1.mjs';
-import { renderChallengeMessage } from '../../src/wallet/challenges.mjs';
+import { portalAuthChallenge } from './portal-auth-challenges.mjs';
 
 globalThis.window ??= globalThis;
 globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wallet/', currentScript: null };
@@ -54,7 +54,7 @@ export async function messages(t, purpose = 'approval') {
   state.lane = JSON.stringify(['msg', 'purchase', purpose, hash]);
   state.effect = { purpose, operationId: 'purchase', approvalRevision: 'revision', approval: () => true,
     approvalRefresh: async () => true, submit: async (signature) => { state.sent.push(signature); return 'accepted'; } };
-  state.challenge = (name) => renderChallengeMessage({ purpose: name, origin: location.origin, address: state.address, binding: {} });
+  state.challenge = (name) => portalAuthChallenge({ purpose: name, origin: location.origin, address: state.address });
   state.call = (method, param, effect) => state.session.request({ method, params: [param], effect });
   state.sign = (changes, text = message) => state.call('sign', text, { ...state.effect, ...changes });
   state.resume = (changes, lane = state.lane) => state.call('resumeEffect', { lane }, { ...state.effect, ...changes });
