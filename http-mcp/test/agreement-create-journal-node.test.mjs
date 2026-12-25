@@ -758,6 +758,8 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     }
     assert.equal(answer.success, false, JSON.stringify(answer));
     assert.equal(answer.error.code, 'journal_envelope_too_large', JSON.stringify(answer));
+    const history = await overSession.request({ method: 'readEffectHistory', params: [{ lane: answer.data.lane }] });
+    assert.deepEqual(history.data.records, [], 'signing-started was not saved');
     assert.equal(d.innerSignCalls.length, beforeInner, 'zero inner signatures');
     assert.equal(d.node.confirms.length, beforeConfirms, 'zero confirmations');
     assert.equal(d.journalRequests.filter((r) => r.op === 'put').length, beforePuts, 'zero journal puts');

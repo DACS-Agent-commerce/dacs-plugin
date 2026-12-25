@@ -1756,6 +1756,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     async function checkNonceLane() {
       const previous = await storeGet(lane);
       if (previous && previous.stage !== 'broadcast-accepted') throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'an issued anchor owns this wallet nonce lane; no other payload may be issued'), { data: { hash: previous.hash, nonce: previous.nonce } });
+      if (previous && pin && (previous.lane !== lane || !isPlainObject(previous.anchorReceipt)
+        || previous.observation !== 'native-read-visible' || !Number.isSafeInteger(previous.nonce) || previous.nonce >= plan.nonce)) {
+        throw new EmbeddedWalletError('tp1_earlier_order_pending', 'Wait for the earlier order to finish before signing this one. Nothing was signed or sent.');
+      }
     }
     async function prepare() {
       if (!pin) await checkNonceLane();
@@ -1807,6 +1811,22 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const prepareSigning = async () => {
       // Read before the wallet saves that signing starts, so a failed read leaves the purchase usable.
       if (pin) await checkNonceLane();
+      if (usingBound) {
+        const amt = (v) => (postFork ? v.toString() : Number(v));
+        const gcr_edits = [
+          { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(plan.storageFeeOs) },
+          { type: 'storageProgram', target: plan.storageAddress, isRollback: false, txhash: '',
+            context: { operation: 'CREATE_STORAGE_PROGRAM', sender: address, data: { variables: JSON.parse(plan.exactCreate), metadata: plan.transaction.content.data[1].metadata } } },
+          { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(SDK_GAS_OS) },
+          { type: 'nonce', operation: 'add', isRollback: false, account: address, txhash: '', amount: 1 },
+        ];
+        const content = { ...plan.transaction.content, amount: amt(0n), from_ed25519_address: address, gcr_edits,
+          transaction_fee: { network_fee: amt(debit.networkFeeOs), rpc_fee: amt(debit.rpcFeeOs), additional_fee: amt(0n), rpc_address: null } };
+        const fit = checkEnvelope({ ...plan.transaction, content, hash: '0'.repeat(64), signature: signatureShape });
+        if (fit !== true) throw new EmbeddedWalletError(fit, fit === 'agreement_too_large'
+          ? 'This Agreement is too large to send. Nothing was signed or sent.'
+          : 'The wallet has no room to save this order. Nothing was signed or sent.');
+      }
       if (demos.rpc_url !== transport.rpcUrl) throw new EmbeddedWalletError('payload_mismatch', 'the approved anchor RPC route changed; nothing was signed');
       const recheckedNetwork = await nodeRead(demos, started, 'getNetworkInfo', {}, (v) => isPlainObject(v));
       if ((!source && (recheckedNetwork.simulated !== true || recheckedNetwork.chainIdentity !== DACS_STORAGE_ANCHOR_CHAIN_IDENTITY)) || recheckedNetwork.forks?.osDenomination?.activated !== postFork) {
