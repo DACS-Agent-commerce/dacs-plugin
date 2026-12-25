@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1218 (verbatim 366, edited 242, changed here 127, added 483).
+Files: 1219 (verbatim 366, edited 242, changed here 127, added 484).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -277,7 +277,7 @@ Files: 1218 (verbatim 366, edited 242, changed here 127, added 483).
 | `http-mcp/test/restart-cancel-steps.test.mjs` | `6b9138b18b58f1f417db03d39c69ba211710324a` | added: test the cancel after a restart against an approved purchase, the first step and the Agreement submission |
 | `http-mcp/test/restart-killed-delivery.test.mjs` | `24a51448618e8a19f7187ff63f3fa888399b0947` | added: test a process killed after restart_delivery_started and before the seller answers |
 | `http-mcp/test/restart-paid-readback-held.test.mjs` | `7143849d247a306116529dd35c68b7f03f1f06aa` | added: while the purchase path is held, the check after a restart starts no delivery |
-| `http-mcp/test/restart-paid-readback.test.mjs` | `2e98fc7339b9286271833ae72611ee907984fa6c` | added: a paid purchase is verified after a restart and its delivery starts once; every other answer leaves it held; then changed here: test simulated loopback evidenceMode, forgotten source open refusal, and close after run error |
+| `http-mcp/test/restart-paid-readback.test.mjs` | `0b8ff3721ba3645ea1c9e7d95476a8087a573b61` | added: a paid purchase is verified after a restart and its delivery starts once; every other answer leaves it held; then changed here: test simulated loopback evidenceMode, forgotten source open refusal, and close after run error; then changed here: assert that a pending payment check answers awaiting_inclusion |
 | `http-mcp/test/restart-payment-cancel.test.mjs` | `75e8b6b20502cae8ec68401f9955f26c6ac8a554` | added: the cancel after a restart of a payment that stopped before signing; then changed here: a journal record without a readable payer; then changed here: a payment that failed stays held after a restart |
 | `http-mcp/test/restart-payment-recheck.test.mjs` | `ece77fb999891d4cee99e3d8011344d1123f4294` | added: test post-restart report recording, bounded page recheck with growing pause, concurrency, stop rules, and texts |
 | `http-mcp/test/scripted-portal-view-keys.test.mjs` | `3bcd7a18fc5628806d9bc4223b2607fd40083b1f` | added: compare scripted portal purchase view and challenge keys with real server answers; then changed here: compare the sign-in, identity and protocol views too, at every level, as the browser helpers send them |
@@ -912,6 +912,7 @@ Files: 1218 (verbatim 366, edited 242, changed here 127, added 483).
 | `http-mcp/test/seller-sr2-agreement.browser.test.mjs` | `98b57449abc2f13134e397fc24866c45cd252d84` | changed here after a verbatim import: a wallet link opens with its separate code |
 | `http-mcp/test/seller-sr2-agreement.test.mjs` | `c08ee672a374af1f78d65c74bb8523da9d79b1a2` | verbatim |
 | `http-mcp/test/seller-uncertain-payment-recovery-prefixed.test.mjs` | `6e76194153d416bc3a4a530d8636abf833ff8967` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/session-chain-reader.test.mjs` | `a2c9f78e99ad34c37abe1a024fa82755313e2ab8` | added: test live session getIdentities and observeTransfer delegation, evidenceMode fallback, and evidenceMode refusal after the session ends |
 | `http-mcp/test/session-payment-readback-held.test.mjs` | `bcb62999ca609148d00a96d43b5b4b00513ee405` | added: the passive reader answers while the purchase path is held |
 | `http-mcp/test/session-payment-readback.test.mjs` | `2406201932ca5ad022c480b44b0c77b963089b64` | added: a session reads an included payment back against its saved signed copy, and a payment that differs stays unverified |
 | `http-mcp/test/session-restart-lifted.test.mjs` | `592f9b662302520c1947bf270c969e1d7accd6bb` | added: check recovery reservations and retained wallet records in isolation; then changed here: its CREATE carries a fee limit; then changed here: a new purchase after a restart is prepared |
