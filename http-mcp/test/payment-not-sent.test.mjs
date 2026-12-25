@@ -119,3 +119,21 @@ test('facts that cannot be read leave the member out until they can be read agai
   assert.deepEqual(await w.cancel(order), { cancelled: true, status: 'cancelled' });
   assert.equal(await read(w, order), 'absent');
 });
+
+test('a purchase whose payment is not a native payment is never answered as not sent', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await w.handedOut('first');
+  await w.pay(order, DECLINED);
+  assert.equal(shown(await w.report(order, 'user_rejected')), true);
+  assert.equal(await read(w, order), true);
+  const { terms } = w.h.app.db.prepare('SELECT terms FROM operations WHERE id = ?').get(order.id);
+  const parsed = JSON.parse(terms);
+  const save = (next) => w.h.app.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(next, order.id);
+  const without = structuredClone(parsed);
+  delete without.protocol.nativePayment;
+  save(JSON.stringify(without));
+  assert.equal(await read(w, order), 'absent', 'missing nativePayment');
+  save(JSON.stringify({ ...parsed, protocol: { ...parsed.protocol, nativePayment: false } }));
+  assert.equal(await read(w, order), 'absent', 'false nativePayment');
+  save(terms);
+  assert.equal(await read(w, order), true, 'only the missing native payment marker kept the member away');
+});
