@@ -154,7 +154,7 @@ test('a log over the purchase limit drops older purchases and prints a notice wi
   assert.equal(formatted.includes('pur_kept (cut off: earlier lines omitted)'), false);
 });
 
-test('concurrent append, file replacement, and in-place truncation never produce a mixed or wrong purchase', (t) => {
+test('concurrent append, path replacement, and shrinking during reading do not mix bytes', (t) => {
   const dir = tempDir(t);
   const logPath = join(dir, 'live.log');
   const replacementPath = join(dir, 'next.log');
