@@ -52,7 +52,7 @@ const STAGED_ACTIONS = ['agreementIdentity', 'agreementDelegation', 'agreementId
 // The step a Start opens for what it resumes with; a pending presentation or context names its own.
 const OPENS = { begin: 'begin', 'reuse-delegation': 'delegation', accepted: 'sign', signed: 'sign', failed: 'failed', 'create-recovery': 'recovery' };
 // The client's codes for a plan that is still running or waits for the seller's context, and what the page is told.
-const UNFINISHED = { plan_in_progress: 'plan_in_progress', agreement_context_held: 'context_attempt_pending' };
+const UNFINISHED = new Map([['plan_in_progress', 'plan_in_progress'], ['agreement_context_held', 'context_attempt_pending']]);
 const SDK_STOP_CODES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
 // No Start goes on with a purchase at one of these.
 const CLOSED_STATUSES = new Set([...CLOSED_PURCHASE_STATUSES, 'declined', 'failed']);
@@ -304,7 +304,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
             if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();
             guard(id, action);
-            if (UNFINISHED[error?.code] && !isSellerRefusal(error)) throw unfinished(UNFINISHED[error.code], error);
+            if (UNFINISHED.has(error?.code) && !isSellerRefusal(error)) throw unfinished(UNFINISHED.get(error.code), error);
             // The client throws a context answer that it saved as unknown with the seller's code, like a refusal.
             const open = isSignedUnknownSellerStatus(error) || (action === 'context' && isSellerRefusal(error) && contextUnknown(saved(current())));
             if (open && (action === 'presentation' || action === 'context')) {
