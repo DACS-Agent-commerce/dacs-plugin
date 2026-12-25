@@ -90,7 +90,7 @@ function stageWorld(over = {}) {
     openReadbackOnly() { throw new Error('unexpected openReadbackOnly'); },
   };
   const viewed = viewOf(over.retirement ?? null);
-  const run = () => createStage5({ descriptors, makeJournal: () => ({}), boundedJson, session, now: () => NOW })({
+  const run = () => createStage5({ descriptors, makeJournal: () => ({}), boundedJson, session, now: () => NOW, ...(over.setTimer ? { setTimer: over.setTimer } : {}) })({
     id: PURCHASE, token: 'token', address: intent.wallet, gate, api: async () => viewed, origin: ORIGIN,
     start: { intent: { id: intent.record, expiresAt: input.start.intent.expiresAt } },
   });
@@ -178,6 +178,52 @@ test('claimed page after submitted and unknown wallet outcomes warns not to send
     await checkRenderedPage({ ...out.view, delivery: { ...out.view.delivery, canProveUnused: false } }, label, 'claimed', { expectWayOut: false, connectedAddress: '0x' + '9'.repeat(64) });
     await checkRenderedPage(out.view, `${label} (field absent)`, 'claimed', { expectWayOut: false });
   }
+});
+
+test('refusal waits only a short time for the retire report while letting the report finish', async () => {
+  const timers = new Set();
+  let at = 0;
+  const setTimer = (fn, ms) => {
+    const entry = { at: at + ms, fn };
+    timers.add(entry);
+    return () => timers.delete(entry);
+  };
+  const advance = async (ms) => {
+    at += ms;
+    for (const entry of [...timers].filter((t) => t.at <= at).sort((a, b) => a.at - b.at)) {
+      timers.delete(entry);
+      entry.fn();
+      await Promise.resolve();
+    }
+  };
+  let releaseRetire;
+  let retireSent;
+  let retireSettled = false;
+  const sent = new Promise((r) => { retireSent = r; });
+  const pendingRetire = new Promise((resolve) => { releaseRetire = resolve; });
+  const world = stageWorld({
+    setTimer,
+    answers: {
+      retire: () => {
+        retireSent();
+        return pendingRetire.then((v) => { retireSettled = true; return v; });
+      },
+    },
+  });
+  const runPromise = world.run();
+  await sent;
+  assert.equal(world.retireCalls.length, 1);
+  assert.equal(retireSettled, false);
+  assert.ok(timers.size > 0, 'retire wait timer scheduled');
+  await advance(2_500);
+  const out = await runPromise;
+  assert.deepEqual([out.outcome, out.code], ['refused', 'user_rejected']);
+  assert.equal(retireSettled, false, 'report still in flight after wait ended');
+  assert.equal(world.retireCalls.length, 1, 'report was sent once');
+  releaseRetire({ status: 200, json: { retirement: { state: 'pending-retirement' } } });
+  await pendingRetire;
+  await Promise.resolve();
+  assert.equal(retireSettled, true);
 });
 
 test('purchase view reports canProveUnused as a boolean from unsignedRequest, and only true shows the nonce way out', async (t) => {
