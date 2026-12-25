@@ -49,7 +49,7 @@ const roles = {
     const view = await b.buyer.status(operation.id);
     assert.deepEqual(b.touched(), before);
     assert.ok(Object.isFrozen(view) && Object.isFrozen(view.outcome) && Object.isFrozen(view.labels) && Object.isFrozen(view.approvals));
-    return { effects: b.effects(), events: b.events, resumed, view: said(view), stage: view.stage, approvals: view.approvals, card: card.rows.find(([name]) => name === 'Network')[1],
+    return { effects: b.effects(), events: b.events, resumed: { ...resumed, view: said(resumed.value) }, view: said(view), stage: view.stage, approvals: view.approvals, card: card.rows.find(([name]) => name === 'Network')[1],
       labels: view.labels, expected: { network: networkIdentityLabel(operation.terms.domain), status: PURCHASE_STATUS_HELP.agreement_pending } };
   },
   /** Every saved status next to local traces of a payment. A copy of the row in the journal is never proof. */

@@ -302,8 +302,8 @@ test('the buyer never creates, stores or uses a session key', async t => {
     assert.deepEqual([found, effects], [[], 0]);
     codes.push(...rest.codes);
   }
-  // The registered tool shows the closed code in place of the internal one.
-  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
+  // The registered tool shows the closed code in place of the internal one. Continuing the purchase by its ID shows it and refuses nothing.
+  assert.deepEqual(codes, ['start_reached', null, 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
   for (const name of readdirSync(new URL('../../src/', import.meta.url))) assert.doesNotMatch(source(name), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/, name);
   // A wallet reaches the buyer only through its port.
   for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /wallet(-seam)?\.mjs/, name);
@@ -404,10 +404,10 @@ test('a repeat of an existing purchase returns it even after its Listing is with
   assert.deepEqual([foreign, foreignListings], ['listing_not_transactable', 1]);
 });
 
-test('buy goes from Approval 1 to the first locked step of the start before any reservation, wallet or seller request, and resume refuses resume_unbuilt before any read', async t => {
+test('buy goes from Approval 1 to the first locked step of the start before any reservation, wallet or seller request, and continuing it by its ID stops at that step too', async t => {
   const { effects, resumed, view, stage, approvals } = await only(t, 'seam');
   assert.equal(effects, 0);
-  assert.deepEqual([resumed.code, resumed.touched], ['resume_unbuilt', {}]);
+  assert.deepEqual([resumed.code, resumed.touched, resumed.view], [null, {}, { ...view, class: 'refused', code: 'start_reached' }]);
   assert.deepEqual([view, stage, approvals], [{ purchaseId: view.purchaseId, status: 'agreement_pending', ...IN_PROGRESS }, 'identity', { 1: 'open', 2: 'none' }]);
 });
 

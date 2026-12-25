@@ -360,7 +360,7 @@ test('each error that a purchase tool meets leaves one line on stderr with its c
     [made(RECORD, { step: 'older-ledger' }), RECORD, 'older-ledger'],
     [made(RECORD, { step: 'spend-ledger' }), RECORD, 'spend-ledger'],
     [new OperationError('purchase_in_progress', LINK), 'purchase_in_progress'],
-    [new OperationError('resume_unbuilt', LINK), 'resume_unbuilt'],
+    [new OperationError('purchase_composition_closed', LINK), 'purchase_composition_closed'],
     [Object.assign(new OperationError('network_identity_mismatch', LINK, { status: 'agreement_pending' })), 'network_identity_mismatch'],
     [made('purchase_in_progress', { step: PATH }), 'purchase_in_progress'],
     [made('purchase_in_progress', { step: 'a_seller_word' }), 'purchase_in_progress'],

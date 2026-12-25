@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createAnchoredTemplate, openFromTemplate, settle } from '../helpers/pay-world.mjs';
+import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
+const { endingTexts, KEPT } = await import('../../src/outcomes.mjs');
 let template = null;
 const open = async (t, opts) => openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), opts);
 const resume = (world, input) => settle(world.payDriver.resume(input));
@@ -59,10 +60,51 @@ for (const [name, answer, status, code] of [
   });
 }
 
-test('buy with a purchase ID and the public resume stay closed', async t => {
+/** Continue through the buyer that the tools use. */
+const goOn = (world, id) => settle(world.buyer.resume({ purchaseId: id }));
+
+test('the buyer continues with the payment driver, and buy still takes no purchase ID', async t => {
   const { world, anchored: { id } } = await open(t), before = await standing(world, id), from = world.events.length;
-  assert.equal((await settle(world.buyer.resume({ purchaseId: id }))).code, 'resume_unbuilt');
+  for (const input of [undefined, id, { purchaseId: 'x' }, { purchaseId: id, newPurchase: true }]) assert.equal((await settle(world.buyer.resume(input))).code, 'purchase_id_invalid');
   assert.equal((await settle(world.buyer.buy({ purchaseId: id }))).code, 'buy_input_invalid');
   assert.deepEqual(callsOf(world, from), []);
+  const held = await resume(world, { purchaseId: id }), { code, value } = await goOn(world, id);
+  assert.deepEqual([held.value.message, held.value.outcome.code], [null, 'purchase_release_unproven']);
+  assert.deepEqual([code, value], [null, { ...held.value, message: KEPT }]);
   assert.deepEqual(await standing(world, id), before);
+});
+
+test('a continued purchase names an amount that stays reserved with the words of a repeated buy, and a paid one names none', async t => {
+  for (const [kind, status, held] of [['pay-approval', 'order_recorded_never_paid', ['anchor', 'payment']], ['payment', 'order_recorded_never_paid', ['anchor']], ['none', 'settled_verified', ['anchor']]]) {
+    const { world, anchored } = await open(t, { answer: page => page.kind === kind ? 'deny' : 'approve' }), { id } = anchored;
+    await world.pay(anchored);
+    const { code, value } = await goOn(world, id), repeat = await world.buy();
+    assert.deepEqual([code, value.status, (await world.saved(id)).held], [null, status, held], kind);
+    assert.deepEqual(value, repeat.value, kind);
+    assert.equal(value.message, status === 'settled_verified' ? null : `${endingTexts(id)[1]} ${KEPT}`, kind);
+  }
+});
+
+test('an amount counts as reserved when the ledger cannot be read, unless nothing can have been reserved', async t => {
+  const { world, anchored: { id } } = await open(t), { ledger, journal } = world.options, keyedAll = ledger.keyedAll.bind(ledger);
+  t.mock.method(ledger, 'keyedAll', () => { throw Error('unreadable'); });
+  assert.equal((await goOn(world, id)).value.message, KEPT);
+  // The first approval is saved before anything is reserved. Without one in the purchase and in the journal nothing can be.
+  world.on('readers.operation', run => { const operation = structuredClone(run()); delete operation.state.protocol.sessionBegin.body; return operation; });
+  const { read } = journal;
+  assert.ok(typeof read === 'function');
+  world.on('journal.read', async run => { const saved = structuredClone(await run()); saved.approvals = {}; saved.reservations = []; return saved; });
+  assert.equal((await goOn(world, id)).value.message, null);
+  ledger.keyedAll.mock.mockImplementation(keyedAll);
+  assert.equal((await goOn(world, id)).value.message, KEPT);
+});
+
+test('a purchase that ends in its continued payment gets the text that the first call gives', async t => {
+  for (const kind of ['pay-approval', 'payment']) {
+    const answer = page => page.kind === kind ? 'deny' : 'approve', whole = await createPayWorld(t, { answer }), first = await whole.buy(), cut = await createPayWorld(t, { answer }), { id } = await cut.startAnchored();
+    const { code, value } = await goOn(cut, id), own = first.value.purchaseId;
+    assert.deepEqual([code, value.status, value.outcome], [null, 'order_recorded_never_paid', first.value.outcome], kind);
+    assert.equal(value.message, first.value.message.replaceAll(own, id), kind);
+    assert.deepEqual([(await cut.saved(id)).held, cut.effects().broadcasts], [(await whole.saved(own)).held, whole.effects().broadcasts], kind);
+  }
 });
