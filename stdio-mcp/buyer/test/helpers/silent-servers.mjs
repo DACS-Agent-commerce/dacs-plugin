@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
 import https from 'node:https';
 import { createServer } from 'node:net';
+import { SELLER_ADDRESS } from '../../../../http-mcp/test/helpers/seller-connection.mjs';
 
 // A key that both sides have takes the place of a certificate. The connection is a real TLS connection.
 const TLS = { ciphers: 'PSK-AES128-GCM-SHA256', minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' }, SHARED_KEY = Buffer.alloc(16, 7);
@@ -51,7 +52,7 @@ export const silentNode = t => listen(t, createHttpServer(), 'request');
 export async function connectorTo(port) {
   // The query gives this module beside the double that the other tests put in its place.
   const { createSellerHttpsConnector } = await import('../../node_modules/@kynesyslabs/dacs-client/src/dacs/seller-https-connector.mjs?own');
-  return createSellerHttpsConnector({ resolveHost: async () => ['93.184.216.34'], request: (options, onResponse) => https.request({ ...options, ...TLS, port,
+  return createSellerHttpsConnector({ resolveHost: async () => [SELLER_ADDRESS], request: (options, onResponse) => https.request({ ...options, ...TLS, port,
     lookup: (_host, { all }, done) => all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4),
     pskCallback: () => ({ psk: SHARED_KEY, identity: 'test' }), checkServerIdentity: () => undefined }, onResponse) });
 }
