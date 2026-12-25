@@ -152,6 +152,17 @@ test("a relay body naming a wallet other than the capability's wallet is refused
   assert.equal(w.nodeRequestsSent(), 0);
 });
 
+test('a relay call whose stored operation is not a purchase is refused relay_access_denied', async (t) => {
+  const w = await relayWorld(t);
+  const capability = w.mint();
+  w.db.prepare("UPDATE operations SET kind = 'identity' WHERE id = 'op-relay'").run();
+  assert.equal(w.access.admit({ presented: capability, wallet: BUYER, phase: 'readback' }).live, false);
+  const answer = await w.relay.post(BINDING_PATH, readback(), capability);
+  assert.ok(refusedByRelay(answer), JSON.stringify(answer));
+  assert.equal(answer.body.cause, undefined);
+  assert.equal(w.nodeRequestsSent(), 0);
+});
+
 test('capabilities are stored hashed and survive restart, and a pre-restart capability works only inside its window', async (t) => {
   const w = await bound(t);
   const path = w.h.config.databasePath;
