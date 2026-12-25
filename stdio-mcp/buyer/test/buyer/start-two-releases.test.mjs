@@ -102,7 +102,9 @@ test('two releases that were each cut off are finished one by one after a restar
     ['only its intent ID is one of a release', row => { row.settlementId = 'another-settlement'; }],
     ['its IDs name the other stage', row => { row.intentId = row.settlementId = row.settlementId.replace(':anchor:', ':payment:'); }],
     ['its IDs name no close of an approval', row => { row.intentId = row.settlementId = 'unsent:anchor:'; }],
-    ['it keeps an amount', row => { row.retained.networkFeeOs = '1'; }],
+    ['it keeps an amount of the network fee', row => { row.retained.networkFeeOs = '1'; }],
+    ['it keeps an amount of the price', row => { row.retained.priceOs = '1'; }],
+    ['it keeps an amount of the storage fee', row => { row.retained.storageFeeOs = '1'; }],
     ['it does not release its stage', row => { row.release = false; }],
     ['its key is one of another purchase', (row, one) => { row.key = JSON.stringify([one, row.stage]); }],
   ]) await t.test(`an open row beside it holds the release: ${name}`, async t => {
