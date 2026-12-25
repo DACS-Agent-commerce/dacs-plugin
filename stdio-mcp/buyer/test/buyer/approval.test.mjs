@@ -2,7 +2,7 @@
 // ones in a child process, and a person answers over HTTP. No wallet, seller or reservation can be reached: a call there counts and fails.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { CREATE_STORAGE_RESERVE_OS, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { MANY } from '../helpers/buyer-world.mjs';
 import { createScenarioFixture, resultOf } from '../helpers/scenario-fixture.mjs';
@@ -120,7 +120,7 @@ test('a missing, damaged or used-up daily limit refuses before the first page', 
 });
 
 test("the wallet's ledger is only read, and a writing method of it is never called", async () => {
-  const { codes, writes, asked, guarded } = await run('readsOnly'), whole = String(2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
+  const { codes, writes, asked, guarded } = await run('readsOnly'), whole = String(2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS) + BigInt(CREATE_STORAGE_RESERVE_OS));
   for (const name of ['reserve', 'reserveKeyed', 'release', 'settle', 'rollover', 'setUserLimit', 'write', 'withLock']) assert.ok(guarded.includes(name), name);
   // A yes, a no, and a repeat of the declined purchase, which asks the ledger nothing.
   assert.deepEqual(codes, [['start_reached', true, 0], ['approval_declined', true, 0], ['approval_not_given', true, 0]]);

@@ -49,7 +49,7 @@ const roles = {
     const view = await b.buyer.status(operation.id);
     assert.deepEqual(b.touched(), before);
     assert.ok(Object.isFrozen(view) && Object.isFrozen(view.outcome) && Object.isFrozen(view.labels) && Object.isFrozen(view.approvals));
-    return { effects: b.effects(), events: b.events, resumed, view: said(view), stage: view.stage, approvals: view.approvals, card: card.rows.find(([name]) => name === 'Network')[1],
+    return { effects: b.effects(), events: b.events, resumed: { ...resumed, view: said(resumed.value) }, view: said(view), stage: view.stage, approvals: view.approvals, card: card.rows.find(([name]) => name === 'Network')[1],
       labels: view.labels, expected: { network: networkIdentityLabel(operation.terms.domain), status: PURCHASE_STATUS_HELP.agreement_pending } };
   },
   /** Every saved status next to local traces of a payment. A copy of the row in the journal is never proof. */
@@ -248,6 +248,30 @@ const roles = {
       rows.push({ codes: [direct.code, tool.value.result.code], touched: [direct.touched, tool.touched] });
     }
     return { rows, right: (await b.buyer.buy(b.request)).outcome.code, effects: b.effects() };
+  },
+  /** A new purchase for each answer that the port about the seller can give, and then a repeat of the one that it let through. */
+  async admission(world) {
+    const rows = {}, given = [], coded = code => Object.assign(Error('the reader said this'), { code }), stop = { reason: null };
+    let isEnded = null;
+    const waits = (listing, { signal }) => { stop.reason = 'kill'; return new Promise((resolve, reject) => { signal.addEventListener('abort', () => { isEnded = true; reject(coded('enrollment_unavailable')); }); }); };
+    for (const [name, isSellerAdmitted] of Object.entries({
+      listed: async () => true, 'not listed': async () => false, 'no answer': async () => undefined, 'another value': async () => 'true', 'a list': async () => [],
+      'a failed read': async () => { throw coded('enrollment_timeout'); }, 'a reader that throws at once': () => { throw coded('seller_not_admitted'); },
+      'a closed factory': async () => { throw coded('purchase_composition_closed'); }, 'a stop during the read': waits, 'a stop before the answer': async () => { stop.reason = 'plugin_held'; return true; },
+    })) {
+      stop.reason = null;
+      const b = openBuyer(world, { stop, ports: { isSellerAdmitted(listing, ...rest) { given.push(listing); return isSellerAdmitted(listing, ...rest); } } });
+      const { code, details, touched } = await touchedBy(b, () => b.buyer.buy({ ...b.request, ...more }));
+      rows[name] = { code, ...details && { details }, touched, effects: b.effects() };
+    }
+    stop.reason = null;
+    const saved = newest(world), said = {};
+    for (const [name, answer] of [['not listed', async () => false], ['unread', async () => { throw coded('enrollment_unverified'); }]]) {
+      const b = openBuyer(world, { ports: { isSellerAdmitted: answer } });
+      said[name] = await createPurchaseTools(b.buyer).buy({ ...b.request, new_purchase: true });
+    }
+    const { id, request } = savePurchase(world, saved, OTHER), repeat = openBuyer(world, { ports: { isSellerAdmitted() { throw Error('a repeat asks nothing'); } } }), found = await touchedBy(repeat, () => repeat.buyer.buy(request));
+    return { rows, said, given, listing: { ...openBuyer(world).request, contentHash: saved.terms.listing.contentHash }, isEnded, found: { isSame: found.value?.purchaseId === id, touched: found.touched } };
   },
   async cost(world) {
     const { chainState } = world.fixture, limit = 7_500_000_000n, rows = {}, code = 'fee_read_failed', tools = b => createPurchaseTools(b.buyer);

@@ -44,7 +44,7 @@ function stopAtRead(folder, number) {
   return () => message;
 }
 
-test('a stop file that appears while the chain is read: the payment is saved as paid and nothing is asked, signed or sent', async t => {
+test('a stop file that appears while the chain is read: the payment is saved as paid and nothing is asked, signed or sent, and the next start asks for the delivery', async t => {
   for (const [state, folder] of [...STATES.map(each => [each, 'stateDir']), ['broadcast_reported', 'keysDir']]) await t.test(`${state}, ${folder}`, async () => {
     confirmed(state, { isRegistered: true });
     const before = world.left(), stoppedAt = stopAtRead(world[folder], 1), start = world.start();
@@ -59,7 +59,8 @@ test('a stop file that appears while the chain is read: the payment is saved as 
     node.onRead = () => {};
     const next = world.start(), opened = await next.get();
     assert.equal(opened.readers.operation(id).status, 'settled_verified');
-    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [], before]);
+    // The next start asks for the delivery that the stop held back, once. The payment is proven, so nothing else is asked, signed or sent.
+    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [PAYMENTS], before]);
     await next.close();
   });
 });

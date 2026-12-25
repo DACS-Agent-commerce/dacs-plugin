@@ -1275,6 +1275,14 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member-read",
+      "detail": "journal.approvalView(owner).approvals[purchaseId]",
+      "count": 1,
+      "reason": "saved approvals of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
       "detail": "materials[kind]",
       "count": 2,
       "reason": "shape, member list or size from a fixed table of this module"
@@ -1481,6 +1489,38 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "approvals[purchaseId]",
+      "count": 1,
+      "reason": "saved approvals of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "entries[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "slots[PAY_SLOT]",
+      "count": 1,
+      "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[purchaseId]",
+      "count": 1,
+      "reason": "saved slots of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/fee-ceilings.mjs",
       "kind": "unresolved-import",
       "detail": "../dist/amount.js",
@@ -1590,6 +1630,30 @@
       "detail": "OUTWARD_REFUSALS[code]",
       "count": 1,
       "reason": "text of a refusal from a fixed table, after a check that it has the code"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "slots[PAY_SLOT]",
+      "count": 1,
+      "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "slots[RECORD_SLOT]",
+      "count": 1,
+      "reason": "saved use of the order record's approval, under the fixed name '1:anchor-create'; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[id]",
+      "count": 1,
+      "reason": "saved slots of one purchase, looked up by its id; the value is data read from the journal"
     },
     {
       "plugin": "stdio-mcp",

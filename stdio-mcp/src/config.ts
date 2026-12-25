@@ -306,6 +306,21 @@ export const walletInUse = (lock: string, atStart = false): string =>
     : `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. `) +
   'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
 
+/** What both servers say when the keystore file has another hard link, or when their number cannot be read. */
+export const keystoreLinked = (keystore: string): string =>
+  `the keystore ${keystore} has more than one name (hard link), or their number cannot be read. Each name has a wallet lock of its own, so nothing is signed. ` +
+  'Stop both servers, keep the name that has the purchase files beside it, remove the other names, and check DEMOS_KEYSTORE. ' +
+  'A set-up that was stopped can leave one in the same folder that ends in .tmp: remove that one.';
+
+/** Whether the keystore has exactly one hard link. Without a clear answer it has not. */
+export function hasOneName(keystore: string): boolean {
+  try {
+    return statSync(keystore).nlink === 1;
+  } catch {
+    return false;
+  }
+}
+
 /** The lock file that stops this call: any but its own, and its own one too once that was removed or replaced. */
 function blockingLock(paths: string[]): string | undefined {
   const own = ownKeystoreLock.getStore();
@@ -339,6 +354,9 @@ export function writeBlocker(c: Config, atStart = false): string | null {
     }
     const lock = blockingLock(purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock'));
     if (lock) return walletInUse(lock, atStart);
+    // The lock of this call covers the one name that the keystore had when it was taken.
+    const locked = ownKeystoreLock.getStore()?.path.slice(0, -'.purchase-lock'.length);
+    if (locked && !hasOneName(locked)) return keystoreLinked(locked);
     // A start that saved its marker and then dropped its lock between these two looks shows only now. Start over for the marker's text.
     if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c, atStart);
   }
