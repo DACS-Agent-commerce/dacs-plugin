@@ -76,3 +76,23 @@ test('default page: a storage returning other text on read-back refuses before a
   assert.equal(h.wallet.length, 0, 'wallet must not be asked when read-back is damaged');
   assert.ok(h.log().includes(NOT_RECORDED), `expected NOT_RECORDED in log: ${h.log()}`);
 });
+
+test('default page: a held note survives later storage damage and displays its transaction hash', async () => {
+  const shared = tabStorage();
+  const h = openPage({
+    auto: false,
+    initial: 'approved',
+    shared,
+    wallet: () => {
+      shared.setItem(KEY, '{bad');
+      return { success: false, data: { hash: HASH, nonce: 7 }, error: { code: 'outcome_unknown', message: 'TEST unknown' } };
+    },
+  });
+  await h.start();
+  await h.click('Send payment from wallet');
+  assert.equal(h.wallet.length, 1);
+  assert.equal(shared.getItem(KEY), '{bad', 'damaged stored entry stays untouched');
+  assert.ok(h.text().includes(HASH), `expected transaction hash in warning: ${h.text()}`);
+  assert.ok(!h.buttons().includes('Check this payment in your wallet'), 'hash warning replaces check button');
+  assert.ok(!h.buttons().includes('Send payment from wallet'), 'no payment action may appear');
+});

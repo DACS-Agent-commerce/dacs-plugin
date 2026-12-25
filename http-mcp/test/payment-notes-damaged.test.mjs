@@ -184,3 +184,30 @@ for (const [label, returned] of [
     assert.equal(inner.has(KEY), false, 'clear removes the stored entry after failed read-back');
   });
 }
+
+test('a held note is kept and updated with its hash when storage is damaged later', async () => {
+  const store = makeStorage();
+  const notes = createPaymentNotes(() => store.api, makeLocks);
+
+  notes.write(ID, { nonce: 7, txHash: null });
+  assert.deepEqual(notes.read(ID), { nonce: 7, txHash: null });
+
+  store.api.setItem(KEY, '{bad');
+  assert.deepEqual(notes.read(ID), { nonce: 7, txHash: null }, 'read returns the held note over damaged storage');
+
+  notes.write(ID, { nonce: 7, txHash: HASH });
+  assert.equal(store.raw(), '{bad', 'write leaves the damaged stored entry untouched');
+  assert.deepEqual(notes.read(ID), { nonce: 7, txHash: HASH }, 'read returns the updated held note with its hash');
+
+  let walletCalls = 0;
+  await assert.rejects(() => notes.once(ID, 8, async () => { walletCalls += 1; }), {
+    code: 'payment_noted',
+    outcomeUnknown: true,
+    notAsked: true,
+  });
+  assert.equal(walletCalls, 0);
+
+  notes.clear(ID);
+  assert.equal(store.raw(), null);
+  assert.equal(notes.read(ID), null);
+});

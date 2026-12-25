@@ -30,13 +30,16 @@ export function createPaymentNotes(storage, locks) {
       return { damaged: true };
     }
   }
-  function saved(id) {
+  function read(id) {
     const entry = readSaved(id);
-    return entry.damaged ? { nonce: null, txHash: null } : (entry.note ?? null);
+    if (entry.damaged) return held.get(id) ?? { nonce: null, txHash: null };
+    return entry.note ?? held.get(id) ?? null;
   }
-  const read = (id) => saved(id) ?? held.get(id) ?? null;
   function write(id, note) {
-    if (readSaved(id).damaged) return;
+    if (readSaved(id).damaged) {
+      if (held.has(id)) held.set(id, note);
+      return;
+    }
     held.set(id, note);
     try { storage().setItem(keyOf(id), JSON.stringify(note)); } catch { /* This page still holds it. */ }
   }
