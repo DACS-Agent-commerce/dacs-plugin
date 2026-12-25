@@ -97,8 +97,9 @@ export function purchaseTimeline(log, { truncated = false, cutPurchases } = {}) 
   const purchases=new Map();
   if (truncated) Object.defineProperty(purchases, 'truncated', { value: true });
   for(const id of new Set([...steps.keys(),...summaries.keys()])) {
-    const rows=[];
-    for(const event of [...(steps.get(id) ?? summaries.get(id))].sort((a,b)=>a.timestampMs-b.timestampMs)) {
+    const rows=[], stepRows=steps.get(id), summaryRows=summaries.get(id);
+    const chosen=truncated && summaryRows && (!stepRows || summaryRows.length > stepRows.length) ? summaryRows : (stepRows ?? summaryRows);
+    for(const event of [...chosen].sort((a,b)=>a.timestampMs-b.timestampMs)) {
       const previous=rows.at(-1),previousAt=previous?(previous.lastTimestampMs ?? previous.timestampMs):0;
       rows.push({...event,gapMs:previous?Math.max(0,event.timestampMs-(event.durationMs ?? 0)-previousAt):0});
     }

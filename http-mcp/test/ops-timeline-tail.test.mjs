@@ -223,3 +223,17 @@ test('non-regular paths and invalid maxBytes are refused, and extra sensitive fi
     assert.equal(output.includes(hidden), false, hidden);
   }
 });
+
+test('when a log is truncated, the source with more steps is used for each purchase', () => {
+  const oneStep = stepLine('pur_more', 1770000003000, { step: 'broadcast' });
+  const fullerSummary = summaryLine('pur_more', 1770000003000, [
+    { timestampMs: 1770000001000, step: 'sign', phase: 'complete' },
+    { timestampMs: 1770000002000, step: 'validate', phase: 'complete' },
+    { timestampMs: 1770000003000, step: 'broadcast', phase: 'complete' },
+  ]);
+  const log = `${oneStep}\n${fullerSummary}\n`;
+  const cut = timeline.purchaseTimeline(log, { truncated: true });
+  assert.deepEqual(cut.get('pur_more').map((e) => e.step), ['sign', 'validate', 'broadcast']);
+  const uncut = timeline.purchaseTimeline(log, { truncated: false });
+  assert.deepEqual(uncut.get('pur_more').map((e) => e.step), ['broadcast']);
+});
