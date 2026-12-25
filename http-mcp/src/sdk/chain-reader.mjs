@@ -48,8 +48,9 @@ function delegatedReads(chainReads, assertCurrent, confirmedCopy) {
     let copy;
     try { copy = confirmedCopy(hash); } catch { copy = null; }
     if (!copy) return NO_SIGNED_COPY;
-    let body;
-    try { body = await reads.getTransaction(hash, options); } catch { return UNVERIFIED_COPY; }
+    // An ended session or an abort throws here as it does in the first read. Any other failure leaves no body to compare.
+    let body = null;
+    try { body = await reads.getTransaction(hash, options); } catch { assertCurrent(); }
     options?.signal?.throwIfAborted?.();
     return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? { ...seen, sourceDisposition: 'included' } : UNVERIFIED_COPY;
   };
