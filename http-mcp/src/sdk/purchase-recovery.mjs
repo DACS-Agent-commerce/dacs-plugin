@@ -11,6 +11,7 @@ import { RESTART_HELD_TEXT, earlierVersionText } from './purchase-refusals.mjs';
 
 /** The durable states of a purchase reservation, including the final write fence. */
 export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered', 'terminal']);
+const OPEN_STATES = ['active', 'recovered'];
 const ID_BYTES = 16, HISTORY_READ_LIMIT = 256, STAGE_LIMIT = 64, MAX_OPERATION_ID = 128;
 const GATED_EFFECTS = [...PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare'), ...SESSION_BEGIN_ACTIONS];
 const CLOSED_BUT_ACTIONABLE = ['settled_verified', 'cancelled'];
@@ -55,8 +56,9 @@ const releases = (effect, operationId, provenUnfetched) => {
  * writes the one row of a purchase that `prepare` saves, in the caller's transaction; `reserve` reads it and never writes one. With
  * `provenUnfetched(operationId)` true, `reserve` lets `retireUnsentAgreementPlan` pass on a row that is not active, and past a
  * changed wallet link while no payment was handed out. It reads that row and does not write it. `onlyRelinked(args, holds)`
- * says whether the row differs from the present state in its wallet link and in nothing else, and `holds()`, read in the same
- * transaction, is true. It writes nothing, and any doubt answers false.
+ * says whether the row is active or recovered and differs from the present state in its wallet link and in nothing else, the ids of
+ * the delivery and its Start included, and `holds()`, read in the same transaction, is true. It writes nothing, and any doubt
+ * answers false.
  */
 export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const iso = () => new Date(now()).toISOString();
@@ -64,6 +66,7 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const get = id => byId.get(id);
   const purchase = db.prepare("SELECT account_id, terms FROM operations WHERE id = ? AND kind = 'purchase'");
   const payment = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ?');
+  const delivery = db.prepare('SELECT delivery_id, start_record_id FROM agreement_create_deliveries WHERE operation_id = ?');
   const insert = db.prepare(`INSERT INTO purchase_session_recovery
     (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)`);
@@ -108,9 +111,10 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   function onlyRelinked({ operationId, accountId, wallet, accounts, currentBindingDigest }, holds) {
     try {
       return transaction(db, () => {
-        const row = get(operationId), link = accounts.walletLinkGeneration(wallet);
-        if (!row?.binding_generation || !link || link === row.binding_generation) return false;
-        assertSameContext(row, { accountId, wallet, walletOwner: accounts.walletOwner(wallet), linkGeneration: row.binding_generation, bindingDigest: currentBindingDigest() });
+        const row = get(operationId), link = accounts.walletLinkGeneration(wallet), stored = delivery.get(operationId);
+        if (!OPEN_STATES.includes(row?.state) || !row.binding_generation || !link || link === row.binding_generation) return false;
+        assertSameContext(row, { accountId, wallet, walletOwner: accounts.walletOwner(wallet), linkGeneration: row.binding_generation, bindingDigest: currentBindingDigest(),
+          delivery: stored && { id: stored.delivery_id, startRecordId: stored.start_record_id } });
         return holds() === true;
       });
     } catch { return false; }

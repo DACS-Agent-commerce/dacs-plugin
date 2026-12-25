@@ -1048,7 +1048,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return digest;
   }
   const reserveEffectIds = args => rows.reserve({ ...args, accounts, currentBindingDigest });
-  const onlyRelinked = (args, holds) => rows.onlyRelinked({ ...args, accounts, currentBindingDigest }, holds);
+  // Of the causes of a hold only the restart itself and the new link pass. Every other one refuses, as in the cancel after a restart.
+  const RELINK_CAUSES = [undefined, 'recovery_readback_only', 'recovery_generation_changed'];
+  const onlyRelinked = (args, holds) => RELINK_CAUSES.includes(held.get(args.operationId)) && rows.onlyRelinked({ ...args, accounts, currentBindingDigest }, holds);
   // Whether the buyer's cancel may pass a new link of the same wallet: nothing of the purchase waits at a wallet or was paid. On a
   // purchase held after a restart a saved pause refuses it, as it refuses every other cancel there (createRestartCancel).
   const savedPause = db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id IN (?, '*') LIMIT 1");

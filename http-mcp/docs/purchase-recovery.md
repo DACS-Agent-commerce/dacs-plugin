@@ -65,15 +65,17 @@ A journal failure gives `recovery_readback_failed`. A stale revision gives
 ## After a new link of the same wallet
 
 A purchase keeps the wallet link it was prepared under. When the same wallet is linked to the same account again,
-the recovery row and the present state differ in that link and in nothing else. Two actions then pass, also on a
-held purchase, and every other action refuses with `recovery_generation_changed`, or `recovery_held` after a restart:
+the recovery row and the present state differ in that link and in nothing else. Two actions then pass while the row is
+`active` or `recovered` and the ids of the delivery and its Start are the reserved ones, also on a held purchase whose
+hold names only the restart (`recovery_readback_only`) or the new link (`recovery_generation_changed`). Every other
+purchase action refuses with `recovery_generation_changed`, or `recovery_held` after a restart:
 
 - the buyer's cancel, while nothing of the purchase waits at a wallet. The status is `agreement_pending`,
   `awaiting_approval` or `approved`, and no payment coordinates, payment grant, event of a handed-out payment or
   wallet report is saved. The delivery record of the Agreement CREATE is complete and shows no request, one that no
   wallet fetched and that has no relay grant, or one that is read back: the saved stage is `seller-committed` and the
   receipt of the CREATE is saved. A field that is missing or cannot be read refuses, and after a restart a saved
-  pause does too. This is read when the cancel is asked for and again when the purchase client reads
+  pause does too, the purchase's own and the general one. This is read when the cancel is asked for and again when the purchase client reads
   the purchase, in the tick in which the client saves the end (`src/sdk/unissued-purchase.mjs`). In between, the open
   mark of a payment handout is closed, as in every cancel that goes to the client, so a handout that is still on its
   way gets no grant.

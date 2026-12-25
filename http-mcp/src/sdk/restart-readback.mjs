@@ -360,7 +360,9 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
       const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
       // The purchase's own pause blocks signing and sending. The cancel of a handed-out payment does neither and rests on its own proof.
-      if (!paymentIsOut(row?.status) && pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
+      // The general pause counts only once the wallet was linked again, as in the rule for a new link (switch-on.mjs).
+      const link = recoveryRow.get(operationId)?.binding_generation, relinked = link !== undefined && link !== accounts.walletLinkGeneration(wallet);
+      if (!paymentIsOut(row?.status) && (pausedRow.get(operationId) || (relinked && pausedRow.get('*')))) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
       if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       if (!row) throw new OperationError('not_found', 'operation not found');
       let terms, state;
