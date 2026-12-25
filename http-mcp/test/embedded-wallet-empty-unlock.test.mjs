@@ -9,7 +9,7 @@ async function lockedWallet({record={address:'0x'+'1'.repeat(64)},sessionFactory
   const reported=[];
   Node.prototype.reportValidity=function(){reported.push(this);return false;};
   let reads=0;
-  const vaultStore={get:async()=>{reads++;return record;},create:async()=>{},put:async()=>{},delete:async()=>{}};
+  const vaultStore={get:async()=>{reads++;return record;},create:async()=>{},put:async()=>{},forget:async()=>true};
   const root=document.getElementById('wallet');
   let provider=null;
   const handle=mountEmbeddedWallet(root,{vaultStore,sessionFactory,onProviderReady:value=>{provider=value;}});

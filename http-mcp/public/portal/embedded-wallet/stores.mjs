@@ -1,9 +1,15 @@
 // Vault stores for the experimental embedded wallet. A store holds at most one
 // vault record: get() -> record | null, create(record) refuses with vault_exists
-// when one is stored, put(record), delete(). Every write goes through
+// when one is stored, put(record), forget(address) deletes the record unless it is
+// another wallet's, and answers whether none is left. Every write goes through
 // assertVaultRecord, so only ciphertext and public fields are ever stored. Neither store is durable across devices or ChatGPT sessions; the
 // exported encrypted backup file is the portable recovery path.
 import { assertVaultRecord, VaultError } from './vault.mjs';
+
+// No record, and one that cannot be read as a wallet, is no other wallet.
+const isOtherWallet = (value, address) => {
+  try { return assertVaultRecord(value).address !== address; } catch { return false; }
+};
 
 // Tab memory only: gone when the page closes. Used by tests and as the
 // fallback when site storage is unavailable.
@@ -21,8 +27,10 @@ export function createMemoryVaultStore(initial = null) {
     async put(value) {
       record = assertVaultRecord(value);
     },
-    async delete() {
+    async forget(address) {
+      if (isOtherWallet(record, address)) return false;
       record = null;
+      return true;
     },
   };
 }
@@ -55,7 +63,8 @@ export function createIndexedDbVaultStore({ dbName = 'dacs-embedded-wallet-exper
     });
     return opening;
   };
-  const run = async (mode, action, mapError = unavailable) => {
+  // `then` runs in the same transaction as `action`, with its result; what it returns is the answer.
+  const run = async (mode, action, mapError = unavailable, then = (value) => value) => {
     const db = await open();
     return new Promise((resolve, reject) => {
       let result;
@@ -63,9 +72,9 @@ export function createIndexedDbVaultStore({ dbName = 'dacs-embedded-wallet-exper
       let tx;
       try {
         tx = db.transaction(STORE, mode);
-        const req = action(tx.objectStore(STORE));
+        const store = tx.objectStore(STORE), req = action(store);
         req.onsuccess = () => {
-          result = req.result;
+          result = then(req.result, store);
         };
         req.onerror = () => {
           reqError = req.error;
@@ -95,8 +104,13 @@ export function createIndexedDbVaultStore({ dbName = 'dacs-embedded-wallet-exper
       const record = assertVaultRecord(value);
       await run('readwrite', (store) => store.put(JSON.parse(JSON.stringify(record)), KEY));
     },
-    async delete() {
-      await run('readwrite', (store) => store.delete(KEY));
+    // One transaction, so no other tab can save a wallet between the read and the delete.
+    async forget(address) {
+      return run('readwrite', (store) => store.get(KEY), unavailable, (value, store) => {
+        if (isOtherWallet(value, address)) return false;
+        store.delete(KEY);
+        return true;
+      });
     },
   };
 }

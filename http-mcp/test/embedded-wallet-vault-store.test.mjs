@@ -1,5 +1,6 @@
 // The vault store interface: every store the wallet page or its tests use saves a new wallet with create(), which
-// refuses when one is stored, and mounting the wallet refuses a store that lacks a method the page calls.
+// refuses when one is stored, and deletes one with forget(address), which keeps another wallet. Mounting the wallet
+// refuses a store that lacks a method the page calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mountEmbeddedWallet, createIndexedDbVaultStore } from '../public/portal/embedded-wallet/ui.mjs';
@@ -31,6 +32,16 @@ for (const [name, makeStore] of Object.entries(stores)) {
     await assert.rejects(store.create(second), (error) => error instanceof VaultError && error.code === 'vault_exists');
     assert.deepEqual(await store.get(), first);
   });
+
+  test(`${name}: forget keeps another wallet than the named one and deletes the named one`, async (t) => {
+    const store = makeStore(t), [first, second] = await Promise.all([wallet('a'), wallet('b')]);
+    assert.equal(await store.forget(first.address), true, 'nothing is stored');
+    await store.create(second);
+    assert.equal(await store.forget(first.address), false);
+    assert.deepEqual(await store.get(), second);
+    assert.equal(await store.forget(second.address), true);
+    assert.equal(await store.get(), null);
+  });
 }
 
 test('the store of the browser tests records a create by its name', async (t) => {
@@ -45,7 +56,7 @@ test('mounting refuses a vault store that lacks a method the page calls, names t
   globalThis.Node = Node;
   const root = document.getElementById('wallet');
   const whole = createIndexedDbVaultStore({ indexedDB: createFakeIndexedDb() });
-  for (const method of ['get', 'create', 'delete']) {
+  for (const method of ['get', 'create', 'forget']) {
     const { [method]: _left, ...store } = whole;
     assert.throws(() => mountEmbeddedWallet(root, { sessionFactory: async () => ({}), vaultStore: store }),
       (error) => error instanceof TypeError && new RegExp(`vaultStore.*\\b${method}\\b`).test(error.message), method);

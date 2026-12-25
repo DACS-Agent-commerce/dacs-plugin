@@ -1,7 +1,8 @@
 // Two tabs setting up the embedded wallet at the same time on one IndexedDB store:
 // creating, importing and restoring each use store.add() in one readwrite transaction.
 // The second tab receives vault_exists, shows the stored wallet address, and overwrites nothing.
-// Deliberate replacement continues to work after the user confirms Forget wallet on this device.
+// Forget wallet on this device deletes the wallet that the tab shows, after the user confirms it, and no other one.
+// Deliberate replacement continues to work after that.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mountEmbeddedWallet, createIndexedDbVaultStore } from '../public/portal/embedded-wallet/ui.mjs';
@@ -58,7 +59,7 @@ function twoTabStores({ barrierAfterNullGets = 0 } = {}) {
       },
       create: (record) => serialized(() => base.create(record)),
       put: (record) => serialized(() => base.put(record)),
-      delete: () => serialized(() => base.delete()),
+      forget: (address) => serialized(() => base.forget(address)),
     };
   };
   return { shared, storeA: makeStore(), storeB: makeStore(), rawStore: createIndexedDbVaultStore({ indexedDB: shared }) };
@@ -182,6 +183,103 @@ for (const mode of ['create', 'import', 'restore']) {
     }
   });
 }
+
+// Two tabs over the built-in store of one browser; tab B shows wallet A before tab A changes anything.
+async function twoTabsShowingA(unlockB) {
+  const { shared, rawStore } = twoTabStores();
+  await rawStore.create(await encryptVault({ mnemonic: PHRASE_A, password: PASSWORD_A, account: ACCOUNT_A }));
+  const tabs = [ACCOUNT_B, ACCOUNT_A].map((account) => mountTab(createIndexedDbVaultStore({ indexedDB: shared }), { account, phrase: account === ACCOUNT_A ? PHRASE_A : PHRASE_B }));
+  await Promise.all(tabs.map(({ handle }) => handle.ready));
+  const [tabA, tabB] = tabs;
+  if (unlockB) {
+    const form = findForm(tabB.root, 'Unlock');
+    form.querySelector('input').value = PASSWORD_A;
+    await form.fire('submit');
+    assert.equal(tabB.handle.getPublicState().address, ACCOUNT_A.address);
+  }
+  assert.ok(tabB.root.text.includes(ACCOUNT_A.address));
+  return { shared, rawStore, tabA, tabB, close: () => tabs.forEach(({ handle }) => handle.destroy()) };
+}
+
+async function forget(tab, ticked = true) {
+  tab.root.querySelectorAll('input').find((el) => el.attributes.type === 'checkbox').checked = ticked;
+  await tab.root.querySelectorAll('button').find((el) => el.text === 'Forget wallet on this device').fire('click');
+  await flush();
+}
+
+for (const unlocked of [false, true]) {
+  test(`forget in a tab that shows an earlier wallet (${unlocked ? 'unlocked' : 'locked'}) keeps the wallet another tab saved since, and shows it`, async () => {
+    const { rawStore, tabA, tabB, close } = await twoTabsShowingA(unlocked);
+    try {
+      await forget(tabA);
+      const form = findForm(tabA.root, 'Create wallet');
+      for (const input of form.querySelectorAll('input')) input.value = PASSWORD_B;
+      await form.fire('submit');
+      const saved = await rawStore.get();
+      assert.equal(saved.address, ACCOUNT_B.address);
+
+      await forget(tabB);
+      assert.deepEqual(await rawStore.get(), saved, 'the wallet that this tab never showed is kept');
+      const state = tabB.handle.getPublicState();
+      assert.deepEqual([state.status, state.address, state.error], ['locked', null, 'vault_changed']);
+      assert.ok(tabB.root.text.includes(ACCOUNT_B.address), 'the stored wallet is shown');
+      assert.ok(!tabB.root.text.includes(ACCOUNT_A.address));
+      assert.ok(tabB.root.text.includes('Nothing was removed.'));
+      assert.equal(tabB.root.querySelectorAll('input').find((el) => el.attributes.type === 'checkbox').checked ?? false, false, 'the stored wallet needs a tick of its own');
+
+      // The tab shows this wallet now, so a new tick forgets it.
+      await forget(tabB, false);
+      assert.equal(tabB.handle.getPublicState().error, 'confirm_required');
+      assert.deepEqual(await rawStore.get(), saved);
+      await forget(tabB);
+      assert.equal(await rawStore.get(), null);
+      assert.equal(tabB.handle.getPublicState().status, 'uninitialized');
+    } finally {
+      close();
+    }
+  });
+}
+
+test('forget of the shown wallet reads and deletes in one readwrite transaction', async () => {
+  const { shared, rawStore, tabB, close } = await twoTabsShowingA(false);
+  try {
+    const before = shared.transactions.length;
+    await forget(tabB);
+    assert.deepEqual(shared.transactions.slice(before).map(({ mode, state }) => [mode, state]), [['readwrite', 'committed']]);
+    assert.equal(await rawStore.get(), null);
+    assert.deepEqual([tabB.handle.getPublicState().status, tabB.handle.getPublicState().error], ['uninitialized', null]);
+  } finally {
+    close();
+  }
+});
+
+test('forget after another tab forgot the wallet already ends without a wallet', async () => {
+  const { rawStore, tabA, tabB, close } = await twoTabsShowingA(false);
+  try {
+    await forget(tabA);
+    await forget(tabB);
+    assert.equal(await rawStore.get(), null);
+    assert.deepEqual([tabB.handle.getPublicState().status, tabB.handle.getPublicState().error], ['uninitialized', null]);
+  } finally {
+    close();
+  }
+});
+
+test('a stored record that cannot be read as a wallet can still be forgotten, with the tick', async () => {
+  const { shared, tabB, close } = await twoTabsShowingA(false);
+  try {
+    const rows = shared.data.get('dacs-embedded-wallet-experimental').stores.get('vault').rows, [key] = rows.keys();
+    rows.set(key, { ...rows.get(key), version: 99 });
+    await forget(tabB, false);
+    assert.equal(tabB.handle.getPublicState().error, 'confirm_required');
+    assert.equal(rows.size, 1);
+    await forget(tabB);
+    assert.equal(shared.data.get('dacs-embedded-wallet-experimental').stores.get('vault').rows.size, 0);
+    assert.deepEqual([tabB.handle.getPublicState().status, tabB.handle.getPublicState().error], ['uninitialized', null]);
+  } finally {
+    close();
+  }
+});
 
 test('deliberate replacement after confirming Forget wallet on this device still works', async () => {
   const { rawStore } = twoTabStores();

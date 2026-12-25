@@ -337,7 +337,7 @@ export async function uiRestoreBackup(scope, backup) {
 
 // SOURCE-AWARE ADAPTER (labelled): test-owned memory vault store with the
 // ui.mjs store interface (get() -> record|null, create(record), put(record),
-// delete()) + public state recorder. Every write is recorded (bytes decoded)
+// forget(address)) + public state recorder. Every write is recorded (bytes decoded)
 // for secret scans. pageMountWallet() sets the error class that create() throws.
 export function pageInstallRecorders() {
   window.__ewPublic = [];
@@ -367,7 +367,12 @@ export function pageInstallRecorders() {
       current = copy(value);
     },
     async put(value) { record('put', value); current = copy(value); },
-    async delete() { record('delete', null); current = null; },
+    async forget(address) {
+      if (current !== null && current.address !== address) return false;
+      record('forget', null);
+      current = null;
+      return true;
+    },
   };
   return true;
 }
