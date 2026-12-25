@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1262 (verbatim 366, edited 242, changed here 127, added 527).
+Files: 1263 (verbatim 366, edited 242, changed here 127, added 528).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -812,9 +812,10 @@ Files: 1262 (verbatim 366, edited 242, changed here 127, added 527).
 | `http-mcp/test/helpers/overnight-ui-actors.mjs` | `fb490a14851bc378fa11ba2548e36d94480a9217` | verbatim |
 | `http-mcp/test/helpers/overnight-ui-browser.mjs` | `ea22e972f014b51adac4b358692952e397ca4a73` | verbatim |
 | `http-mcp/test/helpers/party-vet-fixture.mjs` | `7734d2e4d975a99a9bd05b9d5c9cb1202e060409` | verbatim |
+| `http-mcp/test/helpers/portal-auth-challenges.mjs` | `d11d7027a370aa502fbaa1be638d482a7e4d60bf` | added: shared test builder for portal login and link challenge messages using renderChallengeMessage and route binding fields |
 | `http-mcp/test/helpers/portal-auto-dom.mjs` | `f7711a43162e316b145aa9de78850fab53462484` | verbatim |
 | `http-mcp/test/helpers/portal-auto-harness.mjs` | `66db78a5fddd7d954b9e5e6f889aadfce3c1e8c5` | changed here after a verbatim import: supplies the browser's shared storage and the payment notes module, and can run the default page entry and a chosen payment network; then changed here: supplies the browser's lock manager. The fixture supplies complete terms, the saved approval, the approval text and the matching payment.; then changed here: accepts an optional purchase fixture and exposes a window event target; then changed here: it can run the page with the Start hooks and set what the page knows of its wallet profile; then changed here: supply sellerTextLine to portal VM contexts |
-| `http-mcp/test/helpers/portal-tp1.mjs` | `c7808b11e2eef6925d6b6a96b24c2a75a8618c81` | added: browser fixtures for approval, handoff and changes to the wallet network; then changed here: it can set what the page knows of its wallet profile; then changed here: scripted purchase view and challenge builders matching server fields and extension option for openPortal; then changed here: a saved approval keeps the key order of the scripted view, the sign-in, identity and protocol answers carry the server's fields, and one route serves a simulated purchase |
+| `http-mcp/test/helpers/portal-tp1.mjs` | `3430ae4c24fffce07a936edee8838a62237afdd1` | added: browser fixtures for approval, handoff and changes to the wallet network; then changed here: it can set what the page knows of its wallet profile; then changed here: scripted purchase view and challenge builders matching server fields and extension option for openPortal; then changed here: a saved approval keeps the key order of the scripted view, the sign-in, identity and protocol answers carry the server's fields, and one route serves a simulated purchase; then changed here: build authorize challenge messages with the shared portal auth challenge helper |
 | `http-mcp/test/helpers/public-sr2-projection-flow.mjs` | `808721834f1b1bc10178322f7f9c1ec2ef51cba8` | verbatim |
 | `http-mcp/test/helpers/publication-base-surface.mjs` | `b6e9d85e3cc610fb14eaadeadc2152dfc9afb00f` | verbatim |
 | `http-mcp/test/helpers/purchased-report-dom.mjs` | `4d3ed905bcb93e2c82e33a669c1008de7aa99c73` | verbatim |
