@@ -6,14 +6,21 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import fs, { existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
-import { writeBlocker } from '../../src/config.js';
-import { harness, keypair, readLedgerFile, ADDR_B, MockWallet, PASSPHRASE, type Harness } from '../helpers.js';
+import { Demos } from '@kynesyslabs/demosdk/websdk';
+import { Identities } from '@kynesyslabs/demosdk/abstraction';
+import { DemosChain, type Wallet } from '../../src/chain.js';
+import { keystoreLinked, writeBlocker } from '../../src/config.js';
+import { encryptMnemonic, writeKeystore } from '../../src/keystore.js';
+import { createLegacyWalletOpener } from '../../src/wallet-policy.js';
+import { harness, keypair, readLedgerFile, ADDR_B, MNEMONIC, MockWallet, PASSPHRASE, type Harness } from '../helpers.js';
 
 const DEM = 1_000_000_000n;
 const HASH = 'ab'.repeat(32);
@@ -66,7 +73,7 @@ async function approved(h: Harness, name = 'demos_tx_prepare', args: Record<stri
 const submit = async (h: Harness, name?: string, args?: Record<string, unknown>) => h.call('demos_tx_submit', await approved(h, name, args));
 
 /** Replaces one `node:fs` function in every module until the test ends or `restore` is called. */
-function replaceFs(t: TestContext, method: 'openSync' | 'closeSync' | 'unlinkSync' | 'fsyncSync' | 'lstatSync' | 'readFileSync' | 'writeFileSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
+function replaceFs(t: TestContext, method: 'openSync' | 'closeSync' | 'unlinkSync' | 'fsyncSync' | 'lstatSync' | 'statSync' | 'readFileSync' | 'writeFileSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
   const original = fs[method] as (...args: any[]) => any;
   const mock = t.mock.method(fs, method, (...args: any[]) => replacement(original, ...args));
   syncBuiltinESMExports();
@@ -122,6 +129,109 @@ function lockedAfterApproval(h: Locked): Locked {
     if (existsSync(h.lock)) assert.equal(readFileSync(h.lock, 'utf8'), '{"pid":1}', 'the other lock is untouched');
     return r;
   } };
+}
+
+const NONCE = 'getAddressNonce', MESSAGE = 'signMessage', PROOF = 'createWeb2ProofPayload', DOMAIN = 'createDomainProofPayload', CONFIRM = 'confirm', BROADCAST = 'broadcast';
+/**
+ * What comes right before each signature that the wallet key makes for a call: the read of the account number before a transaction, and
+ * the SDK's own signing call before anything else. `confirm` and `broadcast` each sign their login to the node.
+ */
+const SIGNATURES: Record<string, string[]> = {
+  'a payment': [NONCE, CONFIRM, BROADCAST],
+  'the payment to itself': [NONCE, CONFIRM, BROADCAST],
+  'an identity attestation': [NONCE, CONFIRM, BROADCAST],
+  'an identity proof text': [PROOF],
+  'an identity proof text for a domain': [DOMAIN],
+  'the check of a published proof': [PROOF],
+  'an offer': [MESSAGE],
+  'a Listing': [MESSAGE, MESSAGE],
+  'an accepted offer with its payment': [NONCE, CONFIRM, MESSAGE, BROADCAST],
+  'an accepted offer without a payment': [MESSAGE],
+};
+const DOMAIN_PROOF: (typeof PATHS)[number] = ['an identity proof text for a domain', (h) => submit(h, 'demos_identity_proof_payload', { context: 'domain', subject: 'example.com' }), []];
+
+/**
+ * The server on its real wallet opener, chain client and SDK, with a keystore file and a loopback node. Before signature number
+ * `loseBefore` (from 0) the lock file is replaced, as late as this test can: right before the SDK goes on to sign.
+ */
+async function onRealWallet(t: TestContext, loseBefore?: number) {
+  const steps: string[] = [], requests: string[] = [], sent = new Map<string, any>();
+  let signatures = 0, lock = '', skew = 0, writesAtLoss: number[] | null = null;
+  const writes = () => ['confirmTx', 'broadcastTx'].map((name) => requests.filter((one) => one === name).length);
+  const step = (name: string): void => {
+    if (steps.push(name) - 1 !== loseBefore) return;
+    unlinkSync(lock);
+    writeFileSync(lock, 'the other server');
+    writesAtLoss = writes();
+  };
+  const reads: Record<string, (data: any) => unknown> = {
+    getNetworkInfo: () => ({ forks: { osDenomination: { activated: true } } }),
+    getNetworkParameters: () => ({ networkFee: 1, rpcFee: 1, additionalFee: 0 }),
+    getLastBlockNumber: () => 100,
+    getAddressNonce: () => { step(NONCE); return 3; },
+    // The wallet looks for a payment that was not sent for a while. That time passes at once here.
+    getTransactionStatus: ({ hash }) => { if (sent.has(hash)) return { state: 'included', blockNumber: 101 }; skew += 60_000; return { state: 'unknown' }; },
+    getTxByHash: ({ hash }) => (sent.has(hash) ? { ...sent.get(hash), blockNumber: 101, status: 'confirmed' } : null),
+    confirmTx: (transaction) => ({ data: { valid: true, message: 'ok', gas_operation: null, transaction } }),
+    broadcastTx: (validity) => { const { transaction } = validity.response?.data ?? validity.data ?? validity; sent.set(transaction.hash, transaction); return 'accepted'; },
+  };
+  const node = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    if (request.method !== 'POST') return void response.end('ok');
+    const { method, params: [call] } = JSON.parse(body), name = method === 'nodeCall' ? call.message : call.extra;
+    requests.push(name);
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ result: 200, response: reads[name]?.(call.data) ?? null, require_reply: false, extra: '' }));
+  });
+  node.listen(0, '127.0.0.1');
+  await once(node, 'listening');
+  t.after(() => { node.closeAllConnections(); node.close(); });
+
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + skew);
+  for (const method of ['log', 'warn'] as const) t.mock.method(console, method, () => {});
+  const key = Object.getPrototypeOf((new Demos() as any).crypto), sign = key.sign;
+  t.mock.method(key, 'sign', function (this: unknown, ...args: unknown[]) { signatures++; return sign.apply(this, args); });
+  for (const [owner, names] of [[Demos.prototype, [CONFIRM, BROADCAST, MESSAGE]], [Identities.prototype, [PROOF, DOMAIN]]] as Array<[any, string[]]>) for (const name of names) {
+    const original = owner[name];
+    t.mock.method(owner, name, function (this: unknown, ...args: unknown[]) { step(name); return original.apply(this, args); });
+  }
+
+  let open!: () => Promise<Wallet>;
+  const h = await harness({}, { openWallet: () => open(), proofFetcher: { gist: async () => null, tweet: async () => null } });
+  t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
+  const keystorePath = join(h.config.stateDir, 'wallet.keystore.json');
+  writeKeystore(keystorePath, encryptMnemonic(MNEMONIC, PASSPHRASE, { N: 2 ** 14 }));
+  Object.assign(h.config, { keystorePath, keystorePassphrase: PASSPHRASE, mnemonicFile: undefined });
+  lock = `${realpathSync(keystorePath)}.purchase-lock`;
+  open = createLegacyWalletOpener(h.config, h.guard, new DemosChain(`http://127.0.0.1:${(node.address() as AddressInfo).port}`, h.guard));
+  const { address } = await open();
+  return { h: { ...h, wallet: { address } } as unknown as Locked, lock, steps, signatures: () => signatures, writes, writesAtLoss: () => writesAtLoss };
+}
+
+for (const [what, run] of [...PATHS, DOMAIN_PROOF]) {
+  const steps = SIGNATURES[what]!;
+  test(`${what} makes ${steps.length} signature${steps.length === 1 ? '' : 's'} with the real wallet, each right after a known step`, async (t) => {
+    const w = await onRealWallet(t);
+    const r = await run(w.h, 1);
+    assert.equal(r.isError, false, r.text);
+    assert.deepEqual([w.steps, w.signatures()], [steps, steps.length]);
+    assert.equal(existsSync(w.lock), false);
+  });
+  for (const [count, step] of steps.entries()) test(`${what} makes no signature after a lock that is replaced at its step ${count + 1}, ${step}`, async (t) => {
+    const w = await onRealWallet(t, count);
+    const r = await run(w.h, 1);
+    assert.deepEqual(w.steps.slice(0, count + 1), steps.slice(0, count + 1), 'control: the lock was replaced at this step');
+    assert.equal(w.signatures(), count, r.text);
+    assert.deepEqual(w.writes(), w.writesAtLoss(), 'the node gets nothing more');
+    // Until a transaction is signed the call is refused. After that its outcome is not known, and what it can cost stays charged.
+    const isSigned = steps[0] === NONCE && count > 0;
+    assert.equal(r.isError ? 'refused' : (r as any).json.status, !isSigned ? 'refused' : step === BROADCAST ? 'pending' : 'unknown', r.text);
+    assert.equal(w.h.ledger.spentToday() > 0n, isSigned, String(w.h.ledger.spentToday()));
+    assert.ok(r.text.includes(w.lock), r.text);
+    assert.equal(readFileSync(w.lock, 'utf8'), 'the other server');
+  });
 }
 
 test('the list of calls that use the wallet key is closed, and each one runs under the lock', () => {
@@ -378,6 +488,26 @@ test('a keystore reached through a linked folder is one keystore with one lock',
   const waiting = await approved(h);
   writeFileSync(h.lock, 'the other server');
   assert.match((await h.call('demos_tx_submit', waiting)).text, IN_USE);
+});
+
+test('a keystore with a second hard link, or with a count that cannot be read, takes no lock and signs nothing', async (t) => {
+  const h = await locked(t), real = realpathSync(h.key), second = join(h.config.stateDir, 'second.json');
+  const approval = await approved(h);
+  const refused = async (what: string) => {
+    const r = await h.call('demos_tx_submit', approval);
+    assert.equal(r.isError, true, `${what}: ${r.text}`);
+    assert.ok(r.text.includes(keystoreLinked(real)), `${what}: ${r.text}`);
+    assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false], what);
+  };
+  linkSync(h.key, second);
+  await refused('two names');
+  unlinkSync(second);
+  for (const [what, count] of [['a failed read', () => { throw Object.assign(new Error('synthetic refusal'), { code: 'EIO' }); }], ['no count', () => ({})], ['zero', () => ({ nlink: 0 })]] as const) {
+    const restore = replaceFs(t, 'statSync', (stat, path, ...rest) => (path === real ? count() : stat(path, ...rest)));
+    await refused(what);
+    restore();
+  }
+  assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'with one name the same approval still works');
 });
 
 /** What a server that was started while the lock was taken must say for as long as it runs. */

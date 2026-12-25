@@ -478,7 +478,7 @@ export function createPurchaseFactory(config, seams = {}) {
       internal.attach(attachment);
       const sdkAdmission = Object.freeze({ binding, currentLocal: owner.currentLocal }), authority = await nodeWallet.admitTp1Authority(sdkAdmission), feeCeilingOs = dacsClient.PAID_WRITE_FEE_CEILING_OS;
       if (!isText(feeCeilingOs) || !/^[1-9][0-9]*$/.test(feeCeilingOs) || BigInt(feeCeilingOs) !== OWNER_FEE_LIMIT_OS) throw invalid('feeCeilingOs');
-      const stopped = () => closer.closing() || guards.effectsStopped(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
+      const stopped = () => closer.closing() || guards.effectsStopped() || journal.isLockLost(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
       attemptStopped = stopped;
       const { nativeTransport } = await dacsClient.createKeylessSignedRelayTransport(sourceOptions);
       await ownResource(closer, 'nativeTransport', () => nativeTransport?.close?.());

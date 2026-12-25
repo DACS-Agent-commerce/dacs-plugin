@@ -6,13 +6,14 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { createHash, randomInt } from 'node:crypto';
 import { harness, MockWallet, keypair } from '../helpers.js';
-import { decryptKeystore, type KeystoreFile } from '../../src/keystore.js';
+import { withKeystoreLock } from '../../src/keystore-lock.js';
+import { decryptKeystore, writeKeystore, type KeystoreFile } from '../../src/keystore.js';
 import type { ProofFetcher, WalletFactory } from '../../src/onboard.js';
 
 async function approvedFund(h: Awaited<ReturnType<typeof harness>>) {
@@ -113,6 +114,19 @@ test('onboard: status walks the steps; wallet is created locally and the phrase 
     for (let i = 0; i + 4 <= words.length; i++) assert.ok(!out.includes(words.slice(i, i + 4).join(' ')));
   }
   await h.approval!.stop();
+});
+
+test('onboard: a new keystore of the wallet page or of the command line has one name and takes the wallet lock', async () => {
+  const h = await harness(NO_KEY, { approval: true, walletFactory: factory() });
+  await createWallet(h);
+  const fromPage = h.config.keystorePath!, written = join(h.config.stateDir, 'written.json');
+  writeKeystore(written, JSON.parse(readFileSync(fromPage, 'utf8')) as KeystoreFile);
+  for (const path of [fromPage, written]) {
+    assert.equal(statSync(path).nlink, 1, path);
+    const lock = `${realpathSync(path)}.purchase-lock`;
+    assert.deepEqual(await withKeystoreLock(path, async () => ({ held: existsSync(lock) })), { held: true }, path);
+    assert.equal(existsSync(lock), false, path);
+  }
 });
 
 test('onboard: not remembering the passphrase keeps it in memory only; deny creates nothing', async () => {

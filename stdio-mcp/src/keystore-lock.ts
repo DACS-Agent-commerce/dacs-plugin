@@ -1,8 +1,8 @@
 /** The lock both servers take before they buy or send: `<real path of the keystore>.purchase-lock`. */
 import { randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { ownKeystoreLock, walletInUse } from './config.js';
+import { keystoreLinked, ownKeystoreLock, walletInUse } from './config.js';
 
 const reason = (e: unknown): string => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
 
@@ -28,14 +28,25 @@ function removeIf(path: string, isOwn: () => boolean): void {
   }
 }
 
+/** Whether the keystore has exactly one hard link. Without a clear answer it has not. */
+function hasOneName(keystore: string): boolean {
+  try {
+    return statSync(keystore).nlink === 1;
+  } catch {
+    return false;
+  }
+}
+
 /** Makes and saves the lock file, or throws before anything is signed. */
 function take(keystorePath: string): { path: string; content: string } {
-  let path: string;
+  let keystore: string;
   try {
-    path = `${realpathSync(keystorePath)}.purchase-lock`;
+    keystore = realpathSync(keystorePath);
   } catch (cause) {
     throw new Error(`cannot resolve the keystore path (${reason(cause)}); nothing was signed`, { cause });
   }
+  if (!hasOneName(keystore)) throw new Error(keystoreLinked(keystore));
+  const path = `${keystore}.purchase-lock`;
   // The pid is a hint for the person who looks at the file. It never decides whether the lock still holds.
   const content = JSON.stringify({ server: 'demos-mcp', since: new Date().toISOString(), pid: process.pid, token: randomUUID() });
   let fd: number;

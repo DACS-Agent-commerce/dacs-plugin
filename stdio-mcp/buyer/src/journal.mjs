@@ -456,7 +456,12 @@ function isOpenFile(fs, fd, path) {
   } catch { return false; }
 }
 
-async function withWalletLock(fs, lockPath, fn) {
+/** Whether the keystore has exactly one hard link. A second name has a wallet lock of its own. Without a clear answer it has not. */
+function hasOneName(fs, keystore) {
+  try { return fs.statSync(keystore).nlink === 1; } catch { return false; }
+}
+
+async function withWalletLock(fs, {lock: lockPath, keystore}, fn) {
   // Only open() comes here from inside a held lock. Without whileLocked its work is synchronous, so it ends before the release.
   if (holding(lockPath)) return fn();
   const previous = queues.get(lockPath) ?? Promise.resolve();
@@ -465,13 +470,14 @@ async function withWalletLock(fs, lockPath, fn) {
   queues.set(lockPath, tail);
   await previous;
   try {
+    if (!hasOneName(fs, keystore)) throw journalError('keystore_hard_linked');
     let fd;
     try { fd = fs.openSync(lockPath, 'wx', 0o600); } catch (cause) {
       if (cause.code === 'EEXIST') throw journalError('journal_locked', cause);
       if (['EACCES', 'EPERM', 'EROFS'].includes(cause.code)) throw journalError('journal_folder_not_writable', cause);
       throw cause;
     }
-    const token = {held: true};
+    const token = {held: true, isOwn: () => isOpenFile(fs, fd, lockPath)};
     try {
       // The pid is a hint for the operator; the lock holds by the file existing.
       try { fs.writeSync(fd, JSON.stringify({pid: process.pid})); } catch { /* see above */ }
@@ -513,7 +519,8 @@ async function withWalletLock(fs, lockPath, fn) {
  *   frozen document after the directory sync.
  * - withLock(fn, {owner}): runs fn under the lock, reusing an explicit live owner when supplied.
  *   A new lock passes fn a capability only for an initialized journal. It expires on return.
- * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
+ * - isLive(owner) checks that capability, and each time that the lock path still names the held file. isInOwnerCallback(owner) also checks the async context.
+ * - isLockLost() is true while a capability is out and the lock path does not clearly name the held file.
  * - liveView() returns frozen entries and reservation state or throws purchase_lane_owner_required.
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
  * - updateApprovals(owner, transition, newPurchase, purchaseId) returns {revision, unchanged} or rejects on owner or record errors.
@@ -537,7 +544,7 @@ async function withWalletLock(fs, lockPath, fn) {
  * needs refuses purchase_history_full, and so does a further renewal of it.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
  * updates until a read has fsynced the journal and its directory and read the actual revision.
- * Refusals: journal_locked, journal_folder_not_writable, journal_update_not_locked, purchase_journal_unreadable,
+ * Refusals: keystore_hard_linked, journal_locked, journal_folder_not_writable, journal_update_not_locked, purchase_journal_unreadable,
  * purchase_journal_missing_reconciliation_required and the validateJournal codes.
  * `fsImpl` replaces node:fs for fault injection.
  */
@@ -549,7 +556,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (paths) return paths;
     let base;
     try { base = fs.realpathSync(keystorePath); } catch (cause) { throw journalError(INVALID, cause); }
-    paths = {journal: `${base}.purchases.json`, approvals: `${base}.purchase-approvals.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
+    paths = {keystore: base, journal: `${base}.purchases.json`, approvals: `${base}.purchase-approvals.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
     return paths;
   }
   function readDocument(p) {
@@ -610,7 +617,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
 
   async function open({whileLocked} = {}) {
     const p = resolvePaths();
-    return withWalletLock(fs, p.lock, async () => {
+    return withWalletLock(fs, p, async () => {
       if (uncertain) settle(p);
       const document = remember(fs.existsSync(p.journal) || fs.existsSync(p.marker) ? readDocument(p) : initialise(p));
       if (whileLocked) await whileLocked();
@@ -636,7 +643,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
 
     const p = resolvePaths();
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
-    return withWalletLock(fs, p.lock, async () => {
+    return withWalletLock(fs, p, async () => {
       if (uncertain) throw journalError(UNCERTAIN);
       const next = readDocument(p);
       if (expectedRevision === null || next.revision !== expectedRevision) throw journalError('purchase_journal_conflict');
@@ -675,7 +682,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   }
   let active;
   const writing = new AsyncLocalStorage();
-  const isLive = owner => !!active?.view && active.owner === owner;
+  const isLockLost = () => !!active && !active.token.isOwn();
+  const isLive = owner => !!active?.view && active.owner === owner && !isLockLost();
   const isInOwnerCallback = owner => isLive(owner) && active.token === heldLocks.getStore()?.get(paths.lock);
   // Lane writes require a live owner. Explicit revision checks also require its callback context.
   function requireOwner(owner, {ownerCode = 'purchase_lane_owner_required', inCallback = false} = {}) {
@@ -793,7 +801,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     const p = resolvePaths();
     // A nested callback that nobody awaits would keep running after the outer call removed the lock.
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
-    return withWalletLock(fs, p.lock, async () => {
+    return withWalletLock(fs, p, async () => {
       if (uncertain) settle(p);
       if (!fs.existsSync(p.journal) && !fs.existsSync(p.marker)) return fn();
       const view = viewOf(readDocument(p));
@@ -801,7 +809,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       try { return await fn(active.owner); } finally { active = undefined; }
     });
   }
-  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals,
+  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isLockLost, isInOwnerCallback, liveView, approvalView, updateApprovals,
     archiveApprovals, archivedApproval, releaseIssuedPayment, withdrawPaymentClaim});
 }
 

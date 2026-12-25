@@ -2,13 +2,14 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import {keystoreLinked} from '../../../dist/config.js';
 import {encryptMnemonic, writeKeystore} from '../../../dist/keystore.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {PASSPHRASE} from './keystore-lock-worker.mjs';
@@ -206,6 +207,21 @@ test('a purchase server whose keystore folder takes no file names the setting to
   assert.equal(purchase.stderr, 'Buyer startup refused: The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.\n');
   assert.deepEqual([readdirSync(w.dir).sort(), readdirSync(w.stateDir)], [before, []]);
   assert.deepEqual(w.node.writes(), [0, 0]);
+});
+
+test('a keystore with two hard links is refused by both servers with the same text, whichever name each one uses', LIMIT, async t => {
+  const w = await world(t), second = join(w.dir, 'second.keystore');
+  linkSync(w.key, second);
+  const server = await w.start('older', second), approval = await w.approved(server);
+  const before = readdirSync(w.dir).sort(), purchase = await w.startPurchaseServer();
+  assert.deepEqual([purchase.marker, purchase.status], [false, 1]);
+  assert.equal(purchase.stderr, `Buyer startup refused: ${keystoreLinked(realpathSync(w.key))}\n`);
+  const paid = await server.call('demos_tx_submit', approval);
+  assert.equal(paid.isError, true, paid.text);
+  assert.ok(paid.text.includes(keystoreLinked(realpathSync(second))), paid.text);
+  assert.deepEqual([readdirSync(w.dir).sort(), w.node.writes()], [before, [0, 0]], 'no lock, no marker, no signature');
+  rmSync(second);
+  assert.equal((await w.startPurchaseServer()).marker, true, 'the purchase server starts with one name');
 });
 
 for (const [when, name, writes] of [['before the signature', 'getAddressNonce', [0, 0]], ['after the signature', 'confirmTx', [1, 0]], ['during the broadcast', 'broadcastTx', [1, 1]]]) {
