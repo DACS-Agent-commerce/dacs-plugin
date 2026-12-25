@@ -108,8 +108,10 @@ export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
 export const keptTexts = (id, code) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_OPEN_TEXT, fixedRefusalText(code, null)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
-/** A view whose message says last that an amount stays reserved. The fixed text of a held purchase says it itself. */
-export const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : view.message === plainRefusal(HELD_UNMATCHED) ? view.message : `${view.message} ${KEPT}` });
+/** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
+const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
+/** A view whose message says last that an amount stays reserved, once. */
+export const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}` });
 /** The same view while `isReserved`. The amount of a paid purchase is spent and not reserved. */
 export const nameKept = (view, isReserved) => isReserved && view.status !== 'settled_verified' ? withKept(view) : view;
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */

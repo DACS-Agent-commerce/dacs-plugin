@@ -7,6 +7,7 @@ import { inspect } from 'node:util';
 import { createFactoryWorld, observed } from '../helpers/factory-world.mjs';
 
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
+const { endingTexts, KEPT, KEPT_AMOUNT_TEXT } = await import('../../src/outcomes.mjs');
 
 /** A world that notes each wallet session of its purchases. `events` has what happened, each with whether the wallet lock was held by that step. */
 async function notedWorld(t, options) {
@@ -89,6 +90,30 @@ for (const [name, declined, end, stages, sent] of [
     if (paying) assert.equal(paying.priceOs, BigInt(paying.operation.terms.price.amountOs));
   });
 }
+
+test('a declined payment page is answered with the text of the server, which names the reserved amount once, and the amount stays reserved', async t => {
+  const w = await createFactoryWorld(t, { answer: ({ number }) => number === 3 ? 'deny' : 'approve' }), tools = await w.serverTools();
+  const { structuredContent: view } = await tools('dacs_buy', w.request);
+  await Promise.allSettled(w.visits);
+  // The seller has the recorded order. A text of the server is a plain string here, and any other text would be an envelope.
+  const { purchaseId } = view, ended = endingTexts(purchaseId)[1], timesNamed = text => text.match(/amount reserved|reserved amount/g)?.length;
+  assert.equal(view.message, `${ended} ${KEPT_AMOUNT_TEXT}`);
+  assert.equal(timesNamed(view.message), 1);
+  assert.deepEqual([view.status, view.outcome.class, view.outcome.code, view.outcome.retry, view.next, view.labels.status], ['order_recorded_never_paid', 'readback-only', 'order_recorded_never_paid', 'none', 'none', ended]);
+
+  const rows = w.reserved(), effects = w.effects();
+  assert.deepEqual(rows.map(({ stage, released, settlements }) => [stage, released, settlements]), [['anchor', false, []], ['payment', false, []]]);
+  assert.equal(rows[1].remaining.priceOs, 2_500_000_000n);
+  for (const { parts, remaining } of rows) assert.deepEqual(remaining, parts);
+  assert.deepEqual([w.links.length, effects.transactions, effects.confirms, effects.broadcasts], [3, 1, 1, 1]);
+
+  // Later answers name it once too, and change nothing.
+  for (const [tool, args] of [['dacs_purchase_status', { purchaseId }], ['dacs_buy', w.request]]) {
+    const { structuredContent: later } = await tools(tool, args);
+    assert.deepEqual([later.purchaseId, later.status, later.message, timesNamed(later.message)], [purchaseId, view.status, `${ended} ${KEPT}`, 1], tool);
+  }
+  assert.deepEqual([w.reserved(), w.effects(), w.links.length], [rows, effects, 3]);
+});
 
 test('after a restart dacs_buy only reads a sent payment back: no wallet session, page, signature or send, and its amount is settled once', async t => {
   let isHidden = false;
