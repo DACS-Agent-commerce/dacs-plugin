@@ -92,6 +92,21 @@ const allowed = {
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},
   'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
+  // It gives the shipped entry an observed module for seven of its own imports. Each runs the real one.
+  'test/helpers/entry-observation/loader.mjs': {replaces: 'nothing: it notes what the shipped entry closes, and in which order',
+    names: ['../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
+      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs',
+      '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js'], preloads: []},
+  'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook and the observer',
+    names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', './hook.mjs', './network.mjs']},
+  // It wraps one export of eight modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
+  'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of eight modules of the purchase factory',
+    names: ['*?part=*', '../../src/runtime.mjs', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
+      './wallet-journal.mjs', './wallet-seam.mjs', '?part=', 'buildPurchaseService', 'createApprovalGuard', 'createBuyerAdapter',
+      'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
+  // Only a child of the network record's test loads it.
+  'test/helpers/pin-record-hook.mjs': {replaces: "the client's approved network record, for the buyer's two readers of it",
+    names: ['../../src/admission.mjs', '../../src/guards.mjs', '../fixtures/pin-*.mjs', '@kynesyslabs/dacs/wire'], preloads: []},
   // It appends one call to two files of the wallet SDK and returns every other module as it was loaded.
   'test/buyer/key-call-probe.mjs': {replaces: "the key entries of the wallet SDK's two signing classes, to count their calls",
     names: ['/@kynesyslabs/demosdk/build/', 'Cryptography', 'Demos', 'encryption/Cryptography.js', 'utf8', 'websdk/demosclass.js'],
@@ -105,9 +120,19 @@ const allowed = {
   'test/helpers/keystore-sign-hook.mjs': {replaces: "one line of the installed client's signing gate, to count ordinary messages",
     names: ['./effect-boundary.mjs', './test-counts.mjs', '@kynesyslabs/dacs-client/node-wallet', 'module',
       'signature = await signer.sign(bytes, { signal });', 'utf8'], preloads: []},
-  // The last preload is a copy of the signature hook beside another client.
-  'test/buyer/counts-helper.test.mjs': {replaces: 'nothing itself: it starts children with the node hook and the signature hook',
-    names: [], preloads: ['../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', 'keystore-sign-hook.mjs']},
+  // It finds its place in the wrapper through a function, so `names` does not list the head of `stage` that it looks for.
+  'test/helpers/entry-observe-hook.mjs': {replaces: "the head of `stage` in the built wrapper and the client's seller connector, both to record a call before it runs",
+    names: ['../../../dist/server.js', './dacs/', './seller-https-connector.mjs', './test-counts.mjs', '?observe=send', '@kynesyslabs/dacs-client',
+      'module', 'seller', 'staging', 'utf8'], preloads: []},
+  // The last two preloads are copies of the signature hook and the observe hook beside another client and another wrapper. The helper that takes a
+  // registration off again is handed on with that registration's name, so `preloads` does not list it.
+  'test/buyer/counts-helper.test.mjs': {replaces: 'nothing itself: it starts children with the node hook, the signature hook and the observe hook',
+    names: [], preloads: ['../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', '../helpers/entry-observe-hook.mjs',
+      'keystore-sign-hook.mjs', 'entry-observe-hook.mjs']},
+  // A hook for the client's seller connector does not exist yet. It gets its own line in the loader and its own preload here.
+  'test/buyer/entry-fixture-loader.mjs': {replaces: 'nothing itself: it starts an entry with the activation hook, the node hook, the signature hook and the observe hook',
+    names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', '../helpers/entry-observe-hook.mjs']},
+  'test/buyer/entry-fixture.test.mjs': {replaces: 'nothing: it reads the order of the preloads that the loader gives', names: [], preloads: []},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
   // It names the scanned words and starts the children below.
   [self]: {replaces: 'nothing'},

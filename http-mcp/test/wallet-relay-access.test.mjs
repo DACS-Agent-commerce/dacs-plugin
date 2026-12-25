@@ -12,6 +12,8 @@ import { pathToFileURL } from 'node:url';
 
 const client = await import('@kynesyslabs/dacs-client');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
+const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { openDatabase } = await import('../src/store/database.mjs');
 const { RELAY_LIVE_LIMIT, RELAY_PHASES, RelayAccessError, createRelayAccess } = await import('../src/wallet/relay-access.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
@@ -45,7 +47,7 @@ const readFromRetainedRecord = answer => answer.status === 200 && answer.body.ha
 async function bound(t) {
   fixture ??= await signedCreate();
   const admitted = [], selected = [];
-  const routerFactories = { portal(options) {
+  const routerFactories = { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter, portal(options) {
     return createPortalRouter({ ...options,
       relayAccess: { ...options.relayAccess, admit(input) { admitted.push(input.phase); return options.relayAccess.admit(input); } },
       nativeTransportFor(...args) { selected.push(args[0].operationId); return options.nativeTransportFor(...args); } });

@@ -8,7 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { act, assertNoEffect, routeInventory, said, snapshot, toolInventory, twoTenants, withoutEffect } from './helpers/two-tenants.mjs';
+import { act, assertNoEffect, post, routeInventory, said, snapshot, tenant, toolInventory, twoTenants, withoutEffect } from './helpers/two-tenants.mjs';
+import express from 'express';
 import { startHarness } from './helpers/harness.mjs';
 import { savedPurchase } from './helpers/saved-purchase.mjs';
 import { LISTING, SELLER, admittedSessionWorld } from './helpers/admitted-session.mjs';
@@ -16,6 +17,8 @@ import { loadedOn, routedFetch, tp1Node } from './helpers/switch-on-world.mjs';
 import { START_ROUTES } from './helpers/start-routes.mjs';
 import { BINDING_PATH, RPC_PATH, nodeRead, openHeldTransport, readback, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
+import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createWalletRpcRouter } from '../src/portal/wallet-rpc.mjs';
 import { RELAY_ACCESS_HEADER, createRelayAccess } from '../src/wallet/relay-access.mjs';
@@ -59,6 +62,8 @@ const ROUTES = [
   ...rows('start', APPROVAL, START_ROUTES.map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('create', APPROVAL, ['challenge', 'claim', 'pass', 'resume'].map((action) => `POST ${CREATE}/${action}`)),
   ...rows('evidence', EVERY, ['journal', 'result', 'retire'].map((action) => `POST ${CREATE}/${action}`)),
+  // The rate limiter across the MCP, portal API, authorization and OAuth paths.
+  ...rows('public', EVERY, ['USE /mcp', 'USE /oauth', 'USE /portal/api', 'USE /portal/authorize']),
   // The error answers of the two CREATE routers.
   ...rows('public', EVERY, [`USE ${CREATE}`]),
   ...rows('public', APPROVAL, [`USE ${CREATE}`]),
@@ -68,6 +73,49 @@ const actionsOf = (cell, kinds) => ROUTES.filter(([line, kind, cells]) => kinds.
 const SCOPED = ['purchase read', 'purchase action', 'start', 'create', 'evidence'];
 
 const TOOLS = ['cancel_wallet_handoff', 'get_account_status', 'get_identities', 'get_listing', 'get_profile', 'get_purchase_status', 'prepare_purchase', 'search_agents', 'start_identity_action', 'start_wallet_link', 'verify_deal'];
+
+test('the route inventory sees lists of paths and patterns, and fails on any route it cannot read', () => {
+  const noop = (_req, _res, next) => next();
+  const sample = express();
+  const listed = express.Router(), patterned = express.Router(), mixed = express.Router();
+  listed.get('/item', noop);
+  patterned.post('/step', noop);
+  mixed.get('/leaf', noop);
+  sample.use(['/first', '/second'], listed);
+  sample.use(['/limit-a', '/limit-b'], noop);
+  sample.use(/^\/pattern/, patterned);
+  sample.use(/^\/guard/, noop);
+  sample.use(['/mix-a', /^\/mix-b/], mixed);
+  sample.get(/^\/direct/, noop);
+  sample.get(['/shared-a', /^\/shared-b/], noop);
+  assert.deepEqual(routeInventory(sample), [
+    'GET /^\\/direct/',
+    'GET /^\\/mix-b//leaf',
+    'GET /^\\/shared-b/',
+    'GET /first/item',
+    'GET /mix-a/leaf',
+    'GET /second/item',
+    'GET /shared-a',
+    'POST /^\\/pattern//step',
+    'USE /^\\/guard/',
+    'USE /limit-a',
+    'USE /limit-b',
+  ]);
+
+  // A layer with a path that was not recorded, a mounted sub-app and a route with an unreadable path all fail.
+  const unrecorded = express();
+  unrecorded.router.stack.push({ handle: noop, slash: false, name: 'unrecorded' });
+  assert.throws(() => routeInventory(unrecorded), /unreadable/);
+
+  const nestedApp = express(), childApp = express();
+  childApp.get('/hidden', noop);
+  nestedApp.use(childApp);
+  assert.throws(() => routeInventory(nestedApp), /unreadable/);
+
+  const badRoute = express();
+  badRoute.router.stack.push({ route: { path: {}, methods: { get: true } } });
+  assert.throws(() => routeInventory(badRoute), /unreadable/);
+});
 
 test('the tenant matrix matches each purchase and intent composition', async (t) => {
   for (const cell of EVERY) {
@@ -329,7 +377,7 @@ test('the same idempotency key makes one purchase for each buyer, and each tenan
 async function directRelay(t) {
   let requestAccount;
   const clock = testClock(Date.now());
-  const h = await startHarness({ env: RATE, appOptions: { routerFactories: { portal(options) {
+  const h = await startHarness({ env: RATE, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter, portal(options) {
     ({ requestAccount } = options);
     // One more route, which sets a cookie of its own and then asks for the account.
     const router = createPortalRouter(options);
@@ -337,6 +385,10 @@ async function directRelay(t) {
       res.append('set-cookie', 'own=1; Path=/');
       await requestAccount(req, res).catch(() => {});
       res.end();
+    });
+    router.post('/portal/api/test-account', async (req, res) => {
+      try { res.json({ account: await requestAccount(req, res) }); }
+      catch (error) { res.status(404).json({ error: error.code }); }
     });
     return router;
   } } } });
@@ -420,6 +472,18 @@ test('the native relay takes a capability only with a sign-in of its own buyer',
     await admitted(a.bearer());
   });
 
+  await t.test('no operation that is not a purchase', async () => {
+    const { db } = h.app, setKind = db.prepare("UPDATE operations SET kind = ? WHERE id = 'pur_of_a'");
+    setKind.run('identity');
+    try {
+      await refused(...read(a), a.capability, a.bearer());
+      await refused(RPC_PATH, nodeRead, a.capability, a.bearer());
+    } finally {
+      setKind.run('purchase');
+    }
+    await admitted(a.bearer());
+  });
+
   await t.test('no router without the lookup, the purchases or the accounts', () => {
     const options = { config: h.config, nativeTransport: held.transport, relayAccess, requestAccount, operations: h.app.services.ops, accounts: h.app.services.accounts };
     createWalletRpcRouter(options);
@@ -494,5 +558,27 @@ test('the account lookup of a relay request leaves no cookie and writes no row',
   for (const cookie of [stale, live]) {
     const answer = await fetch(`${h.origin}/portal/api/test-cookie`, { method: 'POST', headers: { cookie } });
     assert.deepEqual(answer.headers.getSetCookie(), ['own=1; Path=/']);
+  }
+});
+
+test('the account lookup refuses an account that no longer exists', async (t) => {
+  const { h, a } = await directRelay(t), gone = await tenant(h);
+  const cookies = (buyer) => ({ cookie: buyer.jar.header(h.origin + '/portal/api') });
+  const ask = (headers) => withoutEffect(h, undefined, 'account lookup', async () => {
+    const answer = await post(h, '/portal/api/test-account', {}, headers);
+    assert.deepEqual(answer.headers.getSetCookie(), []);
+    return said(answer);
+  });
+  assert.deepEqual(await ask({}), { status: 200, body: { account: null } });
+  for (const headers of [gone.bearer(), cookies(gone), { ...gone.bearer(), ...cookies(gone) }]) {
+    assert.deepEqual(await ask(headers), { status: 200, body: { account: gone.accountId } });
+  }
+  h.app.db.prepare('DELETE FROM wallets WHERE account_id = ?').run(gone.accountId);
+  h.app.db.prepare('DELETE FROM accounts WHERE id = ?').run(gone.accountId);
+  for (const headers of [gone.bearer(), cookies(gone), { ...gone.bearer(), ...cookies(gone) }, { ...a.bearer(), ...cookies(gone) }, { ...gone.bearer(), ...cookies(a) }]) {
+    assert.deepEqual(await ask(headers), { status: 404, body: { error: 'not_found' } });
+  }
+  for (const headers of [a.bearer(), cookies(a)]) {
+    assert.deepEqual(await ask(headers), { status: 200, body: { account: a.accountId } });
   }
 });

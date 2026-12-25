@@ -3,7 +3,7 @@
 // before createApp and is then the app's only one. The node is a scripted double on an .invalid origin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -20,6 +20,7 @@ import { createApp } from '../src/app.mjs';
 import { INSTRUCTIONS } from '../src/mcp/server.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
 import { openDurableWalletJournal, walletLane, walletLaneKey } from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -143,10 +144,11 @@ test('after a startup binding that timed out, the evidence ports build the recor
 });
 
 test('the portal and CREATE routers are built with the switch-on route inputs themselves, which share the process\'s one relay capability store', async (t) => {
-  const captured = {};
+  const captured = { evidence: [] };
   const routerFactories = {
     portal: (options) => { captured.portal = options; return createPortalRouter(options); },
     agreementCreate: (options) => { captured.agreementCreate = options; return createAgreementCreateRouter(options); },
+    evidence: (options) => { captured.evidence.push(options); return createAgreementCreateEvidenceRouter(options); },
   };
   const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { routerFactories } });
   const { switchOn } = h.app.services;
@@ -156,6 +158,21 @@ test('the portal and CREATE routers are built with the switch-on route inputs th
   assert.ok(switchOn.relayAccess, 'the process has a relay capability store');
   assert.equal(captured.portal.relayAccess, switchOn.relayAccess);
   assert.equal(captured.agreementCreate.relayAccess, switchOn.relayAccess);
+  assert.equal(captured.evidence.length, 1);
+});
+
+test('createApp refuses a router factory map that is missing a router, has one that is not a function or names an unknown one, before it opens anything', async (t) => {
+  let called = 0;
+  const wrapped = (factory) => (options) => { called += 1; return factory(options); };
+  const portal = wrapped(createPortalRouter), agreementCreate = wrapped(createAgreementCreateRouter), evidence = wrapped(createAgreementCreateEvidenceRouter);
+  const maps = [[{ agreementCreate, evidence }, 'portal'], [{ portal, evidence }, 'agreementCreate'], [{ portal, agreementCreate }, 'evidence'], [{ portal, agreementCreate, evidence: 'x' }, 'evidence'],
+    [{ portal, agreementCreate, evidence, extra: () => {} }, 'extra'], [null, 'routerFactories'], [[portal, agreementCreate, evidence], 'routerFactories'], [Object.create({ portal, agreementCreate, evidence }), 'routerFactories']];
+  for (const [routerFactories, name] of maps) {
+    const config = directConfig(t), node = tp1Node();
+    await assert.rejects(createApp({ config, fetchImpl: routedFetch(node), logger: createLogger({ level: 'error', sink: () => {} }), routerFactories }), { name: 'TypeError',
+      message: `createApp routerFactories needs exactly the portal, agreementCreate and evidence functions; ${name} is missing, not a function or unknown` });
+    assert.deepEqual([called, existsSync(config.databasePath), readdirSync(config.dataDir), node.reads], [0, false, [], []], name);
+  }
 });
 
 test('with the switch on, the CREATE delivery gate reads KILL on every call: present answers writes_stopped, absent leaves the purchase hold, and a failed startup binding answers its own code', async (t) => {
@@ -227,7 +244,7 @@ test('one facade reaches services, both routers and the evidence ports, and the 
   const routes = [];
   const capture = factory => options => { routes.push(options.purchases); return factory(options); };
   const { h, user, factories, purchases, ops } = await buyerApp(t, {
-    routerFactories: { portal: capture(createPortalRouter), agreementCreate: capture(createAgreementCreateRouter) },
+    routerFactories: { portal: capture(createPortalRouter), agreementCreate: capture(createAgreementCreateRouter), evidence: createAgreementCreateEvidenceRouter },
   });
   const { switchOn } = h.app.services;
   assert.equal(routes.length, 2);

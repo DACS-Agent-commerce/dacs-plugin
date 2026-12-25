@@ -70,6 +70,13 @@ export function recordUnexpectedRequest(name) {
   saveCounts();
 }
 
+/** Says that `network`, `staging` or `seller` events are recorded from now on. */
+export function armBuyerTestEvents(name) {
+  if (path === undefined) throw new Error('test counts are not open');
+  log.armed[name] = true;
+  save(`${path}.events`, log);
+}
+
 /** Adds one event to the list under the next number. A list over its limit ends the process. */
 export function recordBuyerTestEvent(event) {
   if (path === undefined) throw new Error('test counts are not open');
