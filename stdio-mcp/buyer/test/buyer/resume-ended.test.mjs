@@ -48,6 +48,18 @@ test('a close or a read that fails changes no answer, and the next continuation 
   assert.deepEqual([(await resume(world, id)).value, openOf(await recordsOf(world, id)), (await world.saved(id)).held], [first.value, [], ['anchor']]);
 });
 
+test('a stop that appears after the first look at an ended purchase closes and frees nothing, and the next continuation finishes it', async t => {
+  const { world, id, counts } = await endedOn(t, 'payment'), before = await standing(world, id), from = [...counts(), world.count('reconciliation.run')];
+  let locks = 0;
+  world.on('journal.withLock', run => { if (++locks === 2) world.stop('closing'); return run(); });
+  const { code, value } = await resume(world, id);
+  world.on('journal.withLock');
+  world.stop(null);
+  assert.deepEqual([code, value.status, locks], [null, 'order_recorded_never_paid', 2]);
+  assert.deepEqual([[...counts(), world.count('reconciliation.run')], await standing(world, id)], [from, before]);
+  assert.deepEqual([(await resume(world, id)).code, openOf(await recordsOf(world, id)), (await world.saved(id)).held], [null, [], ['anchor']]);
+});
+
 test('an end that the saved purchase does not prove closes nothing', async t => {
   const { world, id } = await endedOn(t, 'payment');
   const handedOut = operation => { operation.state.protocol.nativePaymentLaneIssued = true; }, stillOpen = operation => { operation.status = 'awaiting_approval'; };
