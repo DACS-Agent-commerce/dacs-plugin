@@ -62,6 +62,26 @@ const reachedLedger = (records, row) => row.key === stageKey(row.purchaseId, row
 /** Whether this row belongs to the unsent Start release, which writes the prefix in both of its IDs. */
 const isUnsentRelease = row => row.intentId.startsWith(UNSENT) && row.settlementId.startsWith(UNSENT);
 
+const ASKED = 'protocol_wallet_anchor_intent', NOT_ISSUED = 'protocol_wallet_anchor_not_issued', RELEASE_REFUSED = 'protocol_wallet_anchor_release_refused';
+const filled = v => typeof v === 'string' && v.length > 0;
+/**
+ * Whether a purchase's whole history proves that no order record was given out: it has no gap, and every order record that the client asked
+ * for has its own later record of that, for the same address and Agreement hash. A refused release of the plan says nothing either way.
+ * Any other event of this family, and any value that is missing or malformed, leaves it unproven.
+ */
+export function noneGivenOut(history) {
+  const open = [];
+  return Array.isArray(history) && history.every((event, n) => {
+    const {seq, type, data} = event ?? {};
+    if (seq !== n + 1 || !filled(type)) return false;
+    if (!type.startsWith('protocol_wallet_anchor_') || type === RELEASE_REFUSED) return true;
+    if (!filled(data?.logicalAddress) || !filled(data.agreementHash)) return false;
+    const scope = JSON.stringify([data.logicalAddress, data.agreementHash]), at = open.indexOf(scope);
+    if (type === ASKED) return open.push(scope) > 0;
+    return type === NOT_ISSUED && at >= 0 && open.splice(at, 1).length === 1;
+  }) && open.length === 0;
+}
+
 function refuse(code = INVALID, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
 }
@@ -711,24 +731,35 @@ export function createReservationLane(options) {
     return readBack();
   }
 
-  /** The trusted reader's proof that the Start ended with no wallet anchor attempt and Approval 1 closed at that revision. */
+  /**
+   * The proof, all read now, that the Start ended, that none of its order records was given out, that nothing of its payment was approved, and
+   * that Approval 1 is closed at that revision. The trusted reader gives the purchase, the journal the approvals.
+   */
   function proveUnsent(owner, {purchaseId, operationId, bindingClosedRevision}, floor, statuses = TERMINAL) {
-    let proof;
-    try { proof = options.readUnsentStart(owner, purchaseId); } catch (cause) { refuse(UNPROVEN, cause); }
-    const {operation, history, approval1} = proof ?? {};
+    let proof, second, slots;
+    try {
+      proof = options.readUnsentStart(owner, purchaseId);
+      const {approvals, useIntents} = journal.approvalView(owner);
+      second = approvals[purchaseId]?.[2];
+      slots = useIntents[purchaseId] ?? {};
+    } catch (cause) { refuse(UNPROVEN, cause); }
+    const {operation, history, approval1} = proof ?? {}, slot = slots['1:anchor-create'];
     const protocol = operation?.state?.protocol;
-    if (operation?.id !== operationId || !statuses.includes(operation.status) || !plain(protocol) ||
-        (Object.hasOwn(protocol, 'walletAnchor') ? protocol.walletAnchor !== null : 'walletAnchor' in protocol) ||
+    if (second || slots['2:payment'] || (slot !== undefined && slot?.writeState !== 'approved') || !noneGivenOut(history) ||
+        operation?.id !== operationId || !statuses.includes(operation.status) || !plain(protocol) ||
+        // The client saves a cancel and an expiry each with an event of that name. A rejected Agreement has no event of its own.
+        (operation.status !== 'agreement_rejected' && !history.some(e => e.type === operation.status)) ||
+        // It saves an explicit null when it drops a request.
+        (Object.hasOwn(protocol, 'walletAnchor') ? protocol.walletAnchor !== null : 'walletAnchor' in protocol || history.some(e => e.type === ASKED)) ||
         protocol.stage === 'agreement-anchored' || protocol.agreement !== undefined || !Array.isArray(protocol.attempts) ||
-        protocol.attempts.some(a => a?.outcome === 'anchored') || !Array.isArray(history) || history.length < Math.max(floor, 1) ||
-        history[0]?.type !== 'created' || history.some((e, n) => e?.seq !== n + 1 || /^protocol_wallet_anchor_/.test(e.type) ||
-          (e.type === 'protocol_agreement' && e.data?.outcome === 'anchored')) ||
+        protocol.attempts.some(a => a?.outcome === 'anchored') || history.length < Math.max(floor, 1) ||
+        history[0].type !== 'created' || history.some(e => e.type === 'protocol_agreement' && e.data?.outcome === 'anchored') ||
         !isDeepStrictEqual(approval1, {purchaseId, operationId, closed: true, revision: bindingClosedRevision}) ||
         bindingClosedRevision > journal.liveView().revision) refuse(UNPROVEN);
     return history.length;
   }
   /**
-   * Frees both stages of a Start that ended before any anchor attempt, on durable proof only. Writes both intents,
+   * Frees both stages of a Start that ended and gave out no order record, on durable proof only. Writes both intents,
    * settles each missing stage to zero with release, then marks both done; a proved repeat finishes or returns the pair.
    * When reconciliation already freed the anchor stage as `revoked`, frees the remaining payment stage by the same proof.
    */

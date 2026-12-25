@@ -1266,7 +1266,7 @@ test('a legacy reservation and a buyer cannot spend the same remaining limit', a
 
 /** The durable proof of a Start that ended without a send, and the release it allows. */
 const unsentProof = (w, id) => ({operation: {id: binding(id, 'anchor').operationId, status: 'cancelled', state: {protocol: {stage: 'identity', listing: {}, attempts: []}}},
-  history: [{seq: 1, type: 'created'}], approval1: {purchaseId: id, operationId: binding(id, 'anchor').operationId, closed: true, revision: w.closedAt}});
+  history: [{seq: 1, type: 'created'}, {seq: 2, type: 'cancelled'}], approval1: {purchaseId: id, operationId: binding(id, 'anchor').operationId, closed: true, revision: w.closedAt}});
 const releaseUnsent = (w, id) => w.wallet.journal.withLock(owner => {
   w.closedAt ??= w.wallet.journal.liveView().revision;
   return w.wallet.lane.releaseUnsentStart(owner, {purchaseId: id, operationId: binding(id, 'anchor').operationId, bindingClosedRevision: w.closedAt});

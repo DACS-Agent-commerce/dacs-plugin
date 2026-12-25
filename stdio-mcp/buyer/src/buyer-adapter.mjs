@@ -12,6 +12,7 @@ import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLi
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
 import { PAYMENT_OUT, PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
+import { noneGivenOut } from './reservation-lane.mjs';
 import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 import { createStartResume } from './start-resume.mjs';
 
@@ -353,10 +354,7 @@ const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreemen
 const KEPT_REFUSALS = Object.freeze({ agreementBeginAccept: ({ sessionBegin }) => sessionBegin?.refusal, agreementDelegation: ({ sessionDelegation }) => sessionDelegation?.bootstrapRefusal,
   agreementIdentityAccept: ({ sessionDelegation }) => sessionDelegation?.identityRefusal });
 const LOCAL_START_REFUSALS = new WeakSet();
-const unsentText = (code, ending, isLocal) => {
-  const base = isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
-  return ending?.reservation && !['released', 'none'].includes(ending.reservation) ? `${base} ${KEPT}` : base;
-};
+const unsentText = (code, isLocal) => isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
 /** Fixed Start-step sentences allowed for a projected view state, each also with KEPT behind it. Local-only refusal sentences require a locally produced view. */
 export function startOwnTexts({ code, view, source } = {}) {
   if (!view) return [];
@@ -383,7 +381,7 @@ export function startOwnTexts({ code, view, source } = {}) {
  * too, and its reservation stays. In every other case nothing is changed and nothing is sent again; reading back an issued CREATE is not
  * implemented here.
  */
-function createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock }) {
+function createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock, isKept }) {
   const isOver = purchaseId => ENDED.includes(readers.operation(purchaseId).status), codeOf = error => typeof error?.code === 'string' ? error.code : 'buyer_operation_refused';
   const slotOf = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT], isStopped = stopGuard(() => guards.effectsStopped());
   const anchorEventsOf = purchaseId => (historyOf(readers, purchaseId) ?? refuse(UNPROVEN)).filter(({ type }) => type.startsWith('protocol_wallet_anchor_'));
@@ -417,16 +415,10 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
 
   /** Throw unless everything saved proves that no CREATE of this purchase was issued and that nothing of its payment began. */
   function requireUnsent(owner, purchaseId) {
-    const { walletAnchor, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId), asked = [];
+    const { walletAnchor, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId);
     demand(!walletAnchor && !agreement && (!slot || slot.writeState === 'approved') && !journal.approvalView(owner).approvals[purchaseId]?.[2]
       && !journal.liveView().reservations.some(row => row.purchaseId === purchaseId && row.stage === 'payment' && row.binding), UNPROVEN);
-    demand(historyOf(readers, purchaseId)?.every(({ seq }, i) => seq === i + 1), UNPROVEN);
-    for (const { type, data: { logicalAddress, agreementHash } } of anchorEventsOf(purchaseId)) {
-      const scope = `${logicalAddress} ${agreementHash}`, at = asked.indexOf(scope);
-      if (type === ASKED) asked.push(scope);
-      else if (type === NOT_ISSUED) { demand(at >= 0, UNPROVEN); asked.splice(at, 1); } else demand(type === RELEASE_REFUSED, UNPROVEN);
-    }
-    demand(!asked.length, UNPROVEN);
+    demand(noneGivenOut(historyOf(readers, purchaseId)), UNPROVEN);
   }
   /**
    * End a Start that sent nothing: proof, cancel, retire the wallet's unused plan, proof again, close Approval 1, free both stages. Each step
@@ -632,13 +624,13 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
       // A step that also fails while it closes still answers with its view.
     }).catch(error => unopened ?? Promise.reject(error));
     const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
-    // The frame reserved both stages before its work, and only an ending frees them.
-    if (!ending) return view.outcome.class === 'progress' && view.status === 'awaiting_approval' ? view : withKept(view);
-    const kept = ending.reservation && !['released', 'none'].includes(ending.reservation);
-    if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...(kept ? withKept(view) : view), diagnostics: ending });
+    // The frame reserved both stages before its work, and only an ending frees them. The ledger says what is still reserved.
+    const withLedger = shown => isKept(purchaseId) ? withKept(shown) : shown;
+    if (!ending) return view.outcome.class === 'progress' && view.status === 'awaiting_approval' ? view : withLedger(view);
+    if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...withLedger(view), diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
     const isLocal = !isSellerAnswer(clientResult);
-    const endedView = Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending, isLocal), diagnostics: ending });
+    const endedView = Object.freeze({ ...withLedger({ ...view, message: unsentText(code, isLocal) }), outcome, next: 'none', diagnostics: ending });
     if (isLocal) LOCAL_START_REFUSALS.add(endedView);
     return endedView;
   }
@@ -668,7 +660,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation.heldStep(id) });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
-  const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock });
+  const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock, isKept: id => isKept(id) });
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
   const asking = new Set(), paying = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
   function moveIdFor(purchaseId) {
