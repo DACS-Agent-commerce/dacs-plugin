@@ -4,9 +4,6 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDirectDriver } from './helpers/create-journal-driver.mjs';
-import { openServedPage, signedAnswers, start } from './helpers/served-start.mjs';
-import { deferred, mountHookedPurchasePage, observeGate, observeStage5 } from './helpers/agreement-request-start.mjs';
 
 const [
   { canonicalize, sha256Hex },
@@ -21,7 +18,9 @@ const [
   { transport: tp1Transport },
   { createFakeClock },
   { validateMnemonic },
-  { createSdkWalletSession, EmbeddedWalletError },
+  { createDirectDriver, createSdkWalletSession, EmbeddedWalletError },
+  { openServedPage, signedAnswers, start },
+  { deferred, mountHookedPurchasePage, observeGate, observeStage5 },
 ] = await Promise.all([
   import('@kynesyslabs/dacs'),
   import('../public/portal/embedded-wallet/bounded-http.mjs'),
@@ -36,6 +35,8 @@ const [
   import('./helpers/wallet-fence-doubles.mjs'),
   import('../public/portal/embedded-wallet/demos-runtime.mjs'),
   import('./helpers/create-journal-driver.mjs'),
+  import('./helpers/served-start.mjs'),
+  import('./helpers/agreement-request-start.mjs'),
 ]);
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
