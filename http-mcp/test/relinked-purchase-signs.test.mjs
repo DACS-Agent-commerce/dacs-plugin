@@ -22,7 +22,16 @@ const pause = (w, id) => w.h.app.db.prepare("INSERT INTO stop_suspensions (opera
 
 test('after the same wallet is linked again, a purchase with a sign of a payment beside its status stays as it is', async (t) => {
   const approved = (w) => committedOrder(w, 'first', 'approved'), unfetched = (w) => w.issued('first');
+  // The payment of a marked handout that got no grant: the lane reads as unsigned, so its saved coordinates are the one sign of it.
+  const marked = async (w) => {
+    const order = await w.handedOut('first');
+    w.h.app.db.prepare("DELETE FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay'").run(order.id);
+    w.saveCommitment(order, 'approved');
+    assert.equal(w.laneOf(order), 'unsigned');
+    return order;
+  };
   const signs = {
+    'the saved payment of a marked handout that got no grant': [marked, () => {}],
     'a grant of its payment that no wallet request signed': [approved, (w, order) => saveGrant(w, order, 'pay', 'unsigned')],
     'a grant of its payment that a wallet request signed': [approved, (w, order) => saveGrant(w, order, 'pay', 'signed')],
     'the event of a handed-out payment': [approved, (w, order) => { w.h.app.services.ops.record(order.id, 'payment_handoff', {}); }],
