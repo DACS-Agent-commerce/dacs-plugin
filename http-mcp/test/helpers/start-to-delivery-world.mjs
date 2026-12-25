@@ -66,8 +66,9 @@ export async function relinkWallet(h, { wallet }, to) {
 
 /** Starts the world at an https public origin with one linked buyer. `settings` and `appOptions` are those of the payment world. */
 export async function startToDeliveryWorld(t, { settings, appOptions } = {}) {
-  const { mnemonic, wallet } = await phraseWallet();
-  const w = await declinedPaymentWorld(t, { settings: { ...AT_ORIGIN, ...settings }, appOptions, async link({ h }) {
+  // The app reads this object at every start.
+  const { mnemonic, wallet } = await phraseWallet(), configured = { ...AT_ORIGIN, ...settings };
+  const w = await declinedPaymentWorld(t, { settings: configured, appOptions, async link({ h }) {
     const user = await tenant(h, { wallet });
     return { user, accountId: user.accountId, wallet: wallet.address, mnemonic };
   } });
@@ -85,8 +86,14 @@ export async function startToDeliveryWorld(t, { settings, appOptions } = {}) {
   };
   const tool = (name, { id }) => buyer.user.call(name, { operationId: id });
   return Object.assign(w, { t,
-    /** Starts the app again over the same files, with every counter kept. */
-    restartApp: () => w.restart(),
+    /** Starts the app again over the same files, with every counter kept. `settings`, when given, take the place of the world's own. */
+    restartApp({ settings: replaced } = {}) {
+      if (replaced) {
+        for (const name of Object.keys(configured)) delete configured[name];
+        Object.assign(configured, AT_ORIGIN, replaced);
+      }
+      return w.restart();
+    },
     /** The native transfers the node took, in order. */
     ledger: () => [...node.applied.values()].filter(({ content }) => content.type === 'native')
       .map(({ hash, content: { from, to, amount, nonce } }) => ({ hash, from, to, amount: String(amount), nonce })),

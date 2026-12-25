@@ -186,6 +186,13 @@ test('after a restart a purchase nobody approved is not paid by a check or a rep
   assert.equal((await p.report(next, answer)).status, 'settled_verified');
   assert.deepEqual(left(w, p), { ...sentOnce(answer.data.hash), nodeCalls: { confirmTx: 2, broadcastTx: 2 } });
   unpaid('the paid purchase beside it');
+  // With the shipped limits the purchase still open takes the account's one place.
+  await w.restartApp({ settings: {} });
+  assert.deepEqual(w.h.config.purchaseLimits, PURCHASE_LIMITS);
+  const operations = () => w.h.app.db.prepare('SELECT id, status FROM operations ORDER BY id').all(), known = operations();
+  await assert.rejects(w.prepare('one more'), { code: 'unpaid_purchase_account_limit' });
+  assert.deepEqual(operations(), known, 'no purchase is saved');
+  unpaid('the refused purchase beside it');
 });
 
 test('reading the payment status while buying is off or the purchase is held changes nothing and answers unknown when it cannot be read', async (t) => {
