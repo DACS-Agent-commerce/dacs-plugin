@@ -322,7 +322,17 @@ test('while writes are stopped only the owner token saves a pause and every answ
   const own = await recheck(mine.id, { token: mine.token });
   assert.deepEqual(own, foreign, 'owner answer matches foreign and unknown');
   assert.deepEqual(suspensions(), [mine.id]);
-  await withoutEffect(h, counters, 'a repeat', async () => assert.deepEqual(await recheck(mine.id, { token: mine.token }), foreign));
+  // A repeat meets the stop again: it renews the time of the one saved pause and changes nothing else.
+  const EARLIER = '2026-01-01T00:00:00.000Z';
+  const pauses = () => h.app.db.prepare('SELECT * FROM stop_suspensions').all().map(({ observed_at: at, ...row }) => ({ at, row })), [first] = pauses();
+  h.app.db.prepare('UPDATE stop_suspensions SET observed_at = ?').run(EARLIER);
+  for (const [who, body] of [['other buyer token', { token: yours.token }], ['wrong token', { token: 'x'.repeat(43) }], ['no token', {}]]) {
+    await withoutEffect(h, counters, `${who} beside a saved pause`, async () => assert.deepEqual(await recheck(mine.id, body), foreign));
+  }
+  assert.deepEqual(await recheck(mine.id, { token: mine.token }), foreign, 'a repeat');
+  const again = pauses();
+  assert.deepEqual(again.map(({ row }) => row), [first.row]);
+  assert.ok(again[0].at >= first.at, 'the time of this stop, not the earlier one');
   assert.deepEqual(others(), before, 'no other table changed');
   assert.deepEqual(counters(), counted);
 });

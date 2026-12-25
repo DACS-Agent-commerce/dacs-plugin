@@ -4,6 +4,7 @@ import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../../public/po
 import { createSdkWalletSession, DEVNET_AGREEMENT_STORAGE_KIND } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
 import { createFakeIndexedDb } from '../helpers/indexeddb-double.mjs';
 import { createFakeClock, createFakeLocks } from '../helpers/wallet-fence-doubles.mjs';
+import { portalAuthChallenge } from '../helpers/portal-auth-challenges.mjs';
 
 globalThis.window ??= globalThis;
 globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wallet/', currentScript: null };
@@ -29,7 +30,7 @@ test('sign-in and linking work while this device\'s clock is at most 10 s from t
       session.lock();
       const { address } = await session.importMnemonic(mnemonic);
       const answer = await session.request({ method: 'sign',
-        params: [`${location.host} requests a DACS wallet signature\n\nLogin\n\norigin: ${origin}\npurpose: ${purpose}\naddress: ${address}`] });
+        params: [portalAuthChallenge({ purpose, origin, address })] });
       const label = `${purpose}, server ahead by ${ahead} ms`;
       assert.equal(answer.error?.code, code, label);
       assert.equal(prompts, code ? 0 : 1, label);

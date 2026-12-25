@@ -13,6 +13,8 @@ const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const ROUTES = ['start', 'begin', 'delegation', 'presentation', 'context', 'sign'];
 const REFUSED = [409, 'intent_refused'], UNAVAILABLE = [503, 'not_configured'], INVALID = [409, 'bootstrap_disposition_invalid'];
 const RESTARTED = 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.';
+/** The status, code and cause of an answer that tells a seller's refusal. */
+const sellerRefused = (answer) => [...refused(answer), answer.body.cause];
 /** The answer's text without the seller's signed Listing, which is served whole. */
 const served = ({ body }) => JSON.stringify({ ...body, start: { ...body.start, listing: undefined } });
 /** What a Start resumes with after each saved client step, and the step it opens; the draft's own pair is `delegation`. */
@@ -448,7 +450,7 @@ test('context and planning resume from authenticated answers only', async (t) =>
   const final = await stagedWorld(t);
   await final.openStage('context');
   final.write({ protocol: handoff({ stage: 'answered', answerClass: 'definite', refusal: { status: 409, error: 'context_refused', message: 'TEST no' } }) });
-  for (const again of [() => final.stage('context'), () => final.start()]) assert.deepEqual(refused(await again()), [409, 'context_refused']);
+  for (const again of [() => final.stage('context'), () => final.start()]) assert.deepEqual(sellerRefused(await again()), [409, 'seller_refused', 'context_refused']);
   assert.deepEqual([final.actions(), final.sends], [[], []]);
 
   for (const [path, stage, code] of [['begin', 'begin', 'approval_scope_changed'], ['bootstrap', 'delegation', 'session_refused'], ['identity', 'presentation', 'identity_refused']]) {
@@ -456,11 +458,11 @@ test('context and planning resume from authenticated answers only', async (t) =>
     await world.openStage(stage);
     world.refuses = { [path]: code };
     const first = await world.stage(stage, world.signed[stage]());
-    assert.deepEqual([...refused(first), first.body.message], [409, code, `seller says ${code}`]);
+    assert.deepEqual([...sellerRefused(first), first.body.message], [409, 'seller_refused', code, 'the seller did not accept this request']);
     const sent = [...world.sends], calls = world.calls.length;
     assert.deepEqual(sent, [path]);
-    assert.deepEqual(refused(await world.stage(stage)), [409, code], `${path}: the saved refusal is final`);
-    assert.deepEqual(refused(await world.start()), [409, code], `${path}: also for a new Start`);
+    assert.deepEqual(sellerRefused(await world.stage(stage)), [409, 'seller_refused', code], `${path}: the saved refusal is final`);
+    assert.deepEqual(sellerRefused(await world.start()), [409, 'seller_refused', code], `${path}: also for a new Start`);
     assert.deepEqual([world.sends, world.calls.length], [sent, calls], path);
   }
 

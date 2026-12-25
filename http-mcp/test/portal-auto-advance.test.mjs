@@ -183,7 +183,7 @@ test('the shipped action wrapper drains the outstanding automatic read before a 
 
 test('hashless uncertain payments remain readback-only and explain how to supply the missing public pointer',async()=>{
   const h=portalHarness({status:'payment_uncertain'},async(_path,_body,enrich)=>({ok:true,data:enrich({status:'payment_uncertain',verification:{outcome:'hash_required'}})}));
-  await h.start();await h.clock.advance(500);assert.match(h.document.getElementById('flow').text,/wallet history and verify_deal/);assert.equal(h.wallet.length,0);h.destroy();
+  await h.start();await h.clock.advance(500);assert.match(h.document.getElementById('flow').text,/The server needs the transaction hash\. With the wallet of this purchase connected, this page reports the payment's transaction hash to the server once it knows it\. verify_deal only reads the saved purchase and cannot save a new hash\./);assert.equal(h.wallet.length,0);h.destroy();
 });
 
 test('every enabled HTTP request has a ten-second timeout so a lost response cannot hold polling forever',async()=>{
@@ -378,7 +378,7 @@ test('teardown is final: a late action failure after pagehide cannot restart pol
 test('the page hash is retired once the server holds a pointer or reports a conflict',async()=>{
   const clock=fakeClock(),sent=[];let next=[{status:'broadcast_reported',evidence:{reportedTxHash:'b'.repeat(64)}},{status:'broadcast_reported',evidence:{reportedTxHash:'b'.repeat(64)}}];
   const auto=createPurchaseAutoAdvance({...clock,read:async hash=>{sent.push(hash);return next.shift();},render(){}});
-  auto.rememberHash('a'.repeat(64));auto.observe({status:'payment_uncertain'});await clock.advance(500);await clock.advance(1000);
+  auto.rememberHash('0x'+'A'.repeat(64));auto.observe({status:'payment_uncertain'});await clock.advance(500);await clock.advance(1000);
   assert.deepEqual(sent,['a'.repeat(64),null]);auto.destroy();
   const other=createPurchaseAutoAdvance({...clock,read:async hash=>{sent.push(hash);throw Object.assign(new Error('TEST conflict'),{code:'hash_conflict',status:409});},render(){}});
   sent.length=0;other.rememberHash('a'.repeat(64));other.observe({status:'payment_uncertain'});await clock.advance(500);await clock.advance(1000);

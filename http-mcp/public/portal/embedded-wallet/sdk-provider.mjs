@@ -478,6 +478,7 @@ function sourceRefusal(code, fallback) {
   return Object.assign(new EmbeddedWalletError(code, code === 'wallet_auth_stale'
     ? 'the operator refused this wallet\'s request time: this device\'s clock is more than 2 minutes off. Correct the clock and try again; nothing was signed or sent.'
     : code === 'payment_cancelled' ? 'the operator refused this transfer: it has the terms of a cancelled payment. This attempt was refused and not sent. An earlier attempt may have been sent; the purchase\'s readback shows it.'
+    : code === 'relay_access_denied' ? 'Open this purchase in the browser where you signed in. This browser cannot use your wallet for it.'
     : fallback), { fromRelay: true });
 }
 
@@ -1163,9 +1164,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   // A portal hostname can itself start with the reserved "dacs-" prefix.
   // Match the portal challenges from challenges.mjs and routes.mjs, including
   // the binding fields in their sorted order. The server verifies freshness.
-  function isPortalLogin(message, address) {
+  function isPortalLoginShape(message, address) {
     const origin = globalThis.location?.origin;
-    if (!message.startsWith('dacs-') || !origin || origin === 'null' || message.includes('\r')) return false;
+    if (!origin || origin === 'null' || message.includes('\r')) return false;
     const prefix = [
       `${new URL(origin).host} requests a DACS wallet signature`, '',
       'Sign in to your DACS plugin account with this wallet. This does not move funds.', '',
@@ -1180,15 +1181,19 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       && validChallengeSuffix(nonce, issued, expires);
   }
 
+  function isPortalLogin(message, address) {
+    return message.startsWith('dacs-') && isPortalLoginShape(message, address);
+  }
+
   function validChallengeSuffix(nonce, issued, expires) {
     return /^nonce: [A-Za-z0-9_-]{22}$/.test(nonce)
       && /^issued-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(issued)
       && /^expires-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expires);
   }
 
-  function isPortalLink(message, address) {
+  function isPortalLinkShape(message, address) {
     const origin = globalThis.location?.origin;
-    if (!message.startsWith('dacs-') || !origin || origin === 'null' || message.includes('\r')) return false;
+    if (!origin || origin === 'null' || message.includes('\r')) return false;
     const prefix = [
       `${new URL(origin).host} requests a DACS wallet signature`, '',
       'Link this wallet to the DACS plugin account below. Only sign if you started this from your own ChatGPT conversation: the account holder will be able to sign in with this wallet. This does not move funds.', '',
@@ -1202,6 +1207,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       && /^link-expires: [1-9]\d{12}$/.test(linkExpires)
       && /^link-nonce: [A-Za-z0-9_-]{22}$/.test(linkNonce)
       && validChallengeSuffix(nonce, issued, expires);
+  }
+
+  function isPortalLink(message, address) {
+    return message.startsWith('dacs-') && isPortalLinkShape(message, address);
   }
 
   // Matches one whole challenge by position: this portal's header for the
@@ -1271,9 +1280,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       catch (error) { if (pin && live?.demos !== demos) throw refuse('locked'); throw error; }
     };
     if (!pin) { await prompt(); return signatureAnswer(await signMessage(), address); }
-    const lines = message.split('\n'), bytes = new TextEncoder().encode(message);
-    if (lines[0] === location.host + ' requests a DACS wallet signature' && lines[4] === 'origin: ' + location.origin
-      && ['purpose: account-login', 'purpose: link-wallet'].includes(lines[5]) && lines.filter((line) => line.startsWith('purpose:')).length === 1) {
+    const bytes = new TextEncoder().encode(message);
+    if (isPortalLoginShape(message, address) || isPortalLinkShape(message, address)) {
       const digest = () => connectionDigest(pin, transport.rpcUrl, rpcUrl);
       const before = digest(), version = pin.generation();
       const checkStop = async () => { if (await readStopped() !== false) throw refuse('writes_stopped'); };
@@ -1348,7 +1356,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   }
 
   // A read through the SDK's public nodeCall. A failed read comes back from
-  // the SDK as an error envelope, never as a usable value.
+  // the SDK as an error envelope, never as a usable value. Under a testnet pin
+  // the envelope holds the transport's error: the relay's node route answers
+  // 403 only to a browser whose relay access it refuses.
   async function nodeRead(demos, started, message, data, accept) {
     let value;
     try {
@@ -1357,6 +1367,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       value = undefined;
     }
     stillCurrent(started);
+    if (pin && value?.result === 500 && value.response?.status === 403) throw sourceRefusal('relay_access_denied');
     if (!accept(value)) throw new EmbeddedWalletError('upstream_unavailable', `the configured Demos node did not answer ${message}; nothing was signed`);
     return value;
   }

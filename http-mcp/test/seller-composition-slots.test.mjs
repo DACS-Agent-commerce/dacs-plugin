@@ -398,7 +398,7 @@ test('seller action preflight stops at the purchase approval deadline', async (t
     const answer = await world.post(order, 'protocol/recheck');
     const [{ captured, recovering, args }] = world.entries;
     assert.deepEqual([answer.status, answer.body.status, args], [200, 'awaiting_approval', order.args]);
-    assert.deepEqual(world.trace.slice(2, NEW_ORDER.length + 3), [...NEW_ORDER, 'protocolRecheck'], 'the page authenticates the link twice before the action');
+    assert.deepEqual(world.trace.slice(0, NEW_ORDER.length + 4), ['read', 'read', 'read', ...NEW_ORDER, 'protocolRecheck'], 'the page authenticates the link twice and reads what was saved of a stop once before the action');
     assert.deepEqual([world.effects(), recovering, captured === world.queries[0].result], [LATER, false, true]);
     assert.ok(world.lookups.length > 0);
     for (const lookup of world.lookups) assert.deepEqual([lookup.operationId, lookup.recovering, lookup.captured === captured], [order.id, false, true]);
