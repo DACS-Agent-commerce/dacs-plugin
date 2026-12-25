@@ -356,9 +356,10 @@ async function main() {
     }
     for (const test of result.staleExpected) reportExpectedStale(file, test);
   }
-  // A discovery run covers every test file, so an entry for any other file is stale too.
-  if (!only.length) for (const entry of known.values()) if (!files.includes(entry.file)) reportStale(entry.file, entry.test);
-  if (!only.length) for (const entry of expected.values()) if (!files.includes(entry.file)) reportExpectedStale(entry.file, entry.test);
+  // A discovery run covers every test file, so an entry for any other file is stale too. With --shard the given
+  // list is the whole one: an entry for a file outside it is stale in each shard, and an entry for a file of another shard is judged there.
+  if (!only.length || shard) for (const entry of known.values()) if (!all.includes(entry.file)) reportStale(entry.file, entry.test);
+  if (!only.length || shard) for (const entry of expected.values()) if (!all.includes(entry.file)) reportExpectedStale(entry.file, entry.test);
   const total = (field) => results.reduce((sum, result) => sum + (result[field] ?? 0), 0);
   const knownCount = results.reduce((sum, result) => sum + result.knownFailures.length, 0);
   const expectedCount = results.reduce((sum, result) => sum + result.expectedUntilCard.length, 0);

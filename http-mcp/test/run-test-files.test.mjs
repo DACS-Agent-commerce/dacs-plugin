@@ -770,6 +770,53 @@ test('a wrong shard value, a shard without a file and a missing file of the shar
   }
 });
 
+test('a listed failure counts in the shard that holds its file and is neither stale nor missing in the other one', async (t) => {
+  const dir = shardFolder(t, { a: 'fail', b: 'pass' }), listed = 'reads missing deploy contract';
+  // The expected-failure fixture reads a path relative to its own folder.
+  mkdirSync(join(dir, 'test/fixtures/ci-runner'), { recursive: true });
+  copyFileSync(join(root, fixture('expected-fail')), join(dir, fixture('expected-fail')));
+  const [a, b, expectedFile] = ['test/a.test.mjs', 'test/b.test.mjs', fixture('expected-fail')];
+  const lists = { known: [entry(a, failure)], expected: [expectedEntry(expectedFile, listed)] };
+  const holds = async (args) => {
+    const result = await run(dir, args, { cwd: dir, ...lists });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /; 0 stale known failures; 0 expected now passes; 0 stale expected$/m);
+    return result.rows.map(({ file, knownFailures, expectedUntilCard }) => [file, knownFailures, expectedUntilCard]);
+  };
+  const files = [a, b, expectedFile];
+  assert.deepEqual(await holds([...files, '--shard', '1/3']), [[a, [failure], []]]);
+  assert.deepEqual(await holds([...files, '--shard', '2/3']), [[b, [], []]]);
+  assert.deepEqual(await holds([...files, '--shard', '3/3']), [[expectedFile, [], [listed]]]);
+});
+
+test('in a discovery run with --shard an entry for a file of the other shard is not stale', async (t) => {
+  const dir = shardFolder(t, { a: 'fail', b: 'pass' });
+  const result = await run(dir, ['--shard', '2/2'], { cwd: dir, known: [entry('test/a.test.mjs', failure)] });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.rows.map(({ file }) => file), ['test/b.test.mjs']);
+});
+
+test('an entry for a file outside the whole list fails each shard, for listed and for discovered files', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' }), gone = 'test/gone.test.mjs';
+  for (const files of [['test/a.test.mjs', 'test/b.test.mjs'], []]) {
+    for (const shard of ['1/2', '2/2']) {
+      const known = await run(dir, [...files, '--shard', shard], { cwd: dir, known: [entry(gone, 'old failure')], expected: [] });
+      assert.equal(known.code, 1, shard);
+      assert.match(known.stderr, /^Stale known failure: Known failure matches no test: test\/gone\.test\.mjs: old failure$/m);
+      const expected = await run(dir, [...files, '--shard', shard], { cwd: dir, known: [], expected: [expectedEntry(gone, 'old failure')] });
+      assert.equal(expected.code, 1, shard);
+      assert.match(expected.stderr, /^Stale expected: Expected-until-card entry matches no test: test\/gone\.test\.mjs: old failure$/m);
+    }
+  }
+});
+
+test('an entry that names no test of its file fails the shard that holds the file', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' });
+  const codes = [];
+  for (const shard of ['1/2', '2/2']) codes.push((await run(dir, ['test/a.test.mjs', 'test/b.test.mjs', '--shard', shard], { cwd: dir, known: [entry('test/a.test.mjs', 'removed test')] })).code);
+  assert.deepEqual(codes, [1, 0]);
+});
+
 test('an interrupted run kills the running file\'s process group and removes its own TMPDIR', async (t) => {
   for (const [signal, status] of [['SIGTERM', 143], ['SIGINT', 130]]) {
     const dir = setup(t), system = join(dir, 'system-tmp'), pidFile = join(dir, 'descendant.pid');
