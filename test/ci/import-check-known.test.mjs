@@ -81,13 +81,13 @@ function stageCliRun({ httpReport, stdioReport, known }) {
   return { dir, knownPath, rawKnown };
 }
 
-test('committed import-check-known-findings.json is valid, holds all 17 violations and 314 unverifiable findings without line numbers, and refuses release', () => {
+test('committed import-check-known-findings.json is valid, holds all 17 violations and 316 unverifiable findings without line numbers, and refuses release', () => {
   const known = readKnownFindings(DEFAULT_KNOWN_FILE);
   assert.equal(known.violations.filter((v) => v.plugin === 'http-mcp').length, 6);
   assert.equal(known.violations.filter((v) => v.plugin === 'stdio-mcp').length, 11);
   assert.equal(known.unverifiable.filter((u) => u.plugin === 'http-mcp').reduce((s, u) => s + u.count, 0), 108);
-  assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 206);
-  assert.equal(knownFindingsCount(known), 331);
+  assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 208);
+  assert.equal(knownFindingsCount(known), 333);
   assert.equal(isReleaseReadyKnownFindings(known), false);
   for (const v of known.violations.filter((entry) => entry.rule === 'local-protocol-primitive')) {
     assert.match(v.detail, /^[a-z][a-z0-9-]+:.+$/, `${v.plugin} ${v.file}: primitive name must be stored in detail`);

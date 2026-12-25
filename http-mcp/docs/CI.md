@@ -188,7 +188,9 @@ skipped), or, in a discovery run, the file no longer exists. A renamed or
 removed test must leave the baseline in the same change, so an old entry cannot
 hide a later test of the same name. Files that time out, crash or report
 incomplete results are not judged for staleness. When files are selected
-explicitly, only entries for those files are checked.
+explicitly, only entries for those files are checked. With
+`--shard <index>/<count>` one share of the sorted files runs, and an entry for a
+file outside the whole list is stale in every shard.
 
 A known failure that passes also fails the run until its entry is removed, so a
 fixed test cannot keep an unused allowance. Skipped tests are not reported as

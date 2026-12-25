@@ -2060,8 +2060,9 @@ test('a repeated reservation, day move, settlement or limit is saved again befor
     }
     assert.deepEqual(await saves(t, w, link, undefined, x => rows(x).map(([, s]) => s).join()), [...again, row('linked')]);
   }
-  const unsent = await world(t, {options: {readUnsentStart: () => unsentProof(unsent, A)}});
-  await check(unsent);
+  // An unsent Start has no entry in the journal yet: that is saved after its order record was read back.
+  const unsent = await world(t, {options: {readUnsentStart: () => unsentProof(unsent, A)}, paid: {}});
+  await reserveDirect(unsent);
   await fails(unsent, () => releaseUnsent(unsent, A), 3);
   assert.deepEqual([unsent.ledger().keyedAll().map(r => r.settlements.length), intents(unsent)], [[1, 1], ['open', 'open']]);
   unsent.wallet.ledger.settle = () => assert.fail('settled again');
