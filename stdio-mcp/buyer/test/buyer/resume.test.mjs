@@ -102,11 +102,14 @@ test('an amount counts as reserved when the ledger cannot be read, unless nothin
 });
 
 test('a purchase that ends in its continued payment gets the text that the first call gives', async t => {
-  for (const kind of ['pay-approval', 'payment']) {
-    const answer = page => page.kind === kind ? 'deny' : 'approve', whole = await createPayWorld(t, { answer }), first = await whole.buy(), cut = await createPayWorld(t, { answer }), { id } = await cut.startAnchored();
+  // In the last case the history has a sign of a payment when the page is answered, so the end of the purchase has no proof and no text of its own.
+  const unproven = world => world.on('readers.history', run => [...run(), { type: 'broadcast_reported' }]);
+  for (const [kind, status, change] of [['pay-approval', 'order_recorded_never_paid'], ['payment', 'order_recorded_never_paid'], ['pay-approval', 'cancelled', unproven]]) {
+    const answer = (page, world) => { if (page.kind !== kind) return 'approve'; change?.(world); return 'deny'; };
+    const whole = await createPayWorld(t, { answer }), first = await whole.buy(), cut = await createPayWorld(t, { answer }), { id } = await cut.startAnchored();
     const { code, value } = await goOn(cut, id), own = first.value.purchaseId;
-    assert.deepEqual([code, value.status, value.outcome], [null, 'order_recorded_never_paid', first.value.outcome], kind);
-    assert.equal(value.message, first.value.message.replaceAll(own, id), kind);
+    assert.deepEqual([code, value.status, value.outcome], [null, status, first.value.outcome], kind);
+    assert.equal(value.message, first.value.message?.replaceAll(own, id) ?? null, kind);
     assert.deepEqual([(await cut.saved(id)).held, cut.effects().broadcasts], [(await whole.saved(own)).held, whole.effects().broadcasts], kind);
   }
 });
