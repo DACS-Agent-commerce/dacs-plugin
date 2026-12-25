@@ -1,0 +1,127 @@
+// A payment refused because the purchase's Agreement CREATE record was not yet saved stays held even after the
+// missing Agreement record is posted through the real journal route later: retrying the payment makes no new
+// signature, no confirmation or broadcast post and no send, before and after a restart.
+import './helpers/lift-purchase-hold.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createDirectDriver } from './helpers/create-journal-driver.mjs';
+import { openServedPage } from './helpers/served-start.mjs';
+
+const [{ transaction }, { RELAY_PHASES }, { PURPOSES }, { createSignedLaneReader }, { buildNativeTransferPayload }] = await Promise.all([
+  import('../src/store/database.mjs'),
+  import('../src/wallet/relay-access.mjs'),
+  import('../src/wallet/challenges.mjs'),
+  import('../src/wallet/signed-relay-admission.mjs'),
+  import(new URL('./dacs/wallet-transactions.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))),
+]);
+
+const phaseOf = (body) => { const { phase, params } = JSON.parse(body || '{}'); return phase ?? params?.[0]?.extra ?? 'other'; };
+const phases = (d, from = 0) => d.relayRequests.slice(from).map(({ body, status }) => [phaseOf(body), status]);
+const sent = (d, type) => d.node.broadcasts.filter(({ content }) => content.type === type).length;
+
+function handOut(d, p) {
+  const { db, services: { ops, coordinates, challenges, switchOn } } = d.h.app;
+  const { relayAccess, signedAdmission } = switchOn.routeInputs.portal;
+  const { id } = p;
+  const { terms, termsHash } = ops.get(d.accountId, id);
+  const { payee } = terms.seller, { amountOs } = terms.price;
+  const nonceFence = d.node.nonce, expectedNonce = nonceFence + 1;
+  const payload = buildNativeTransferPayload({ from: d.address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: d.h.config.demAmountEncoding });
+  const { challengeId } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: d.address, accountId: d.accountId, binding: { operation: id } });
+  const proof = signedAdmission.preparePaymentGrant({ operationId: id });
+  const relay = transaction(db, () => {
+    db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, d.address, termsHash, 'TEST', new Date().toISOString());
+    const { payloadHash } = coordinates.save({ operationId: id, kind: 'dem-transfer', network: terms.network, from: d.address, nonceFence, expectedNonce, target: payee, amountOs, payload });
+    ops.transition(id, 'agreement_pending', 'payment_handoff', { data: { nonceFence, expectedNonce, payloadHash } });
+    const minted = relayAccess.mint({ operationId: id, phases: RELAY_PHASES });
+    signedAdmission.grantPayment({ operationId: id, relay: minted, proof });
+    return minted;
+  });
+  return async (session) => {
+    session.setRelayAccess(relay.capability);
+    return session.request({ method: 'sendTransaction', params: [payload], effect: { operationId: id } });
+  };
+}
+
+test('posting the missing Agreement record later and retrying the refused payment makes no new signature and no send', async (t) => {
+  const d = await createDirectDriver(t);
+  const baseFetch = globalThis.fetch;
+  const w = await openServedPage(t, d);
+  const p = await d.seedPurchase();
+  const pageFetch = globalThis.fetch;
+  let capturedPut = null;
+
+  // Let journal reads pass, and drop the Agreement CREATE journal put at the network edge while keeping its exact request.
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.endsWith('/agreement-create/journal') && init?.body) {
+      const parsed = JSON.parse(String(init.body));
+      if (parsed.op === 'put') {
+        capturedPut = { url, headers: { ...init.headers }, body: String(init.body) };
+        throw new TypeError('the journal put was lost');
+      }
+    }
+    return pageFetch(input, init);
+  };
+
+  const create = await w.click(p);
+  globalThis.fetch = pageFetch;
+  assert.ok(capturedPut !== null, 'the page tried to save its signed Agreement record');
+  assert.equal(create.outcome, 'unknown');
+  assert.equal(sent(d, 'storageProgram'), 0);
+  assert.equal(d.journalRequests.filter(({ op, status }) => op === 'put' && status === 200).length, 0);
+
+  // Hand out and attempt the payment: refused at confirmTx because the Agreement record is missing, with zero sends.
+  const pay = handOut(d, p);
+  const signsBeforePay = d.signEvents.length;
+  const relayFrom = d.relayRequests.length;
+  const firstPay = await pay(w.session);
+  assert.deepEqual([firstPay.success, sent(d, 'native')], [false, 0]);
+  const confirms = phases(d, relayFrom).filter(([phase]) => phase === 'confirmTx');
+  assert.deepEqual(confirms, [['confirmTx', 403]]);
+  const confirmReq = d.relayRequests.slice(relayFrom).find(({ body }) => phaseOf(body) === 'confirmTx');
+  assert.equal(JSON.parse(confirmReq.errorBody).error, 'relay_access_denied');
+  const signedCount = d.signEvents.length;
+  assert.equal(signedCount - signsBeforePay, 1);
+  assert.equal(createSignedLaneReader({ db: d.h.app.db })({ operationId: p.id, kind: 'pay' }), 'signed');
+  assert.equal(Object.hasOwn(await w.api(`/portal/api/purchase/${p.id}/view`, { token: p.token }), 'paymentNotSent'), false);
+
+  // Post the missing Agreement CREATE record through the real journal route now.
+  const latePost = await baseFetch(capturedPut.url, {
+    method: 'POST',
+    headers: capturedPut.headers,
+    body: capturedPut.body,
+  });
+  assert.equal(latePost.status, 200, await latePost.clone().text());
+  const lateJson = await latePost.json();
+  assert.equal(lateJson.stored, true);
+  assert.equal(d.journalRequests.filter(({ op, status }) => op === 'put' && status === 200).length, 1);
+
+  // Retry the payment on the open session, after a browser session reopen over the same store, and after a server restart.
+  const relayBeforeRetry = d.relayRequests.length;
+  const retrySame = await pay(w.session);
+  assert.equal(retrySame.success, false);
+
+  w.lock();
+  globalThis.fetch = baseFetch;
+  const reopenedModule = await import('../public/portal-intent/start.mjs?late-record=reopen');
+  const w2 = await openServedPage(t, d, { module: reopenedModule });
+  const retryReopened = await pay(w2.session);
+  assert.equal(retryReopened.success, false);
+
+  await d.h.restart();
+  const retryRestarted = await pay(w2.session);
+  assert.equal(retryRestarted.success, false);
+
+  const retryPhases = phases(d, relayBeforeRetry);
+  assert.deepEqual(
+    [
+      d.signEvents.length,
+      sent(d, 'native'),
+      retryPhases.filter(([phase]) => phase === 'confirmTx' || phase === 'broadcastTx').length,
+      Object.hasOwn(await w2.api(`/portal/api/purchase/${p.id}/view`, { token: p.token }), 'paymentNotSent'),
+    ],
+    [signedCount, 0, 0, false],
+    JSON.stringify(retryPhases),
+  );
+});
