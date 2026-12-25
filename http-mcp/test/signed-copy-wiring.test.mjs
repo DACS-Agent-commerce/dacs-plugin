@@ -367,6 +367,8 @@ test('restart readback keeps allowUnretained false on observeTransfer while obse
         };
       },
       verifyDealOver: ({ chain }) => async () => {
+        assert.equal(Object.hasOwn(chain, 'observePassiveTransfer'), false);
+        assert.equal(chain.getIdentities, baseParts.chain.getIdentities);
         observeTransferResult = await chain.observeTransfer(tx.hash);
         observePurchaseResult = await chain.observePurchaseTransfer(tx.hash);
         return { verification: { outcome: 'awaiting_inclusion' } };
