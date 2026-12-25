@@ -31,11 +31,13 @@ async function world(t) {
 }
 
 // After a restart the purchase stays on hold: no payment is handed out and no lane is read for one. Once a wallet request signed
-// the payment's grant (`signed`), the handout is refused for that grant before the hold is asked.
-async function assertHeldActions(w, order, { signed = false } = {}) {
-  for (const [action, code] of [['handoff', signed ? 'signed_relay_recovery_unavailable' : 'recovery_held'], ['native-payment/lane', 'recovery_held']]) {
+// the payment's grant (`signed`), and while the grants cannot be read (`unreadable`), the handout is refused for that before the
+// hold is asked.
+async function assertHeldActions(w, order, { signed = false, unreadable = false } = {}) {
+  const held = [409, 'recovery_held'], handoff = unreadable ? [403, 'relay_access_denied'] : signed ? [409, 'signed_relay_recovery_unavailable'] : held;
+  for (const [action, expected] of [['handoff', handoff], ['native-payment/lane', held]]) {
     const { status, body } = await w.route(order, action);
-    assert.deepEqual([status, body.error, body.payload ?? null], [409, code, null], action);
+    assert.deepEqual([status, body.error, body.payload ?? null], [...expected, null], action);
   }
 }
 
@@ -329,11 +331,7 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
     const kept = await cancelAfterRestart(t, steps), { w, p, order } = kept;
     await assertKept(kept);
     assert.deepEqual(left(w, p).signatures, sent ? 1 : 0);
-    if (!unreadable) await assertHeldActions(w, order, { signed: bound });
-    else for (const action of ['handoff', 'native-payment/lane']) {
-      const { status, body } = await w.route(order, action);
-      assert.deepEqual([status >= 400, body.payload ?? null], [true, null], action);
-    }
+    await assertHeldActions(w, order, { signed: bound, unreadable });
   });
   const linkAgain = ({ w, order }) => {
     const { accountId, wallet: address } = w.buyer, { accounts } = w.h.app.services;
