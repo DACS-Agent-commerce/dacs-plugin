@@ -269,7 +269,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       try {
         const current = purchases.portalOperation(operationId, tok);
         const s = current?.state?.protocol?.sellerSuspension, cause = s?.cause ?? 'seller_stopped';
-        if (s && typeof s.id === 'string' && cause !== refusedCode) stopGuard[s.id === earlier ? 'noteObserved' : 'commitObservation']({ operationId: current.id, cause, route });
+        if (!s || typeof s.id !== 'string' || cause === refusedCode) return;
+        const observed = { operationId: current.id, cause, route };
+        if (s.id === earlier) stopGuard.noteObserved(observed);
+        else stopGuard.commitObservation(observed);
       } catch (error) {
         if (error?.code !== 'not_configured' && error?.code !== 'not_found') stopGuard.commitObservation({ operationId, route, cause: 'observation_failed' });
       }
