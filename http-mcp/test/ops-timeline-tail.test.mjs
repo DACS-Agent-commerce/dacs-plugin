@@ -481,12 +481,15 @@ test('a complete last line without a trailing newline is kept', (t) => {
 test('a purchase line embedded in the tail of an over-long line is skipped while the following line is read', (t) => {
   const dir = tempDir(t);
   const logPath = join(dir, 'after-long.log');
+  const maxBytes = 300;
   const hidden = stepLine('pur_inside_long', 1770000001000, { step: 'sign' });
-  const longLine = `${JSON.stringify({ event: 'http', pad: 'a'.repeat(500) })}${hidden}\n`;
+  const open = '{"event":"http","pad":"';
+  const close = '"}';
+  const longLine = `${open}${'a'.repeat(2 * maxBytes - open.length - close.length)}${close}${hidden}\n`;
   const nextLine = `${stepLine('pur_after_long', 1770000002000, { step: 'broadcast' })}\n`;
   writeFileSync(logPath, longLine + nextLine);
 
-  const tail = timeline.readLogTail(logPath, { maxBytes: 300 });
+  const tail = timeline.readLogTail(logPath, { maxBytes });
   assert.equal(tail.truncated, true);
   assert.equal(tail.tooLongLines, 1);
   assert.equal(tail.olderOmitted, undefined);
