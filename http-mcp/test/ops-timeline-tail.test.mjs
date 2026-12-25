@@ -97,7 +97,7 @@ test('a cut line, a single oversized line, and an empty file yield no wrong purc
   const innerStep = JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_fragment', timestampMs: 1770000001000, step: 'sign', phase: 'complete' });
   const wholeSummary = summaryLine('pur_good', 1770000002000, [{ timestampMs: 1770000002000, step: 'broadcast', phase: 'complete' }]);
   const halfEnd = stepLine('pur_half', 1770000003000).slice(0, 60);
-  writeFileSync(cutMidPath, `,"steps":[${innerStep}]}\n${wholeSummary}\n${halfEnd}`);
+  writeFileSync(cutMidPath, `,"steps":[${innerStep}\n${wholeSummary}\n${halfEnd}`);
   const midTail = timeline.readLogTail(cutMidPath, { maxBytes: 4096 });
   const parsed = timeline.purchaseTimeline(midTail.text, { truncated: midTail.truncated });
   assert.equal(parsed.has('pur_fragment'), false);
