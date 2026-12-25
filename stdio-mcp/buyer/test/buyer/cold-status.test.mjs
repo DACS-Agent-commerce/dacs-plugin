@@ -1,5 +1,6 @@
 // The saved view of a purchase over real purchase stores, journals and the client's own rows. Nothing here signs, sends or opens a wallet.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
@@ -13,7 +14,7 @@ import {approve, awaitingApproval, createWorld, DAY, party, pay, prepare, READ_B
 const {createLocalPurchaseAccount} = await import('@kynesyslabs/dacs-client');
 const {foreignLock, purchaseId} = await import('./store-fixture.mjs');
 const {STAGES, world: reconcileWorld} = await import('./reconcile-fixture.mjs');
-const {createColdStatus} = await import('../../src/cold-status.mjs');
+const {createColdStatus, startedPurchase} = await import('../../src/cold-status.mjs');
 const {createPurchaseViewMapper} = await import('../../src/buyer-adapter.mjs');
 const {createGuards} = await import('../../src/guards.mjs');
 const {outcomeOf} = await import('../../src/outcomes.mjs');
@@ -104,8 +105,8 @@ test('each saved purchase is shown as saved and never as verified, on any node a
       expectResult(await call('dacs_purchase_status', {purchaseId: id}), projected);
     }
     const shown = Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([name, id]) => { const {status: saved, outcome, next} = await status(id); return [name, [saved, outcome.class, outcome.transportInvoked, next]]; })));
-    assert.deepEqual(shown, {settled: ['settled_verified', 'result', true, 'none'], paid: ['settled_verified', 'unknown', null, 'resume'], page: ['awaiting_approval', 'unknown', null, 'resume'], fresh: ['agreement_pending', 'progress', false, 'resume'],
-      sent: ['agreement_pending', 'unknown', null, 'resume'], renewal: ['agreement_pending', 'readback-only', null, 're-approve'], unknown: ['broadcast_reported', 'unknown', null, 'resume']});
+    assert.deepEqual(shown, {settled: ['settled_verified', 'result', true, 'none'], paid: ['settled_verified', 'unknown', null, 'none'], page: ['awaiting_approval', 'unknown', null, 'none'], fresh: ['agreement_pending', 'progress', false, 'none'],
+      sent: ['agreement_pending', 'unknown', null, 'none'], renewal: ['agreement_pending', 'readback-only', null, 'none'], unknown: ['broadcast_reported', 'unknown', null, 'none']});
   }
   // Without a readable address nothing says that the connection is safe.
   const labelFor = async chainRpcUrl => (await createColdStatus({keystorePath: w.keystorePath, chainRpcUrl}, () => null)(ids.unknown)).labels.verification;
@@ -268,6 +269,34 @@ test("a status read finds only this wallet's own purchases, and refuses another 
   await assert.rejects(elsewhere(id), {code: 'keystore_address_unavailable'});
 });
 
+test('a request finds the purchase that it names or repeats in the same view, and no other one', async t => {
+  const w = await savedWorld(t), {id, terms, state} = await prepare(w, 'other'), {db, store} = w.store, stranger = party('stranger'), config = {keystorePath: w.keystorePath, chainRpcUrl: HTTPS};
+  const listing = {listingId: 'report-one', version: 1, seller: party('seller').claim}, request = {...listing, newPurchase: false};
+  const key = 'stdio-first:' + createHash('sha256').update(JSON.stringify(Object.values(listing))).digest('hex'), find = asked => startedPurchase(config, () => null, asked);
+  const save = accountId => w.ops().createIdempotent({accountId, kind: 'purchase', idempotencyKey: key, request: {}, status: 'agreement_pending', terms, termsHash: 'c'.repeat(64),
+    expiresAt: new Date(Date.now() + DAY).toISOString(), state}).operation.id;
+  const foreign = save(createLocalPurchaseAccount({db, store, wallet: stranger.address}).accountId);
+  assert.deepEqual([await find(request), await find({purchaseId: foreign}), await find({purchaseId: purchaseId('unknown')})], [null, null, null]);
+
+  const first = save(w.accountId), before = [rowsOf(w), filesOf(w.dir)];
+  for (const asked of [request, {purchaseId: first}]) assert.deepEqual(await find(asked), savedView(w, first));
+  assert.deepEqual(await find({purchaseId: id}), savedView(w, id));
+  for (const asked of [{...request, newPurchase: true}, {...request, version: 2}, {...request, listingId: 'report-two'}, {...request, seller: stranger.claim}]) assert.equal(await find(asked), null, JSON.stringify(asked));
+  assert.deepEqual([rowsOf(w), filesOf(w.dir)], before);
+
+  // A purchase with a payment that may be out is read in the same way.
+  const paid = (await awaitingApproval(w, 'paid')).id;
+  await pay(w, paid);
+  assert.deepEqual(await find({purchaseId: paid}), savedView(w, paid));
+
+  db.prepare("UPDATE operations SET state = '{' WHERE id = ?").run(first);
+  for (const asked of [request, {purchaseId: first}]) await assert.rejects(find(asked), {code: UNAVAILABLE});
+  // Without saved purchases nothing is found, and the keystore is not looked at.
+  const alone = join(w.dir, 'alone.json');
+  fs.writeFileSync(alone, 'x');
+  for (const asked of [request, {purchaseId: first}]) assert.equal(await startedPurchase({keystorePath: alone, chainRpcUrl: HTTPS}, () => null, asked), null);
+});
+
 test('any number of status reads leaves a held purchase held, with its debit and its files as they were', async t => {
   const w = await reconcileWorld(t), id = await w.buy('held');
   showAddress(w);
@@ -293,7 +322,7 @@ test('any number of status reads leaves a held purchase held, with its debit and
   assert.deepEqual(heldView.outcome, {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null});
   assert.equal(heldView.next, 'none');
   assert.equal(heldView.verified, false);
-  assert.equal(heldView.message, "This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. To resolve it, close this app, open a terminal in the plugin's stdio-mcp folder and run: npm run resolve:purchase -- followed by the purchase ID.");
+  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.');
   await read();
   assert.deepEqual(facts(), held);
 });
@@ -375,7 +404,7 @@ test('openSavedPurchases refuses a store identity table with no row or two rows'
   assert.equal((await status(id)).purchaseId, id);
 });
 
-test('a saved not_found event stays resumable before the handoff limit and becomes readback-only after it', async t => {
+test('a saved not_found event stays unknown before the handoff limit and becomes readback-only after it', async t => {
   const w = await savedWorld(t), before = (await prepare(w, 'before')).id, after = (await prepare(w, 'after')).id;
   for (const id of [before, after]) w.ops().record(id, 'protocol_seller_refused', {code: 'not_found'});
   const now = Date.now(), setCreatedAt = (id, ms) => w.store.db.prepare('UPDATE operations SET created_at = ? WHERE id = ?').run(new Date(ms).toISOString(), id);
@@ -383,7 +412,7 @@ test('a saved not_found event stays resumable before the handoff limit and becom
   setCreatedAt(after, now - PURCHASE_HANDOFF_TTL_MS - 1);
   t.mock.method(Date, 'now', () => now);
   const status = statusOf(w), [beforeView, afterView] = await Promise.all([status(before), status(after)]);
-  assert.deepEqual([beforeView.outcome.class, beforeView.outcome.retry, beforeView.next], ['unknown', 'resume', 'resume']);
+  assert.deepEqual([beforeView.outcome.class, beforeView.outcome.retry, beforeView.next], ['unknown', 'none', 'none']);
   assert.deepEqual([afterView.outcome.class, afterView.outcome.code, afterView.outcome.retry, afterView.next], ['readback-only', 'not_found', 'none', 'none']);
   assert.deepEqual([beforeView.verified, afterView.verified], [false, false]);
 });
@@ -420,7 +449,7 @@ test('openSavedPurchases checks non-string keystoreRealPath and returns events o
     ]);
   } finally { saved.close(); }
   const view = await statusOf(w)(id);
-  assert.deepEqual([view.outcome.class, view.outcome.code, view.next], ['readback-only', 'session_gone_reapprove', 're-approve']);
+  assert.deepEqual([view.outcome.class, view.outcome.code, view.next], ['readback-only', 'session_gone_reapprove', 'none']);
 });
 
 test('the view is not built without the lookup of the holding step', () => {

@@ -72,10 +72,11 @@ test('the begin step of a purchase Start', async (t) => {
   const everything = async () => [databaseRows(h.app.db), await h.app.services.clientJournal.entries()];
 
   await t.test('request, one signature, accept and the repeat of each reserve once and ask the seller once', async () => {
-    const own = await order(), before = asked();
-    assert.deepEqual([own.row(), own.saved()], [undefined, undefined], 'a prepared purchase has no reservation');
+    const own = await order(), before = asked(), prepared = own.row();
+    assert.deepEqual([prepared?.state, own.saved()], ['active', undefined], 'a prepared purchase has its reservation and no begin state');
     const { message } = await own.request(), row = own.row();
-    assert.deepEqual([row?.account_id, row?.wallet, row?.state, row?.revision], [own.accountId, own.wallet, 'active', 1], 'the request reserved the purchase');
+    assert.deepEqual(row, prepared, 'the request uses the reservation as it is');
+    assert.deepEqual([row?.account_id, row?.wallet, row?.state, row?.revision], [own.accountId, own.wallet, 'active', 1], 'the reservation is this buyer\'s');
     assert.equal(own.saved().buyerProofMessage, message);
     assert.equal((await own.request()).message, message, 'the repeated request answers the saved message');
     assert.deepEqual(asked(before), NOTHING, 'nothing is sent before the signature');
@@ -106,18 +107,20 @@ test('the begin step of a purchase Start', async (t) => {
   });
 
   await t.test('from the Start click to the saved begin state over the mounted routes', async () => {
-    const own = await order(), before = asked(), { switchOn } = h.app.services;
-    assert.equal(own.row(), undefined);
+    const own = await order(), before = asked(), { switchOn } = h.app.services, prepared = own.row();
+    assert.equal(own.saved(), undefined);
     const first = await own.post('start', { address: own.wallet }), row = own.row();
+    assert.deepEqual(row, prepared, 'the Start uses the reservation as it is');
     assert.deepEqual([first.status, first.body.error], [200, undefined], 'the Start passes the admission of agreementBeginRequest');
-    assert.deepEqual([row?.account_id, row?.wallet, row?.state, row?.revision], [own.accountId, own.wallet, 'active', 1], 'the Start reserved the purchase');
+    assert.deepEqual([row?.account_id, row?.wallet, row?.state, row?.revision], [own.accountId, own.wallet, 'active', 1], 'the reservation is this buyer\'s');
     const { buyerProofMessage: message } = own.saved();
     assert.deepEqual([first.body.start.resume.kind, first.body.start.resume.message, switchOn.starts.current(own.id).stage], ['begin', message, 'begin']);
     assert.deepEqual(asked(before), NOTHING, 'a Start signs and sends nothing');
 
-    // A second tab: its Start takes the id of the reservation, shows the same message and ends the first one.
+    // The first Start took the id of the reservation. A second tab: its Start gets an id of its own, shows the same message and ends the first one.
     const second = await own.post('start', { address: own.wallet }), { intent } = second.body.start, signature = await own.sign(message);
-    assert.deepEqual([second.status, intent.id, second.body.start.resume.message], [200, row.start_id, message]);
+    assert.deepEqual([second.status, first.body.start.intent.id, second.body.start.resume.message], [200, row.start_id, message]);
+    assert.notEqual(intent.id, row.start_id);
     const replaced = await own.post('begin', { intent: first.body.start.intent.id, buyerProofSignature: signature });
     assert.deepEqual([replaced.status, replaced.body.error, own.saved().body], [409, 'intent_refused', undefined]);
 
@@ -132,12 +135,13 @@ test('the begin step of a purchase Start', async (t) => {
   });
 
   await t.test('a call that names another account or wallet is not_found and writes nothing', async () => {
-    const own = await order(), other = await order(), { message } = await other.request(), signature = await other.sign(message);
+    const own = await order(), other = await order(), { message } = await other.request(), signature = await other.sign(message), row = own.row();
+    assert.equal(row.state, 'active');
     const before = asked(), saved = await everything();
     const foreign = [{ accountId: other.accountId }, { wallet: other.wallet }, { accountId: other.accountId, wallet: other.wallet }, { accountId: undefined }, { wallet: undefined }];
     for (const named of foreign) {
       for (const work of [own.request(named), own.accept(signature, named)]) assert.equal((await refusalOf(work)).code, 'not_found', inspect(named));
-      assert.equal(own.row(), undefined, 'no reservation');
+      assert.deepEqual([own.row(), own.saved()], [row, undefined], 'the reservation is unchanged and no begin state is saved');
       assert.deepEqual(await everything(), saved, 'no table and no journal entry changed');
     }
     // A purchase that is reserved already answers another buyer in the same way.
@@ -145,15 +149,16 @@ test('the begin step of a purchase Start', async (t) => {
       for (const work of [other.request(named), other.accept(signature, named)]) assert.equal((await refusalOf(work)).code, 'not_found', inspect(named));
     }
     assert.deepEqual([await everything(), asked(before)], [saved, NOTHING]);
-    // The same call with its own buyer reserves, so the comparison alone refused the others.
-    await own.request();
-    assert.equal(own.row().state, 'active');
+    // The same call with its own buyer goes on, so the comparison alone refused the others.
+    const { message: shown } = await own.request();
+    assert.deepEqual([own.row(), own.saved().buyerProofMessage], [row, shown]);
   });
 
   await t.test('with the stop file set neither step reserves over the real route and both purchases are paused, and each goes on through accept after its buyer starts it again', async () => {
     const others = async () => { const [rows, entries] = await everything(); return [JSON.parse(rows).filter(([name]) => name !== 'stop_suspensions'), entries]; };
     const paused = () => h.app.db.prepare('SELECT operation_id FROM stop_suspensions').all().map((row) => row.operation_id).sort();
-    const own = await order(), later = await order(), stop = join(h.dataDir, 'KILL'), { switchOn } = h.app.services;
+    const own = await order(), later = await order(), stop = join(h.dataDir, 'KILL'), { switchOn } = h.app.services, laterRow = later.row();
+    assert.equal(laterRow.state, 'active');
     const first = await own.post('start', { address: own.wallet }), { intent } = first.body.start;
     assert.deepEqual([first.status, first.body.error], [200, undefined]);
     const signature = await own.sign(first.body.start.resume.message);
@@ -167,7 +172,7 @@ test('the begin step of a purchase Start', async (t) => {
       assert.deepEqual([stoppedBegin.status, stoppedBegin.body.error], [409, 'writes_stopped'], 'second step refused over the route');
       assert.equal((await refusalOf(later.request({ accountId: own.accountId }))).code, 'not_found', 'buyer comparison still precedes the stop check');
     } finally { rmSync(stop); }
-    assert.deepEqual([later.row(), later.saved(), own.saved().body, own.saved().claim], [undefined, undefined, undefined, undefined], 'nothing was reserved or saved while stopped');
+    assert.deepEqual([later.row(), later.saved(), own.saved().body, own.saved().claim], [laterRow, undefined, undefined, undefined], 'nothing was reserved or saved while stopped');
     assert.deepEqual([h.app.services.ops.get(own.accountId, own.id).state.protocol.sellerSuspension, h.app.services.ops.get(later.accountId, later.id).state.protocol.sellerSuspension], [undefined, undefined], 'no suspension was saved');
     assert.deepEqual([await others(), asked(before)], [saved, NOTHING], 'no other row, no journal entry and no seller or wallet request');
     assert.deepEqual(paused(), [own.id, later.id].sort(), 'both purchases are saved as paused');
@@ -187,7 +192,8 @@ test('the begin step of a purchase Start', async (t) => {
   });
 
   await t.test('a stop file that appears after the buyer was admitted and directly before the reservation reserves, opens and saves nothing', async () => {
-    const own = await order(), stop = join(h.dataDir, 'KILL'), before = asked(), saved = await everything();
+    const own = await order(), stop = join(h.dataDir, 'KILL'), before = asked(), saved = await everything(), row = own.row();
+    assert.equal(row.state, 'active');
     // The admission reads the token last, so the file appears between the admission and the reservation.
     const appears = { operationId: own.id, address: own.wallet, get token() { writeFileSync(stop, ''); return own.token; } };
     try {
@@ -195,28 +201,30 @@ test('the begin step of a purchase Start', async (t) => {
       assert.equal(refused.code, 'writes_stopped');
       assert.ok(existsSync(stop), 'the file appeared during the call');
     } finally { rmSync(stop, { force: true }); }
-    assert.deepEqual([own.row(), own.saved()], [undefined, undefined], 'no reservation and no begin message');
+    assert.deepEqual([own.row(), own.saved()], [row, undefined], 'an unchanged reservation and no begin message');
     assert.deepEqual([await everything(), asked(before)], [saved, NOTHING], 'no table and no journal entry changed');
     await own.request();
-    assert.equal(own.row().state, 'active', 'the same call goes on once the file is gone');
+    assert.deepEqual([own.row(), typeof own.saved().buyerProofMessage], [row, 'string'], 'the same call goes on once the file is gone');
   });
 
   await t.test('after a restart every begin call is refused, whatever was saved before it, and nothing is signed, sent or reserved', async () => {
-    const [untouched, begun, done] = [await order(), await order(), await order()];
+    const [untouched, waiting, begun, done] = [await order(), await order(), await order(), await order()];
+    // One purchase has no recovery row, as one from a version that wrote none.
+    h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(untouched.id);
     const signature = await begun.sign((await begun.request()).message);
     await done.accept(await done.sign((await done.request()).message));
-    const saves = () => [untouched, begun, done].map((own) => own.saved()), kept = saves();
+    const saves = () => [untouched, waiting, begun, done].map((own) => own.saved()), kept = saves();
     await world.restart();
-    assert.deepEqual([untouched.row(), begun.row().state, done.row().state], [undefined, 'recovered', 'recovered'], 'the restart read the two reservations back');
+    assert.deepEqual([untouched.row(), waiting.row().state, begun.row().state, done.row().state], [undefined, 'recovered', 'recovered', 'recovered'], 'the restart read the three reservations back');
     const before = asked(), saved = await everything();
-    for (const [own, cause] of [[untouched, 'recovery_row_missing'], [begun, 'recovery_readback_only'], [done, 'recovery_readback_only']]) {
+    for (const [own, cause] of [[untouched, 'recovery_row_missing'], [waiting, 'recovery_readback_only'], [begun, 'recovery_readback_only'], [done, 'recovery_readback_only']]) {
       for (const work of [own.request(), own.accept(signature)]) {
         const { code, details } = await refusalOf(work);
         assert.deepEqual([code, details], ['recovery_held', { cause }]);
       }
       assert.equal((await refusalOf(own.request({ accountId: 'another' }))).code, 'not_found', 'another buyer does not learn that it is held');
     }
-    for (const [own, error] of [[untouched, 'recovery_held'], [begun, 'intent_refused'], [done, 'intent_refused']]) {
+    for (const [own, error] of [[untouched, 'recovery_held'], [waiting, 'recovery_held'], [begun, 'intent_refused'], [done, 'intent_refused']]) {
       const page = await own.post('start', { address: own.wallet });
       assert.deepEqual([page.status, page.body.error, h.app.services.switchOn.starts.current(own.id)], [409, error, null], 'and the page gets no new Start');
     }

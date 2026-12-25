@@ -42,7 +42,21 @@ const legacy = {
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
   // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
-  'portal.js': 'c9a231f3abbb9818b9c0b8107e1ee001cca416d4ab67ddfdf9c32ed9c81c4922',
+  // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
+  // Before a payment or delayed purchase signature, the page compares the wallet object, address and payment network with the ones it checked, and keeps an unasked handed-over payment in memory so the buyer can continue with the right wallet.
+  // Fence-wait timeouts never prove nothing was sent, and an unknown-outcome view ends any unsent proof.
+  // A payment_recovery_uncertain refusal on Re-check ends any live unsent proof and redraws the last view.
+  // Shared endProof helper also covers /auto/recheck; pending wallet-error reports keep checking and stop refusals read /view once.
+  // Log unknown-outcome wallet error before follow-up, end unsent proof on refused /report, draw Re-check at deadline and after stop refusal, and keep non-DACS pending poll.
+  // A payment handed out while the wallet changed is kept for the right wallet, a retry reads the purchase first, and each request of the Agreement broker compares the wallet.
+  // A repeated payment shows the purchase as it was just read, and a settled purchase drops the kept payment.
+  // A click on a kept payment goes on only while the purchase it just read and drew still keeps that payment.
+  // The default page offers Re-check DACS steps for open native payments, shows pause/limit wait times, and directs buyers to the click.
+  // Its texts name that button only while the page shows it, and a click refused by a stop or a saved pause draws the saved state.
+  // A payment that no wallet was asked for offers no Re-check unless it is paused, a check that ran out of time draws its view before it logs, and a page that goes on checking by itself names no button.
+  // A payment the server refuses because it may already be out, or was already given to a wallet, draws the saved purchase again.
+  // One text for a payment that the server's saved facts prove was not sent, and a line beside the Re-check button that says what a press may do.
+  'portal.js': '7f2ed8f21a47002a8a540afca4c2d5b8b6438f9df128274954766fddc7b710cd',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

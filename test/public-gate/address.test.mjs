@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { loadConfig } from '../../scripts/public-gate/gate.mjs';
 import { GateInputError } from '../../scripts/public-gate/objects.mjs';
 import { hasValidAddressConfig, hasValidIpDispositions, refusedMetadataEmails, refusedMetadataHosts, refusedMetadataIps, scanAccounts, scanHosts, scanIps } from '../../scripts/public-gate/rules-address.mjs';
 import { CONFIG_FILE, createHistory, createRepo, gateArgs, git, historyArgs, REPO_ROOT, runGate, runHistory, sha256, writeList } from '../lib/gate-fixtures.mjs';
@@ -412,6 +413,19 @@ test('lockfiles and generated bundles: the configuration file may hold the value
   assert.deepEqual(scanned(scanAccounts, files, reviewed), ['R-ACCOUNT content docs/copy.json 1', 'R-ACCOUNT content other-dir/public-gate.config.json 1']);
   const unreviewed = { 'public-gate.config.json': `{ "value": "${OTHER}" }\n` };
   assert.deepEqual(scanned(scanHosts, unreviewed, reviewed), ['R-HOST content public-gate.config.json 1']);
+});
+
+test('committed allow-list: the host of release downloads passes by its exact name only', () => {
+  const host = name('release-assets', 'githubusercontent', 'com');
+  const files = { 'docs/hosts.md': [host, `api.${host}`, `my-${host}`, name(host, ATTACKER)].map(urlOf).join('\n') };
+  assert.deepEqual(scanned(scanHosts, files, loadConfig()), ['R-HOST content docs/hosts.md 2', 'R-HOST content docs/hosts.md 3', 'R-HOST content docs/hosts.md 4']);
+});
+
+test('committed allow-list: the addresses in the redirect test of the archive check pass in that file only, and no other address of that host does', () => {
+  const host = name('release-assets', 'githubusercontent', 'com');
+  const text = ['user', ':pass', 'user:pass', 'other'].map((user) => urlOf([user, host].join('@'))).join('\n');
+  const files = { 'test/ci/workflows.test.mjs': text, 'test/ci/matrix.test.mjs': text };
+  assert.deepEqual(scanned(scanAccounts, files, loadConfig()), ['R-ACCOUNT content test/ci/workflows.test.mjs 4', ...[1, 2, 3, 4].map((line) => `R-ACCOUNT content test/ci/matrix.test.mjs ${line}`)]);
 });
 
 /** Planted address literals are built here from their parts, so none is written out in this file. */

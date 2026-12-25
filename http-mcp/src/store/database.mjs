@@ -26,8 +26,8 @@ export const { isUniqueViolation } = purchaseStore;
 /**
  * The app database's schema version, stored as its decimal text in meta.schema_version.
  * v3: the purchase tables are the client's schema (operations gains handoff_expires_at and job_id).
- * v4: also a fee limit with each CREATE delivery, beside the recovery table, the signed relay grant's confirmation hash and
- * the two triggers of a withdrawn approval.
+ * v4: also a fee limit with each CREATE delivery, the recovery table, the signed relay confirmation hash, the withdrawal and
+ * delivery triggers, and those that keep a signed payment's grant, refuse one for a closed handout and prove a native cancellation.
  * Pre-release: older files are refused rather than migrated.
  */
 export const SCHEMA_VERSION = 4;
@@ -35,6 +35,45 @@ const BUSY_TIMEOUT_MS = 5000;
 const IN_MEMORY = ':memory:';
 // Persistent settings come after busy_timeout so a concurrent first open waits instead of failing.
 const CONNECTION_PRAGMAS = [`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`, 'PRAGMA journal_mode = WAL', 'PRAGMA synchronous = FULL', 'PRAGMA foreign_keys = ON'];
+
+// The profile in the terms of a purchase with a native payment: AGREEMENT_PROFILE of sdk/purchase-hold.mjs, which the store does
+// not load. The tests of a native cancellation build their purchases with that constant, so they fail if the two differ.
+const NATIVE_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
+// The one pay grant of a purchase that a wallet request has signed. Closed: it gave up its right to pay before any lease.
+const HELD_PAYMENT = "SELECT 1 FROM signed_relay_grants WHERE kind = 'pay' AND lane_stage = 'signed'";
+const CLOSED_PAYMENT = `${HELD_PAYMENT} AND expires_at = 0`;
+const differs = (columns) => columns.map((column) => `NEW.${column} IS NOT OLD.${column}`).join(' OR ');
+const latestEventIs = (type) => `(SELECT type FROM operation_events WHERE operation_id = OLD.id ORDER BY seq DESC LIMIT 1) = '${type}'`;
+const NEVER_LEASED = ['lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'].map((column) => `g.${column} IS NULL`).join(' AND ');
+
+// How a payment was handed out, by the first and last place of each event (wallet/payment-handout-mark.mjs). 0: there is none.
+const eventSeq = (pick, type, id) => `COALESCE((SELECT ${pick}(seq) FROM operation_events WHERE operation_id = ${id} AND type = '${type}'), 0)`;
+const MARK_CLOSED = (id) => `${eventSeq('MAX', 'payment_handout_closed', id)} > ${eventSeq('MAX', 'payment_handout_marked', id)}`;
+// The one handout came after a mark, nothing asked for one without a grant, there is no grant, and its marks are closed for good.
+const NEVER_GRANTED = `NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE operation_id = OLD.id AND kind = 'pay')
+         AND ${eventSeq('MIN', 'payment_handout_marked', 'OLD.id')} BETWEEN 1 AND ${eventSeq('MIN', 'payment_handoff', 'OLD.id')}
+         AND ${eventSeq('MIN', 'payment_handoff', 'OLD.id')} = ${eventSeq('MAX', 'payment_handoff', 'OLD.id')}
+         AND ${eventSeq('MAX', 'payment_handout_ungranted', 'OLD.id')} = 0 AND ${MARK_CLOSED('OLD.id')}`;
+const UNREPORTED = 'c.reported_tx_hash IS NULL AND c.observation IS NULL AND c.verified_at IS NULL';
+
+// What a native purchase needs before it may end as cancelled after its payment was handed over: the saved payment, and either
+// the proof that it never got a grant, or its own pay grant and one of three proofs. Either no wallet request signed, or the
+// signed grant is closed and its close was checked in this same transaction, or the reported transaction was read back as failed
+// and is the one that the signed grant confirmed: `confirmed_hash` is saved once, for the transaction that was checked for this payment.
+const SAVED_PAYMENT = `c.operation_id = OLD.id AND c.kind = 'dem-transfer'
+         AND lower(c.from_address) = lower(json_extract(OLD.terms, '$.buyer.wallet'))
+         AND lower(c.target) = lower(json_extract(OLD.terms, '$.seller.payee'))
+         AND c.amount_os = json_extract(OLD.terms, '$.price.amountOs')`;
+const CANCEL_PROVEN = `(EXISTS (SELECT 1 FROM write_coordinates c WHERE ${SAVED_PAYMENT} AND ${UNREPORTED} AND ${NEVER_GRANTED})
+       OR EXISTS (SELECT 1 FROM write_coordinates c JOIN signed_relay_grants g ON g.operation_id = c.operation_id
+       WHERE ${SAVED_PAYMENT} AND g.kind = 'pay' AND g.account_id = OLD.account_id
+         AND g.approved_hash = c.payload_hash AND lower(g.wallet) = lower(c.from_address)
+         AND ((${UNREPORTED} AND ${NEVER_LEASED}
+             AND (NOT EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id)
+               OR (g.lane_stage = 'signed' AND g.expires_at = 0 AND ${latestEventIs('payment_close_checked')}
+                 AND NOT EXISTS (SELECT 1 FROM relay_capabilities WHERE capability_hash = g.capability_hash))))
+           OR (json_extract(c.observation, '$.txHash') = c.reported_tx_hash AND json_extract(c.observation, '$.txStatus') = 'failed'
+             AND c.verified_at IS NULL AND g.lane_stage = 'signed' AND g.confirmed_hash = c.reported_tx_hash))))`;
 
 // The plugin's own tables, and its triggers on the client's; the purchase tables come from PURCHASE_STATE_SCHEMA.
 const PLUGIN_SCHEMA = [
@@ -139,6 +178,7 @@ const PLUGIN_SCHEMA = [
      start_record_id TEXT, claim_expires_at TEXT, journal_capability_hash TEXT,
      created_at TEXT NOT NULL, claimed_at TEXT
    )`,
+  `CREATE TRIGGER IF NOT EXISTS agreement_create_deliveries_no_delete BEFORE DELETE ON agreement_create_deliveries BEGIN SELECT RAISE(ABORT, 'agreement_create_deliveries row cannot be deleted'); END`,
   `CREATE TABLE IF NOT EXISTS agreement_create_events (
      delivery_id TEXT NOT NULL, seq INTEGER NOT NULL,
      kind TEXT NOT NULL CHECK (kind IN ('pass','browser-stage','result','retirement')),
@@ -180,10 +220,47 @@ const PLUGIN_SCHEMA = [
        OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.startup_binding_digest IS NOT OLD.startup_binding_digest
        OR NEW.delivery_id IS NOT OLD.delivery_id OR NEW.revision IS NOT OLD.revision + 1 OR OLD.state = 'terminal'
      BEGIN SELECT RAISE(ABORT, 'purchase_session_recovery row is fixed'); END`,
-  // A purchase whose approval the buyer withdrew takes no approval and no payment handoff (src/sdk/approval-withdrawal.mjs).
-  ...[['withdrawn_before_approval', 'approvals'], ['withdrawn_before_handoff', 'write_coordinates']].map(([name, table]) => `CREATE TRIGGER IF NOT EXISTS ${name} BEFORE INSERT ON ${table}
-     WHEN EXISTS (SELECT 1 FROM operations WHERE id = NEW.operation_id AND withdrawn_at IS NOT NULL)
-     BEGIN SELECT RAISE(ABORT, 'dacs_approval_withdrawn'); END`),
+  // A withdrawn purchase takes no approval, payment handoff, delivery insert or issued->claimed transition (src/sdk/approval-withdrawal.mjs).
+  ...[['withdrawn_before_approval', 'approvals'], ['withdrawn_before_handoff', 'write_coordinates'], ['withdrawn_before_delivery', 'agreement_create_deliveries']].map(([name, table]) => `CREATE TRIGGER IF NOT EXISTS ${name} BEFORE INSERT ON ${table} WHEN EXISTS (SELECT 1 FROM operations WHERE id = NEW.operation_id AND withdrawn_at IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'dacs_approval_withdrawn'); END`),
+  `CREATE TRIGGER IF NOT EXISTS withdrawn_before_claim BEFORE UPDATE ON agreement_create_deliveries WHEN OLD.state = 'issued' AND NEW.state = 'claimed' AND EXISTS (SELECT 1 FROM operations WHERE id = NEW.operation_id AND withdrawn_at IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'dacs_approval_withdrawn'); END`,
+  // The signed pay grant is the only lasting record that a wallet request was answered, so every connection keeps it as it is,
+  // whatever version of the code opened it. A closed payment also gets no new capability and no new grant.
+  ...['INSERT', 'UPDATE'].map((event) => `CREATE TRIGGER IF NOT EXISTS closed_payment_capability_${event.toLowerCase()} BEFORE ${event} ON relay_capabilities
+     WHEN EXISTS (${CLOSED_PAYMENT} AND (operation_id = NEW.operation_id OR capability_hash = NEW.capability_hash))
+     BEGIN SELECT RAISE(ABORT, 'signed_payment_closed'); END`),
+  `CREATE TRIGGER IF NOT EXISTS closed_payment_grant BEFORE INSERT ON signed_relay_grants
+     WHEN EXISTS (${CLOSED_PAYMENT} AND operation_id = NEW.operation_id) OR (NEW.kind = 'pay' AND NEW.expires_at = 0)
+     BEGIN SELECT RAISE(ABORT, 'signed_payment_closed'); END`,
+  // A cancel closed every mark of this payment's handout, so a grant that was still on its way comes too late.
+  `CREATE TRIGGER IF NOT EXISTS closed_handout_grant BEFORE INSERT ON signed_relay_grants
+     WHEN NEW.kind = 'pay' AND ${MARK_CLOSED('NEW.operation_id')}
+     BEGIN SELECT RAISE(ABORT, 'payment_handout_closed'); END`,
+  // The unique indexes refuse a second holder too, but a REPLACE would first remove the one that is there. A row that breaks a
+  // CHECK of its table is left to that CHECK.
+  ...[['INSERT', ''], ['UPDATE', 'capability_hash IS NOT OLD.capability_hash AND ']].map(([event, other]) => `CREATE TRIGGER IF NOT EXISTS signed_payment_one_holder_${event.toLowerCase()} BEFORE ${event} ON signed_relay_grants
+     WHEN EXISTS (${HELD_PAYMENT} AND ${other}(capability_hash = NEW.capability_hash
+       OR (operation_id = NEW.operation_id AND NEW.kind = 'pay' AND NEW.lane_stage = 'signed'
+         AND NEW.first_signed_phase IN ('bind','signature','confirmTx','broadcastTx'))))
+     BEGIN SELECT RAISE(ABORT, 'signed payment holder: UNIQUE constraint failed'); END`),
+  `CREATE TRIGGER IF NOT EXISTS signed_payment_kept BEFORE DELETE ON signed_relay_grants
+     WHEN OLD.kind = 'pay' AND OLD.lane_stage = 'signed'
+     BEGIN SELECT RAISE(ABORT, 'signed payment holder is fixed'); END`,
+  `CREATE TRIGGER IF NOT EXISTS signed_payment_fixed BEFORE UPDATE ON signed_relay_grants
+     WHEN OLD.kind = 'pay' AND OLD.lane_stage = 'signed' AND (OLD.expires_at = 0
+       OR ${differs(['capability_hash', 'operation_id', 'account_id', 'wallet', 'kind', 'approved_hash', 'issuer', 'lane_stage', 'first_signed_phase', 'signed_at'])}
+       OR ${['lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'].map((column) => `(OLD.${column} IS NOT NULL AND ${differs([column])})`).join(' OR ')})
+     BEGIN SELECT RAISE(ABORT, 'signed payment holder is fixed'); END`,
+  // Only a signed grant without a lease or a confirmation can close.
+  `CREATE TRIGGER IF NOT EXISTS signed_payment_close_unleased BEFORE UPDATE ON signed_relay_grants
+     WHEN NEW.kind = 'pay' AND NEW.expires_at = 0 AND (OLD.lane_stage IS NOT 'signed' OR NEW.lane_stage IS NOT 'signed'
+       OR NEW.lease_hash IS NOT NULL OR NEW.confirmed_hash IS NOT NULL OR NEW.confirmed_canonical_hash IS NOT NULL)
+     BEGIN SELECT RAISE(ABORT, 'signed payment holder cannot close'); END`,
+  `CREATE TRIGGER IF NOT EXISTS native_payment_cancel_proven BEFORE UPDATE ON operations
+     WHEN NEW.status = 'cancelled' AND OLD.status IS NOT 'cancelled'
+       AND ((OLD.status IN ('payment_handoff','payment_uncertain') AND json_extract(OLD.terms, '$.protocol.profile') IS '${NATIVE_PROFILE}')
+         OR EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id))
+       AND NOT COALESCE(${CANCEL_PROVEN}, 0)
+     BEGIN SELECT RAISE(ABORT, 'native_payment_cancel_unproven'); END`,
 ];
 
 // Thrown when an existing app database does not hold exactly the schema this build creates.
@@ -204,7 +281,7 @@ class UnsupportedStateSchemaVersionError extends Error {
   }
 }
 
-// The stored version is the exact text this build writes; "3.0", " 3" or "0x3" are other versions.
+// The stored version is the exact text this build writes; "4.0", " 4" or "0x4" are other versions.
 const isCurrentVersion = (stored) => stored === String(SCHEMA_VERSION);
 // Settings stored in the file header that a new file leaves at SQLite's defaults.
 const HEADER_PRAGMAS = ['user_version', 'application_id'];
@@ -326,7 +403,7 @@ const isAbsentOrEmpty = (path) => !existsSync(path) || statSync(path).size === 0
 /**
  * Opens the app database at `path` (or ':memory:') for read and write: WAL, synchronous FULL, foreign keys on.
  * An absent, empty or schema-less file is created from the client's schema and the plugin's tables. Any other
- * file is read through a read-only connection first and opened only if its stored version text is exactly "3" and
+ * file is read through a read-only connection first and opened only if its stored version text is exactly "4" and
  * its schema (SQL text, columns, indexes, PRAGMA user_version and application_id) equals the one a new file gets;
  * nothing is written, repaired or checkpointed before that, and no -wal or -shm file is created for a file that has none.
  * Throws an error with code `unsupported_state_schema_version` for another version (no migration), an error with
@@ -345,4 +422,9 @@ export function openDatabase(path) {
   if (!isCurrentVersion(state.version)) throw new UnsupportedStateSchemaVersionError(state.version);
   if (state.difference) throw new PurchaseStateSchemaError(state.difference);
   return connect(path);
+}
+
+/** Returns whether any signed relay grant row exists for `operationId`. */
+export function hasSignedRelayGrant(db, operationId) {
+  return Boolean(db.prepare('SELECT 1 FROM signed_relay_grants WHERE operation_id = ? LIMIT 1').get(operationId));
 }

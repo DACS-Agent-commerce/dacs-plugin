@@ -40,6 +40,7 @@ test('the factory checks the installed fee ceiling before service construction a
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const key = join(dir, 'buyer.keystore');
   writeFileSync(key, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
+  writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
   const fetchImpl = async (url, init) => {
     const { message, data } = JSON.parse(init.body).params[0];
     const body = message === 'getBlockByNumber' ? blockReply(data.blockNumber) : { result: 200, response: 2, require_reply: false, extra: '' };

@@ -11,7 +11,9 @@ const HASH = 'a'.repeat(64);
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
 const DOMAIN = { mode: 'public-chain-read', network: PINNED.network, chainIdentity: PINNED.chainIdentity };
 const NATIVE = { evidence: { protocol: { stage: 'agreement-anchored', nativePayment: {} } } };
-const UNKNOWN = `Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Do not start another payment. Keep your order number: TEST. This page shows the payment once the server finds it on the chain.`;
+// The page adds how to check again only where it shows that button; the report to the server never names it.
+const UNKNOWN_NOTE = `Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Do not start another payment. Keep your order number: TEST.`;
+const UNKNOWN = `${UNKNOWN_NOTE} Use “Re-check DACS steps” to check again.`;
 const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
 const PAYMENT_UNKNOWN_SHORT = 'Payment status: unknown. Do not pay again.';
 const NOT_SENT = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.';
@@ -58,8 +60,13 @@ function open({ status = 'payment_handoff', initial = 'approved', initialView = 
   return h;
 }
 const recheck = (auto) => (auto ? ['Re-check DACS steps'] : []);
+// The page and its log name the re-check button only while the page shows it.
+function checkNamed(h) {
+  if (!h.buttons().includes('Re-check DACS steps')) assert.doesNotMatch(h.text() + h.log(), /“Re-check DACS steps”/);
+}
 function checkWarning(h, auto, hash = HASH) {
-  assert.ok(h.text().includes(UNKNOWN.replace(HASH, hash)), h.text());
+  assert.ok(h.text().includes((auto ? UNKNOWN : UNKNOWN_NOTE).replace(HASH, hash)), h.text());
+  checkNamed(h);
   assert.doesNotMatch(h.text() + h.log(), FORBIDDEN);
   assert.deepEqual(h.buttons(), recheck(auto));
 }
@@ -76,7 +83,7 @@ function checkProven(h, auto, expected, { buttons = recheck(auto), raw, readCoun
   if (readCount === 1) assert.equal(reads[0].params[0].lane, LANE);
   assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length, 1);
 }
-function checkUnclear(h, auto, { buttons = ['Check this payment in your wallet', ...recheck(auto)], note = { nonce: 7, txHash: null }, paymentStatus = false } = {}) {
+function checkUnclear(h, auto, { buttons = ['Check this payment in your wallet', 'Re-check DACS steps'], note = { nonce: 7, txHash: null }, paymentStatus = false } = {}) {
   const text = h.text(), log = h.log();
   assert.match(text, /This payment may have been sent/);
   if (paymentStatus) assert.ok(text.includes(PAYMENT_UNKNOWN), text);
@@ -86,6 +93,56 @@ function checkUnclear(h, auto, { buttons = ['Check this payment in your wallet',
   assert.deepEqual(JSON.parse(h.shared.getItem('dacs:payment:TEST')), note);
 }
 
+test('default page: a check that runs out of time names the re-check button only where the page shows it, and then shows one', async () => {
+  const names = (h) => h.log().split('Use “Re-check DACS steps” to look again.').length - 1;
+  for (const evidence of [NATIVE, {}]) for (const status of ['broadcast_reported', 'payment_uncertain', 'cancelled']) for (const paused of [false, true]) {
+    const label = JSON.stringify([evidence, status, paused]), open_ = evidence === NATIVE && status !== 'cancelled';
+    const pending = { status, evidence: evidence.evidence, writesSuspended: paused, poll: { pending: true, afterMs: 1000 } };
+    const h = open({ auto: false, evidence, wallet: () => ({ success: true, data: { hash: HASH, nonce: 7 } }), report: (_body, enrich) => ({ ok: true, data: enrich(pending) }) });
+    let waiting = null;
+    h.context.recheckPurchase = async (id, token, { onPending }) => {
+      const view = await h.context.api('/portal/api/purchase/TEST/report', {});
+      onPending(view);
+      waiting = [h.buttons(), names(h)];
+      return { ...view, poll: { pending: true, deadlineReached: true } };
+    };
+    await h.start();
+    await h.click('Send payment from wallet');
+    assert.deepEqual(waiting, [open_ ? ['Re-check DACS steps'] : [], 0], label);
+    // The time limit always leaves the click on the page, once, and the text that names it.
+    assert.deepEqual(h.buttons(), ['Re-check DACS steps'], label);
+    assert.match(h.log(), /Still checking the DACS steps\. The server keeps checking\./, label);
+    assert.doesNotMatch(h.log(), /Nothing was resent/, label);
+    assert.equal(names(h), 1, h.log());
+    assert.equal(h.text().includes('was paused while writes were stopped'), open_ && paused, label);
+    assert.equal(h.wallet.length, 1, label);
+  }
+});
+
+test('default page: the text of an unknown outcome is logged before a pending report is followed up and names no button, in either order of the two reports', async () => {
+  // A payment without the DACS protocol sends its hash and its error on their own, and either answer can be the pending one.
+  for (const [evidence, first] of [[NATIVE, 'walletError'], [{}, 'txHash'], [{}, 'walletError']]) for (const ends of ['settled_verified', 'broadcast_reported', 'refused', 'time']) {
+    const label = JSON.stringify([evidence, first, ends]), answer = (status, more = {}) => ({ status, evidence: evidence.evidence ?? {}, ...more });
+    const h = open({ auto: false, evidence, wallet: () => unknownOutcome, report: (body, enrich) => ({ ok: true,
+      data: enrich(answer('payment_uncertain', first in body ? { poll: { pending: true, afterMs: 1000 } } : {})) }) });
+    let logged = null;
+    h.context.recheckPurchase = async () => {
+      logged = h.log();
+      if (ends === 'refused') throw Object.assign(new Error('TEST the node is away'), { code: 'TEST-away' });
+      const view = await h.context.api('/portal/api/purchase/TEST/view', {});
+      return { ...view, status: ends === 'time' ? 'payment_uncertain' : ends, poll: ends === 'time' ? { pending: true, deadlineReached: true } : { pending: false } };
+    };
+    await h.start();
+    await h.click('Send payment from wallet');
+    assert.ok(logged?.includes(UNKNOWN_NOTE), `${label}: ${logged}`);
+    assert.doesNotMatch(logged, /“Re-check DACS steps”/, label);
+    assert.equal(h.log().split(UNKNOWN_NOTE).length - 1, 1, `${label}: ${h.log()}`);
+    assert.equal(h.log().includes('Use “Re-check DACS steps” to look again.'), ends === 'time', label);
+    checkNamed(h);
+    assert.equal(h.wallet.length, 1, label);
+  }
+});
+
 for (const auto of [false, true]) {
   const entry = auto ? 'automatic' : 'default';
 
@@ -94,10 +151,10 @@ for (const auto of [false, true]) {
       const h = open({ auto, status, evidence, wallet: () => unknownOutcome });
       await h.start();
       await h.click('Send payment from wallet');
-      checkWarning(h, auto && status !== 'cancelled');
+      checkWarning(h, (auto && status !== 'cancelled') || (evidence === NATIVE && status === 'payment_handoff'));
       const native = evidence === NATIVE;
       assert.deepEqual(h.reports(), [...(native ? [] : [{ token: 'TEST', txHash: HASH }]),
-        { token: 'TEST', walletError: UNKNOWN, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) }]);
+        { token: 'TEST', walletError: UNKNOWN_NOTE, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) }]);
       assert.equal(h.wallet.length, 1);
     }
   });
@@ -113,12 +170,12 @@ for (const auto of [false, true]) {
       const [pay] = h.document.getElementById('flow').querySelectorAll('button').filter((button) => button.text === 'Send payment from wallet');
       await pay.fire('click');
       const { hash } = w.signed, posts = w.posts.length;
-      checkWarning(h, auto, hash);
+      checkWarning(h, true, hash);
       assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: hash }, name);
       await pay.fire('click');
       const later = open({ auto, shared, initial: 'payment_handoff', wallet });
       await later.start();
-      checkWarning(later, auto, hash);
+      checkWarning(later, true, hash);
       assert.deepEqual(methods, ['sendTransaction'], name);
       // The wallet itself holds the payment too, whoever asks.
       w.indexedDB.failReads(Infinity);
@@ -132,7 +189,7 @@ for (const auto of [false, true]) {
     const h = open({ auto, wallet: () => unknownOutcome, report: () => { throw new TypeError('TEST dropped'); } });
     await h.start();
     await h.click('Send payment from wallet');
-    checkWarning(h, auto);
+    checkWarning(h, true);
     assert.match(h.log(), /The wallet result could not be reported to the server\./);
   });
 
@@ -144,7 +201,7 @@ for (const auto of [false, true]) {
       } });
       await h.start();
       await h.click('Send payment from wallet');
-      assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }, { token: 'TEST', walletError: UNKNOWN }]);
+      assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }, { token: 'TEST', walletError: UNKNOWN_NOTE }]);
       checkWarning(h, auto);
       assert.match(h.log(), /The wallet result could not be reported to the server\./);
     }
@@ -154,22 +211,34 @@ for (const auto of [false, true]) {
     const shared = tabStorage(), sent = open({ auto, shared, wallet: () => unknownOutcome });
     await sent.start();
     await sent.click('Send payment from wallet');
-    for (const initial of ['approved', 'payment_handoff', 'awaiting_approval', 'cancelled']) for (const evidence of [NATIVE, {}]) {
+    for (const initial of ['approved', 'payment_handoff', 'awaiting_approval', 'cancelled', 'expired']) for (const evidence of [NATIVE, {}]) {
       const h = open({ auto, shared, initial, evidence });
       await h.start();
-      assert.ok(h.text().includes(UNKNOWN));
+      assert.ok(h.text().includes((auto || evidence === NATIVE) && initial === 'payment_handoff' ? UNKNOWN : UNKNOWN_NOTE), h.text());
+      checkNamed(h);
       assert.doesNotMatch(h.text(), FORBIDDEN);
-      assert.deepEqual(h.buttons(), recheck(auto && initial === 'payment_handoff'), initial);
+      assert.deepEqual(h.buttons(), recheck((auto || evidence === NATIVE) && initial === 'payment_handoff'), initial);
     }
     const uncertain = open({ auto, shared, initial: 'payment_uncertain', evidence: {} });
     await uncertain.start();
-    assert.ok(uncertain.text().includes(UNKNOWN));
+    assert.ok(uncertain.text().includes(auto ? UNKNOWN : UNKNOWN_NOTE));
+    checkNamed(uncertain);
     // Once the server knows the outcome, or before any payment, the note is not shown.
     for (const initial of ['settled_verified', 'broadcast_reported', 'payment_failed', 'payment_mismatch', 'agreement_pending']) {
       const known = open({ auto, shared, initial, evidence: {} });
       await known.start();
-      assert.ok(!known.text().includes(UNKNOWN), initial);
+      assert.ok(!known.text().includes(UNKNOWN_NOTE), initial);
     }
+  });
+
+  test(`${entry} page: a re-check button that the next answer takes away is no longer named`, async () => {
+    const shared = tabStorage();
+    shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: HASH }));
+    const h = open({ auto, shared, initial: 'payment_handoff', recheck: autoView('cancelled', null) });
+    await h.start();
+    checkWarning(h, true);
+    await h.click('Re-check DACS steps');
+    checkWarning(h, false);
   });
 
   test(`${entry} page: a page closed during the send warns after a reload until the wallet's record is read`, async () => {
@@ -201,6 +270,7 @@ for (const auto of [false, true]) {
       if (outcome === 'unsent') assert.deepEqual(h.buttons(), ['Send payment from wallet']);
       if (outcome === 'unread' || outcome === 'empty') assert.deepEqual(h.buttons(), [CHECK]);
       assert.equal(/no record of this payment, but it may already have been sent\. Do not start another payment\. Keep your order number: TEST\./.test(h.log()), outcome === 'empty');
+      checkNamed(h);
       assert.doesNotMatch(h.log(), /cancel/i);
       assert.deepEqual(shared.notes(), outcome === 'unsent' ? [] : ['dacs:payment:TEST']);
       assert.deepEqual(h.reports(), []);
@@ -247,7 +317,7 @@ for (const auto of [false, true]) {
       await h.click('Send payment from wallet');
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
       assert.match(h.text(), /This payment may have been sent/, code);
-      assert.deepEqual(h.buttons(), ['Check this payment in your wallet', ...recheck(auto)], code);
+      assert.deepEqual(h.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps'], code);
       assert.doesNotMatch(h.log(), /refused this attempt|not sent/, code);
       assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
     }
@@ -412,15 +482,15 @@ for (const auto of [false, true]) {
       await h.start();
       await h.click('Send payment from wallet');
       const expectedHash = reply.data.hash ?? 'unknown';
-      const expectedText = UNKNOWN.replace(HASH, expectedHash);
-      if (reply.data.hash) checkWarning(h, auto, HASH);
+      const expectedText = UNKNOWN.replace(HASH, expectedHash), expectedReport = UNKNOWN_NOTE.replace(HASH, expectedHash);
+      if (reply.data.hash) checkWarning(h, true, HASH);
       else {
         assert.match(h.text(), /This payment may have been sent/);
         assert.ok(h.text().includes(PAYMENT_UNKNOWN), h.text());
-        assert.deepEqual(h.buttons(), ['Check this payment in your wallet', ...recheck(auto)]);
+        assert.deepEqual(h.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps']);
         if (!auto) assert.ok(h.log().includes(expectedText), h.log());
       }
-      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: expectedText, ...(reply.data.hash && { txHash: HASH }), ...(auto && { walletErrorCode: 'outcome_unknown' }) }]);
+      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: expectedReport, ...(reply.data.hash && { txHash: HASH }), ...(auto && { walletErrorCode: 'outcome_unknown' }) }]);
       assert.equal(h.wallet.length, 1);
       assert.ok(!h.log().includes(STOPPED_UNCLEAR));
       assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/);
@@ -436,7 +506,7 @@ for (const auto of [false, true]) {
     await h.click('Send payment from wallet');
     assert.equal(h.wallet.length, 1);
     assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
-    checkWarning(h, auto);
+    checkWarning(h, true);
   });
 
   test(`${entry} page: a later outcome or recheck proves nothing`, async () => {
@@ -455,6 +525,7 @@ for (const auto of [false, true]) {
     assert.match(noted.text(), /This payment may have been sent/);
     assert.ok(noted.text().includes(PAYMENT_UNKNOWN));
     await noted.click('Check this payment in your wallet');
+    assert.match(noted.log(), /has no record of this payment, .* Use “Re-check DACS steps” to check again\./);
     assert.match(noted.text(), /This payment may have been sent/);
     assert.doesNotMatch(noted.text(), /Nothing was sent|Nothing was paid/);
     assert.deepEqual(noted.reports(), []);
@@ -660,6 +731,17 @@ for (const auto of [false, true]) {
         assert.ok(!ranOut.text().includes(PROTOCOL_NEXT), ranOut.text());
       }
 
+      // A report that is answered with an unknown outcome never proves that nothing was paid, whatever the wallet's own record says.
+      for (const status of ['payment_handoff', 'payment_uncertain']) {
+        const unsure = open({ auto, shared: tabStorage(), evidence: NATIVE_NEXT, wallet: walletWithHistory(refusal('user_rejected')),
+          report: reportView(status, { evidence: { evidence: { ...NATIVE_NEXT.evidence, outcomeUnknown: true, next: RAN_OUT } } }) });
+        await unsure.start();
+        await unsure.click('Send payment from wallet');
+        assert.ok(unsure.text().includes(RAN_OUT), unsure.text());
+        assert.ok(unsure.log().includes(STOPPED_UNCLEAR), unsure.log());
+        assert.doesNotMatch(unsure.text() + unsure.log(), /Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/, status);
+      }
+
       // Moving from payment_handoff to cancelled keeps the proof and shows the cancelled text.
       const cancelled = open({ auto, shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
         recheck: autoView('cancelled', null) });
@@ -751,7 +833,7 @@ test('once the wallet was asked, a lock manager that fails leaves the payment no
   assert.equal(h.wallet.length, 1);
   assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: 'TEST lock lost' }]);
   assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
-  checkWarning(h, false);
+  checkWarning(h, true);
 });
 
 test('the check for a payment note leaves nothing behind and does not hold up another tab', async () => {
@@ -788,7 +870,7 @@ test('a tab opened before an earlier payment does not ask any wallet again', asy
     assert.equal(sent.wallet.length, 1);
     await stale.click('Send payment from wallet');
     assert.deepEqual([stale.wallet, stale.reports()], [[], []]);
-    checkWarning(stale, false);
+    checkWarning(stale, evidence === NATIVE);
     assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
   }
 });
@@ -849,6 +931,53 @@ test('staged Start hooked page keeps the same proven-unsent, unclear-refusal and
   assert.match(hashlessUnknown.text(), /This payment may have been sent/);
   assert.ok(hashlessUnknown.text().includes(PAYMENT_UNKNOWN), hashlessUnknown.text());
   assert.doesNotMatch(hashlessUnknown.text() + hashlessUnknown.log(), /Nothing was sent|Nothing was paid|Send payment from wallet/);
-  assert.deepEqual(hashlessUnknown.buttons(), ['Check this payment in your wallet']);
+  assert.deepEqual(hashlessUnknown.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps']);
   assert.deepEqual(JSON.parse(hashlessUnknown.shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
 });
+
+for (const auto of [false, true]) {
+  test(`${auto ? 'automatic' : 'default'} page: a payment that the server refuses because it may already be out draws the saved purchase again and offers no payment`, async () => {
+    const SEND = 'Send payment from wallet', APPROVE = 'Approve exact terms', NOT_KNOWN = 'TEST it is not known whether this payment was sent.';
+    const HELD = auto ? 'the payment will not be given out again' : 'This payment was given to the purchase page once';
+    // Another tab went on with the purchase: this page still shows the button of an earlier state.
+    const secondTab = ({ initial, route, code, after }) => {
+      const server = { view: { status: initial, ...NATIVE }, unread: false }, message = `TEST ${code}`;
+      const h = portalHarness({ get status() { return server.view.status; }, get evidence() { if (server.unread) throw new Error('TEST read failed'); return server.view.evidence; } }, async (path, _body, enrich) => {
+        if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST-challenge', expiresAt: new Date(Date.now() + 60_000).toISOString() } };
+        if (path.endsWith(route)) {
+          if (after) server.view = after; else server.unread = true;
+          return { ok: false, status: 409, data: { error: code, message } };
+        }
+        return { ok: true, data: enrich(server.view) };
+      }, { auto, domain: DOMAIN, profile: PINNED });
+      const flow = h.document.getElementById('flow');
+      return Object.assign(h, { message, text: () => flow.text, log: () => h.document.getElementById('log').text, buttons: () => flow.querySelectorAll('button').map((button) => button.text),
+        click: (label) => flow.querySelectorAll('button').find((button) => button.text === label).fire('click'), views: () => h.requests.filter(({ path }) => path.endsWith('/view')).length });
+    };
+    const GIVEN = { status: 'payment_handoff', ...NATIVE }, UNSURE = { status: 'payment_handoff', evidence: { ...NATIVE.evidence, outcomeUnknown: true, next: NOT_KNOWN } };
+    for (const code of ['signed_relay_recovery_unavailable', 'native_payment_already_issued']) {
+      for (const [initial, label, route] of [['approved', SEND, '/handoff'], ['awaiting_approval', APPROVE, '/approve']]) {
+        for (const [after, expected] of [[GIVEN, HELD], [UNSURE, NOT_KNOWN], [null, null]]) {
+          const h = secondTab({ initial, route, code, after }), name = JSON.stringify([code, route, expected]);
+          await h.start();
+          assert.ok(h.buttons().includes(label), name);
+          const views = h.views();
+          await h.click(label);
+          // The automatic page answers this conflict with a check of its own and says so.
+          const told = auto && code === 'native_payment_already_issued' ? 'Checking purchase state. Nothing is signed or resent.' : h.message;
+          assert.ok(h.log().includes(told), `${name}: ${h.log()}`);
+          assert.equal(h.views(), views + 1, name);
+          assert.equal(h.wallet.filter(({ method }) => method === 'sendTransaction').length, 0, name);
+          if (after === null) continue; // Nothing new could be read, so the page keeps what it showed and the reason.
+          assert.ok(h.text().includes(expected), `${name}: ${h.text()}`);
+          assert.deepEqual(h.buttons().filter((button) => [SEND, APPROVE].includes(button)), [], name);
+          assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/, name);
+        }
+      }
+    }
+    // Any other refusal keeps the page as it is.
+    const other = secondTab({ initial: 'approved', route: '/handoff', code: 'recovery_held', after: GIVEN }), views = (await other.start(), other.views());
+    await other.click(SEND);
+    assert.deepEqual([other.views(), other.buttons().includes(SEND)], [views, true]);
+  });
+}

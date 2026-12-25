@@ -238,7 +238,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const repeatBullet = bullets.get('Repeat calls of the same Listing.');
   assert.equal(
     repeatBullet,
-    'Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status, which is not checked on the network, and does not continue the purchase.',
+    'Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status, which is not checked on the network, and does not continue the purchase. A purchase that is not paid stays open for 30 minutes. After that, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them, unless the daily limit refuses the call. That frees the amounts of such a purchase only if the records also prove that its Start sent nothing and never asked the wallet for the order record; all other amounts still count for their day. A purchase that may still be paid, or whose records do not match, stays as it is.',
   );
 
   const secondBullet = bullets.get('Starting a second purchase.');
@@ -259,6 +259,16 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   assert.doesNotThrow(() => assertResumeHonesty(builtBullet, builtBullet, builtAdapter));
 });
 
+test('buyer guide says when an unpaid purchase ends and what then becomes of its amounts and of the wallet', () => {
+  const guide = read(GUIDE), flat = (heading: string) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' ');
+  for (const [heading, text] of [
+    ['Held purchases', 'release a lock that a stopped server left in the client\'s journal (see Locks, step 3), and restart. This frees the wallet only if the saved records prove it.'],
+    ['Held purchases', 'A purchase that has started and is not paid yet keeps both amounts charged. The call that ends it after its 30 minutes frees them only if the saved records prove that its Start sent nothing and never asked the wallet for the order record (see [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt)).'],
+    ['Saved purchases', 'A purchase that is not paid stays open for 30 minutes, and the next call for the same Listing then ends it. After 24 hours it can no longer be paid at all.'],
+  ]) assert.ok(flat(heading).includes(text), text);
+  assert.doesNotMatch(guide, /closes after 24 hours/);
+});
+
 test('buyer guide names the purchase that a repeated call returns and every class that can leave something open', () => {
   const guide = read(GUIDE);
   const flat = (heading: string) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' ');
@@ -266,7 +276,7 @@ test('buyer guide names the purchase that a repeated call returns and every clas
     '(left out, it is `false`; a repeated call returns the purchase of that Listing that was started without `new_purchase`, and `new_purchase: true` starts another purchase of it on purpose)',
   ));
   assert.ok(flat('Check a purchase').includes(
-    "Other classes can also mean that something is still open: `held` after a stop that came later than earlier work, `suspended` when a stop was recorded, `not-started` or `refused` with `retry: 'resume'`, and `readback-only`, for example",
+    "Other classes can also mean that something is still open: `held` after a stop that came later than earlier work, `suspended` when a stop was recorded, `not-started` or `refused` with `retry: 'none'`, and `readback-only`, for example",
   ));
 });
 

@@ -4,7 +4,7 @@
 // Browser acceptance stays pending until the client writes a verified receipt.
 // The public limits include every escaped artifact copy and reserve finish space.
 import express from 'express';
-import { canonicalize } from '@kynesyslabs/dacs';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
 import { WritesStopped } from '../stop-guard.mjs';
 import { CREATE_JOURNAL_HEADER, onlySigningStarted, retainedRetirementBinding, retirementStarted } from './agreement-create-delivery.mjs';
@@ -18,11 +18,26 @@ const amounts = ['storageFeeOs', 'gasOs', 'networkFeeOs', 'rpcFeeOs', 'additiona
 const fail = code => { throw new OperationError(code, code); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const equal = (left, right) => canonicalize(left) === canonicalize(right);
+const sameRecord = (left, right) => equal(left, right)
+  && (!object(left?.signedTransaction?.content) || JSON.stringify(left.signedTransaction.content) === JSON.stringify(right?.signedTransaction?.content));
 const hashValid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const journalKeys = body => body.op === 'put' ? ['token', 'op', 'lane', 'record'] : ['token', 'op', 'lane'];
 
+function checkSignedContent(record, request, wallet) {
+  const content = record?.signedTransaction?.content;
+  if (!object(content)) return;
+  const exact = JSON.stringify(content);
+  if (typeof exact !== 'string' || JSON.stringify(JSON.parse(exact)) !== exact || sha256Hex(exact) !== record.hash) fail('evidence_conflict');
+  const approved = request?.transaction?.content;
+  if (object(approved) && Array.isArray(approved.data)
+    && (content.from !== wallet || content.to !== approved.to || content.nonce !== approved.nonce
+      || content.network !== request.network || content.chainIdentity !== approved.chainIdentity
+      || canonicalize(content.data) !== canonicalize(approved.data))) fail('evidence_conflict');
+}
+
 function parse(req, result) {
-  const body = readCanonicalBody(req, result ? ['token', 'hash', 'nonce', 'state'] : journalKeys);
+  const body = readCanonicalBody(req, result ? ['token', 'hash', 'nonce', 'state'] : journalKeys,
+    result ? undefined : parsed => parsed.record?.signedTransaction?.content);
   if (typeof body.token !== 'string') fail('invalid_request');
   if (result) {
     if (!hashValid(body.hash) || !Number.isSafeInteger(body.nonce) || body.nonce < 0
@@ -81,9 +96,10 @@ async function retireRequest(delivery, journal, recorder, deliveryId, row, { has
   const latest = retained.findLast(event => event.kind === 'retirement');
   if (latest?.body?.state === 'retired') return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof: null });
   let nonceProof = null;
-  // A nonce proof releases only a request whose signing never started; any other stays pending without a read.
-  if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function'
-    && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+  // A nonce proof releases only a request whose signing never started, or whose signature lease never came and cannot come; any
+  // other stays pending without a read.
+  if (hash === null && typeof readRetirementNonce === 'function'
+    && (history.length === 0 ? !retirementStarted(retained) : delivery.neverLeased(row.operation_id)) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
     await requireNoStoredResults(recorder, deliveryId);
     nonceProof = await readProof(readRetirementNonce, binding);
   }
@@ -100,7 +116,7 @@ function validDebit(debit) {
     && amounts.every(key => typeof debit[key] === 'string' && /^(0|[1-9][0-9]*)$/.test(debit[key]));
 }
 
-function checkFirst(record, lane, request) {
+function checkFirst(record, lane, request, wallet) {
   const { approved, nonce, hash, signedTransaction } = record;
   if (!['contentHash', 'envelopeHash', 'logicalAddress'].every(key => typeof request[key] === 'string' && request[key])) fail('evidence_conflict');
   if (record.stage !== started || record.lane !== lane || !hashValid(hash) || !object(signedTransaction)
@@ -108,6 +124,7 @@ function checkFirst(record, lane, request) {
     || !object(approved) || approved.nonce !== nonce || approved.contentHash !== request.contentHash
     || approved.envelopeHash !== request.envelopeHash || approved.logicalAddress !== request.logicalAddress
     || ('debit' in approved && !validDebit(approved.debit)) || 'anchorReceipt' in record || 'observation' in record) fail('evidence_conflict');
+  checkSignedContent(record, request, wallet);
 }
 
 function released(current) {
@@ -128,8 +145,9 @@ async function project(view, delivery, deliveryId, current, record) {
     if (current.hash !== record.hash) {
       if (record.stage !== started || !canReplace(current, record, delivery, deliveryId)) return current;
     } else {
-      if (released(current) || equal(current, record) || equal(current, { ...record, stage: pending })) return current;
-      if (record.stage !== accepted || !equal(current, { ...record, stage: started })) fail('evidence_conflict');
+      if (released(current)) return current;
+      if (sameRecord(current, record) || sameRecord(current, { ...record, stage: pending })) return current;
+      if (!equal(current, record) && (record.stage !== accepted || !equal(current, { ...record, stage: started }))) fail('evidence_conflict');
     }
   }
   await view.put(lane, record);
@@ -140,7 +158,7 @@ function requireAuthority(delivery, row, stopGuard) {
   const authority = delivery.effectAuthority(row.operation_id);
   if (!authority.ok) {
     if (authority.reason === 'writes_stopped') {
-      stopGuard?.commitObservation({ operationId: row.operation_id, route: 'agreement-create/journal', cause: 'stopped' });
+      stopGuard.commitObservation({ operationId: row.operation_id, route: 'agreement-create/journal', cause: 'stopped' });
       throw new WritesStopped('writes_stopped');
     }
     fail(authority.reason);
@@ -151,7 +169,7 @@ async function journalRequest(delivery, view, row, { lane, record }, now, checkR
   const request = JSON.parse(Buffer.from(row.request_bytes).toString('utf8'));
   if (lane !== walletLane({ network: request.network, chainIdentity: request.transaction.content.chainIdentity, address: row.wallet })) fail('not_found');
   if (record?.stage === started && !delivery.events(row.id).some(event => event.kind === 'browser-stage')) {
-    checkFirst(record, lane, request);
+    checkFirst(record, lane, request, row.wallet);
     requireAuthority(delivery, row, stopGuard);
   }
   return view.withWalletLock(lane, async () => {
@@ -159,20 +177,23 @@ async function journalRequest(delivery, view, row, { lane, record }, now, checkR
     const stages = history.filter(event => event.kind === 'browser-stage').map(event => event.body.record);
     if (stages.some(previous => !object(previous))) fail('evidence_conflict');
     const latest = stages.at(-1);
-    const retry = record && stages.some(previous => equal(previous, record));
-    if (record && latest && !retry && (stages.length !== 1 || !equal({ ...latest, stage: accepted }, record))) fail('evidence_conflict');
+    if (latest) checkSignedContent(latest, request, row.wallet);
+    if (record) checkSignedContent(record, request, row.wallet);
+    const retry = record && stages.some(previous => sameRecord(previous, record));
+    if (record && latest && !retry && (stages.length !== 1 || !sameRecord({ ...latest, stage: accepted }, record))) fail('evidence_conflict');
     let current = await view.get(lane);
     if (!record && latest) checkRead();
     if (latest) current = await project(view, delivery, row.id, current, latest);
+    if (current !== undefined) checkSignedContent(current, latest && current.hash === latest.hash ? request : null, row.wallet);
     if (!record) return { record: current === undefined ? null : current };
     if (retry) return { record: current, stored: false };
     if (stages.length === 0) {
-      checkFirst(record, lane, request);
+      checkFirst(record, lane, request, row.wallet);
       if (current !== undefined && !canReplace(current, record, delivery, row.id)) fail('evidence_conflict');
       requireAuthority(delivery, row, stopGuard);
       const pass = history.findLast(event => event.kind === 'pass');
       if (!((pass?.body.expiresAt ?? row.claim_expires_at) > now())) fail('expired');
-      stopGuard?.afterAuthorization({ operationId: row.operation_id, route: 'agreement-create/journal', automatic: true });
+      stopGuard.afterAuthorization({ operationId: row.operation_id, route: 'agreement-create/journal', automatic: true });
     }
     const { stage, hash, nonce } = record;
     delivery.appendEvent({ deliveryId: row.id, kind: 'browser-stage', body: { stage, hash, nonce, lane, record } });
@@ -196,9 +217,15 @@ async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) 
   }
 }
 
-/** Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. */
-export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null, stopGuard = null,
+/**
+ * Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. `stopGuard` is required: it refuses
+ * that first write of a paused purchase, so a composition without one ends at start.
+ */
+export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null, stopGuard,
   logger = null, now = () => Date.now(), readRetirementNonce = null }) {
+  if (typeof stopGuard?.afterAuthorization !== 'function' || typeof stopGuard.commitObservation !== 'function') {
+    throw new TypeError('the evidence router requires a stop guard');
+  }
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const view = journal && createLaneView({ journal });
   function mount(action, limit) {

@@ -5,7 +5,7 @@ import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex}
 import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
 import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
 import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
-import {keptRequest, markIssued, MAX_CREATE_DATA_BYTES, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
+import {endClaim, keptRequest, markIssued, MAX_CREATE_DATA_BYTES, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
 import {requireRoom} from './journal.mjs';
 
 const BAD_MATERIAL = 'approval_material_invalid';
@@ -65,9 +65,10 @@ function plainTransaction({content}, names, address) {
 /**
  * Create the paid half of the approval guard from the guard's own functions. Only `createApprovalGuard` calls this.
  * - record(owner, input) and refresh(owner, input) resolve {revision} once the previewed write reads back as `approved`.
- * - claim(owner, input) resolves {revision} once it reads back as `issued`. Nothing undoes a claim. A payment first gets room by moving
- *   finished approvals, and refuses purchase_history_full, still `approved`, when the rest of its purchase does not fit.
- * - checkClaimed(step, open) throws unless the step claimed its write and nothing was saved since.
+ * - claim(owner, input) resolves {revision} once it reads back as `issued`, an order record as `claimed`. Nothing claims it again. A payment
+ *   first gets room by moving finished approvals, and refuses purchase_history_full, still `approved`, when the rest of its purchase does not fit.
+ * - startSending({phase}) resolves once a claimed order record reads back as `issued`. It does nothing for a payment or a signature.
+ * - checkClaimed(step, open, phase) throws unless the step claimed its write, its state fits the phase and nothing was saved since.
  * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write.
  * Every refusal throws a coded error and grants nothing.
  */
@@ -198,8 +199,9 @@ export function createPaidWrites({
     return paid;
   }
   /**
-   * Whether the stored write was approved on another connection than this one and never claimed. A claim saves `issued` before the wallet is
-   * asked, so nothing was signed for it. Only a payment names its connection. The stored preview itself stays unusable here.
+   * Whether the stored write was approved on another connection than this one and never claimed. A claim is saved before the wallet is
+   * asked, as `issued` for a payment and as `claimed` for an order record, so nothing was signed for it. Only a payment names its
+   * connection. The stored preview itself stays unusable here.
    */
   function isFromEarlierConnection(owner, {slots, slot, selector}) {
     if (slots[slot]?.writeState !== 'approved') return false;
@@ -240,9 +242,11 @@ export function createPaidWrites({
     paid.claimTried = true;
     const {revision: before} = journal.liveView();
     await checkNetwork(step);
+    // An order record is saved as `issued` only by startSending. Until then the journal says that no request of it has started.
+    const writeState = kind === 'payment' ? 'issued' : 'claimed';
     // These checks run inside the save, so nothing can happen between them and the write.
     const issue = section => {
-      const now = checkNow(step, stage), issued = markIssued(section, {purchaseId, slot});
+      const now = checkNow(step, stage), issued = markIssued(section, {purchaseId, slot, writeState});
       demand(journal.liveView().revision === before, CONFLICT);
       // A refresh can fail after its save. This step then never checked the stored preview to the end.
       demand(now.slots[slot].requestHash === paid.kept.requestHash, SPENT);
@@ -250,15 +254,30 @@ export function createPaidWrites({
       return issued;
     };
     const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue) : commit(owner, issue, purchaseId));
-    readBack(owner, scope, paid.kept, 'issued', revision);
+    readBack(owner, scope, paid.kept, writeState, revision);
     checkNow(step, stage);
     paid.claimRevision = revision;
     return {revision};
   }
 
-  function checkClaimed(step, {slots}) {
-    const {slot, stage, claimRevision = null} = step.paid ?? {};
-    demand(claimRevision !== null && slots[slot]?.writeState === 'issued' && journal.liveView().revision === claimRevision, 'approval_write_unclaimed');
+  /** Save that the claimed order record may be out, before its first request. A payment is saved so with its claim, and a signature is no request. */
+  async function startSending({phase}) {
+    const step = currentStep(), {slot, stage, kept, check, claimRevision = null} = step?.paid ?? {};
+    if (phase === 'sign' || stage !== 'anchor' || step.paid.isSending) return;
+    const {owner, purchaseId, approval} = step;
+    const {revision} = await commit(owner, section => {
+      const now = checkNow(step, stage);
+      demand(claimRevision !== null && journal.liveView().revision === claimRevision, 'approval_write_unclaimed');
+      check(now);
+      return endClaim(section, {purchaseId, slot, writeState: 'issued'});
+    }, purchaseId);
+    readBack(owner, {step, selector: {purchaseId, approval, kind: 'anchor-create'}}, kept, 'issued', revision);
+    Object.assign(step.paid, {claimRevision: revision, isSending: true});
+  }
+
+  function checkClaimed(step, {slots}, phase) {
+    const {slot, stage, claimRevision = null} = step.paid ?? {}, wanted = stage === 'anchor' && phase === 'sign' ? 'claimed' : 'issued';
+    demand(claimRevision !== null && slots[slot]?.writeState === wanted && journal.liveView().revision === claimRevision, 'approval_write_unclaimed');
     checkCovered(step, [stage]);
   }
 
@@ -269,5 +288,5 @@ export function createPaidWrites({
     requireMatch(BAD_RECORD, () => { checkWrite(selector, {content, material, originalRequest}, approved, content.content.networkBinding.connectionId); return true; });
     return Object.freeze({operationId, content, originalRequest, writeState});
   }
-  return {record, refresh, claim, checkClaimed, read};
+  return {record, refresh, claim, startSending, checkClaimed, read};
 }

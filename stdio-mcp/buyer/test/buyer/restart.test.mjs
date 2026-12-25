@@ -8,6 +8,7 @@ import test from 'node:test';
 import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { createStartWorld, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
 import { startChild } from '../helpers/start-child.mjs';
+import { REAL, released, standing } from '../helpers/unsent-anchor.mjs';
 
 const NEW = { newPurchase: true }, OTHER = 'another-report';
 function newHome(t) {
@@ -38,26 +39,30 @@ async function assertBlocked(world, id) {
 
 test('a process that stops between the signature of the CREATE and its answer never sends it again, and only the readback decides', async t => {
   const STOPS = {
-    'after the claim, before the signature': { killAt: { name: 'guard.claimPreparedWrite', when: 'after' }, taken: 0 },
+    'after the claim, before the signature': { killAt: { name: 'guard.claimPreparedWrite', when: 'after' }, taken: 0, writeState: 'claimed' },
     'after the signature, before the send': { killAt: { name: 'guard.finalCheck', phase: 'confirmTx', when: 'before' }, taken: 0 },
     'after the send, before its answer': { killAt: { name: 'sent' }, taken: 1 },
   };
-  for (const [name, { killAt, taken }] of Object.entries(STOPS)) await t.test(name, async t => {
+  for (const [name, { killAt, taken, writeState = 'issued' }] of Object.entries(STOPS)) await t.test(name, async t => {
     const home = newHome(t), { signal, log } = await startChild(t, { home, killAt }).ended;
     assert.equal(signal, 'SIGKILL', log);
     const world = await reopenKilled(t, home), { id, status, state: { protocol } } = world.newest();
     // The restart alone asks nothing, signs nothing and sends nothing.
     assert.deepEqual([world.node.included.length, world.node.calls.filter(({ method }) => method === 'execute'), status, protocol.walletAnchor?.jobId], [taken, [], 'agreement_pending', world.newest().terms.protocol.jobId]);
     const saved = await world.saved(id);
-    assert.deepEqual([saved.writeState, saved.held, saved.entry, saved.record, saved.approval1.closed === true], ['issued', BOTH, null, null, false]);
+    assert.deepEqual([saved.writeState, saved.held, saved.entry, saved.record, saved.approval1.closed === true], [writeState, BOTH, null, null, false]);
     // The purchase is unknown to its buyer, and asking for it again starts nothing.
     const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume(id))];
-    for (const { outcome, purchaseId } of [view, again.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'resume', id]);
+    for (const { outcome, purchaseId } of [view, again.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
     assert.equal(resumed.code, 'resume_unbuilt');
     await assertBlocked(world, id);
     assertNothingNew(world);
     const after = await world.saved(id);
-    assert.deepEqual([after.revision, after.writeState, world.node.included.length, world.node.broadcasts], [saved.revision, 'issued', taken, 0]);
+    assert.deepEqual([after.revision, after.writeState, world.node.included.length, world.node.broadcasts], [saved.revision, writeState, taken, 0]);
+    // The run at a start of the whole wallet ends an order record that was only claimed. This world has no such run until here.
+    if (writeState !== 'claimed') return;
+    await world.close();
+    assert.deepEqual(await standing(await reopen(t, home, REAL), id), released());
   });
 });
 

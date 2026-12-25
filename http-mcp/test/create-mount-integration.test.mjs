@@ -5,7 +5,7 @@
 // the mounts and their refusals, not that an admitted purchase runs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +26,7 @@ import { createEnabledApp } from '../src/sdk/enabled-bin-startup.mjs';
 import { prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { RELAY_ACCESS_HEADER } from '../src/wallet/relay-access.mjs';
+import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
@@ -164,7 +165,7 @@ async function retainedOffApp(t) {
   const purchase = seedHandoffPurchase(h, { accountId, wallet, jobId, status: 'agreement_pending', terms: { network: 'testnet' }, state: { protocol: { stage: 'agreement-signing' } } });
   const { db, services: { ops, switchOn: { starts }, clientJournal } } = h.app;
   const gates = { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: createSignedLaneReader({ db }) });
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'testnet', owner: `did:demos:agent:${wallet.slice(2)}`,
     jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const answer = await delivery.walletFactoryFor(purchase.id)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT);
@@ -257,6 +258,7 @@ test("the enabled CREATE mount receives the descriptor's Start, delivery and rel
   assert.ok(create.starts === switchOn.starts, 'the descriptor\'s Start');
   assert.ok(create.delivery === switchOn.delivery, 'the descriptor\'s delivery');
   assert.ok(create.relayAccess === switchOn.relayAccess, 'the descriptor\'s relay');
+  assert.ok(portal.journal && portal.journal === h.app.services.clientJournal, 'the portal reads the one wallet journal');
   assertShared(portal, create);
   assertSubstitutesRefused(portal, create);
 });
@@ -371,6 +373,42 @@ test('with purchases on the passive native relay is mounted once and refuses sig
   }
 });
 
+test("the admitted app keeps the three booting compositions' routes without a duplicate mount", async (t) => {
+  const { address } = createEphemeralWallet(), NOT_CONFIGURED = [503, 'not_configured'], RELAY_DENIED = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
+  const signedPhase = { phase: 'signature', address, leaseId: 'lease', hash: 'ab'.repeat(32) }, execute = { method: 'execute', params: [{ extra: 'broadcastTx', data: {} }] };
+  const cells = [
+    { name: 'off/off', env: OFF_OFF, starts: 0, creates: 0, natives: 0, order: ['portal', 'evidence', '/mcp', 'last handler'] },
+    { name: 'off/on', env: OFF_ON, starts: 1, creates: 1, natives: 0, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
+    { name: 'on/on', env: ON_ON, starts: 1, creates: 1, natives: 1, order: ['portal', 'evidence', 'CREATE', '/mcp', 'last handler'] },
+  ];
+  for (const { name, env, starts, creates, natives, order } of cells) {
+    const { h, node, origins, captured, latest } = await boot(t, env), { app } = h.app, routes = inventory(app);
+    // A path's own route is counted, not the guards in front of it, which are registered for a list of paths.
+    const perPath = (paths) => Object.fromEntries(paths.map((path) => [path, registered(routes, 'POST', path)]));
+    const each = (paths, count) => Object.fromEntries(paths.map((path) => [path, count]));
+    assert.deepEqual(perPath(START_ROUTES), each(START_ROUTES, starts), `${name}: the six Start routes`);
+    assert.deepEqual(perPath(CREATE_ROUTES), each(CREATE_ROUTES, creates), `${name}: the four CREATE routes`);
+    assert.deepEqual(NATIVE_ROUTES.map(([method, path]) => registered(routes, method, path)), NATIVE_ROUTES.map(() => natives), `${name}: the native relay routes`);
+    assert.deepEqual(mountOrder(app, captured), order, `${name}: the mount order`);
+    if (!starts) assert.deepEqual(routes.filter(({ path }) => /\/(?:intent|agreement-create)\//.test(path)).map(({ path }) => path), EVIDENCE_ROUTES, `${name}: the evidence routes only`);
+
+    assert.equal(Object.hasOwn(latest('portal'), 'nativeTransport'), false, `${name}: the portal gets no fixed native transport`);
+    const [reads, sent] = [node.reads.length, origins.length], headers = { origin: h.origin, [RELAY_ACCESS_HEADER]: 'x'.repeat(43) };
+    if (natives) {
+      assert.deepEqual(await postJson(h, DEVNET_NATIVE_BINDING_PATH, signedPhase, headers), RELAY_DENIED, `${name}: a signed phase`);
+      assert.deepEqual(await postJson(h, DEVNET_NATIVE_RPC_PATH, execute, headers), RELAY_DENIED, `${name}: execute`);
+    } else for (const [method, path] of NATIVE_ROUTES) {
+      const response = await fetch(`${h.origin}${path}`, { method, headers });
+      assert.deepEqual({ status: response.status, body: await response.json() }, NOT_FOUND, `${name}: ${method} ${path}`);
+    }
+    if (starts && !natives) for (const path of START_ROUTES) {
+      const { status, body } = await postJson(h, at(path, 'some-purchase'), { token: 'token', ...(path === START_ROUTES[0] ? { address } : { intent: 'intent' }) });
+      assert.deepEqual([status, body.error], NOT_CONFIGURED, `${name}: ${path} is served and refuses`);
+    }
+    assert.deepEqual([node.reads.length, origins.length], [reads, sent], `${name}: no request leaves the app`);
+  }
+});
+
 test('a retained disabled CREATE keeps the same evidence journal after restart', async (t) => {
   const { h, node, origins, latest, purchase, saved, before } = await retainedOffApp(t), { services } = h.app;
   assert.equal(services.clientJournalOpens, 1, 'one opener');
@@ -431,4 +469,33 @@ test('the shipped enabled construction passes no client namespace and each buyer
   assert.equal(journalRows(), journal, 'selecting again writes no journal record');
   assert.equal(purchaseRows(), rows, 'no purchase or event row changes');
   assert.deepEqual([world.counters.sellerRequests, world.counters.walletRequests, world.counters.writes, signatures.callCount(), relayCapabilities(world.h)], [0, 0, {}, 0, 0]);
+});
+
+test('with purchases off a CREATE request that meets the stop file saves a pause for the open token of the purchase only', async (t) => {
+  const { h } = await boot(t, OFF_ON), user = await linkedUser(h), accountId = accountOf(h, user), { db } = h.app;
+  const { id, token } = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address });
+  const other = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'other', jobId: 'job-other' });
+  assert.notEqual(other.id, id);
+  const paused = () => db.prepare('SELECT operation_id FROM stop_suspensions ORDER BY operation_id').all().map((row) => row.operation_id);
+  const expires = db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?'), open = db.prepare('SELECT handoff_expires_at AS at FROM operations WHERE id = ?').get(id).at;
+  const stranger = accountOf(h, await linkedUser(h)), move = db.prepare('UPDATE wallets SET account_id = ? WHERE address = ?');
+  writeFileSync(join(h.config.dataDir, 'KILL'), '');
+  for (const path of CREATE_ROUTES) {
+    db.prepare('DELETE FROM stop_suspensions').run();
+    const send = (body, to = id) => postJson(h, at(path, to), body);
+    const first = await send({});
+    assert.deepEqual([first.status, first.body.error], [409, 'writes_stopped'], path);
+    assert.deepEqual(await send({ token: other.token }), first, `${path}: the token of another purchase`);
+    assert.deepEqual(await send({ token: 'x'.repeat(43) }), first, `${path}: a wrong token`);
+    assert.deepEqual(await send({ token }, 'some-purchase'), first, `${path}: an unknown purchase`);
+    expires.run(new Date(Date.now() - 1).toISOString(), id);
+    assert.deepEqual(await send({ token }), first, `${path}: an expired token`);
+    expires.run(open, id);
+    move.run(stranger, user.wallet.address);
+    assert.deepEqual(await send({ token }), first, `${path}: a wallet of another account`);
+    move.run(accountId, user.wallet.address);
+    assert.deepEqual(paused(), [], `${path}: nothing is saved`);
+    assert.deepEqual(await send({ token }), first, `${path}: the open token`);
+    assert.deepEqual(paused(), [id], `${path}: one pause`);
+  }
 });

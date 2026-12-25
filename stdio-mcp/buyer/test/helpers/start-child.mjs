@@ -9,8 +9,11 @@ const SELF = fileURLToPath(import.meta.url), TIMEOUT_MS = 600_000;
 /**
  * Start a child that buys once over `job.home`, or in a folder of its own. `job` is plain data:
  * - killAt ends the process with SIGKILL at a named call of the world, `{name, when: 'before' | 'after', phase?}`, or `{name: 'sent'}`, where
- *   the node took the CREATE and its answer is not read yet.
+ *   the node took the CREATE and its answer is not read yet. `call` picks one of several calls, counted from the
+ *   opening of the world, and `stage` the save of a plan of the client by its stage.
+ * - fault is what the step meets after the claim of its CREATE, by its name in unsent-anchor.mjs. With `openOnly` the child buys nothing.
  * - holdAt keeps the process at a named call, or at `{name: 'open'}` before it buys, until `go()`. `held` resolves when it is there.
+ * - walletCode is the code with which the wallet of the step refuses to open.
  * - refuseBegin lets the seller refuse the first request, reserveOs replaces the client's storage reserve, startAt and buy are passed on.
  * - answer names what the person does on a page, by its kind. Without it every page is approved.
  * `ended` resolves `{code, signal, result}`. `result` is what the child answered, and undefined when it was stopped.
@@ -38,18 +41,25 @@ async function main(job) {
   const { adapterClient } = await import('./start-client.mjs');
   if (job.reserveOs) adapterClient.reserveOs = job.reserveOs;
   const { mock } = await import('node:test'), { createStartWorld, settle } = await import('./start-world.mjs'), { REFUSAL } = await import('./start-checks.mjs');
-  const { lastStartResumeParts } = await import('./start-resume-parts.mjs'), { createStartResume } = await import('../../src/start-resume.mjs');
-  const endings = [], leave = () => process.kill(process.pid, 'SIGKILL');
+  const { lastStartResumeParts } = await import('./start-resume-parts.mjs'), { createStartResume } = await import('../../src/start-resume.mjs'), { FAULTS, standing } = await import('./unsent-anchor.mjs');
+  const endings = [], leave = () => process.kill(process.pid, 'SIGKILL'), { killAt, holdAt } = job;
+  const hold = async () => { process.send({ held: true }); await once(process, 'message'); };
+  let calls = 0;
+  const killHook = (run, ...args) => {
+    if ((killAt.phase && args[0]?.phase !== killAt.phase) || (killAt.stage && args[1]?.stage !== killAt.stage) || (killAt.call && ++calls !== killAt.call)) return run();
+    return killAt.when === 'after' ? Promise.resolve(run()).finally(leave) : leave();
+  };
   const world = await createStartWorld({ mock, after: end => { endings.unshift(end); } }, {
     ...job.home && { home: job.home }, ...job.startAt && { startAt: job.startAt }, ...job.limitOs !== undefined && { limitOs: BigInt(job.limitOs) },
     realReconciliation: Boolean(job.realReconciliation), realHistoryPort: Boolean(job.realHistoryPort), skipReconcileRun: Boolean(job.skipReconcileRun),
-    answer: page => job.answer?.[page.kind] ?? 'approve',
+    answer: page => job.answer?.[page.kind] ?? 'approve', hooks: { ...killAt && !['sent', 'ledger.settle'].includes(killAt.name) && { [killAt.name]: killHook },
+      ...job.openOnly && holdAt && { [holdAt.name]: async run => { await hold(); return run(); } } },
   });
   if (job.refuseBegin) world.seller.refuse('begin', REFUSAL);
-  const { killAt, holdAt } = job;
+  if (job.walletCode) world.on('adapter.walletFor', () => { throw Object.assign(new Error(job.walletCode), { code: job.walletCode }); });
+  if (job.fault) FAULTS[job.fault](world);
   if (killAt?.name === 'sent') world.node.afterApplied = leave;
   else if (killAt?.name === 'ledger.settle') {
-    let calls = 0;
     const origSettle = world.ledger.settle.bind(world.ledger);
     world.ledger.settle = (...args) => {
       calls++;
@@ -59,13 +69,16 @@ async function main(job) {
       if (killAt.when === 'after') leave();
       return res;
     };
-  } else if (killAt) world.on(killAt.name, (run, ...args) => {
-    if (killAt.phase && args[0]?.phase !== killAt.phase) return run();
-    return killAt.when === 'after' ? Promise.resolve(run()).finally(leave) : leave();
-  });
-  const hold = async () => { process.send({ held: true }); await once(process, 'message'); };
+  }
   if (holdAt?.name === 'open') await hold();
-  else if (holdAt) world.on(holdAt.name, async run => { world.on(holdAt.name, null); await hold(); return run(); });
+  else if (holdAt && !job.openOnly) world.on(holdAt.name, async run => { world.on(holdAt.name, null); await hold(); return run(); });
+  if (job.openOnly) {
+    const { id } = world.newest(), stands = await standing(world, id), effects = world.effects();
+    for (const end of endings) await end();
+    process.send({ result: { id, stands, effects } });
+    process.disconnect();
+    return;
+  }
   if (job.resume) {
     const resumeStartStage = createStartResume(lastStartResumeParts());
     const id = job.resume.purchaseId ?? world.newest()?.id;

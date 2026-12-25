@@ -14,6 +14,8 @@ const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mj
 const { bindStart, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { sha256Hex } = await import('../src/util/ids.mjs');
+const { endAgreement } = await import('../src/sdk/unsent-agreement.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
 const PAST = -1;
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
@@ -67,7 +69,7 @@ test('a yes that comes after No is refused for good, also after a restart', asyn
     assert.equal(w.counters.sellerRequests, 0);
   }
   const closed = () => assert.deepEqual(fetchRequest(w, buyer, unfetched, start), { delivery: { id: w.delivered(unfetched).delivery_id, state: 'closed' } });
-  // The recovery row that the purchase's first action writes, so a late request is refused for its purchase alone.
+  // The purchase has its recovery row, so a late request is refused for its purchase alone.
   w.h.app.services.switchOn.reserveEffectIds({ operationId: signing.operationId, accountId: buyer.accountId, wallet: buyer.wallet, effect: 'agreementSubmit' });
   assert.equal((await decline(w, signing, 'start')).ended.state, 'ended');
   w.faults.retire = stopAfterEnd;
@@ -179,26 +181,32 @@ test('a stop right after No is finished by the next page read or the next prepar
 
 test('an Agreement page that ran out before the fetch ends and frees the wallet without a click, and one that ran out after the fetch stays locked', async t => {
   const w = await releaseWorld(t, { settings: { intentApproval: 'on' } }), buyer = await w.linkBuyer(), shown = await strandedAgreement(w, buyer);
-  const at = async (time, work) => { w.clock.at = time; try { return await work(); } finally { w.clock.at = null; } };
-  const saved = await w.saved(), early = await at(shown.expiresAt - 1, () => post(w, shown, 'view'));
+  const saved = await w.saved();
+  w.clock.at = shown.expiresAt - 1;
+  const early = await post(w, shown, 'view');
   assert.deepEqual([early.status, early.ended, early.walletRelease], ['agreement_pending', undefined, undefined]);
   assert.equal(await w.saved(), saved, 'one millisecond before its end the page changes nothing');
-  const late = await at(shown.expiresAt, () => post(w, shown, 'view'));
+  w.clock.at = shown.expiresAt;
+  const late = await post(w, shown, 'view');
   assert.deepEqual([late.status, late.ended, late.walletRelease], ['expired', { state: 'ended', text: NO_TRANSACTION }, released('free', shown)]);
   assert.equal(await stageOf(shown), 'denied-unsigned');
 
   for (const step of [purchase => post(w, purchase, 'intent/start', { address: buyer.wallet }), () => w.nextPrepare(buyer)]) {
-    const purchase = await strandedAgreement(w, buyer, { expiresAt: Date.now() + PAST });
+    w.clock.at += 1000;
+    const purchase = await strandedAgreement(w, buyer, { expiresAt: w.clock.at + PAST });
     await step(purchase);
     assert.deepEqual([w.stored(buyer, purchase).status, await stageOf(purchase)], ['expired', 'denied-unsigned']);
   }
 
-  const fetched = await strandedAgreement(w, buyer, { read: null });
+  w.clock.at += 1000;
+  const fetched = await strandedAgreement(w, buyer, { read: null, expiresAt: w.clock.at + 60_000 });
   fetchRequest(w, buyer, fetched);
-  const before = await w.saved(), locked = await at(fetched.expiresAt, () => post(w, fetched, 'view'));
+  const before = await w.saved();
+  w.clock.at = fetched.expiresAt;
+  const locked = await post(w, fetched, 'view');
   assert.deepEqual([locked.http, locked.ended], [200, { state: 'already-started', text: FETCHED }]);
   assert.equal(await w.saved(), before);
-  assert.deepEqual(await at(fetched.expiresAt, () => w.nextPrepare(buyer)), released('may-have-been-sent', fetched));
+  assert.deepEqual(await w.nextPrepare(buyer), released('may-have-been-sent', fetched));
 });
 
 test('a stop file that appears while a pass ends older purchases leaves the next one as it was, and a later pass ends it', async t => {
@@ -212,18 +220,23 @@ test('a stop file that appears while a pass ends older purchases leaves the next
   const past = { expiresAt: Date.now() + PAST };
   t.afterEach(() => { afterRetire = null; rmSync(kill, { force: true }); });
   for (const [route, open] of [['view', true], ['intent/start', true], ['view', false], ['intent/start', false]]) await t.test(`${route}, the older purchase is ${open ? 'open' : 'ended'}`, async () => {
-    // The newer purchase made no plan, so the pass goes on to the older one, which holds the wallet.
-    const buyer = await w.linkBuyer(), order = await openPurchase(w, buyer, past), newer = await strandedAgreement(w, buyer, { read: 'plan', ...past }), older = await strandedAgreement(w, buyer, { purchase: order });
+    // The newer purchase asked for the wallet last and made no plan, so the pass goes on to the older one, which holds the wallet.
+    const buyer = await w.linkBuyer(), base = Date.now(), order = await openPurchase(w, buyer, past);
+    w.clock.at = base + 1000;
+    const newer = await strandedAgreement(w, buyer, { read: 'plan', ...past });
+    w.clock.at = base;
+    const older = await strandedAgreement(w, buyer, { purchase: order });
+    w.clock.at = null;
     if (!open) w.end(buyer, older, 'cancelled');
-    db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(older.operationId);
-    const before = text(older), asked = w.asked.length;
+    const before = text(older), row = w.row(older), asked = w.asked.length;
+    assert.ok(row, 'the older purchase was saved with its recovery row');
     afterRetire = ({ operationId }) => { if (operationId === newer.operationId) writeFileSync(kill, ''); };
     const answer = await post(w, newer, route, route === 'view' ? {} : { address: buyer.wallet, buyerClick: true });
     afterRetire = null;
     assert.deepEqual(w.asked.slice(asked), [newer.operationId], 'the client is not asked about the older purchase');
     assert.equal(w.stored(buyer, newer).status, 'expired', 'the write before the stop stays');
-    assert.deepEqual([w.stored(buyer, older).status, w.row(older), text(older) === before, await stageOf(older)], [open ? 'agreement_pending' : 'cancelled', undefined, true, 'prepared'], 'the older purchase stays as it was');
-    if (route === 'view') assert.deepEqual([answer.http, answer.status, answer.walletRelease], [200, 'expired', released(open ? 'try-again' : 'uncertain', older)], 'the read answers, and says that the wallet is not free yet');
+    assert.deepEqual([w.stored(buyer, older).status, w.row(older), text(older) === before, await stageOf(older)], [open ? 'agreement_pending' : 'cancelled', row, true, 'prepared'], 'the older purchase stays as it was');
+    if (route === 'view') assert.deepEqual([answer.http, answer.status, answer.walletRelease], [200, 'expired', released('try-again', older)], 'the read answers, and says that the wallet is not free yet');
     else assert.deepEqual([answer.http, answer.error], [409, 'writes_stopped']);
 
     rmSync(kill, { force: true });
@@ -232,19 +245,30 @@ test('a stop file that appears while a pass ends older purchases leaves the next
   });
 });
 
-test('a page that ran out shows one outcome: its end when nobody fetched the stored request, and only the unknown outcome when that record is gone', async t => {
-  const w = await releaseWorld(t), buyer = await w.linkBuyer(), { db } = w.h.app;
-  for (const [name, gone, expected] of [['nobody fetched the stored request', false, ['expired', undefined, { state: 'ended', text: NO_TRANSACTION }]],
-    ['the record of the request is gone', true, ['agreement_pending', true, undefined]]]) await t.test(name, async () => {
-    const purchase = await strandedAgreement(w, buyer, { read: null }), { operationId } = purchase;
+test('a page that ran out shows one outcome: its end when nobody fetched the stored request, and only the unknown outcome when request() refused before storing one; a row delete is refused', async t => {
+  const w = await releaseWorld(t), { db } = w.h.app;
+  for (const [name, refuseRequest, expected] of [['nobody fetched the stored request', false, ['expired', undefined, { state: 'ended', text: NO_TRANSACTION }]],
+    ['the mark was saved and request() refused before storing a row', true, ['agreement_pending', true, undefined]]]) await t.test(name, async () => {
+    const buyer = await w.linkBuyer();
+    const purchase = await strandedAgreement(w, buyer, { read: null,
+      beforeRequest: refuseRequest ? p => { w.clock.at = Date.parse(w.stored(buyer, p).handoffExpiresAt); } : undefined });
+    w.clock.at = null;
+    const { operationId } = purchase;
     // The client marks the purchase before it gives the request to the server.
     db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.walletAnchorClaimed', json('true')), expires_at = ? WHERE id = ?").run(new Date(Date.now() + PAST).toISOString(), operationId);
     assert.equal(w.stored(buyer, purchase).state.protocol.walletAnchorClaimed, true);
-    if (gone) assert.equal(db.prepare('DELETE FROM agreement_create_deliveries WHERE operation_id = ?').run(operationId).changes, 1);
+    if (refuseRequest) {
+      assert.equal(w.delivered(purchase), undefined, 'request() refused before storing a row');
+    } else {
+      assert.throws(() => db.prepare('DELETE FROM agreement_create_deliveries WHERE operation_id = ?').run(operationId), /agreement_create_deliveries/);
+      assert.ok(w.delivered(purchase), 'the database refused the delete and kept the row');
+    }
+    const beforeSave = await toolRaw(w.h, buyer.user, 'get_account_status', {});
+    assert.equal(beforeSave.structuredContent.purchases.find(row => row.operationId === operationId).status, expected[0], 'get_account_status shows the same status before the expiry is saved');
     for (const read of ['the first read', 'after the end is saved']) {
       const page = await post(w, purchase, 'view');
       assert.deepEqual([page.status, page.evidence.outcomeUnknown, page.ended], expected, read);
-      assert.equal(JSON.stringify(page).includes('It is not known whether'), gone, read);
+      assert.equal(JSON.stringify(page).includes('It is not known whether'), refuseRequest, read);
     }
   });
 });
@@ -267,6 +291,32 @@ test('a fetched or unreadable delivery record ends nothing, frees nothing and sa
     for (const answer of answers) assert.deepEqual([answer.http, answer.ended, answer.walletRelease], [200, { state, text }, undefined], name);
     assert.equal(await w.saved(), before, name);
   }
+});
+
+test('a pending purchase whose payment lane is not unsigned, or cannot be read, is not ended', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), { db, services: { ops, switchOn: { delivery } } } = w.h.app, stored = async () => {
+    const purchase = await openPurchase(w, buyer);
+    await storeRequest(w, buyer, purchase);
+    return purchase;
+  };
+  // A saved payment without a grant or a mark: nobody can tell whether a page got it.
+  const saved = await stored(), signedLane = createSignedLaneReader({ db });
+  db.prepare(`INSERT INTO write_coordinates (operation_id, kind, network, from_address, nonce_fence, expected_nonce, target, amount_os, payload, payload_hash, saved_at)
+    VALUES (?, 'dem-transfer', 'demos-testnet', ?, 0, 1, ?, '1', '{}', ?, 'now')`).run(saved.operationId, buyer.wallet, '0x' + '7'.repeat(64), 'ab'.repeat(32));
+  assert.equal(signedLane({ operationId: saved.operationId, kind: 'pay' }), 'unknown');
+  const before = await w.saved(), answers = [await decline(w, saved, 'start'), await decline(w, saved, 'agreement')];
+  w.clock.at = saved.expiresAt;
+  answers.push(await post(w, saved, 'view'));
+  w.clock.at = null;
+  for (const answer of answers) assert.deepEqual([answer.http, answer.ended, answer.walletRelease], [200, { state: 'record-unreadable', text: UNREADABLE }, undefined]);
+  assert.equal(await w.saved(), before);
+
+  const unread = await stored(), rows = await w.saved(), end = (lane, why) => endAgreement({ db, ops, delivery, signedLane: lane, accountId: buyer.accountId, operationId: unread.operationId, why, now: Date.now });
+  for (const [name, lane] of Object.entries({ 'a reader that throws': () => { throw new Error('TEST read failed'); }, signed: () => 'signed', unknown: () => 'unknown', 'no answer': () => undefined })) {
+    for (const why of ['start', 'agreement', 'expired', 'withdrawn']) assert.deepEqual(end(lane, why), { state: 'record-unreadable', page: 'agreement' }, `${name} (${why})`);
+    assert.equal(await w.saved(), rows, name);
+  }
+  assert.equal(end(signedLane, 'agreement').state, 'ended', 'the same purchase ends once its lane reads unsigned');
 });
 
 test('a purchase whose request a wallet fetched is never called expired, also after the client saved the expiry and after a restart', async t => {

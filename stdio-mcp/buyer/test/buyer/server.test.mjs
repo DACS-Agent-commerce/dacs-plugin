@@ -128,7 +128,7 @@ test('registered buy and status use the adapter boundary and only the adapter wr
     assert.deepEqual([events, replies, operations, elicited, effects], [PAGE, [200], 1, 0, 0]);
     const { answer: view, ...read } = known;
     assert.deepEqual(Object.keys(view).sort(), ['approvals', 'isError', 'labels', 'message', 'next', 'outcome', 'purchaseId', 'stage', 'status']);
-    assert.deepEqual([view.purchaseId, view.status, view.outcome, view.isError], [id, 'agreement_pending', { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false }, false]);
+    assert.deepEqual([view.purchaseId, view.status, view.outcome, view.isError], [id, 'agreement_pending', { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: false }, false]);
     assert.deepEqual([read, unknown], [{ touched: {}, reads: 1 }, { answer: refusal('purchase_not_found'), touched: {}, reads: 1 }]);
   }
 

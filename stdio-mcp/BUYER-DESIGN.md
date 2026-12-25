@@ -69,6 +69,11 @@ opens it, but `buyer/src/server.mjs` doesn't call it yet.
   `active` so nothing overwrites it: a crash after it leaves the purchase unknown,
   not refused. No write is repeated; recovery reads the chain instead, and
   no MCP tool here performs that readback.
+- An approved order record is saved as `claimed` when its approval is used, and as
+  `issued` right before its first request. If a start finds it as `claimed`,
+  `release` in `buyer/src/reconcile.mjs` saves it as `unsent`, after which no
+  request of it can start, then ends the purchase and frees the wallet. Any other
+  state, and a missing one, keeps the wallet held.
 
 ## Trust boundaries
 

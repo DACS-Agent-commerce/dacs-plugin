@@ -87,8 +87,7 @@ while the purchase path is open; otherwise they return 403.
 
 With `testnet-tp1` the wallet can sign a payment, but real purchases stay
 refused for now. The server accepts a payment only when the signed Agreement
-record of the same purchase is saved, and the page does not save it yet. A
-refused payment is not sent.
+record of the same purchase is saved. A refused payment is not sent.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
@@ -217,7 +216,11 @@ Directory search, accounts, identity reads and identity actions work as usual.
   challenge, claim and pass routes of a saved Agreement CREATE and the six
   routes of the one-confirmation Start (`DACS_INTENT_APPROVAL`). The payment
   lane read and the page's recheck are not held, because they only read: under
-  the hold the recheck reads the saved purchase without a buyer session. The
+  the hold the recheck reads the saved purchase without a buyer session, and
+  for a held purchase whose payment may be out after a restart it runs the
+  same read-only check with a per-purchase limit and growing pause without
+  starting a delivery. A wallet report after a restart is recorded as reported
+  and unproven only. The
   hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
 - Behind the hold, a purchase action that can reach a seller passes one gate in
   its buyer session. A step of a new order (the approval challenge, the
@@ -230,7 +233,13 @@ Directory search, accounts, identity reads and identity actions work as usual.
   of a purchase whose seller commitment is saved, and both completion calls,
   skip both checks, so a payment can still be read back.
 - `POST /portal/api/purchase/:id/withdraw-approval` takes a purchase approval
-  back and answers `{ "withdrawn": true }`, also while the path is held. See
+  back and answers `{ "withdrawn": true }` (plus a fixed `note` while no
+  Agreement is recorded and its request is saved, or the state of its Agreement
+  lane cannot be read), also while the path is held. It also stops storing,
+  binding, claiming, passes, grants, and unsigned relay steps or new leases for
+  the Agreement record, while allowing one already-leased Agreement transaction
+  for the stored request to finish confirming and broadcasting once, with its
+  hash fixed at the first confirmation. See
   "Withdrawing an approval" in [SELLER-SESSION-DELEGATION.md](SELLER-SESSION-DELEGATION.md).
 - Behind the hold, `cancel_wallet_handoff` and `prepare_purchase` also free the
   wallet of an ended purchase whose Agreement never reached it. `walletRelease`

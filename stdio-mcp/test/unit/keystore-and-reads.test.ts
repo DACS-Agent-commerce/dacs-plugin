@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import fs, { appendFileSync, chmodSync, constants, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
@@ -81,15 +83,85 @@ test('the passphrase comes from the setting, then the session, then a private fi
   mkdirSync(file);
   refuses(/keystore passphrase file is not a regular file/, 'a folder');
 
-  // A link counts as the file that it names.
+  // A link is refused, whatever it names.
   rmSync(file, { recursive: true });
   symlinkSync(other, file);
-  refuses(/the keystore needs a passphrase/, 'a link to nothing');
-  put(PASSPHRASE, 0o640, other);
-  refuses(/keystore passphrase file must not be readable by group\/others/, 'a link to a file that others can read');
+  refuses(/keystore passphrase file must not be a link/, 'a link to nothing');
   put(PASSPHRASE, 0o600, other);
-  assert.equal(reads(), PASSPHRASE);
+  refuses(/keystore passphrase file must not be a link/, 'a link to a private file');
+  rmSync(file);
+
+  // A pipe is refused for its type. This other end lets any opening return, also one that waits. That none waits is checked with the flags below.
+  execFileSync('mkfifo', ['-m', '600', file]);
+  const end = fs.openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+  try { refuses(/keystore passphrase file is not a regular file/, 'a pipe'); } finally { fs.closeSync(end); }
+
+  // The bound counts bytes. The last size that fits is read whole.
+  put('é'.repeat(2048));
+  assert.equal(readPassphrase(cfg), 'é'.repeat(2048));
+  put(PASSPHRASE + 'x'.repeat(4097 - PASSPHRASE.length));
+  refuses(/keystore passphrase file is too large \(at most 4096 bytes\)/, 'a file above the bound');
   rmSync(dir, { recursive: true });
+});
+
+test('the passphrase file is opened once, and its checks and its bytes come from that one open file', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'demos-pass-')), file = join(dir, 'pass'), cfg = { keystorePassphraseFile: file }, real = { ...fs };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (path: string, text: string, mode = 0o600) => { writeFileSync(path, text); chmodSync(path, mode); };
+  const opened: number[] = [], closed: number[] = [];
+  let afterOpen = () => {}, owner: number | null = null;
+  const open = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => { const fd = real.openSync(...args); if (args[0] === file) { opened.push(fd); afterOpen(); } return fd; });
+  t.mock.method(fs, 'closeSync', (fd: number) => { if (opened.includes(fd)) closed.push(fd); real.closeSync(fd); });
+  t.mock.method(fs, 'fstatSync', (fd: number) => { const stat = real.fstatSync(fd); if (owner !== null) stat.uid = owner; return stat; });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  /** Each way out has opened the file once and closed what it opened. */
+  const once = (run: () => void) => { opened.length = closed.length = 0; run(); assert.deepEqual([opened.length, closed], [1, opened]); };
+  const refuses = (pattern: RegExp) => once(() => assert.throws(() => readPassphrase(cfg), (error: Error) => { assert.match(error.message, pattern); assert.ok(!inspect(error).includes(PASSPHRASE)); return true; }));
+
+  await t.test('another file in its place after the opening', () => {
+    put(file, PASSPHRASE);
+    afterOpen = () => { put(file + '.new', 'another text', 0o644); renameSync(file + '.new', file); };
+    once(() => assert.equal(readPassphrase(cfg), PASSPHRASE));
+  });
+  await t.test('a private file in the place of an open one', () => {
+    put(file, PASSPHRASE, 0o644);
+    afterOpen = () => { put(file + '.new', PASSPHRASE); renameSync(file + '.new', file); };
+    refuses(/must not be readable by group\/others/);
+  });
+  await t.test('a file that grows after the opening', () => {
+    put(file, PASSPHRASE);
+    afterOpen = () => appendFileSync(file, 'x'.repeat(10_000));
+    refuses(/is too large/);
+  });
+  await t.test('a file of another user', () => {
+    put(file, PASSPHRASE);
+    afterOpen = () => {};
+    owner = process.geteuid!() + 1;
+    refuses(/keystore passphrase file must belong to the user who runs this server/);
+    owner = null;
+  });
+  await t.test('no link is followed and no opening waits', () => {
+    put(file, PASSPHRASE);
+    once(() => assert.equal(readPassphrase(cfg), PASSPHRASE));
+    const flags = open.mock.calls.at(-1)!.arguments[1] as number;
+    assert.equal(flags & (constants.O_NOFOLLOW | constants.O_NONBLOCK), constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  });
+});
+
+test('on Windows a link counts as the file it names, and rights and size are not checked', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'demos-pass-')), file = join(dir, 'pass'), cfg = { keystorePassphraseFile: file }, real = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  t.after(() => { Object.defineProperty(process, 'platform', real); rmSync(dir, { recursive: true, force: true }); });
+  const long = 'x'.repeat(5000);
+  writeFileSync(join(dir, 'other'), long + '\r\n');
+  chmodSync(join(dir, 'other'), 0o644);
+  symlinkSync(join(dir, 'other'), file);
+  Object.defineProperty(process, 'platform', { ...real, value: 'win32' });
+  assert.equal(readPassphrase(cfg), long);
+  rmSync(file);
+  assert.throws(() => readPassphrase(cfg), /the keystore needs a passphrase/);
+  mkdirSync(file);
+  assert.throws(() => readPassphrase(cfg), /keystore passphrase file is not a regular file/);
 });
 
 test('amounts: DEM <-> OS, CD-1', () => {

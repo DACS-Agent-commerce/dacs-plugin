@@ -16,6 +16,7 @@ const { createAgreementCreateRouter } = await import('../src/portal/agreement-cr
 const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
 const { createChallengeService } = await import('../src/wallet/challenges.mjs');
 const { createRelayAccess } = await import('../src/wallet/relay-access.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { accountOf, loadedOn, openClientService, postJson, routedFetch, seedHandoffPurchase, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -99,6 +100,34 @@ test('an enabled Start and sign answer carry the TP-1 view and call no passive r
   assert.equal((await own(signShown, 'sign')).body.status, 'shown_pending');
 });
 
+test('a purchase that is closed or gets another status during a Start is refused before any step, and its Start admits nothing', async (t) => {
+  for (const status of ['declined', 'failed', 'cancelled', 'expired', 'terms_changed', 'superseded', 'payment_failed']) {
+    const world = await stagedWorld(t);
+    assert.equal((await world.start()).status, 200);
+    assert.equal(world.starts.admit(world.id, world.token, world.intent).id, world.id);
+    world.write({ status });
+    assert.throws(() => world.starts.admit(world.id, world.token, world.intent), { code: 'intent_refused', message: /this purchase is no longer open/ }, status);
+    world.forget();
+    const answer = await world.start();
+    assert.deepEqual(refused(answer), REFUSED, status);
+    // No wallet fetched its request, so no saved step is left to go on from.
+    assert.equal(answer.body.message, 'This purchase has ended. Open the saved purchase to see where it stands.', status);
+    world.quiet();
+    // The purchase ends and its request is fetched while the buyer's session opens: the next Start reads it back.
+    const late = await stagedWorld(t);
+    late.points.selector = () => { late.write({ status }); late.delivery = claimed; };
+    const fetched = await late.start();
+    assert.deepEqual([...refused(fetched), late.actions(), late.nonces], [...REFUSED, [], []], status);
+    assert.equal(fetched.body.message, 'the purchase ended or moved on. Start again to go on from the saved steps.', status);
+  }
+  // The purchase leaves the status it was read in while the buyer's session opens.
+  const moved = await stagedWorld(t);
+  moved.points.selector = () => moved.write({ status: 'awaiting_approval' });
+  const answer = await moved.start();
+  assert.deepEqual([...refused(answer), moved.actions(), moved.nonces], [...REFUSED, [], []]);
+  assert.match(answer.body.message, /the purchase ended or moved on/);
+});
+
 test('Start and sign take the buyer binding only from the admitted row and refuse a binding id in the request', async (t) => {
   const world = await stagedWorld(t);
   for (const name of ['binding', 'bindingId', 'approval', 'port']) assert.deepEqual(refused(await world.start({ [name]: 'TEST' })), REFUSED, name);
@@ -116,7 +145,7 @@ test('the base pass route accepts a Start record marked for recovery and refuses
   const world = await stagedWorld(t), now = () => world.clock.at;
   await world.start();
   world.saveThrough('signatures');
-  const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
+  const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, signedLane: createSignedLaneReader({ db: world.db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
   const relayAccess = createRelayAccess({ db: world.db, now }), mintRelay = () => relayAccess.mint({ operationId: world.id, phases: ['rpc'], expiresAt: world.record().expiresAt });
   Object.defineProperty(world, 'delivery', { get: () => delivery.forOperation(world.id) });
   await delivery.walletFactoryFor(world.id)({ anchorJournal: null }).request({ method: 'sendTransaction', params: [{ kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: world.row().terms.network, owner: world.wallet.claim,
@@ -268,11 +297,12 @@ test('a failed Start leaves no plugin seller key to dispose', async (t) => {
     fail(world);
     assert.notEqual((await world.start()).status, 200);
     assert.deepEqual([world.record(), world.starts.current('TEST-other')], [null, other], 'only this request\'s record is gone');
-    assert.deepEqual(Object.keys(world.starts).sort(), ['admit', 'current', 'get', 'issue', 'mount'], 'a Start store holds records and nothing that signs');
+    assert.deepEqual(Object.keys(world.starts).sort(), ['admit', 'current', 'get', 'issue', 'mount', 'revoke'], 'a Start store holds records and nothing that signs');
     assert.deepEqual(Object.keys(other).sort(), ['accountId', 'arrival', 'expiresAt', 'id', 'operationId', 'renewal', 'resume', 'stage', 'termsHash', 'wallet']);
   }
 });
 
+const STEP_RUNNING = 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.';
 const END = { status: 'agreement_rejected', protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } };
 /** One change each, after which a Start issued before it is refused. */
 const CHANGES = {
@@ -302,12 +332,16 @@ test('each stage route refuses a replaced, expired, closed, relinked or re-terme
       const world = await stagedWorld(t), record = await world.openStage(stage), gate = world.hold(`${action}:end`), late = own(world, stage);
       await gate.reached;
       const made = world.calls.length;
-      await change(world);
+      // While a `begin`, `delegation` or `sign` request runs, a newer Start is refused and replaces nothing.
+      const newer = await change(world), next = { begin: 'delegation', delegation: 'presentation', sign: 'sign' }[stage], stays = name === 'a newer Start' && next !== undefined;
       const current = world.record();
-      assert.equal(current === record, name !== 'a newer Start', `${action}: ${name}`);
+      assert.equal(current === record, stays || name !== 'a newer Start', `${action}: ${name}`);
       gate.release();
-      assert.deepEqual(refused(await late), REFUSED, `${action}: ${name} during`);
-      assert.deepEqual([world.record(), world.actions().slice(made).filter((made) => made !== 'agreementBeginRequest')], [current, []], `${action}: ${name} during`);
+      if (stays) assert.deepEqual([...refused(newer), newer.body.message, (await late).status], [...REFUSED, STEP_RUNNING, 200]);
+      else assert.deepEqual(refused(await late), REFUSED, `${action}: ${name} during`);
+      // The request whose Start stays goes on: it makes the client's later calls of its step, and its Start gets the next one.
+      assert.deepEqual([world.record(), world.actions().slice(made).filter((made) => made !== 'agreementBeginRequest')],
+        stays ? [{ ...current, stage: next }, action === 'agreementBeginAccept' ? ['agreementIdentity'] : []] : [current, []], `${action}: ${name} during`);
     }
     for (const point of ['agreementBeginRequest:end', 'nonce']) {
       const world = await stagedWorld(t), gate = world.hold(point), late = world.start();
@@ -381,6 +415,19 @@ test('each stage route refuses a replaced, expired, closed, relinked or re-terme
   plain.quiet();
 });
 
+test('a Start of a purchase that is over is answered while an earlier step request still runs, and replaces its Start', async (t) => {
+  for (const [stage, action, name, kind] of [['begin', 'agreementBeginAccept', 'an ended begin', 'failed'], ['delegation', 'agreementDelegation', 'an ended begin', 'failed'], ['sign', 'agreementSubmit', 'an ended begin', 'failed'], ['sign', 'agreementSubmit', 'a claimed delivery', 'create-recovery']]) {
+    const world = await stagedWorld(t), record = await world.openStage(stage), gate = world.hold(`${action}:end`), late = own(world, stage);
+    await gate.reached;
+    CHANGES[name](world);
+    const { status, body } = await world.start(), current = world.record();
+    assert.deepEqual([status, body.start?.resume.kind, body.message], [200, kind, undefined], `${stage}: ${name}`);
+    assert.notEqual(current.id, record.id);
+    gate.release();
+    assert.deepEqual([refused(await late), world.record()], [REFUSED, current], `${stage}: ${name}`);
+  }
+});
+
 test('the Start answer and the Start factory carry the same fee ceiling string the two purchase factories received', async (t) => {
   const { h, user, services, made, purchase, start } = await runningServer(t, (read) => String(18_000_000_000n + BigInt(read)));
   await openClientService(h, user, services);
@@ -432,10 +479,12 @@ test('two unfinished requests cannot send twice', async (t) => {
     const other = await stagedWorld(t);
     await other.openStage('delegation');
     const late = await joined(other);
-    await change(other);
-    if (name === 'a newer Start') assert.deepEqual(refused(await atOnce(other.stage('delegation'), name)), REFUSED, 'the newer Start sends nothing while the older request runs');
+    const record = other.record(), newer = await change(other), stays = name === 'a newer Start';
+    if (stays) assert.deepEqual([...refused(newer), newer.body.message, other.record()], [...REFUSED, STEP_RUNNING, record], 'the newer Start replaces nothing while the older request runs');
     late.gate.release();
-    assert.deepEqual((await Promise.all([late.first, late.second])).map(refused), [REFUSED, REFUSED], name);
+    const answers = await Promise.all([late.first, late.second]);
+    if (stays) assert.deepEqual([answers.map(({ status }) => status), answers[1].text], [[200, 200], answers[0].text], 'both requests get the one answer');
+    else assert.deepEqual(answers.map(refused), [REFUSED, REFUSED], name);
     assert.deepEqual([other.actions(), other.sends], [['agreementDelegation'], ['bootstrap']], name);
   }
   // A change after the first request's own last check still stops the one that joined it.

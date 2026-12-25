@@ -229,10 +229,10 @@ test("walletFor hands the opener the guard's approve, the step's own fields and 
     await approve(owner, 1);
     for (const stage of ['anchor', 'payment']) await bind(owner, stage);
     const stages = ['anchor', 'payment'], { registration, stillCovers } = world.openStep(owner, { stages });
-    const { owner: given, step: { approve: asks, synchronousChecks, stages: registered, ...fields } } = await opens(() => walletFor(owner, step({ stages, stillCovers })));
+    const { owner: given, step: { approve: asks, startSending, synchronousChecks, stages: registered, ...fields } } = await opens(() => walletFor(owner, step({ stages, stillCovers })));
     assert.equal(given, owner);
     assert.deepEqual(fields, { purchaseId: PURCHASE, operationId: PURCHASE, priceOs: 1_000_000_000n, deadlineAt: DEADLINE, approval: 1 });
-    assert.equal(asks, world.guard.approve);
+    assert.deepEqual([asks, startSending], [world.guard.approve, world.guard.startSending]);
     assert.ok(Object.isFrozen(synchronousChecks) && Object.isFrozen(registered));
     assert.equal(synchronousChecks.length, 2);
     assert.equal(synchronousChecks[0], world.guard.finalCheck);

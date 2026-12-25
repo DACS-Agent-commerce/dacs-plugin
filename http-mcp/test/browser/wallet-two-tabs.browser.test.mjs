@@ -10,6 +10,11 @@ import { FENCE_TIMEOUT_MS } from '../../public/portal/embedded-wallet/wallet-fen
 const KINDS = ['pay', 'create'];
 const kindsOf = (w) => w.rows().map(({ kind }) => kind);
 const extras = (w) => w.posts.map(({ extra }) => extra);
+// Lets the other work go on until `condition` holds. A busy machine needs more turns, so real time is the limit; the caller checks the result.
+async function turnsUntil(condition) {
+  const end = performance.now() + 10_000;
+  while (!(await condition()) && performance.now() < end) await turn();
+}
 const createHold = () => ({ reached: Promise.withResolvers(), go: Promise.withResolvers() });
 // Holds the relay's answer to each phase until it is let go.
 function holdPhases(w, ...names) {
@@ -20,7 +25,7 @@ function holdPhases(w, ...names) {
 // Sends from another tab and returns once that tab waits for the wallet the first one holds.
 async function sendBehind(w, other) {
   const requests = w.locks.requests, answer = w.send(w.effect, other);
-  for (let i = 0; i < 1000 && w.locks.requests === requests; i += 1) await turn();
+  await turnsUntil(() => w.locks.requests !== requests);
   assert.equal(w.locks.requests, requests + 1);
   return { answer };
 }
@@ -57,7 +62,7 @@ test('pay: a second tab that gives up waiting while the first one signs answers 
   const first = w.send();
   await bind.reached.promise;
   const requests = w.locks.requests, second = w.send(w.effect, other);
-  for (let i = 0; i < 1000 && w.locks.requests === requests; i += 1) await turn();
+  await turnsUntil(() => w.locks.requests !== requests);
   assert.equal(w.locks.requests, requests + 1);
   // The second tab's wait runs out while the first one, itself within its limits, waits for its lease.
   w.clock.advance(FENCE_TIMEOUT_MS - 3000);
@@ -442,7 +447,7 @@ for (const kind of KINDS) {
       const otherLane = JSON.stringify(kind === 'create' ? [kind, 'other'] : [kind, 'other', 1]);
       assert.deepEqual([refused.success, refused.data, refused.error.code], [false, { lane: otherLane, state: 'held' }, 'user_rejected'], refused.error.message);
       second = w.send(otherEffect, secondTab.session);
-      for (let i = 0; i < 1000 && !(await isHeld(w, `${walletLock(w)}:${otherLane}`)); i += 1) await turn();
+      await turnsUntil(() => isHeld(w, `${walletLock(w)}:${otherLane}`));
       assert.equal(await isHeld(w, `${walletLock(w)}:${otherLane}`), true);
       w.phase = undefined;
       bind.go.resolve();
@@ -472,7 +477,7 @@ for (const kind of KINDS) {
         await bind.reached.promise;
         const requests = w.locks.requests;
         pending = w.send(w.effect, own.session);
-        for (let i = 0; i < 1000 && w.locks.requests < requests + 2; i += 1) await turn();
+        await turnsUntil(() => w.locks.requests >= requests + 2);
         assert.equal(await isHeld(w, laneLock(w)), true, reason);
         if (reason === 'timeout') {
           w.clock.advance(FENCE_TIMEOUT_MS - 3000);

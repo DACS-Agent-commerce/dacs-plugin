@@ -11,7 +11,7 @@ test('an anchor page that ends because the client left, the page closed or it co
   for (const [name, options] of [['the client left', { onAnchor(_world, page) { page.handle.cancel(); return 'leave'; } }], ['the page closed', { onAnchor(world) { world.closePages(); return 'leave'; } }],
     ['the page could not open', { before: refusePage }]]) await t.test(name, async t => {
     const run = await runStart(t, options);
-    assertHeld(run, { code: 'buyer_operation_refused', writeState: null, isPageEnded: true });
+    assertHeld(run, { code: 'buyer_operation_refused', writeState: null });
     assert.deepEqual([run.view.outcome.class, run.operation.status, PAID(run.world), sentOf(run.effects)], ['unknown', 'agreement_pending', ['bridgeWallet.preparePaidWrite'], NOTHING]);
     assert.equal(run.view.message, `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${KEPT}`);
   });

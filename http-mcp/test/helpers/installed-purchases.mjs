@@ -8,7 +8,10 @@ import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import * as client from '@kynesyslabs/dacs-client';
 import { createKeylessEvidenceSource } from '@kynesyslabs/dacs-client/node-wallet';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { transaction } from '../../src/store/database.mjs';
 import { createChallengeService, PURPOSES } from '../../src/wallet/challenges.mjs';
+import { RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
+import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
 import { fixtureLocator } from '../fixtures/listings.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { BUYER_LIMITS, createAnsweringSeller, payableParts, seedDelegatedPurchase } from './answering-seller.mjs';
@@ -64,19 +67,22 @@ function signedPayment(buyer, { content: draft }) {
  * Opens the installed `createPurchaseService` and `createProtocolPurchases` as the server composes them for one session, with the
  * wallet parts the server does not hand over yet, and saves two purchases of one wallet, `purchase` and `second`, that wait for
  * the buyer's Agreement signature. `networkFeeOs` is the chain's network fee (`fees.once` holds answers it gives first), `price` the Listing's price in DEM, `limits` the
- * buyer's limits, `readFees` replaces the fee read, `walletFactory` the page's wallet, and `walletAgreement` adds options to the wallet configuration.
+ * buyer's limits, `accountId` the buyer's account, `signedVet` is as for the answering seller, `readFees` replaces the fee read, `walletFactory` the page's wallet, and `walletAgreement` adds options to the wallet configuration.
  *
  * `reopen()` closes the database and the wallet journal and opens the same files again. `stop.on` is the host stop, and
  * `stop.atSigned` turns it on once the transport has recorded a signed payment, before the node is asked to confirm it, and
  * `stop.atSend` between the transport's record of a payment and its last check before the send. `node.fail = { message, after }` lets `after` more
- * requests with that message through and fails the rest.
+ * requests with that message through and fails the rest. While `node.hide` is true the node accepts a broadcast and shows it nowhere
+ * until `node.show()`. `sellerAnswered()` runs before each answer of the seller leaves it. With `savedApproval` the client reads the
+ * buyer's approval from the saved purchase before each seller request, as in the server, and so meets a withdrawal.
  * `service.prepare` starts another purchase from the seller's Listing; only the Listing's own chain and directory checks are left out.
  * `calls` lists, in order, what the service asked of the chain reader and the Listing verifier. `sellerRequests` lists the seller's.
+ * A payment that `approve()` hands over also gets the page's payment access, `relay`, as the server's route issues it.
  */
-export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {} } = {}) {
+export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, savedApproval = false, sellerAnswered = null } = {}) {
   // The client checks an approval link against the real time too, so the test clock starts there, on a whole second as block times are.
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), storage = createStorageNode(clock), buyer = createEphemeralWallet();
-  const node = { ...storage, fail: null, reads: [] }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
+  const node = { ...storage, fail: null, reads: [], hide: false, hidden: [], show() { node.hide = false; for (const signed of node.hidden.splice(0)) storage.include(signed); } }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
   const held = await openHeldTransport({ clock, stopped, feeCeilingOs: WIDE_CEILING_OS,
     onPut(key, { stage, kind, state }) {
       if (stop.atSend && key.startsWith(ISSUED_TRANSFERS) && stage === 'broadcast-started') stop.on = true;
@@ -85,9 +91,14 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     readNode(url, call) {
       node.reads.push(call.message ?? call.extra);
       const fails = node.fail !== null && node.fail.message === (call.message ?? call.extra) && node.fail.after-- <= 0;
+      if (node.hide && call.extra === 'broadcastTx') { node.hidden.push(call.data.response.data.transaction); return { result: 200, response: {} }; }
       return fails ? { result: 500, response: 'TEST node failure' } : storage.readNode(url, call) ?? bridgeReads(url, call);
     } });
-  const seller = createAnsweringSeller({ held, clock, node, price, limits }), { requests } = await serveSeller(t, seller.answer);
+  const seller = createAnsweringSeller({ held, clock, node, price, limits, signedVet }), { requests } = await serveSeller(t, async request => {
+    const answer = await seller.answer(request);
+    await sellerAnswered?.();
+    return answer;
+  });
   const dir = mkdtempSync(join(tmpdir(), 'installed-purchases-')), payable = payableParts(held, limits), { network, chainIdentity, endpoint: rpcUrl } = held.transport.pins;
   const page = pageWallet({ held, buyer, clock }), wallets = [], fees = { networkFeeOs, once: [] }, calls = [];
   const recorded = members => Object.fromEntries(Object.entries(members).map(([name, answer]) => [name, async (...args) => { calls.push(name); return answer(...args); }]));
@@ -104,7 +115,8 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   function open(mode) {
     const world = deliveryWorld({ path: join(dir, 'purchases.db'), seed: false, clock, network }), journal = openDurableWalletJournal({ path: join(dir, 'wallet.db'), mode });
     const { db, ops } = world, coordinates = client.createCoordinateStore({ db }), store = client.createSqlitePurchaseStore();
-    const { listingVerifier, service: kind, sellerTransport } = serviceParts(world, held, SELLER_ENDPOINT);
+    const approvalFor = savedApproval ? ({ accountId: owner, id }) => client.createDelegatedPurchaseApprovalReader({ db, accountId: owner, purchaseId: id, binding: held.admission.binding }) : null;
+    const { listingVerifier, service: kind, sellerTransport } = serviceParts(world, held, SELLER_ENDPOINT, approvalFor);
     const keep = options => {
       const wallet = limitKeepingWallet((walletFactory ?? page.factory)(options), { signer: buyer, feesOs: () => fees.networkFeeOs });
       wallets.push(wallet);
@@ -117,7 +129,19 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, verifier, protocol,
       accounts: { walletOwner: world.accounts.walletOwner, listWallets: () => [{ address: buyer.address }] }, purposes: PURPOSES, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
       challenges: createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now }), config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' } });
-    Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service });
+    const signedLane = createSignedLaneReader({ db }), { relayAccess, accounts, delivery } = world;
+    const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: held.transport,
+      currentBinding: () => ({ current: true, binding: held.admission.binding }), stopped, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: clock.now });
+    Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service, signedLane, admission });
+  }
+  // The page's payment access, as the server's handoff route issues it with the payload: a capability and its pay grant.
+  function grantPayment(operationId, proof) {
+    const { db, world, admission } = opened;
+    return transaction(db, () => {
+      const relay = world.relayAccess.mint({ operationId, phases: RELAY_PHASES });
+      admission.grantPayment({ operationId, relay, proof });
+      return relay;
+    });
   }
   function close() {
     opened.world.close();
@@ -129,16 +153,22 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   }
 
   async function save(jobId) {
-    const seeded = await seedDelegatedPurchase(opened.world, held, seller, { wallet: buyer, jobId, accountId: ACCOUNT,
+    const seeded = await seedDelegatedPurchase(opened.world, held, seller, { wallet: buyer, jobId, accountId,
       protocolTerms: payable.terms, ...serviceParts(opened.world, held, SELLER_ENDPOINT) });
-    const { id, token } = seeded, owned = { accountId: ACCOUNT, operationId: id }, handoff = { operationId: id, token }, read = () => opened.ops.get(ACCOUNT, id);
+    if (savedApproval) {
+      const { terms, expiresAt } = seeded.read();
+      opened.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify({ ...terms, approvalExpiresAt: expiresAt }), seeded.id);
+    }
+    const { id, token } = seeded, owned = { accountId, operationId: id }, handoff = { operationId: id, token }, read = () => opened.ops.get(accountId, id);
     return { id, token, jobId, read, status: () => read().status,
       history: type => opened.ops.history(id).filter(event => event.type === type).map(event => event.data),
       submit: () => opened.service.agreementSubmit({ ...handoff, agreementSignature: buyer.signHex(seeded.agreementMessage) }),
       // The buyer's payment approval, which goes on to the payment handoff.
       async approve() {
         const { challengeId, message } = await opened.service.issueApprovalChallenge({ ...handoff, address: buyer.address });
-        return opened.service.approve({ ...handoff, challengeId, signature: buyer.signHex(message) });
+        const proof = opened.admission.preparePaymentGrant({ operationId: id });
+        const answer = await opened.service.approve({ ...handoff, challengeId, signature: buyer.signHex(message) });
+        return answer.payload ? { ...answer, relay: grantPayment(id, proof) } : answer;
       },
       report: result => opened.service.reportWalletResult({ ...handoff, ...result }),
       recheck: () => opened.service.protocolRecheck(handoff),

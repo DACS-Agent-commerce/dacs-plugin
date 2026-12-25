@@ -133,6 +133,25 @@ test('create-recovery branches before buildIntent and gate.open, makes zero stag
   assert.equal(w2.signed.length, 0);
 });
 
+test('a newly signed and a resumed Start wait for stage5 while the Start is open and return its answer itself', async () => {
+  for (const resumeKind of ['begin', 'signed']) {
+    const answer = Object.freeze({ kind: 'stage-answer' });
+    let openDuringStage = null;
+    const w = makeStagedWorld(await makeStagedFixture({ resumeKind }), {
+      stage5: async (args) => {
+        w.stage5Calls.push(args);
+        await flush();
+        openDuringStage = args.gate.active;
+        return answer;
+      },
+    });
+    assert.strictEqual(await runStart(w.runArgs()), answer, resumeKind);
+    assert.equal(openDuringStage, true, resumeKind);
+    assert.equal(w.gate.active, false, resumeKind);
+    assert.deepEqual(w.stage5Calls.map((args) => args.recovery), [undefined], resumeKind);
+  }
+});
+
 test('Start calls gate.beginStart before any digest or stage 2 request and opens the gate with that exact fence', async () => {
   const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
   const w = makeStagedWorld(fx);
@@ -286,6 +305,37 @@ test('stage 3 polls presentation 202 and context plan_in_progress unsigned at >=
       assert.equal(w.signed.length, expectedSigned, `${stageName}/${label}: nothing signed again`);
       assert.equal(w.posts.filter((p) => p.stage === stageName).length, 1, `${stageName}/${label}: no second send`);
       assert.ok(w.logs.some((l) => /outcome unknown.*nothing is signed again/i.test(l.text)), `${stageName}/${label}: logged`);
+    }
+  }
+});
+
+test('a Start that is dropped or runs out between two stage 3 requests sends no further request and signs nothing more', async () => {
+  for (const [stage, error, resumeKind, signatures] of [['presentation', 'context_attempt_pending', 'reuse-delegation', 1], ['context', 'plan_in_progress', 'pending-context', 0]]) {
+    // `late` is the time the page reads once the server has answered 202; the gate keeps its own clock.
+    for (const [label, change, field, text] of [
+      ['dropped', { wait: (w) => w.gate.finish() }, 'superseded', /replaced this one/],
+      ['run out', { wait: (w, fx) => { w.time = fx.intent.expiresAt; } }, 'expiry', /the approved purchase start expired/],
+      ['run out on the page clock', { late: (fx) => fx.intent.expiresAt }, 'expiry', /expired while waiting for (?:identity acceptance|context)/],
+    ]) {
+      const fx = await makeStagedFixture({ resumeKind }), name = `${stage}, ${label}`;
+      let answered = false;
+      const w = makeStagedWorld(fx, {
+        onStage: async (asked) => {
+          if (asked !== stage) return fx.answers[asked];
+          if (answered) throw new Error(`${name}: asked again`); // ends the Start, whose waits take no time here
+          answered = true;
+          return { status: 202, json: { error, message: 'still waiting' } };
+        },
+      });
+      const err = await runStart({
+        ...w.runArgs(),
+        now: () => (answered && change.late ? change.late(fx) : w.time),
+        wait: async () => { change.wait?.(w, fx); },
+      }).then(() => null, (e) => e);
+      assert.deepEqual([err?.name, err?.field, err?.outcomeUnknown], ['IntentMismatch', field, true], name);
+      assert.match(err.message, text, name);
+      assert.deepEqual([w.posts.at(-1).stage, w.posts.filter((p) => p.stage === stage).length], [stage, 1], `${name}: no further request`);
+      assert.deepEqual([w.signed.length, w.stage5Calls.length, w.gate.active], [signatures, 0, false], `${name}: nothing more is signed`);
     }
   }
 });
@@ -534,6 +584,27 @@ test('seller-text sanitization neutralizes control, format and bidi characters a
     const w = makeStagedWorld(fx);
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.equal(err.bootstrapCode, 'cdhello world <b>tag</b>');
+  }
+  // The waiting answers of stage 3: the first poll of the presentation, and the context request while the plan runs.
+  for (const [stage, error, resumeKind, waiting] of [['presentation', 'context_attempt_pending', 'reuse-delegation', 2], ['context', 'plan_in_progress', 'pending-context', 1]]) {
+    const fx = await makeStagedFixture({ resumeKind });
+    let asked = 0;
+    const w = makeStagedWorld(fx, {
+      onStage: async (name) => (name === stage && (asked += 1) <= waiting ? { status: 202, json: { error, message: `wt${hostile}` } } : fx.answers[name]),
+    });
+    await runStart(w.runArgs());
+    assert.deepEqual(w.logs.filter((l) => l.text.startsWith('wt')).map((l) => l.text), ['wthello world <b>tag</b>'], stage);
+  }
+  // A refusal of the step after the wallet signed it.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'accepted' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'sign' ? { status: 409, json: { error: 'intent_refused', message: `rs${hostile}` } } : fx.answers[stage]),
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.equal(w.signed.length, 1);
+    assert.ok(err.message.startsWith('The server refused this step (intent_refused): rshello world <b>tag</b>. '), err.message);
+    assert.equal(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(err.message), false);
   }
 });
 
@@ -1012,6 +1083,7 @@ const REFUSALS = [
   ['intent_refused', 'this purchase start expired. Start again to go on from the saved steps.', 'this purchase start expired.'],
   ['session_gone_reapprove', 'the seller session key of this purchase changed, so the earlier approval does not cover it; prepare the purchase again', 'the seller session key of this purchase changed, so the earlier approval does not cover it.'],
   ['invalid_state', 'nothing was sent', ''],
+  ['writes_suspended', 'this purchase was paused while writes were stopped; open it and continue', 'this purchase was paused while writes were stopped.'],
 ];
 
 test('once a signature was made in this Start, a refusal by the server says what it refused and the way out, never to try again or that nothing was signed', async () => {
@@ -1022,26 +1094,27 @@ test('once a signature was made in this Start, a refusal by the server says what
       const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status: 409, json: { error: code, message } } : fx.answers[stage]) });
       const err = await runStart(w.runArgs()).then(() => null, (e) => e), label = `${failStage}/${code}`;
       assert.deepEqual([err?.code, err?.status, err?.outcomeUnknown], [code, 409, undefined], label);
-      assert.equal(err.message, `The server refused this step (${code})${kept ? `: ${kept}` : '.'} Your wallet already made a signature in this start, and it does not sign or send it again. Nothing was paid. End this purchase and prepare a new one.`, label);
-      assert.doesNotMatch(err.message, /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)/i, label);
+      assert.equal(err.message, `The server refused this step (${code})${kept ? `: ${kept}` : '.'} Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.`, label);
+      assert.doesNotMatch(err.message, /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)|\bcontinue\b/i, label);
       assert.equal(w.signed.length, signed, label);
     }
   }
 });
 
-test('a 500 after a signature is an unknown outcome with the purchase id, and not a refusal', async () => {
-  for (const failStage of ['begin', 'delegation', 'presentation', 'context', 'sign']) {
+test('a 5xx answer after a signature is an unknown outcome with the purchase id, and not a refusal', async () => {
+  const failures = [[500, 'server_error', 'internal error'], [502, 'upstream_unavailable', 'TEST gateway'], [503, 'seller_unavailable', 'the seller did not answer'], [504, 'upstream_unavailable', 'TEST gateway'], [599, 'server_error', 'TEST other']];
+  for (const failStage of ['begin', 'delegation', 'presentation', 'context', 'sign']) for (const [status, error, message] of failures) {
     const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
-    const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status: 500, json: { error: 'server_error', message: 'internal error' } } : fx.answers[stage]) });
+    const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status, json: { error, message } } : fx.answers[stage]) });
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
-    assert.deepEqual([err?.code, err?.status, err?.outcomeUnknown], ['server_error', 500, true], failStage);
+    assert.deepEqual([err?.code, err?.status, err?.outcomeUnknown], [error, status, true], `${failStage}/${status}`);
     assert.equal(err.message, `The server failed after signing (${failStage}): outcome unknown, nothing is signed again. Check purchase ${fx.input.view.id} status before starting again.`, failStage);
   }
 });
 
 test('before any signature of this Start the server\'s own refusal text stays, also when an earlier Start signed', async () => {
   for (const [resumeKind, needsProof, failStage] of [['begin', true, 'start'], ['begin', false, 'begin'], ['reuse-delegation', true, 'delegation'], ['pending-presentation', true, 'presentation'], ['pending-context', true, 'context'], ['signed', true, 'sign']]) {
-    for (const [code, status, message] of [['write-fee-cap', 409, purchaseRefusalText('write-fee-cap')], ['intent_refused', 409, 'this purchase start expired. Start again to go on from the saved steps.'], ['server_error', 500, 'internal error']]) {
+    for (const [code, status, message] of [['write-fee-cap', 409, purchaseRefusalText('write-fee-cap')], ['intent_refused', 409, 'this purchase start expired. Start again to go on from the saved steps.'], ['server_error', 500, 'internal error'], ['seller_unavailable', 503, 'the seller did not answer']]) {
       const fx = await makeStagedFixture({ resumeKind, needsProof });
       const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status, json: { error: code, message } } : fx.answers[stage]) });
       const err = await runStart(w.runArgs()).then(() => null, (e) => e), label = `${resumeKind}/${failStage}/${code}`;

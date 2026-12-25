@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import * as clientNamespace from '@kynesyslabs/dacs-client';
-import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper } from '../public/portal/agreement-create-limits.mjs';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper,
+  AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES as createRpcLimit } from '../public/portal/agreement-create-limits.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../src/portal/agreement-create-delivery.mjs';
 import { createStartIntents } from '../src/portal/start-intent.mjs';
@@ -22,6 +23,7 @@ import { startHarness } from './helpers/harness.mjs';
 import { installLoopbackOnlyGuard } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, digest } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { OTHER_WALLET, TX_HASH, START, seedPurchase } from './helpers/relay-world.mjs';
+import { secondGrant } from './helpers/signed-relay-world.mjs';
 
 installLoopbackOnlyGuard();
 globalThis.window ??= globalThis;
@@ -104,11 +106,13 @@ function approve(w) {
   w.run("INSERT INTO approvals VALUES ('approval','purchase','challenge',?,'terms','fixture',?)", address, iso(START));
   w.run(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
     VALUES ('purchase','dem-transfer','testnet',?,2,3,?,?,?,?,?)`, address, payee, amountOs, payload, digest(canonicalize(JSON.parse(payload))), iso(START));
+  w.ops.record('purchase', 'payment_handoff', { nonceFence: 2, expectedNonce: 3, payloadHash: digest(canonicalize(JSON.parse(payload))) });
 }
-function issue(w, kind = 'pay', expiresAt) {
+
+function issue(w, kind = 'pay', expiresAt, proof) {
   return transaction(w.db, () => {
     const relay = w.mint(expiresAt);
-    if (kind === 'pay') w.api.grantPayment({ operationId, relay });
+    if (kind === 'pay') w.api.grantPayment({ operationId, relay, proof: proof ?? w.api.preparePaymentGrant({ operationId }) });
     else w.api.grantCreate({ operationId, relay, issuer: 'claim' });
     return relay;
   });
@@ -193,8 +197,9 @@ async function purchase(t, fixture, options = {}) {
   c.send(confirm(c.tx));
   assert.equal(c.grant().confirmed_canonical_hash, digest(canonicalize(c.tx)));
   if (!options.empty) c.append();
+  const proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const relay = issue(w), other = options.second && issue(w);
+  const relay = issue(w, 'pay', undefined, proof), other = options.second && secondGrant(w);
   const queued = other && lane(w, options.secondFirst ? relay : other);
   const p = lane(w, options.secondFirst ? other : relay);
   p.ready();
@@ -207,6 +212,10 @@ function rollback(w, work) {
   const undo = Error('discard the test change');
   assert.throws(() => transaction(w.db, () => { work(); throw undo; }), error => error === undo);
 }
+// Drops the store's own guards on a signed payment, so that a check is seen to refuse a changed row by itself. Only inside rollback().
+function unguard(w) {
+  for (const name of ['signed_payment_fixed', 'native_payment_cancel_proven']) w.db.exec('DROP TRIGGER ' + name);
+}
 
 test('the lane reader and payment grant share one durable signed predicate', t => {
   const w = setup(t, { path: join(directory(t), 'state') }), query = { operationId, kind: 'pay' };
@@ -214,6 +223,7 @@ test('the lane reader and payment grant share one durable signed predicate', t =
   assert.equal(signedLane(query), 'unsigned');
   assert.throws(() => signedLane({ ...query, operationId: 1 }));
   assert.throws(() => signedLane({ ...query, kind: 'other' }));
+  const proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
   const relay = w.mint();
   for (const sql of ["UPDATE operations SET status='approved'", "UPDATE operations SET handoff_expires_at='invalid'",
@@ -225,11 +235,11 @@ test('the lane reader and payment grant share one durable signed predicate', t =
     'DELETE FROM wallets', "INSERT INTO accounts SELECT 'other',auth_issuer,'other',null,created_at FROM accounts LIMIT 1; UPDATE wallets SET account_id='other'"]) {
     rollback(w, () => {
       db.exec(sql);
-      denies(() => w.api.grantPayment({ operationId, relay }));
+      denies(() => w.api.grantPayment({ operationId, relay, proof }));
       assert.equal(w.grant(relay), undefined);
     });
   }
-  const p = lane(w, issue(w, 'pay', START + 10));
+  const p = lane(w, issue(w, 'pay', START + 10, proof));
   assert.equal(signedLane(query), 'unsigned');
   p.send(p.bind);
   assert.equal(signedLane(query), 'signed');
@@ -312,8 +322,9 @@ test('a create grant needs the claimed delivery its exact request and a live sta
 test('the first signed admission burns the replay key and bars recovery in one transaction', async t => {
   const w = setup(t, { path: join(directory(t), 'state') });
   const take = await startDelivery(w), create = take(() => issue(w, 'create')).relayAccess;
+  const proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const p = lane(w, issue(w)), header = w.header();
+  const p = lane(w, issue(w, 'pay', undefined, proof)), header = w.header();
   w.db.exec("CREATE TRIGGER interrupt AFTER UPDATE OF lane_stage ON signed_relay_grants BEGIN SELECT RAISE(ABORT,'interrupted'); END");
   p.refuse(p.bind, 'refused', header);
   assert.equal(p.grant().lane_stage, 'unsigned');
@@ -341,9 +352,9 @@ test('the first signed admission burns the replay key and bars recovery in one t
 });
 
 test('the auth sweep keeps replay protection and every signed grant proof', t => {
-  const w = setup(t);
+  const w = setup(t), proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const p = lane(w, issue(w)), idle = issue(w), header = w.header();
+  const p = lane(w, issue(w, 'pay', undefined, proof)), idle = secondGrant(w), header = w.header();
   p.send(p.bind, header);
   const grants = () => w.db.prepare('SELECT * FROM signed_relay_grants').all(), before = grants();
   const insert = w.db.prepare("INSERT INTO signed_relay_auth VALUES (?,?, 'old','bind',?)");
@@ -368,12 +379,12 @@ test('the auth sweep keeps replay protection and every signed grant proof', t =>
 test('a grant expires at the shortest of the capability handoff start and relay lifetime', async t => {
   await createBounds(t);
   for (const [cap, handoff, limit] of [[100, 200, 100], [200, 100, 100], [800000, 900000, 600000]]) {
-    const w = setup(t);
+    const w = setup(t), proof = w.api.preparePaymentGrant({ operationId });
     approve(w);
     const relay = w.mint(START + cap);
     w.run('UPDATE operations SET handoff_expires_at=?', iso(START + handoff));
-    for (const expiresAt of ['bad', iso(START)]) denies(() => w.api.grantPayment({ operationId, relay: { capabilityHash: relay.capabilityHash, expiresAt } }));
-    w.api.grantPayment({ operationId, relay });
+    for (const expiresAt of ['bad', iso(START)]) denies(() => w.api.grantPayment({ operationId, relay: { capabilityHash: relay.capabilityHash, expiresAt }, proof }));
+    w.api.grantPayment({ operationId, relay, proof });
     const p = lane(w, relay);
     assert.equal(p.grant().expires_at, START + limit);
     p.send(p.bind);
@@ -425,7 +436,7 @@ test('final authorization accepts only the registered transport a current bindin
     "UPDATE write_coordinates SET payload='{}'", "UPDATE write_coordinates SET payload_hash='other'",
     'DELETE FROM approvals', 'UPDATE signed_relay_grants SET expires_at=1', 'DELETE FROM signed_relay_auth',
     "UPDATE signed_relay_grants SET lane_stage='unsigned', first_signed_phase=null WHERE kind='pay'"]) {
-    rollback(w, () => { w.db.exec(sql); denies(check); });
+    rollback(w, () => { unguard(w); w.db.exec(sql); denies(check); });
   }
   p.send(p.claim(tx.hash));
   const final = p.callback(p.send(broadcast(tx)));
@@ -434,6 +445,18 @@ test('final authorization accepts only the registered transport a current bindin
   w.relayAccess.revokeOperation(operationId);
   denies(() => { if (final()) sends++; });
   assert.equal(sends, 1);
+});
+
+test('no transaction is confirmed for a payment once a hash was reported on it', async t => {
+  const p = await purchase(t, await accepted(t)), { w, tx } = p, status = value => w.run('UPDATE operations SET status=? WHERE id=?', value, operationId);
+  for (const reported of ['broadcast_reported', 'payment_uncertain']) {
+    status(reported);
+    p.refuse(confirm(tx));
+    assert.equal(p.grant().confirmed_hash, null, reported);
+  }
+  status('payment_handoff');
+  p.send(confirm(tx));
+  assert.equal(p.grant().confirmed_hash, tx.hash);
 });
 
 test('grant and auth rows hold only hashes and bounded metadata', async t => {
@@ -448,7 +471,7 @@ test('grant and auth rows hold only hashes and bounded metadata', async t => {
 test('construction reads the installed ceiling and refuses a missing or different one', t => {
   const { ports } = setup(t);
   assert.equal(feeCeilingOs, '18000000000');
-  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'recordLease', 'currentAuthorization']);
+  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['preparePaymentGrant', 'grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'recordLease', 'currentAuthorization']);
   const db = { prepare: () => assert.fail('database touched') };
   const invalid = (patch, message = 'fee_ceiling_unavailable') =>
     assert.throws(() => createSignedRelayAdmission({ ...ports, db, ...patch }), { name: 'TypeError', message });
@@ -517,7 +540,7 @@ test('the broadcast claim is admitted once for the retained confirmed hash and n
     const send = p.callback(p.send(broadcast(tx)));
     assert.equal(send(), true);
     rollback(w, () => { w.db.exec("DELETE FROM signed_relay_auth WHERE phase='broadcast'"); denies(send); });
-    rollback(w, () => { w.run('UPDATE signed_relay_grants SET confirmed_hash=?', TX_HASH); denies(send); });
+    rollback(w, () => { unguard(w); w.run('UPDATE signed_relay_grants SET confirmed_hash=?', TX_HASH); denies(send); });
     const again = lane(restart(t, w), p.relay, kind);
     again.refuse(claim, 'refused', w.header());
     again.refuse(confirm(tx), elsewhere, w.header());
@@ -608,9 +631,9 @@ test('a confirmation that this process cannot show to be unsent uses its grant u
 });
 
 test('the lease id is kept once and only as a hash', t => {
-  const w = setup(t, { path: join(directory(t), 'state') });
+  const w = setup(t, { path: join(directory(t), 'state') }), proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const p = lane(w, issue(w));
+  const p = lane(w, issue(w, 'pay', undefined, proof));
   p.refuse(p.signature);
   p.send(p.bind);
   denies(p.record);
@@ -632,9 +655,9 @@ test('the lease id is kept once and only as a hash', t => {
 test('a failure after the capability mint rolls back the capability and the grant', async t => {
   const w = setup(t);
   for (const before of [true, false]) {
-    const fail = kind => {
+    const fail = (kind, proof) => {
       const relay = w.mint();
-      if (!before && kind === 'pay') w.api.grantPayment({ operationId, relay });
+      if (!before && kind === 'pay') w.api.grantPayment({ operationId, relay, proof });
       if (!before && kind === 'create') w.api.grantCreate({ operationId, relay, issuer: 'claim' });
       assert.ok(w.one('SELECT 1 FROM relay_capabilities WHERE capability_hash=?', relay.capabilityHash));
       assert.equal(Boolean(w.grant(relay)), !before);
@@ -644,8 +667,9 @@ test('a failure after the capability mint rolls back the capability and the gran
     assert.throws(() => take(() => fail('create')), /interrupted/);
     noGrant(w);
     rollback(w, () => {
+      const proof = w.api.preparePaymentGrant({ operationId });
       approve(w);
-      assert.throws(() => transaction(w.db, () => fail('pay')), /interrupted/);
+      assert.throws(() => transaction(w.db, () => fail('pay', proof)), /interrupted/);
       noGrant(w);
     });
   }
@@ -684,8 +708,8 @@ test('a signed create transaction larger than the request limit is refused befor
     assert.equal(c.grant().confirmed_hash, null);
   } finally { hook.deregister(); }
   for (const phase of [confirm, broadcast]) {
-    const body = pad(phase(tx), 65536);
-    assert.equal(bytes(body), 65536);
+    const body = pad(phase(tx), createRpcLimit);
+    assert.equal(bytes(body), createRpcLimit);
     c.refuse({ ...body, padding: body.padding + 'x' }, 'body_too_large');
     c.send(body);
     if (phase === confirm) c.send(c.claim(tx.hash));
@@ -840,7 +864,7 @@ test('a payment is refused when its agreement transaction cannot be read back', 
   rollback(w, () => p.send(confirm(p.tx)));
   for (const sql of ["DELETE FROM signed_relay_auth; DELETE FROM signed_relay_grants WHERE kind='create'",
     "UPDATE signed_relay_grants SET confirmed_hash=null WHERE kind='create'",
-    "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DELETE FROM agreement_create_deliveries']) {
+    "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DROP TRIGGER agreement_create_deliveries_no_delete; DELETE FROM agreement_create_deliveries']) {
     rollback(w, () => { w.db.exec(sql); missing(); });
   }
   w.db.exec('DELETE FROM agreement_create_events');
@@ -862,7 +886,8 @@ test('a payment is refused when its agreement transaction cannot be read back', 
     method: 'POST', headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: c.journalCapability },
     body: canonicalize({ token: operationId, op: 'put', lane: record.lane, record }),
   });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 409);
+  c.append(record);
   assert.deepEqual(w.delivery.events(w.row().delivery_id)[0].body.record, record);
   assert.equal(record.approved.debit.totalOs, '0');
   missing();

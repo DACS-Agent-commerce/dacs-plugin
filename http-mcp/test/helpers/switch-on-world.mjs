@@ -9,6 +9,8 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 import { sha256Hex } from '../../src/util/ids.mjs';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
+import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
+import { createRecoveryRows } from '../../src/sdk/purchase-recovery.mjs';
 import { startHarness } from './harness.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 import { fixtureLocator, summaryFor } from '../fixtures/listings.mjs';
@@ -92,12 +94,10 @@ export function observePurchases(h, node, origins, count) {
   let reads = node.reads.length, sent = origins.length;
   return (expectedReads, reservedId) => {
     if (reservedId) {
-      const expected = JSON.parse(rows);
+      // The row was saved with the purchase, so the admitted action itself writes nothing: the comparison below holds that too.
       const reservation = recoveryRow(h, reservedId);
       assert.ok(reservation, 'the admitted action must have a reservation');
       assert.deepEqual([reservation.state, reservation.revision], ['active', 1]);
-      expected.find(([name]) => name === 'purchase_session_recovery')[1].push(reservation);
-      rows = JSON.stringify(expected);
     }
     assert.equal(databaseRows(h.app.db), rows);
     assert.deepEqual(node.reads.slice(reads), Array(expectedReads).fill('getBlockByNumber'));
@@ -164,13 +164,25 @@ export const AGREEMENT_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
  * Saves a purchase of `wallet` for `accountId` through the operation store, as the client would have, in `status` and
  * with its handoff open until `handoffExpiresAt` (stored as given). `protocol` is its terms' protocol: an Agreement
  * purchase by default, null for none, and `terms` holds further terms. Returns its `{ id, token }`, the token being its real handoff token.
+ * It gets its recovery row as `prepare` saves it, where a prepare could: with SDK purchases bound and the wallet linked to the account.
+ * With `row: false` it has none, as a purchase from before `prepare` wrote rows. That is the default for one further than `prepare` leaves
+ * it while the purchase path is held: behind the hold no purchase gets further, so only an earlier server can have saved it.
  */
 export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null,
-  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, terms = {}, state }) {
-  const { operation, handoffToken } = h.app.services.ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: key, request: { key },
+  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, terms = {}, state,
+  row = !purchasePathHeld() || ['awaiting_approval', 'agreement_pending'].includes(status) }) {
+  const { ops, accounts, switchOn } = h.app.services;
+  const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: key, request: { key },
     status, terms: { ...terms, buyer: { accountId, wallet }, ...(protocol ? { protocol } : {}) }, termsHash: 'terms', ...(state ? { state } : {}), expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, jobId, operation.id);
+  if (row && switchOn?.startupResult.ok && accounts.walletOwner(wallet) === accountId) saveRow(h, { operationId: operation.id, accountId, wallet });
   return { id: operation.id, token: handoffToken };
+}
+
+/** Writes the recovery row of a purchase saved straight in the store, through the function `prepare` uses. Returns its two reserved ids. */
+export function saveRow(h, { operationId, accountId, wallet }) {
+  const { accounts, switchOn } = h.app.services;
+  return createRecoveryRows({ db: h.app.db }).create({ operationId, accountId, wallet, accounts, currentBindingDigest: switchOn.currentBindingDigest });
 }
 
 /** Whether `error` is the client's refusal of an Agreement purchase whose Listing did not verify: prepareArgs names one that no directory lists. */
@@ -244,10 +256,12 @@ export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = 
   const signatures = t.mock.method(user.wallet, 'signHex').mock;
   const accountId = accountOf(h, user), wallet = user.wallet.address;
   const seed = (key = 'seeded', handoffExpiresAt) => {
-    const { id, token } = seedHandoffPurchase(h, { accountId, wallet, key, handoffExpiresAt });
+    const { id, token } = seedHandoffPurchase(h, { accountId, wallet, key, handoffExpiresAt, row: false });
     return { operationId: id, token };
   };
-  const reserve = ({ operationId }) => h.app.services.switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'prepareHandoff' });
+  // `seed` saves a purchase without a row, and `reserve` gives it one as `prepare` does; a repeated `reserve` reads that row back.
+  const reserve = ({ operationId }) => (recoveryRow(h, operationId)
+    ? h.app.services.switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'prepareHandoff' }) : saveRow(h, { operationId, accountId, wallet }));
   const effects = () => ({ signatures: signatures.callCount(), nodeWrites: node.reads.filter(name => /write|send|broadcast|confirm/i.test(name)),
     sellerRequests: origins.filter(origin => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)) });
   return { h, user, accountId, wallet, entries, seed, reserve, effects, node, origins, service: () => services.at(-1), openService: () => openClientService(h, user, services, refused) };

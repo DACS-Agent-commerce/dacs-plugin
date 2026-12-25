@@ -66,6 +66,7 @@ import { createStopGuard } from './stop-guard.mjs';
 import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createRelayAccess } from './wallet/relay-access.mjs';
+import { createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
 import { createLegacyPublicationService } from './legacy-publications.mjs';
@@ -92,7 +93,7 @@ function openClientJournal({ config, db }) {
 
 function passiveEvidencePorts({ db, starts, ops, journal, recorderNamespace, now }) {
   const gates = { purchasesOn: () => false, stopped: () => true, bindingCause: () => 'sdk_purchases_off' };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates, now });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: createSignedLaneReader({ db }), now });
   const readPurchase = (id, token) => {
     const operation = ops.getByHandoff(id, token);
     return operation?.kind === 'purchase' && operation.id === id ? operation : null;
@@ -154,7 +155,7 @@ export async function createApp(options) {
 // The composition's relay views read the journal, so they close before it.
 async function closeApp(cleanup, { startupFailed = false } = {}) {
   for (const release of [
-    cleanup.stopRestartReadback, cleanup.stopWatching, cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
+    cleanup.stopRestartReadback, cleanup.stopWatching, cleanup.stopPurge, cleanup.drainPolls, cleanup.closeRestartSource, cleanup.closeSteps, cleanup.closeMcp,
     cleanup.closeSdk, cleanup.closeJournal, cleanup.closeDatabase, cleanup.releaseOwner,
   ]) {
     if (!release) continue;
@@ -378,7 +379,7 @@ async function assembleApp(options, cleanup) {
     app.use(createTp1AuthorityRouter({ config, readAuthority, limiter: createRateLimiter({ limit: TP1_AUTHORITY_READS_PER_MINUTE, windowMs: 60_000, now }), logger,
       maxAgeMs: TP1_AUTHORITY_MAX_AGE_MS, now }));
   }
-  let routeInputs, tp1Relay = null;
+  let routeInputs, tp1Relay = null, restartCheck = null;
   {
     if (!sdk && db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
       clientJournalOpens++;
@@ -388,6 +389,18 @@ async function assembleApp(options, cleanup) {
     const { delivery, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
+    if (sdk?.restartParts) {
+      const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
+        .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
+      restartCheck = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
+        paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
+        stopped: (id) => {
+          if (!stopGuard.stoppedNow()) return false;
+          stopGuard.commitObservation({ operationId: id, route: 'restart-readback', cause: 'stopped' });
+          return true;
+        } });
+      cleanup.closeRestartSource = () => restartCheck.close();
+    }
     const createDelivery = intents ? delivery : null;
     const relayAccess = sdk?.relayAccess ?? (intents ? createRelayAccess({ db, now }) : null);
     let native, signedAdmission = null;
@@ -405,12 +418,12 @@ async function assembleApp(options, cleanup) {
     routeInputs = Object.freeze({
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
-        stopSync, stopGuard, purchaseReportRecorder,
+        stopSync, stopGuard, purchaseReportRecorder, restartCheck,
         authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
-        ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
-        endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
+        ...native, timeline: purchaseSteps, startIntents, createDelivery, journal, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
+        endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null, signedLane: sdk?.signedLane ?? null }),
       agreementCreate: createDelivery
-        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
+        ? Object.freeze({ delivery: createDelivery, challenges, purchases, operations: ops, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
         : null,
     });
     const portalRouter = routerFactories.portal(routeInputs.portal);
@@ -462,12 +475,7 @@ async function assembleApp(options, cleanup) {
   purgeTimer.unref();
 
   // In the background: the server answers while the payments that may be out are read back.
-  if (sdk?.restartParts) {
-    const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
-      .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
-    cleanup.stopRestartReadback = startRestartReadback({ ...createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-      paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }) }), logger, now });
-  }
+  if (restartCheck) cleanup.stopRestartReadback = startRestartReadback({ ...restartCheck, logger, now });
 
   const close = () => closeApp(cleanup);
   const switchOn = sdk ? Object.freeze({ ...sdk, routeInputs, tp1Relay }) : null;

@@ -21,19 +21,20 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
   keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
+  keystore_address_unavailable: 'Your keystore could not be found or read, or it shows no public address. Check the path in DEMOS_KEYSTORE, or make a wallet first if you have not set it, and restart the server. The refused step opened no wallet and sent nothing.',
   purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
   agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',
   purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
-  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
+  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
-  approval_expired: `You did not answer in time. That is not an approval. ${NOTHING}`,
+  approval_expired: `The time to answer ran out. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,
   approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
   approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
   approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
   purchase_ledger_outdated: 'The spend ledger of this wallet is missing or older than its purchase journal, so nothing new can be reserved. Keep every file and put the current ledger file back. The buyer guide says how, under "Limits and cost".',
-  purchase_held_unmatched: "This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. To resolve it, close this app, open a terminal in the plugin's stdio-mcp folder and run: npm run resolve:purchase -- followed by the purchase ID.",
-  ...nulled('buy_input_invalid purchase_id_invalid listing_mismatch listing_not_transactable profile_not_admitted terms_changed self_purchase idempotency_conflict funded_purchase_unavailable testnet_admission_refused writes_stopped directory_origin_required keystore_address_unavailable purchase_allowlist_invalid purchase_in_progress purchase_reconciliation_incomplete purchase_budget_reconciliation_required purchase_wallet_locked_reconcile_before_retry purchase_budget_clock_behind_retry_later seller_agent_unavailable seller_not_ready approval_terminal_unavailable approval_expiry_invalid approval_deadline_passed approval_binding_invalid approval_material_invalid purchase_not_found purchase_store_unavailable purchase_store_missing_reconciliation_required purchase_journal_missing_reconciliation_required purchase_journal_unreadable purchase_reservation_invalid seller_delegation_expiring seller_delegation_invalid'),
+  purchase_held_unmatched: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
+  ...nulled('buy_input_invalid purchase_id_invalid listing_mismatch listing_not_transactable profile_not_admitted terms_changed self_purchase idempotency_conflict funded_purchase_unavailable testnet_admission_refused writes_stopped directory_origin_required purchase_allowlist_invalid purchase_in_progress purchase_reconciliation_incomplete purchase_budget_reconciliation_required purchase_wallet_locked_reconcile_before_retry purchase_budget_clock_behind_retry_later seller_agent_unavailable seller_not_ready approval_terminal_unavailable approval_expiry_invalid approval_deadline_passed approval_binding_invalid approval_material_invalid purchase_not_found purchase_store_unavailable purchase_store_missing_reconciliation_required purchase_journal_missing_reconciliation_required purchase_journal_unreadable purchase_reservation_invalid seller_delegation_expiring seller_delegation_invalid'),
 });
 
 // The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
@@ -85,7 +86,7 @@ const OUTCOME_KEYS = words('class code cause reason retry transportInvoked'), LA
 export const OUTPUT_FIELDS = Object.freeze({
   dacs_search: Object.freeze(['evidenceMode', 'discoveryOnly', 'verified', 'rejected', 'total', 'cursor', 'listings[].listingId', 'listings[].version', 'listings[].contentHash', 'listings[].status', 'listings[].catalogObservedAt', 'listings[].contractProblem', 'listings[].seller.primaryClaim', 'listings[].transactionReadiness.disposition']),
   dacs_get_listing: Object.freeze(['reason', 'purchaseReason', 'purchasable', 'fundedPurchaseAvailable', 'checks[].check', 'checks[].decision', 'directoryCause', 'directoryStatus', 'listing.*']),
-  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable']),
+  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable']),
   dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable']),
 });
 
@@ -138,9 +139,11 @@ function projectView(toolName, value, ownTexts) {
   const allowedKeys = toolName === 'dacs_purchase_status' ? STATUS_ROOT : BUY_KEYS, purchaseId = isPid(value.purchaseId) ? value.purchaseId : null;
   const rawOut = isPlain(value.outcome) ? value.outcome : null, outCode = rawOut && (hasOutward(rawOut.code) || OUTCOME_CODES.has(rawOut.code)) ? rawOut.code : null;
   const outCause = rawOut && OUTCOME_CAUSES.has(rawOut.cause) ? rawOut.cause : null, stage = STAGES.has(value.stage) ? value.stage : null;
+  const outClass = rawOut && OUTCOME_CLASSES.has(rawOut.class) ? rawOut.class : null, outRetry = rawOut && RETRIES.has(rawOut.retry) ? rawOut.retry : null;
+  const status = STATUS_KEYS.has(value.status) ? value.status : null;
   const blockingPurchaseId = outCode === 'purchase_wallet_blocked' && isPid(value.blockingPurchaseId) ? value.blockingPurchaseId : null;
   const ending = ENDINGS.has(outCode) ? outCode : null, isPostCreate = POST_CREATE_STAGES.has(stage) || ending === 'order_recorded_never_paid' || ending === 'ended_record_unknown';
-  const own = typeof ownTexts === 'function' ? ownTexts({ code: outCode, purchaseId, blockingPurchaseId, view: { cause: outCause, ending, stage, isPostCreate } }) : [];
+  const own = typeof ownTexts === 'function' ? ownTexts({ code: outCode, purchaseId, blockingPurchaseId, view: { cause: outCause, ending, stage, isPostCreate, status, outcomeClass: outClass, retry: outRetry }, source: value }) : [];
   const out = {};
   for (const k of Object.keys(value)) {
     if (!allowedKeys.has(k) || value[k] === undefined) continue;
@@ -237,6 +240,7 @@ function viewDisallowsWholeCall(value) {
  * Seller answers and post-Approval-1 / post-Start views can never be marked. Returns `value`.
  */
 export function markRefusalProof(value, proof) {
+  // Second guard: fixedRefusalText re-checks viewDisallowsWholeCall when reading.
   if (value !== null && typeof value === 'object' && PROOF_LEVELS.has(proof) && !isSellerAnswer(value) && !viewDisallowsWholeCall(value)) {
     PROOFS.set(value, proof);
   }
@@ -261,6 +265,7 @@ export function fixedRefusalText(code, provenance) {
   const text = OUTWARD_REFUSALS[code];
   if (text === null || isSellerAnswer(provenance)) return null;
   if (STEP_SAFE.has(code)) return text;
+  // Second guard: markRefusalProof also checks viewDisallowsWholeCall before storing a proof.
   if (provenance === null || typeof provenance !== 'object' || viewDisallowsWholeCall(provenance)) return null;
   const proof = PROOFS.get(provenance);
   if (BEFORE_APPROVAL.has(code)) return proof === 'before-approval' ? text : null;

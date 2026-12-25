@@ -13,6 +13,7 @@ import { createAgreementCreateRouter } from '../../src/portal/agreement-create-r
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createChallengeService } from '../../src/wallet/challenges.mjs';
 import { createRelayAccess } from '../../src/wallet/relay-access.mjs';
+import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { seedPurchase, testClock, recordingLogger, PUBLIC_ORIGIN, HOUR } from './relay-world.mjs';
@@ -77,7 +78,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
   const gateState = { on: true, cause: null, stopped: false, held: false };
   const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane, now: clock.now });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: signedLane ?? createSignedLaneReader({ db }), now: clock.now });
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
   const relayAccess = createRelayAccess({ db, now: clock.now });
   const start = () => starts.issue(load(), wallet.address);
@@ -167,13 +168,13 @@ function approvalReader(world, { admission: { binding } }) {
 
 /**
  * The parts that make the installed protocol's service available: Listing eligibility, a fee reader and a declared seller transport
- * to `endpoint`, whose session reads the buyer's approval with `world.load`.
+ * to `endpoint`, whose session reads the buyer's approval with `world.load`, or with the reader that `approvalFor(operation)` returns.
  */
-export function serviceParts(world, held, endpoint = UNREACHABLE_SELLER) {
+export function serviceParts(world, held, endpoint = UNREACHABLE_SELLER, approvalFor = null) {
   const unused = name => () => { throw new Error(`Agreement submission does not use ${name}`); };
   const approval = approvalReader(world, held);
   return { listingVerifier: { verify: unused('the Listing verifier') }, service: { kind: 'fixed-text' }, chain: { getTransactionFees: async () => 1n },
-    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint, approval }),
+    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: operation => ({ endpoint, approval: approvalFor?.(operation) ?? approval }),
       sessionPolicyFor: unused('a session policy'), endpointProofFor: unused('an endpoint proof'), effectBoundary: { signerFor: unused('a session signer') } }) };
 }
 

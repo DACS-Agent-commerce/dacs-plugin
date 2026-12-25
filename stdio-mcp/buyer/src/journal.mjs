@@ -30,7 +30,7 @@ import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {
-  checkApprovalMove, checkApprovalTransition, closedStages, largestRest, MAX_APPROVAL_SECTION_BYTES, movedApprovals,
+  checkApprovalMove, checkApprovalTransition, closedStages, isUnsentOnly, largestRest, MAX_APPROVAL_SECTION_BYTES, movedApprovals,
   otherClosings, readApprovalArchive, validateApprovalSection,
 } from './approval-records.mjs';
 
@@ -198,11 +198,13 @@ export function checkPurchaseRecord(record) {
 }
 const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry[key]));
 const holderOf = document => Object.keys(document.entries).filter(id => holds(document.entries[id]));
-/** Whether the journal itself shows an unfinished reservation, day move, settlement or resolution for purchase `id`. */
-function hasOpenAmount({reservations = [], moves = [], settlementIntents = [], resolutionAudit = []}, id) {
+/** Whether the journal itself shows an unfinished reservation, day move, settlement or resolution for purchase `id`. A linked reservation of a
+ * purchase that sent nothing stays, and only the ledger knows its day. */
+function hasOpenAmount(document, id) {
+  const {reservations = [], moves = [], settlementIntents = [], resolutionAudit = []} = document, isUnsent = isUnsentOnly(document, id);
   const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
   const released = stage => settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true);
-  return reservations.some(row => row.purchaseId === id && (row.state === 'open' || (row.state === 'linked' && !released(row.stage))))
+  return reservations.some(row => row.purchaseId === id && (row.state === 'open' || (row.state === 'linked' && !isUnsent && !released(row.stage))))
     || moves.some(row => row.state === 'open' && keys.includes(row.key))
     || settlementIntents.some(row => row.purchaseId === id && row.state === 'open')
     || !Array.isArray(resolutionAudit) || resolutionAudit.some(row => row.purchaseId === id && row.state === 'pending');
@@ -210,7 +212,7 @@ function hasOpenAmount({reservations = [], moves = [], settlementIntents = [], r
 /**
  * The closed paid stages of purchase `id` that the journal itself allows to move to the archive, or null.
  * Keeps `except`, the active purchase, any entry holding an issued write, any open or unreleased reservation, day move or settlement, and
- * any unfinished resolution.
+ * any unfinished resolution. For a purchase that `isUnsentOnly` names, the ledger must show too that the day of its reservation is over.
  */
 export function archivableStages(document, id, except) {
   if (id === except || document.active === id || holds(document.entries?.[id] ?? {}) || hasOpenAmount(document, id)) return null;
@@ -332,7 +334,7 @@ function paymentState({entries, useIntents = {}, settlementIntents = []}, id) {
 }
 const PAYMENT_TEXT = {sent: 'was sent', failed: 'was sent and failed. The network fee was charged',
   'not sent': 'was not sent', unknown: 'may have been sent, and its result is not known yet'};
-const retry = 'Finish or close other purchases, then start again.';
+const retry = 'Finish or close other purchases, then start again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC).';
 const retryPayment = 'Finish or close other purchases, then approve the payment again.';
 const restart = 'Close this purchase and start a new one.';
 const resume = "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.";
@@ -749,7 +751,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
         const archive = openArchive(paths, document);
         const ids = Object.keys(document.approvals ?? {}).filter(id => {
           const stages = archivableStages(document, id, purchaseId);
-          return stages && isOver(id, stages) === true;
+          return stages && isOver(id, stages, isUnsentOnly(document, id)) === true;
         });
         if (!ids.length) throw unchanged;
         const {text, members} = movedApprovals(document, archive, ids);

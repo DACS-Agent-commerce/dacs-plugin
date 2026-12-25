@@ -29,13 +29,14 @@ test("the client's question about a native payment is asked as pay, and every ot
   }
 });
 
+// With purchases on, the switch builds it; with purchases off, the app builds it for the passive evidence ports.
 test('the server builds one lane reader', () => {
   const files = readdirSync(SRC, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.mjs'));
   const built = files.flatMap((entry) => {
     const path = join(entry.parentPath, entry.name);
     return [...readFileSync(path, 'utf8').matchAll(/\bcreateSignedLaneReader\b/g)].map(() => relative(SRC, path));
   }).sort();
-  assert.deepEqual(built, [join('sdk', 'switch-on.mjs'), join('sdk', 'switch-on.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
+  assert.deepEqual(built, ['app.mjs', 'app.mjs', join('sdk', 'switch-on.mjs'), join('sdk', 'switch-on.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
   const grantReaders = files.filter((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8').includes('signed_relay_grants'))
     .map((entry) => relative(SRC, join(entry.parentPath, entry.name))).sort();
   assert.deepEqual(grantReaders, [join('portal', 'agreement-create-delivery.mjs'), join('store', 'database.mjs'), join('wallet', 'signed-relay-admission.mjs')]);

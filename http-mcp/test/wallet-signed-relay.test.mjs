@@ -15,11 +15,11 @@ const { createFakeClock, createFakeLocks } = await import('./helpers/wallet-fenc
 const { authority, transport } = await import('./helpers/portal-tp1.mjs');
 const { agreement, checkAuthentication } = await import('./helpers/tp1-transaction-wallet.mjs');
 const { memoryAnchorJournal, digest } = await import('./helpers/dacs-storage-anchor-wallet-fixture.mjs');
-const { canonicalize } = await import('@kynesyslabs/dacs');
 const { signedWorld, approvePayment, issue, readCreate } = await import('./helpers/signed-relay-world.mjs');
 const { nodeTook } = await import('./helpers/node-broadcast-answer.mjs');
 const { mountEvidence } = await import('./helpers/create-evidence-world.mjs');
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
+const { canonicalWithPreserved } = await import('../src/portal/agreement-create-lane.mjs');
 const { BINDING_PATH, PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
 const { createSdkWalletSession } = await import('../public/portal/embedded-wallet/sdk-provider.mjs');
 const { Demos, validateMnemonic } = await import('../public/portal/embedded-wallet/demos-runtime.mjs');
@@ -133,7 +133,7 @@ async function purchase(t) {
     const server = await mountEvidence(t, { ...w, journal: memoryAnchorJournal(), now: w.clock.now, readPurchase: (id, token) => ({ ...w.purchases.portalOperation(id, token), kind: 'purchase' }) });
     const post = async (body) => {
       const response = await networkFetch(server + '/portal/api/purchase/purchase/agreement-create/journal', { method: 'POST',
-        headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: p.journalCapability }, body: canonicalize({ token: 'purchase', lane: record.lane, ...body }) });
+        headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: p.journalCapability }, body: canonicalWithPreserved({ token: 'purchase', lane: record.lane, ...body }, body.record?.signedTransaction?.content) });
       const answer = await response.json();
       assert.equal(response.status, 200, JSON.stringify(answer));
       return answer;
@@ -144,10 +144,11 @@ async function purchase(t) {
   };
   p.pay = async () => {
     await readCreate(s, { tx: p.record().signedTransaction });
+    const proof = s.w.admission.preparePaymentGrant({ operationId: 'purchase' });
     approvePayment(s.w);
     const { payload } = s.w.db.prepare("SELECT payload FROM write_coordinates WHERE operation_id='purchase'").get();
     p.sending = JSON.parse(payload);
-    use(issue(s.w, 'pay'));
+    use(issue(s.w, 'pay', undefined, proof));
     p.requests.length = 0;
     return request(p.sending);
   };
@@ -196,7 +197,7 @@ test('native payment and CREATE authenticate their one confirmed-hash claim', li
   assert.deepEqual([p.s.node.confirms.length, p.s.node.broadcasts.length, refusals(p.s)], [2, 2, []]);
 });
 
-test('a fee or nonce change during approval reaches no signed relay phase, leaves the lane unsigned, and a new handoff works once', limited, async (t) => {
+test('a fee or nonce change during approval reaches no signed relay phase, leaves the lane unsigned, and the next try works once', limited, async (t) => {
   for (const kind of ['create', 'pay']) for (const [name, code, change, restore] of [
     ['fee', 'payload_mismatch', (p) => { p.fee = { networkFee: 2, rpcFee: 0, additionalFee: 0 }; }, (p) => { p.fee = null; }],
     ['nonce', 'stale_plan', (p) => { p.s.node.nonce += 1; }, (p) => { p.s.node.nonce -= 1; }],
@@ -213,7 +214,9 @@ test('a fee or nonce change during approval reaches no signed relay phase, leave
     assert.deepEqual([p.names(), p.grant().lane_stage, p.rows(kind), p.effects()], [[], 'unsigned', [], before], `${kind} ${name}`);
     p.onApprove = null;
     restore(p);
-    p.handoff(kind);
+    // A payment is granted once, so its page goes on with the relay access it has. A CREATE gets a new one.
+    if (kind === 'pay') assert.throws(() => p.handoff(kind), { causeCode: 'signed_relay_recovery_unavailable' }, `${kind} ${name}`);
+    else p.handoff(kind);
     const sent = await p.again();
     assert.equal(sent.success, true, `${kind} ${name}: ${JSON.stringify(sent)}`);
     assert.deepEqual([p.names(), p.grant().lane_stage], [PHASES, 'signed'], `${kind} ${name}`);
@@ -264,6 +267,22 @@ for (const kind of ['create', 'pay']) {
     assert.equal(p.s.node.broadcasts.length, 2);
   });
 }
+
+for (const [text, answer, leased] of [
+  ['is refused', async () => Response.json(DENIED, { status: 403 }), false],
+  ['is lost after the server saved its lease', async (send) => { assert.equal((await send()).status, 200); throw new TypeError('fetch failed'); }, true],
+]) test(`the page's wallet signs no payment whose signature answer ${text}`, limited, async (t) => {
+  const p = await purchase(t);
+  assert.equal((await p.create()).success, true);
+  await p.saveRecord();
+  const before = p.effects();
+  p.at = (name, send) => (name === 'signature' ? answer(send) : undefined);
+  assert.equal((await p.pay()).success, false);
+  assert.deepEqual(p.names(), ['bind', 'signature'], 'no signed payment was sent anywhere');
+  assert.equal(p.rows('pay').includes('signed'), false, p.rows('pay').join());
+  assert.deepEqual([p.grant().lane_stage, p.grant().lease_hash !== null, p.grant().confirmed_hash], ['signed', leased, null]);
+  assert.deepEqual(p.effects().slice(1), before.slice(1), 'the node got nothing more');
+});
 
 test('a payment without its saved Agreement record is refused and nothing is sent', limited, async (t) => {
   const p = await purchase(t);

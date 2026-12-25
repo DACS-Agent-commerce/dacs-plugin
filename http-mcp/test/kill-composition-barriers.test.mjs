@@ -252,6 +252,9 @@ test('admitAction and dispatchBuyerBegin check stopGuard.stoppedNow between buye
       const { id, token } = seedHandoffPurchase({ app }, { accountId: acct.id, wallet, jobId: 'job-admit', status: 'agreement_pending', state: { protocol: { stage: 'identity' } } });
       const killPath = join(dataDir, 'KILL');
       const recRows = () => app.db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?').all(id);
+      // The one row that was saved with the purchase; no call here may change it or add one.
+      const savedRows = recRows();
+      assert.deepEqual(savedRows.map(({ state, revision }) => [state, revision]), [['active', 1]]);
       const startBefore = switchOn.starts.current(id);
 
       const stagedCalls = [
@@ -278,7 +281,7 @@ test('admitAction and dispatchBuyerBegin check stopGuard.stoppedNow between buye
         const readsBefore = node.reads.length;
         armKill = true;
         await assert.rejects(run(), (err) => err?.code === 'writes_stopped', label + ': stop between buyer check and reservation');
-        assert.deepEqual(recRows(), [], label + ': zero recovery rows');
+        assert.deepEqual(recRows(), savedRows, label + ': the recovery row is unchanged');
         assert.equal(switchOn.starts.current(id), startBefore, label + ': Start record unchanged');
         assert.equal(node.reads.length, readsBefore, label + ': zero node reads');
       }
@@ -296,7 +299,7 @@ test('admitAction and dispatchBuyerBegin check stopGuard.stoppedNow between buye
       for (const [label, run] of stagedCalls) {
         const readsBefore = node.reads.length;
         await assert.rejects(run(), (err) => err?.code === 'writes_stopped', label + ': latched stop refused');
-        assert.deepEqual(recRows(), [], label + ': latched stop writes zero recovery rows');
+        assert.deepEqual(recRows(), savedRows, label + ': latched stop leaves the recovery row unchanged');
         assert.equal(switchOn.starts.current(id), startBefore, label + ': latched stop leaves Start record');
         assert.equal(node.reads.length, readsBefore, label + ': latched stop does zero node reads');
       }

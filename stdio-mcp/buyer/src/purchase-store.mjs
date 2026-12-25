@@ -169,8 +169,9 @@ function savedObject(text) {
 const SAVED_PURCHASE = `SELECT id, account_id AS accountId, kind, idempotency_key AS idempotencyKey, request_hash AS requestHash, status, subject_id AS subjectId,
   terms, terms_hash AS termsHash, state, expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt
   FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'`;
+const SAVED_ID = "SELECT id FROM operations WHERE account_id = ? AND kind = 'purchase' AND (id = ? OR idempotency_key = ?)";
 /** Open the saved purchases of one keystore to read them, without the wallet lock and without the handoff secret. The handle cannot write.
- * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), close()}`, or null when neither the journal nor the
+ * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), idOf(accountId, purchaseId, key), close()}`, or null when neither the journal nor the
  * directory has a store. The caller ends a non-null handle with `close()`. Refuses runtime_unsupported first, then
  * purchase_store_option_invalid with the `option`, then with the journal's own refusal, then like openPurchaseStore for a file and a journal
  * that do not belong together, and purchase_store_unavailable for a failed read. */
@@ -194,6 +195,8 @@ export async function openSavedPurchases({journal, keystoreRealPath} = {}) {
         return row ? {...row, terms: savedObject(row.terms), state: savedObject(row.state)} : null;
       }),
       history: purchaseId => readSaved(() => events.all(purchaseId).map(row => ({...row, data: JSON.parse(row.data)}))),
+      // The ID of the purchase saved under this ID or this request key, or null. A null in either place finds nothing.
+      idOf: (accountId, purchaseId, key) => readSaved(() => db.prepare(SAVED_ID).get(accountId, purchaseId, key)?.id ?? null),
       close() { db.close(); },
     });
   } catch (error) { db.close(); throw error; }
@@ -237,7 +240,8 @@ function readHandoffSecret(db) {
 }
 
 /** Build the client's purchase service and its protocol factory on an open store, which stays the caller's to close. `readers` need no
- * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. Throws TypeError('stop_seam_invalid') first,
+ * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. `purchasesOf({listingId, version, seller})`
+ * answers `{id, status, expiresAt}` of each saved purchase of one Listing, the oldest first. Throws TypeError('stop_seam_invalid') first,
  * then purchase_store_option_invalid with the `option`, the refusal of a missing handoff secret, or the client's own construction errors. */
 export function buildPurchaseService({db, store, coordinates, admission, wallet, origin, stopped, chain, verifier, service: listingService,
   config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs} = {}) {
@@ -254,7 +258,10 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   // A service with a member nobody reviewed keeps no purchase open after its day.
   late.open = Object.keys(service).every(name => PURCHASE_SERVICE_MEMBERS.includes(name));
   if (openHandles.has(db)) feeTies.set(service, {db, chain});
-  return Object.freeze({service, protocol, accountId, readers: Object.freeze({
+  const ofListing = `SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
+    AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
+  const purchasesOf = ({listingId, version, seller}) => db.prepare(ofListing).all(accountId, listingId, version, seller);
+  return Object.freeze({service, protocol, accountId, purchasesOf, readers: Object.freeze({
     operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
     operationByKey(key) {
       if (!isText(key)) throw refusal('buy_input_invalid');

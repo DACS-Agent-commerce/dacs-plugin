@@ -1,10 +1,12 @@
 # Purchase readback after restart
 
-With SDK purchases on, the app reserves Start and Agreement CREATE delivery ids
-before the first action on an existing purchase. Preparing a purchase creates
-the operation without signing or sending. It does not reserve those ids.
+With SDK purchases on, preparing a purchase saves the operation and its recovery
+row in one transaction, or neither. The row reserves the Start and Agreement
+CREATE delivery ids. Preparing signs and sends nothing. Preparing again with the
+same key answers the saved purchase and writes no row.
 
-The app keeps one recovery row per admitted purchase in its database.
+The app keeps one recovery row per purchase in its database. Only `prepare`
+writes one; every later action reads it and refuses without it.
 It binds the account, wallet, wallet link challenge and startup binding.
 The binding covers the profile, approved record digest, endpoint and transport
 authority. Reconnecting to the same endpoint can change the connection id.
@@ -27,14 +29,16 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only, with four exceptions. A purchase whose payment
+A held purchase remains read-back-only, with five exceptions. A purchase whose payment
 the server verifies after the restart leaves the hold (see the last section). The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
 that no wallet fetched it, also after a restart, and also after a changed wallet
-link while no payment was handed out. The buyer's No, or the end of its time,
+link while no payment was handed out. While buying is open, the buyer's No, or the end of its time,
 also ends an open held purchase when no wallet fetched its Agreement request.
 The buyer can also withdraw the approval of a held purchase, which only saves
-the withdrawal. None of these signs or sends anything. There is no operator
+the withdrawal. From the chat (`cancel_wallet_handoff`), behind the purchase hold,
+a buyer can cancel a held purchase whose saved state is exactly what `prepare`
+leaves (see the next section). None of these signs or sends anything. There is no operator
 release.
 While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
 actions after `prepare`, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
@@ -53,6 +57,78 @@ Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
 A journal failure gives `recovery_readback_failed`. A stale revision gives
 `recovery_conflict`. Before gate installation, actions refuse with `recovery_gate_missing`.
 
+## Cancel after a restart
+
+The cancel ends two kinds of purchase: one that is only prepared, and one whose handed-out payment
+stopped before signing (below). For the first it reads the saved state in the transaction that cancels.
+It passes only when
+
+- the hold cause is `recovery_readback_only`, and the recovery row is there, `recovered`, with the
+  same account, wallet, wallet link and startup binding;
+- the purchase is `agreement_pending` at the stage `identity`, its saved state has only the members
+  `prepare` saves, no write attempt, and its only event is `created`;
+- no approval, claimed challenge or challenge that names the purchase, Agreement CREATE delivery,
+  payment coordinates, wallet report, relay capability or signed relay grant is saved for it;
+- its job id is known, and the wallet journal is readable and holds no record that names the job id
+  or the purchase.
+
+Anything else refuses with `recovery_held`, says why and writes nothing: a later step, an input that is
+missing or unreadable, a challenge whose binding cannot be read. A signed identity or session, a claimed
+challenge and an approved purchase therefore refuse. The buyer approves only after the Agreement is on
+the chain, so an approved purchase is never cancelled this way.
+
+The journal is a database of its own. The cancel reads it, and cancels, under the purchase's Agreement
+lock of the journal (`plugin/agreement/<purchase id>`). The client holds that lock for a whole Agreement
+submission and reads the purchase again once it has it. So a plan is written before the cancel reads the
+journal, which then sees it, or never, because the submission finds the purchase cancelled. A lock that
+stays taken refuses.
+
+The cancel also marks the approval withdrawn and the recovery row `terminal`. Only its own answer says
+that nothing was signed. Asked again, the cancel answers that the purchase is already cancelled and
+writes nothing. After another restart the cancelled purchase is held again; repeating the cancel lifts
+that hold when the saved record is the one this cancel writes. For a purchase that was cancelled in
+another way it refuses, says that it is already cancelled, and the hold stays.
+
+### A payment that stopped before signing
+
+A purchase at `payment_handoff` or `payment_uncertain` is cancelled after a restart only when, under the
+purchase's Agreement lock and the payer's lane lock of the wallet journal, all of this holds
+(`src/sdk/restart-payment-cancel.mjs`):
+
+- the hold cause, the recovery row, the account, the wallet link and the startup binding are as above, and
+  neither the stop file nor a pause is set;
+- the chain answers the payer nonce that was saved with the payment;
+- the wallet journal is readable. It holds no claim on this nonce, also none that has ended, no retained
+  transaction of this wallet at this nonce or a later one, no earlier one that is not resolved, and no
+  signed bytes at this nonce or a later one in the dispatch history;
+- the purchase has exactly one payment grant. A wallet request signed it, it has no lease and no
+  confirmation, and every other rule of the closing action holds (`createPaymentClose` in
+  `src/wallet/signed-relay-admission.mjs`). A grant that is closed already passes too.
+
+It then takes two steps, each in a transaction of its own. The first closes the grant for good and deletes
+its relay capability; from then on the database refuses a lease. The second reads all of the saved state
+again, checks the close, and cancels the purchase, which frees the wallet. When the server stops or a write
+fails in between, the payment is closed and the wallet still held, and the next cancel finishes. A lease is
+saved before the signature answer leaves the server, so a payment without one was never released for signing.
+
+Anything else refuses with `recovery_held` and frees nothing: a grant that no request signed, no grant, a
+second grant, a lease, a hash in the history, a claim, or a record that cannot be read. `GAPS.md` lists the
+cases that stay held.
+
+## Purchases without a recovery row
+
+A purchase without a row was prepared by a version that did not write one with it. No row is added
+later. Startup holds it with the cause `recovery_row_missing`, and every purchase action on it refuses
+with `recovery_held`, with or without a restart. Taking an approval back is not refused. While buying is
+open, the buyer's No on the purchase page is not refused either. It keeps its own rules and texts: it
+ends such a purchase while no wallet has fetched its Agreement request, and opening the page after the
+time to approve ends it under the same condition. The refusal, `get_purchase_status`, `verify_deal`, a repeated `prepare_purchase`
+and the purchase page say that the purchase was started with an earlier version, that it is held, cannot
+go on and cannot be cancelled from the chat, that the No can end it (said only while buying is open), and
+that the server does not know whether something was signed or paid. The warnings that a wallet may have the request and that a purchase
+is on hold after a restart stay beside it. In the status answers and on the page, a purchase whose payment
+is verified keeps its own text.
+
 ## A payment that may be out
 
 After startup the server reads the held purchases whose payment was handed out, in the background
@@ -61,12 +137,40 @@ After startup the server reads the held purchases whose payment was handed out, 
 the status, the transaction and the block. The client compares them with the signed copy in the
 wallet journal and decides on a copy of the purchase first.
 
+- A hash reported on the purchase page after a restart is saved as reported and unproven only
+  (`purchase_wallet_reports`). It never moves the purchase by itself; a second, different hash is
+  kept beside the first, never in place of it. Only the readback moves the purchase.
+- The purchase page's recheck (`Re-check DACS steps`) runs the same read-only check for a held
+  purchase whose payment may be out, with a growing pause up to `maxPauseMs` (`RECHECK_BOUNDS`)
+  and one try per `maxPauseMs` after the attempt limit. Unanswered node reads count toward the
+  bound, and answers during a pause or after the limit report when the next check is available,
+  which the page displays. On the default page (with `DACS_INTENT_APPROVAL=on` and auto-advance
+  off), the click is offered for held native payments in `payment_handoff`, `broadcast_reported`,
+  and `payment_uncertain` without requiring a stop pause. It never signs, sends, frees the wallet,
+  or ends the purchase. Two concurrent clicks share one check. The page names the button only while it
+  shows it, and after a click that the stop or a saved pause refuses it draws the saved state, so the
+  next click resumes.
+- For a claimed Agreement CREATE that may be out, the same bounded page recheck compares the lane
+  record with the purchase before answering `verified` and reads the CREATE back once on an in-memory
+  copy. It then writes the records that this read changed into the real wallet journal, under the
+  wallet lock (and the native lane lock when a native record changed) and without a second node read.
+  Under the locks it first compares exactly these records with the real ones: a record that is new or
+  different there answers `journal_changed` and nothing is written. Each record is read back after its
+  write, and the lane record comes last, so a check that ends in between is finished by the next click.
+  A journal error, or a record that reads back differently, answers `journal_unavailable` with the time
+  of the next check. A CREATE that is not found leaves the journal unchanged and stays held, and
+  opening failures return `chain_unavailable`. Without a matching signed lane record there is nothing to
+  read back: the recheck refuses with `recovery_held`, as for every other held purchase, and the try does
+  not count. The refusal says that the purchase is on hold after a restart, that a wallet may have its
+  request, and that it must not be started or paid a second time.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
   constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no
   such event is saved. The buyer's click on the purchase page goes on with a paused one.
-- While the stop file is present the check changes nothing. The purchase stays held until a later start
-  without the file.
+- While the stop file is present the check changes nothing, and an explicit resume skips only a
+  saved pause while still honoring a live stop file. The check asks for the stop again once it has the
+  journal locks, right before its first write, and saves the stop as a pause outside any transaction. Once the stop file is removed, either a later start
+  or the buyer's explicit recheck on the purchase page can verify the payment and end the hold.
 - A delivery that stops or fails after that event is not started again by a later start. The check on the
   purchase page goes on with it, each time it is asked. Until the delivery is verified the page and the
   chat say that the purchase is paid and its delivery is still open. The chat tools only read.

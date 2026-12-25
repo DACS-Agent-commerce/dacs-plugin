@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import * as emitter from '../../scripts/public-gate/redact.mjs';
+import { makeTempRoot } from '../lib/gate-fixtures.mjs';
 
 const target = { commit: 'a'.repeat(40), tree: 'b'.repeat(40) };
 const digest = 'c'.repeat(64);
@@ -58,7 +58,7 @@ export function validState(state) {
 
 /** Gives each scenario an isolated root and the ordered list identity used to create its map. */
 export function context(privateList = [privateValue]) {
-  const runRoot = mkdtempSync(path.join(tmpdir(), 'import-check-'));
+  const runRoot = makeTempRoot('import-check-');
   const mapping = { runRoot, runIdentity: run.runIdentity, privateListDigest: listDigest(privateList) };
   return { runRoot, mapping, privateList, file: path.join(runRoot, 'output'), route: 'import-check.evidence-file',
     mapFile: path.join(runRoot, 'import-check-private-map.json'), lock: path.join(runRoot, 'import-check-private-map.lock') };

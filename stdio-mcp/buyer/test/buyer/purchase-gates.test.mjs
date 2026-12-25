@@ -3,7 +3,7 @@
 import { client, createWorld, MODE, prepare } from './purchase-world.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { addBinding, addIntent, closeSlots, keptRequest, largestRest, markIssued, MAX_APPROVAL_SECTION_BYTES } from '../../src/approval-records.mjs';
 import { assertDailyLimit } from '../../src/daily-limit.mjs';
-import { createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom, requireRoom } from '../../src/journal.mjs';
+import { archivableStages, createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom, requireRoom } from '../../src/journal.mjs';
 import { approvalRecordHasRoom, createPurchaseGates, gateRefusalText, purchaseInput, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { assertPurchaseRpcEndpoint } from '../../src/rpc-binding.mjs';
 import * as sellerClient from '../../src/seller-client.mjs';
@@ -159,7 +159,7 @@ test('refusal texts come from the closed code and details and never from the mes
   const unpaid = 'Nothing was signed or paid for this new request.', paying = "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent.";
   const texts = {
     payment: `This wallet is blocked by an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows that it was paid, the wallet is free again. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
-    anchor: `This wallet is blocked by purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, the wallet is free again. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
+    anchor: `This wallet is blocked by purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, the wallet is free again. If it was never sent, restart this server and try again: the wallet is free if the saved records prove that. You can buy with another wallet. `,
   };
   for (const [stage, text] of Object.entries(texts)) for (const [flag, end] of [[false, unpaid], [true, paying]]) {
     assert.equal(walletBlockedText(id, stage, flag), text + end);
@@ -454,19 +454,49 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
         });
       },
       'open day move': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { settle: w.settle });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
         await w.journal.update(doc => {
           (doc.moves ??= []).push({ stage: 'payment', key: JSON.stringify([id, 'payment']), moveId: 'm1:payment', state: 'open' });
         });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'open settlement': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { settle: w.settle });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
         await w.journal.update(doc => {
           doc.settlementIntents.push(settled(id, 'payment', 'open'));
         });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'linked reservation without settlement': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'linked reservation with non-releasing settlement': async (w, id) => {
         await w.journal.withLock(owner => finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } }));
@@ -485,9 +515,11 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
       const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-kept-'));
       st.after(() => rmSync(dir, { recursive: true, force: true }));
       const w = await openWorld(dir), target = idOf(10);
-      await prepareCase(w, target);
-      await w.journal.withLock(owner => leaveRoom(w.journal, owner, idOf(99), { bound: 'section', short: 1 }));
+      const { movable = null, short = 1 } = await prepareCase(w, target) ?? {};
+      await w.journal.withLock(owner => leaveRoom(w.journal, owner, idOf(99), { bound: 'section', short }));
       const before = dirBytes(dir), snapshot = await w.journal.read();
+      assert.equal(archivableStages(snapshot, target, idOf(99)), null, name);
+      if (movable) assert.notEqual(archivableStages(snapshot, movable, idOf(99)), null, `${name}: finished purchase stays movable`);
       assert.equal(approvalRecordHasRoom(snapshot), false, name);
       if (name === 'issued payment entry') assert.equal(approvalRecordHasRoom({ ...snapshot, active: null }), false, 'issued alone without active');
       else assert.equal((await rejected(gatesOver(w.journal).beforeNew())).code, 'approval_record_full', name);
@@ -675,12 +707,19 @@ test('a purchase needs an HTTPS node address and a set daily limit', t => {
   assert.equal(thrown(() => assertPurchaseRpcEndpoint()).code, mismatch);
   assert.equal(requests.mock.callCount(), 0);
 
-  const stateDir = join(tmpdir(), 'no-such-state'), keystorePath = join(stateDir, 'no-such-keystore'), limits = more => ({ stateDir, keystorePath, dailyCapOs: 10n ** 9n, ...more });
-  for (const dailyCapOs of [0n, 1n, 10n ** 30n]) assert.equal(assertDailyLimit(limits({ dailyCapOs }), new Date()), undefined);
-  assert.equal(assertDailyLimit({ dailyCapOs: 1n, keystorePath }), undefined);
-  const refuses = (input, code) => { const error = thrown(() => assertDailyLimit(input, new Date())); assert.deepEqual([error.code, error.message], [code, code]); };
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), 'gates-daily-')));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const keystorePath = join(stateDir, 'buyer.keystore');
+  writeFileSync(keystorePath, JSON.stringify({ version: 1 }));
+  writeFileSync(join(stateDir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(10n ** 30n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
+  const limits = more => ({ stateDir, keystorePath, dailyCapOs: 10n ** 9n, ...more });
+  const now = () => new Date(1_700_000_000_000);
+  for (const dailyCapOs of [1n, 10n ** 30n]) assert.equal(assertDailyLimit(limits({ dailyCapOs }), now), undefined);
+  const refuses = (input, code) => { const error = thrown(() => assertDailyLimit(input, now)); assert.deepEqual([error.code, error.message], [code, code]); };
+  refuses(limits({ dailyCapOs: 0n }), 'purchase_budget_cap_exceeded');
   for (const dailyCapOs of [undefined, null, -1n, 0, 1000000000, '1000000000', NaN]) refuses(limits({ dailyCapOs, keystorePath: undefined }), 'purchase_limit_invalid');
   for (const wrong of [undefined, null, '', 7, new URL('file:///keystore')]) refuses(limits({ keystorePath: wrong }), 'keystore_path_required');
+  for (const badState of [undefined, null, '', 'state', './state']) refuses(limits({ stateDir: badState }), 'purchase_limit_invalid');
   refuses(undefined, 'purchase_limit_invalid');
 });
 
@@ -695,28 +734,35 @@ test("the client's own address rule gets the origin and the network, and its ref
   const hook = registerHooks({ resolve: (specifier, context, next) => context.parentURL?.endsWith('/rpc-binding.mjs?rule') && specifier === '@kynesyslabs/dacs-client/rpc-endpoint'
     ? { url, shortCircuit: true } : next(specifier, context) });
   t.after(() => hook.deregister());
-  const [{ assertPurchaseRpcEndpoint: check }, { seen }] = await Promise.all([import('../../src/rpc-binding.mjs?rule'), import(url)]), root = 'https://node.example.com/';
+  const [{ assertPurchaseRpcEndpoint: check, assertApprovedRpcEndpoint: checkRead }, { seen }] = await Promise.all([import('../../src/rpc-binding.mjs?rule'), import(url)]), root = 'https://node.example.com/';
   for (const network of ['testnet', 'mainnet']) assert.equal(check('https://node.example.com', { network }), root);
   for (const network of ['demos-testnet', '', undefined]) {
     const { code, message, cause } = thrown(() => check(root, { network }));
     assert.deepEqual([code, message, cause.code], ['rpc_endpoint_mismatch', 'rpc_endpoint_mismatch', 'rpc_endpoint_invalid'], String(network));
   }
   assert.deepEqual(seen, ['testnet', 'mainnet', 'demos-testnet', '', undefined].map(network => ({ rpcUrl: root, network })));
+  assert.equal(checkRead('https://node.example.com', { network: 'testnet', chainIdentity: 'a'.repeat(64) }), root);
+  assert.deepEqual(seen.at(-1), { rpcUrl: root, network: 'testnet', chainIdentity: 'a'.repeat(64) });
 });
 
-test('the address check and the limit check read no file, clock or setting', async () => {
+test('the address check reads no file, clock or setting and the limit check reads no env, clock or network on early refusals', async () => {
   const child = `
     import fs from 'node:fs';
     import {syncBuiltinESMExports} from 'node:module';
-    const {assertPurchaseRpcEndpoint} = await import(process.env.RPC_BINDING), {assertDailyLimit} = await import(process.env.DAILY_LIMIT);
+    const {assertPurchaseRpcEndpoint, assertApprovedRpcEndpoint} = await import(process.env.RPC_BINDING), {assertDailyLimit} = await import(process.env.DAILY_LIMIT);
     const touched = [], watch = (owner, label) => { for (const name of Object.keys(owner)) if (typeof owner[name] === 'function' && !/^[A-Z_]/.test(name)) owner[name] = () => { touched.push(label + name); }; };
     const write = process.stdout.write.bind(process.stdout);
     watch(fs, 'fs.'); watch(fs.promises, 'fs.promises.'); syncBuiltinESMExports();
     Date.now = () => { touched.push('Date.now'); };
     process.env = new Proxy({}, {get(_, name) { touched.push('env ' + String(name)); }, has() { touched.push('env'); return false; }});
     globalThis.fetch = () => { touched.push('fetch'); };
-    for (const url of ['https://node.example.com', 'http://node.example.com', 'wss://node.example.com', '']) try { assertPurchaseRpcEndpoint(url, {network: 'testnet'}); } catch {}
-    for (const dailyCapOs of [1n, undefined]) for (const keystorePath of ['/none', '']) try { assertDailyLimit({stateDir: '/none', keystorePath, dailyCapOs}, new Date(0)); } catch {}
+    for (const url of ['https://node.example.com', 'http://node.example.com', 'wss://node.example.com', '']) {
+      try { assertPurchaseRpcEndpoint(url, {network: 'testnet'}); } catch {}
+      try { assertApprovedRpcEndpoint(url, {network: 'testnet'}); } catch {}
+    }
+    for (const bad of [{stateDir: 'relative', keystorePath: '/none', dailyCapOs: 1n}, {stateDir: '/none', keystorePath: '', dailyCapOs: 1n}, {stateDir: '/none', keystorePath: '/none', dailyCapOs: undefined}]) {
+      try { assertDailyLimit(bad, () => new Date(0)); } catch {}
+    }
     write(JSON.stringify(touched));`;
   const at = name => new URL(`../../src/${name}`, import.meta.url).href;
   const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', child], { env: { ...process.env, RPC_BINDING: at('rpc-binding.mjs'), DAILY_LIMIT: at('daily-limit.mjs') }, timeout: 60_000 });

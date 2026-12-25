@@ -117,6 +117,22 @@ const allowed = {
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
   'test/buyer/purchase-gates.test.mjs': {replaces: "the client's RPC endpoint rule, for the network name check only",
     names: ['/rpc-binding.mjs?rule', '@kynesyslabs/dacs-client/rpc-endpoint', 'data:text/javascript,*'], preloads: []},
+  'test/helpers/keystore-sign-hook.mjs': {replaces: "one line of the installed client's signing gate, to count ordinary messages",
+    names: ['./effect-boundary.mjs', './test-counts.mjs', '@kynesyslabs/dacs-client/node-wallet', 'module',
+      'signature = await signer.sign(bytes, { signal });', 'utf8'], preloads: []},
+  // It finds its place in the wrapper through a function, so `names` does not list the head of `stage` that it looks for.
+  'test/helpers/entry-observe-hook.mjs': {replaces: "the head of `stage` in the built wrapper and the client's seller connector, both to record a call before it runs",
+    names: ['../../../dist/server.js', './dacs/', './seller-https-connector.mjs', './test-counts.mjs', '?observe=send', '@kynesyslabs/dacs-client',
+      'module', 'seller', 'staging', 'utf8'], preloads: []},
+  // The last two preloads are copies of the signature hook and the observe hook beside another client and another wrapper. The helper that takes a
+  // registration off again is handed on with that registration's name, so `preloads` does not list it.
+  'test/buyer/counts-helper.test.mjs': {replaces: 'nothing itself: it starts children with the node hook, the signature hook and the observe hook',
+    names: [], preloads: ['../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', '../helpers/entry-observe-hook.mjs',
+      'keystore-sign-hook.mjs', 'entry-observe-hook.mjs']},
+  // A hook for the client's seller connector does not exist yet. It gets its own line in the loader and its own preload here.
+  'test/buyer/entry-fixture-loader.mjs': {replaces: 'nothing itself: it starts an entry with the activation hook, the node hook, the signature hook and the observe hook',
+    names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', '../helpers/entry-observe-hook.mjs']},
+  'test/buyer/entry-fixture.test.mjs': {replaces: 'nothing: it reads the order of the preloads that the loader gives', names: [], preloads: []},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
   // It names the scanned words and starts the children below.
   [self]: {replaces: 'nothing'},
