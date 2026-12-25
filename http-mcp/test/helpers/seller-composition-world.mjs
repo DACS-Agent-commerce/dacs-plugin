@@ -59,6 +59,7 @@ const { createPortalRouter } = await import('../../src/portal/routes.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
 const { purchaseStore } = await import('../../src/store/database.mjs');
+const { createRelayAccess } = await import('../../src/wallet/relay-access.mjs');
 const { PURPOSES } = await import('../../src/wallet/challenges.mjs');
 const { claimForAddress } = await import('../../src/wallet/demos-signature.mjs');
 const { startHarness } = await import('./harness.mjs');
@@ -111,7 +112,8 @@ export function gateway() {
  * `forbidden` (calls of a member no test may reach). With `automaticRecheck` the page's `auto/recheck` route is mounted over
  * the composition's own reader, as it is once the purchase path is open; `reserved` then lists each recovery reservation.
  * With `relayed` the buyer's payment source is the client's keyless one, which sends nothing, and a stand-in answers for the relay
- * whether it took a signed payment: `'signed'` once `pay` sent it, else `'unsigned'`; `laneAsked` lists each question.
+ * whether it took a signed payment: `'signed'` once `pay` sent it, else `'unsigned'`; `laneAsked` lists each question. A payment
+ * handed to the page then gets the app's own relay capability, and its payment grant in the same transaction, as in the app.
  */
 export async function sellerComposition(t, { automaticRecheck = false, relayed = false } = {}) {
   const world = { clock: START, stop: false, local: null, sale: null, policy: null, resolve: null, answer: null, atEntry: null, atFees: null, connecting: null, nonce: 0, silent: false,
@@ -122,9 +124,21 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   const tell = (event) => { if (!world.silent) world.trace.push(event); };
   const forbid = (name) => () => { world.forbidden.push(name); throw new Error(`TEST-forbidden ${name}`); };
 
+  // The grant row is the one that the app's signed admission saves for a payment it hands out; no wallet request signed it yet.
+  function grantingRelay(db) {
+    const { mint } = createRelayAccess({ db, now });
+    const grant = db.prepare(`INSERT INTO signed_relay_grants (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at)
+      SELECT ?, o.id, o.account_id, c.from_address, 'pay', c.payload_hash, 'handoff', ? FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.id = ?`);
+    return { mint(input) {
+      const relay = mint(input);
+      if (grant.run(relay.capabilityHash, Date.parse(relay.expiresAt), input.operationId).changes !== 1) throw new Error('TEST-no-payment-to-grant');
+      return relay;
+    } };
+  }
+
   const facade = {};
   const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter,
-    portal: (inputs) => createPortalRouter(world.portalInputs = { ...inputs, now, purchases: facade }) } } });
+    portal: (inputs) => createPortalRouter(world.portalInputs = { ...inputs, now, purchases: facade, ...(relayed && { relayAccess: grantingRelay(inputs.db) }) }) } } });
   t.after(async () => {
     const errors = [];
     for (const close of [...closers.reverse(), () => h.close()]) {

@@ -612,7 +612,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', probe, 'probe', entry], { encoding: 'utf8', timeout: 20_000 });
   assert.equal(child.status, 0, child.stderr);
   const res = JSON.parse(child.stdout);
-  const expectedOwn = ['approval-terminal.mjs', 'directory.mjs', 'seller-data.mjs', 'seller-output.mjs', 'server.mjs', 'tools-discovery.mjs'];
+  const expectedOwn = ['approval-terminal.mjs', 'directory.mjs', 'entry-events.mjs', 'seller-data.mjs', 'seller-output.mjs', 'server.mjs', 'tools-discovery.mjs'];
   assert.deepEqual(res.before, expectedOwn);
   assert.deepEqual(res.after, expectedOwn);
   expectResult(res.buy, { code: 'wallet_mode_required' }, true);

@@ -6,14 +6,16 @@ import {createHash} from 'node:crypto';
 import {TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
 import {readFileSync} from 'node:fs';
 import {createTestnetReader,createTestnetAdmission,ADMISSION_REFUSED,createDemosNetworkBinder,NetworkBindingError,
-  DEC16_TESTNET,DEC16_BLOCK_ONE_FALLBACK,DEC16_BLOCK_ONE_HASH,DEMOS_NETWORK_BINDING_VERSION} from '../../src/admission.mjs';
+  DEC16_TESTNET,DEC16_BLOCK_ONE_FALLBACK,DEMOS_NETWORK_BINDING_VERSION} from '../../src/admission.mjs';
+import * as admissionModule from '../../src/admission.mjs';
+import {BLOCK_ONE_HASH} from '../helpers/block-one.mjs';
 
 const ENDPOINT='https://node.invalid/';
 const IDENTITY=DEC16_TESTNET.chainIdentity;
 const hash=label=>createHash('sha256').update(label).digest('hex');
 const OTHER=hash('offline-only mainnet-like chain'), OTHER_FIRST=hash('offline-only mainnet-like block one');
 // The block-one database row id is separate from the block height.
-const blockOne=(previousHash=IDENTITY,h=DEC16_BLOCK_ONE_HASH)=>({result:200,response:{id:2,number:1,hash:h,content:{ordered_transactions:[],previousHash,timestamp:1785237236},status:'confirmed',proposer:'p'}});
+const blockOne=(previousHash=IDENTITY,h=BLOCK_ONE_HASH)=>({result:200,response:{id:2,number:1,hash:h,content:{ordered_transactions:[],previousHash,timestamp:1785237236},status:'confirmed',proposer:'p'}});
 
 test("the buyer's testnet identity constants equal the SDK's approved record (network, chainIdentity, pinVersion)",()=>{
   assert.equal(DEC16_TESTNET.network,TP1_APPROVED_IDENTITY_RECORD.network);
@@ -21,8 +23,8 @@ test("the buyer's testnet identity constants equal the SDK's approved record (ne
   assert.equal(DEC16_TESTNET.pinVersion,TP1_APPROVED_IDENTITY_RECORD.pinVersion);
   assert.deepEqual(DEC16_TESTNET,{network:'demos-testnet',chainIdentity:'d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc',pinVersion:'dacs-demos-testnet-identity/2026-10-21'});
   assert.deepEqual(DEC16_BLOCK_ONE_FALLBACK,{blockZeroUnavailable:'literal-error',
-    documentation:"Demos testnet nodes do not serve block 0 (`getBlockByNumber` 0 returns 400). The chain identity is block 1's `content.previousHash`, checked against the approved DEC-16 record `dacs-demos-testnet-identity/2026-10-21`."});
-  assert.equal(DEC16_BLOCK_ONE_HASH,'4a9b8c965fad45d7495b2a9dfd61d19f3d87ea67846696cabe7a2ea0930141e9');
+    documentation:'Demos testnet nodes refuse a numeric block 0 (`getBlockByNumber` with `blockNumber: 0` returns RPC result 400). The chain identity is block 1\'s `content.previousHash`, the genesis hash a string `blockNumber: "0"` returns, checked against the approved record `dacs-demos-testnet-identity/2026-10-21`.'});
+  assert.equal('DEC16_BLOCK_ONE_HASH' in admissionModule,false);
   assert.ok(Object.isFrozen(DEC16_TESTNET) && Object.isFrozen(DEC16_BLOCK_ONE_FALLBACK));
 });
 
@@ -68,7 +70,7 @@ test('block-zero 400 → block-one fallback binds, admit() returns exactly true,
   const saved=await admission.bind();
   assert.equal(saved.chainIdentity,IDENTITY);
   assert.equal(saved.pinVersion,DEC16_TESTNET.pinVersion);
-  assert.deepEqual(saved.source,{kind:'confirmed-block-one-predecessor',blockNumber:1,blockHash:DEC16_BLOCK_ONE_HASH,fallbackDocumentation:DEC16_BLOCK_ONE_FALLBACK.documentation});
+  assert.deepEqual(saved.source,{kind:'confirmed-block-one-predecessor',blockNumber:1,blockHash:BLOCK_ONE_HASH,fallbackDocumentation:DEC16_BLOCK_ONE_FALLBACK.documentation});
   assert.match(saved.connectionId,/^buyer-reader-[0-9a-f-]{36}$/);
   assert.equal(await admission.admit(),true);
   assert.deepEqual(node.calls.map(c=>c.height),[0,1,0,1]);
@@ -248,7 +250,7 @@ test('binder: block-zero-available and block-one fallback both yield the approve
   assert.ok(Object.isFrozen(one) && Object.isFrozen(one.source));
   await assert.rejects(binderFixture({block0:{result:400,response:'error'}}).binder.bind(),err('unavailable'));
   assert.equal(one.bindingVersion,DEMOS_NETWORK_BINDING_VERSION);
-  assert.deepEqual(one.source,{kind:'confirmed-block-one-predecessor',blockNumber:1,blockHash:DEC16_BLOCK_ONE_HASH,fallbackDocumentation:DEC16_BLOCK_ONE_FALLBACK.documentation});
+  assert.deepEqual(one.source,{kind:'confirmed-block-one-predecessor',blockNumber:1,blockHash:BLOCK_ONE_HASH,fallbackDocumentation:DEC16_BLOCK_ONE_FALLBACK.documentation});
   assert.equal(one.expiresAt,TIME+1000);
   await assert.rejects(binderFixture({fallback:null}).binder.bind(),err('unavailable'));
   // an undocumented or altered fallback policy is refused at construction, before any read
@@ -342,6 +344,18 @@ test('fences re-observe before signature and before broadcast and refuse a drift
   const later=createTestnetAdmission({...options(node.fetchImpl),now:()=>TIME+60_000});
   await assert.rejects(later.fences.beforeSignature(saved),refusedWith('stale_observation'));
   assert.equal((await later.fences.recover(saved)).observedAt,TIME+60_000);
+});
+
+test('a saved binding with any other note than the approved record is refused by every fence, without a read and unchanged',async()=>{
+  const node=fakeNode(),admission=createTestnetAdmission(options(node.fetchImpl)),saved=await admission.bind(),note=saved.source.fallbackDocumentation;
+  const EARLIER="Demos testnet nodes do not serve block 0 (`getBlockByNumber` 0 returns 400). The chain identity is block 1's `content.previousHash`, checked against the approved DEC-16 record `dacs-demos-testnet-identity/2026-10-21`.";
+  for(const other of [EARLIER,note+' ',note.toUpperCase(),note.slice(0,-1),'',null,undefined])
+    for(const fence of ['recheck','recover','beforeSignature','beforeBroadcast']){
+      const binding={...saved,source:{...saved.source,fallbackDocumentation:other}},bytes=JSON.stringify(binding),reads=node.calls.length;
+      await assert.rejects(admission.fences[fence](binding),refusedWith('binding_mismatch'),`${fence}: ${other}`);
+      assert.deepEqual([JSON.stringify(binding),node.calls.length],[bytes,reads]);
+    }
+  for(const fence of ['recheck','recover','beforeSignature','beforeBroadcast']) assert.equal((await admission.fences[fence](saved)).source.fallbackDocumentation,note);
 });
 
 test('reader: a stalled response body is cancelled by the single ten-second deadline',async t=>{
@@ -650,12 +664,12 @@ test('live (DACS_LIVE_TESTNET=1): the configured testnet RPC binds with the appr
   const reader=createTestnetReader({rpcUrl,fetchImpl:globalThis.fetch});
   const zero=await reader.getBlockByNumber(0,POLICY),one=await reader.getBlockByNumber(1,POLICY);
   assert.equal(zero.value,'error');
-  assert.equal(one.value.response.hash,DEC16_BLOCK_ONE_HASH);
+  assert.equal(one.value.response.hash,BLOCK_ONE_HASH);
   assert.equal(one.value.response.content.previousHash,IDENTITY);
   const admission=createTestnetAdmission({rpcUrl,reader});
   const saved=await admission.bind();
   assert.equal(saved.chainIdentity,IDENTITY);
-  assert.equal(saved.source.blockHash,DEC16_BLOCK_ONE_HASH);
+  assert.equal(saved.source.blockHash,BLOCK_ONE_HASH);
   assert.equal(await admission.admit(),true);
   assert.equal((await admission.fences.beforeSignature(saved)).chainIdentity,IDENTITY);
 });

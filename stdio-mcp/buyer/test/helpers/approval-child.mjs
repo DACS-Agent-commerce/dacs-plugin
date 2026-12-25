@@ -2,7 +2,8 @@
 // actions. Only the hooks of pty-child.test.mjs use them. No tool or buyer setting can select them. The real Listing
 // reader checks the test Listing. A pass here says nothing about a live node or Directory.
 import assert from 'node:assert/strict';
-import { DEC16_BLOCK_ONE_HASH, DEC16_TESTNET } from '../../src/admission.mjs';
+import { DEC16_TESTNET } from '../../src/admission.mjs';
+import { BLOCK_ONE_HASH } from './block-one.mjs';
 import { addressForClaim } from '../../src/listing.mjs';
 import { LOCATOR, record, row, signedListing } from '../buyer/fixtures/listing.mjs';
 import { createOfflineWallet } from './simulated-wallet.mjs';
@@ -23,7 +24,7 @@ export function localReplies({ mismatch, requests = [], now = Date.now } = {}) {
       assert.ok([0, '0', 1, 2].includes(blockNumber));
       if (blockNumber === 0) return { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false };
       if (blockNumber === '0') return { result: 200, require_reply: false, extra: '', response: { number: 0, hash: prev } };
-      const hashes = [prev, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+      const hashes = [prev, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
       return { result: 200, require_reply: false, extra: '', response: { id: blockNumber + 1, number: blockNumber,
         hash: hashes[blockNumber], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
         content: { previousHash: hashes[blockNumber - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {},
