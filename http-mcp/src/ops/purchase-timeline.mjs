@@ -84,8 +84,19 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
 // Reads a server log at info or debug level. At info the server writes one
 // `purchase_timeline` line per purchase stage carrying that stage's steps; at
 // debug it also writes every step as its own `purchase_step` line. For each
-// purchase the per-step lines are used when the log has any, otherwise the
-// steps from its timeline lines, so no step is counted twice.
+// purchase the per-step lines are used when the log is complete or covers the
+// full span; when a log is truncated and the summary holds steps that the
+// per-step lines do not, the summary is paired with any newer per-step lines
+// so nothing is shown twice and the newest read step is always kept.
+const stepKey = (event) => JSON.stringify([
+  event.step ?? '',
+  event.phase ?? '',
+  event.action ?? '',
+  event.stage ?? '',
+  event.hash ?? '',
+  event.artifactKind ?? '',
+]);
+
 export function purchaseTimeline(log, { truncated = false, cutPurchases } = {}) {
   const steps=new Map(),summaries=new Map();
   const add=(map,event)=>{const rows=map.get(event.purchaseId) ?? [];rows.push(event);map.set(event.purchaseId,rows);};
@@ -101,7 +112,32 @@ export function purchaseTimeline(log, { truncated = false, cutPurchases } = {}) 
   if (truncated) Object.defineProperty(purchases, 'truncated', { value: true });
   for(const id of new Set([...steps.keys(),...summaries.keys()])) {
     const rows=[], stepRows=steps.get(id), summaryRows=summaries.get(id);
-    const chosen=truncated && summaryRows && (!stepRows || summaryRows.length > stepRows.length) ? summaryRows : (stepRows ?? summaryRows);
+    let chosen;
+    if (truncated && summaryRows && !stepRows) {
+      chosen = summaryRows;
+    } else if (truncated && summaryRows && stepRows) {
+      let summaryFirstAt = Infinity, summaryLastAt = -Infinity;
+      for (const event of summaryRows) {
+        if (event.timestampMs < summaryFirstAt) summaryFirstAt = event.timestampMs;
+        const end = event.lastTimestampMs ?? event.timestampMs;
+        if (end > summaryLastAt) summaryLastAt = end;
+      }
+      let stepFirstAt = Infinity, stepLastAt = -Infinity;
+      for (const event of stepRows) {
+        if (event.timestampMs < stepFirstAt) stepFirstAt = event.timestampMs;
+        const end = event.lastTimestampMs ?? event.timestampMs;
+        if (end > stepLastAt) stepLastAt = end;
+      }
+      if (summaryRows.length > stepRows.length || summaryFirstAt < stepFirstAt || summaryLastAt > stepLastAt) {
+        const atSummaryLast = new Set(summaryRows.filter((event) => (event.lastTimestampMs ?? event.timestampMs) === summaryLastAt).map(stepKey));
+        const newerSteps = stepRows.filter((event) => event.timestampMs > summaryLastAt || (event.timestampMs === summaryLastAt && !atSummaryLast.has(stepKey(event))));
+        chosen = [...summaryRows, ...newerSteps];
+      } else {
+        chosen = stepRows;
+      }
+    } else {
+      chosen = stepRows ?? summaryRows;
+    }
     for(const event of [...chosen].sort((a,b)=>a.timestampMs-b.timestampMs)) {
       const previous=rows.at(-1),previousAt=previous?(previous.lastTimestampMs ?? previous.timestampMs):0;
       rows.push({...event,gapMs:previous?Math.max(0,event.timestampMs-(event.durationMs ?? 0)-previousAt):0});

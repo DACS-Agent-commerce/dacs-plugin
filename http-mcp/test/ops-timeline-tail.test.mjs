@@ -6,6 +6,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as timeline from '../src/ops/purchase-timeline.mjs';
+import { createLogger } from '../src/util/log.mjs';
+import { createPurchaseStepLog } from '../src/util/purchase-step-log.mjs';
 
 const stepLine = (purchaseId, timestampMs, extra = {}) => JSON.stringify({
   at: new Date(timestampMs).toISOString(),
@@ -258,4 +260,75 @@ test('piped logs are read with the same purchase-line bound', () => {
   assert.match(big.stdout, /pur_pipe_old \(cut off: earlier lines omitted\)/);
   assert.ok(big.stdout.includes('pur_pipe_new'));
   assert.equal(big.stdout.includes('pur_pipe_new (cut off: earlier lines omitted)'), false);
+});
+
+test('when a truncated debug log has a summary followed by newer steps, all are shown without duplicates', (t) => {
+  const dir = tempDir(t);
+  const lines = [];
+  const timers = {
+    setTimer() { return {}; },
+    clearTimer() {},
+  };
+  const stepLog = createPurchaseStepLog({
+    logger: createLogger({ level: 'debug', sink: (line) => lines.push(line) }),
+    ...timers,
+  });
+  const base = 1770000000000;
+  stepLog.record({ purchaseId: 'pur_live', jobId: 'job-1', timestampMs: base + 1000, step: 'page-action-received', phase: 'complete', durationMs: 0, action: 'view' });
+  stepLog.record({ purchaseId: 'pur_live', jobId: 'job-1', timestampMs: base + 2000, step: 'page-action-received', phase: 'complete', durationMs: 0, action: 'approve' });
+  stepLog.record({ purchaseId: 'pur_live', jobId: 'job-1', timestampMs: base + 3000, step: 'validate', phase: 'complete', durationMs: 10 });
+  stepLog.record({ purchaseId: 'pur_live', jobId: 'job-1', timestampMs: base + 4000, step: 'prepare', phase: 'complete', durationMs: 10 });
+  stepLog.record({ purchaseId: 'pur_live', jobId: 'job-1', timestampMs: base + 5000, step: 'stage-change', phase: 'complete', durationMs: 0, stage: 'payment_ready' });
+  stepLog.record({ purchaseId: 'pur_live', jobId: 'job-1', timestampMs: base + 6000, step: 'sign', phase: 'complete', durationMs: 20 });
+  stepLog.record({ purchaseId: 'pur_live', jobId: 'job-1', timestampMs: base + 7000, step: 'broadcast', phase: 'complete', durationMs: 30 });
+
+  // Cut after step 4 so the tail starts at step 5 (stage-change), includes the summary (steps 1-5), then sign and broadcast.
+  const keptLines = lines.slice(4);
+  const logPath = join(dir, 'cut-debug.log');
+  writeFileSync(logPath, `${lines.join('\n')}\n`);
+  const maxBytes = Buffer.byteLength(keptLines.join('\n'), 'utf8');
+  const tail = timeline.readLogTail(logPath, { maxBytes });
+  assert.equal(tail.truncated, true);
+  const parsed = timeline.purchaseTimeline(tail.text, tail);
+  assert.deepEqual(
+    parsed.get('pur_live').map((e) => e.step),
+    ['page-action-received', 'page-action-received', 'validate', 'prepare', 'stage-change', 'sign', 'broadcast'],
+  );
+  const formatted = timeline.formatTimeline(tail.text, tail);
+  assert.match(formatted, /sign complete/);
+  assert.match(formatted, /broadcast complete/);
+
+  // Summary with fewer rows than step rows, but older steps only exist in the summary.
+  const earlierSummary = summaryLine('pur_span', base + 3000, [
+    { timestampMs: base + 1000, step: 'validate', phase: 'complete' },
+    { timestampMs: base + 2000, step: 'prepare', phase: 'complete' },
+    { timestampMs: base + 3000, step: 'stage-change', phase: 'complete', stage: 'payment_ready' },
+  ]);
+  const spanLog = [
+    earlierSummary,
+    stepLine('pur_span', base + 4000, { step: 'sign' }),
+    stepLine('pur_span', base + 5000, { step: 'broadcast' }),
+    stepLine('pur_span', base + 6000, { step: 'readback' }),
+    stepLine('pur_span', base + 7000, { step: 'stage-change', stage: 'completed' }),
+  ].join('\n');
+  const spanParsed = timeline.purchaseTimeline(spanLog, { truncated: true });
+  assert.deepEqual(
+    spanParsed.get('pur_span').map((e) => e.step),
+    ['validate', 'prepare', 'stage-change', 'sign', 'broadcast', 'readback', 'stage-change'],
+  );
+
+  // Coalesced poll in summary followed by a raw poll at lastTimestampMs and a newer distinct step at lastTimestampMs.
+  const coalescedLog = [
+    summaryLine('pur_same_ms', base + 5000, [
+      { timestampMs: base + 1000, lastTimestampMs: base + 5000, count: 5, step: 'page-action-received', phase: 'complete', action: 'protocol/recheck' },
+    ]),
+    stepLine('pur_same_ms', base + 5000, { step: 'page-action-received', phase: 'complete', action: 'protocol/recheck' }),
+    stepLine('pur_same_ms', base + 5000, { step: 'sign', phase: 'complete' }),
+  ].join('\n');
+  const coalescedParsed = timeline.purchaseTimeline(coalescedLog, { truncated: true });
+  assert.deepEqual(
+    coalescedParsed.get('pur_same_ms').map((e) => e.step),
+    ['page-action-received', 'sign'],
+  );
+  assert.equal(coalescedParsed.get('pur_same_ms')[0].count, 5);
 });
