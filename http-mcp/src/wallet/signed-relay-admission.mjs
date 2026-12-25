@@ -542,6 +542,17 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }, { hasLiveCreateGrant: { value: hasLiveCreateGrant }, hasPaymentGrant: { value: hasPaymentGrant } });
 }
 
+/** Returns the read-only function that gives the confirmed hash of a purchase's one signed pay grant, else null. */
+export function createConfirmedHashReader({ db }) {
+  const grants = db.prepare("SELECT confirmed_hash FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND lane_stage='signed'");
+  return (operationId) => {
+    try {
+      const matches = grants.all(operationId);
+      return matches.length === 1 && isHash(matches[0].confirmed_hash) ? matches[0].confirmed_hash : null;
+    } catch { return null; }
+  };
+}
+
 /**
  * Returns a frozen read-only function that looks up and verifies the signed payment copy saved
  * alongside a signed pay grant's confirmation. Optionally scoped to one `operationId` and/or

@@ -8,7 +8,7 @@ import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-hist
 import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
-import { createConfirmedCopyReader } from '../wallet/signed-relay-admission.mjs';
+import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
 import { createDemosChainReader } from './chain-reader.mjs';
 import { createRecoveryRows, rowMissing } from './purchase-recovery.mjs';
 import { createRestartPaymentCancel, PAYMENT_CANCEL_REASON, paymentIsOut } from './restart-payment-cancel.mjs';
@@ -21,7 +21,6 @@ export const RECHECK_BOUNDS = Object.freeze({ limit: 8, basePauseMs: 2_000, maxP
 export const DELIVERY_STARTED = 'restart_delivery_started';
 const DRAIN_MS = 5_000;
 const UNVERIFIED = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'], PAYMENT_OUT = [...UNVERIFIED, 'settled_verified'];
-const HASH = /^[a-f0-9]{64}$/;
 const COPIED = Object.entries({ operations: 'id', operation_events: 'operation_id', write_coordinates: 'operation_id' });
 
 // The purchase alone, in memory: what the client decides there reaches no other row.
@@ -67,13 +66,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
     ORDER BY o.updated_at DESC, o.id`);
   const claimedCreate = db.prepare("SELECT account_id, wallet, request_bytes, request_hash FROM agreement_create_deliveries WHERE operation_id = ? AND state = 'claimed'");
-  const confirmedGrant = db.prepare("SELECT confirmed_hash FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND lane_stage = 'signed'");
-  const confirmedHashOf = (operationId) => {
-    try {
-      const matches = confirmedGrant.all(operationId);
-      return matches.length === 1 && HASH.test(matches[0].confirmed_hash ?? '') ? matches[0].confirmed_hash : null;
-    } catch { return null; }
-  };
+  const confirmedHashOf = createConfirmedHashReader({ db });
   const deliveries = [];
   const inFlight = new Map(), activeDeliveries = new Map(), recheckState = new Map();
   let source = null;
