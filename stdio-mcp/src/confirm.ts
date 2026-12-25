@@ -166,22 +166,26 @@ export class ConfirmationGate {
   async issueInteractive(id: string, title: string, lines: string[], card: ApprovalCard, spec: InteractiveSpec): Promise<{ deliveredVia: string[]; expiresAt: number }> {
     if (!this.approval) throw new ConfirmError('this step needs the local approval page (DEMOS_APPROVAL_PAGE=1)', true);
     const expiresAt = this.now() + Math.max(this.ttlMs, 15 * 60_000);
-    const url = await this.approval.register(id, card, expiresAt, spec);
-    this.guard.register(url.split('/a/')[1]);
-    const msg: ConfirmMessage = { preparedId: id, code: '', digest: card.digest, title: printable(title), lines: lines.map(printable), expiresAt, approveUrl: url };
-    const deliveredVia: string[] = [];
-    for (const ch of this.channels) {
-      try {
-        if (await ch.deliver(msg)) deliveredVia.push(ch.name);
-      } catch {
-        /* not counted */
+    try {
+      const url = await this.approval.register(id, card, expiresAt, spec);
+      this.guard.register(url.split('/a/')[1]);
+      const msg: ConfirmMessage = { preparedId: id, code: '', digest: card.digest, title: printable(title), lines: lines.map(printable), expiresAt, approveUrl: url };
+      const deliveredVia: string[] = [];
+      for (const ch of this.channels) {
+        try {
+          if (await ch.deliver(msg)) deliveredVia.push(ch.name);
+        } catch {
+          /* not counted */
+        }
       }
-    }
-    if (deliveredVia.length === 0) {
+      if (deliveredVia.length === 0) {
+        throw new ConfirmError('no channel reached the human with the page link; nothing was started', true);
+      }
+      return { deliveredVia, expiresAt };
+    } catch (error) {
       this.revokePage(id);
-      throw new ConfirmError('no channel reached the human with the page link; nothing was started', true);
+      throw error;
     }
-    return { deliveredVia, expiresAt };
   }
 
   /** Wait (bounded) until the human approves on the page, denies, or the action expires. */

@@ -175,6 +175,32 @@ test('a revocation failure on exhausted attempts still removes the entry and kee
   assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['exhausted-throw']]);
 });
 
+for (const stage of ['approval registration', 'approval URL guard'] as const) {
+  test(`issueInteractive revokes the approval page on ${stage} failure and keeps the error`, async (t) => {
+    const failure = new Error(`interactive ${stage} failed`);
+    const approval = new RevokeThrowsApproval();
+    const guard = new SecretGuard();
+    const card = { headline: 'Confirm', rows: [] as Array<[string, string]>, digest: 'digest' };
+    t.mock.method(approval, 'register', async () => {
+      if (stage === 'approval registration') throw failure;
+      return 'http://127.0.0.1/a/interactive-placeholder';
+    });
+    const revoke = t.mock.method(approval, 'revoke');
+    t.mock.method(guard, 'register', (value) => {
+      if (value === 'interactive-placeholder') throw failure;
+    });
+    const channel = { name: 'test', deliver: t.mock.fn(async () => true) };
+    const gate = new ConfirmationGate([channel], 60_000, guard, Date.now, approval);
+
+    await assert.rejects(
+      gate.issueInteractive('interactive-fail', 'Confirm', [], card, { onApprove: async () => ({}) }),
+      (error: unknown) => error === failure,
+    );
+    assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['interactive-fail']]);
+    assert.equal(channel.deliver.mock.callCount(), 0);
+  });
+}
+
 test('approval during registration sees the pending entry', async (t) => {
   const approval = new ApprovalServer();
   const decision = t.mock.method(approval, 'setDecisionHandler');
