@@ -3,7 +3,7 @@
 //   from stdio-mcp:       node --test --test-concurrency=1 buyer/test/buyer/entry-shutdown-paid.mjs
 //   from stdio-mcp/buyer: node --test --test-concurrency=1 test/buyer/entry-shutdown-paid.mjs
 // Covers the status-read checks (32c: plain HTTP, HTTPS open, HTTPS ended), the open-approval shutdown leg (30e approval leg plus decline control),
-// and the payment-confirm shutdown leg (30e payment leg).
+// and the payment-confirm and seller-context shutdown legs (30e payment and seller legs).
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -539,7 +539,7 @@ async function runPurchaseLeg(scope, { leg }) {
   const { fixedPriceAgreementLogicalAddress } = await import('@kynesyslabs/dacs');
   const { PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await import('@kynesyslabs/dacs-client');
   const { createNodeAuthorityCapability, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
-  const { TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD, TP1_BASE_REVISION, TP1_PROFILE_ID, TP1_PROFILE_REVISION } = await import('@kynesyslabs/dacs/wire');
+  const { DACS_SELLER_HTTP_PATHS, TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD, TP1_BASE_REVISION, TP1_PROFILE_ID, TP1_PROFILE_REVISION } = await import('@kynesyslabs/dacs/wire');
   const { osToDem } = await import('../../../dist/amount.js');
   const { bindStdioTestnet } = await import('../../src/guards.mjs');
   const { claimForAddress } = await import('../../src/listing-terms.mjs');
@@ -549,17 +549,18 @@ async function runPurchaseLeg(scope, { leg }) {
   const locator = `stor-${sha256Hex(`${sellerParty.claim} ${LISTING_ID} entry`).slice(0, 40)}`;
   const buyCoords = { listingId: LISTING_ID, version: 1, seller: sellerParty.claim };
 
-  const payConfirmReached = Promise.withResolvers();
-  const payConfirmRelease = Promise.withResolvers();
-  let payConfirmHeld = false;
+  const barrierReached = Promise.withResolvers();
+  const barrierRelease = Promise.withResolvers();
+  let barrierHeld = false;
+  let cutSellerConnection = false;
 
   const doubles = await startDoubles(scope, {
     customListing: { listing, locator, sellerAddress: sellerParty.address },
     async beforeNodeAnswer(label, { txType }) {
-      if (leg === 'pay' && !payConfirmHeld && label === 'confirmTx' && txType !== 'storageProgram') {
-        payConfirmHeld = true;
-        payConfirmReached.resolve();
-        await payConfirmRelease.promise;
+      if (leg === 'pay' && !barrierHeld && label === 'confirmTx' && txType !== 'storageProgram') {
+        barrierHeld = true;
+        barrierReached.resolve();
+        await barrierRelease.promise;
       }
     },
   });
@@ -631,6 +632,16 @@ async function runPurchaseLeg(scope, { leg }) {
       pendingAgreements.push(child.agreement({ jobId, logicalAddress: fixedPriceAgreementLogicalAddress(jobId), saved }));
     },
   });
+  if (leg === 'seller') {
+    seller.before(DACS_SELLER_HTTP_PATHS.context, async () => {
+      if (!barrierHeld) {
+        barrierHeld = true;
+        barrierReached.resolve();
+        await barrierRelease.promise;
+        cutSellerConnection = true;
+      }
+    });
+  }
 
   const sellerErrors = [];
   const sellerServer = createServer(async (request, response) => {
@@ -643,6 +654,11 @@ async function runPurchaseLeg(scope, { leg }) {
       assert.equal(typeof handler, 'function', `seller double has no route ${route}`);
       const out = await handler({ origin, method, path, headers, body: body ? Buffer.from(body, 'base64') : new Uint8Array() });
       if (pendingAgreements.length > 0) await Promise.all(pendingAgreements.splice(0));
+      if (leg === 'seller' && cutSellerConnection) {
+        cutSellerConnection = false;
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ close: true }));
+        return;
+      }
       if (out.hold || out.close) {
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
         return;
@@ -746,15 +762,17 @@ async function runPurchaseLeg(scope, { leg }) {
   // Page 1: Approval 1; Page 2: CREATE order record; Page 3: payment step; Page 4: exact payment pass.
   const url1 = await waitForLink(1);
   assert.equal(await postDecision(url1, 'approve'), 200);
-  const url2 = await waitForLink(2);
-  assert.equal(await postDecision(url2, 'approve'), 200);
-  const url3 = await waitForLink(3);
-  afterStartPermitEntries = (await child.snapshot()).permitEntries;
-  assert.equal(await postDecision(url3, 'approve'), 200);
-  const url4 = await waitForLink(4);
-  assert.equal(await postDecision(url4, 'approve'), 200);
+  if (leg === 'pay') {
+    const url2 = await waitForLink(2);
+    assert.equal(await postDecision(url2, 'approve'), 200);
+    const url3 = await waitForLink(3);
+    afterStartPermitEntries = (await child.snapshot()).permitEntries;
+    assert.equal(await postDecision(url3, 'approve'), 200);
+    const url4 = await waitForLink(4);
+    assert.equal(await postDecision(url4, 'approve'), 200);
+  }
 
-  await waitWithTimeout(payConfirmReached.promise, 'payment confirmTx hold');
+  await waitWithTimeout(barrierReached.promise, leg === 'pay' ? 'payment confirmTx hold' : 'seller context hold');
 
   const barrierSnap = await child.snapshot();
   const barrierCounts = {
@@ -766,13 +784,13 @@ async function runPurchaseLeg(scope, { leg }) {
     committedCount,
   };
   const opsAtBarrier = readOperationState(keystoreRealPath);
-  const savedLimitOs = opsAtBarrier[0]?.state ? paymentFeeCeilingOs(opsAtBarrier[0], PAID_WRITE_FEE_CEILING_OS) : null;
+  const savedLimitOs = leg === 'pay' && opsAtBarrier[0]?.state ? paymentFeeCeilingOs(opsAtBarrier[0], PAID_WRITE_FEE_CEILING_OS) : null;
   const savedLimitDem = savedLimitOs ? osToDem(BigInt(savedLimitOs)) : null;
   const escapedLimit = savedLimitDem ? savedLimitDem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
-  const writeLimitShows18 = [pageHtmls[2], pageHtmls[3]].map(html => /Fee limit for this write[\s\S]{0,160}\b18(?:\.0+)?\s*DEM\b/i.test(html));
-  const pageMatchesSavedLimit = escapedLimit
+  const writeLimitShows18 = leg === 'pay' ? [pageHtmls[2], pageHtmls[3]].map(html => /Fee limit for this write[\s\S]{0,160}\b18(?:\.0+)?\s*DEM\b/i.test(html)) : [];
+  const pageMatchesSavedLimit = leg === 'pay' && escapedLimit
     ? [pageHtmls[2], pageHtmls[3]].map(html => new RegExp(`Fee limit for this write[\\s\\S]{0,160}${escapedLimit}`).test(html))
-    : [false, false];
+    : [];
   const recordsAtBarrier = readSavedRecords(keystoreRealPath);
   const reservationsAtBarrier = readBudgetReservations(keystoreRealPath);
   const walletRecordsAtBarrier = readWalletJournalRecords(keystoreRealPath);
@@ -786,7 +804,7 @@ async function runPurchaseLeg(scope, { leg }) {
     closeIsFactoryClose: heldSnap.wiring[0]?.closeIsFactoryClose ?? null,
   };
 
-  payConfirmRelease.resolve();
+  barrierRelease.resolve();
   await buyCall.catch(() => {});
   const end = await child.end();
 
@@ -863,6 +881,7 @@ async function controller(leg) {
     else if (leg.kind === 'approval-stop') result = await runApprovalLeg(scope, { decline: false });
     else if (leg.kind === 'approval-decline') result = await runApprovalLeg(scope, { decline: true });
     else if (leg.kind === 'pay-stop') result = await runPurchaseLeg(scope, { leg: 'pay' });
+    else if (leg.kind === 'seller-stop') result = await runPurchaseLeg(scope, { leg: 'seller' });
     else throw new Error(`unknown leg: ${leg.kind}`);
     process.stdout.write(JSON.stringify(result) + '\n');
   } finally {
@@ -999,6 +1018,7 @@ if (process.argv[1] === self) {
         assert.deepEqual(r.writeLimitShows18, [false, false], 'payment write fee limit is not flat 18 DEM');
         assert.deepEqual(r.pageMatchesSavedLimit, [true, true], 'payment pages show the saved payment fee ceiling');
         assert.ok(r.reservationsAfter.some(row => row.stage === 'payment'), 'payment reservation exists');
+        assert.equal(r.reservationsAfter.length, 2, 'both reservations exist');
         assert.deepEqual(r.reservationsAfter.map(row => [row.stage, row.released, row.remaining]), r.reservationsAtBarrier.map(row => [row.stage, row.released, row.remaining]));
         const paymentRow = r.reservationsAfter.find(row => row.stage === 'payment');
         assert.deepEqual([paymentRow.released, paymentRow.remaining], [false, paymentRow.parts], 'payment reservation stays fully held');
@@ -1006,6 +1026,46 @@ if (process.argv[1] === self) {
         assert.deepEqual(r.walletRemovedKeys, [], 'no wallet journal record is removed after shutdown');
         const removedOrCleared = r.walletChangedKeys.filter(key => /hold|intent|debit|reservation/i.test(key));
         assert.deepEqual(removedOrCleared, [], `hold/intent records unchanged: ${JSON.stringify(r.walletChangedKeys)}`);
+        assert.deepEqual([r.unexpected, r.foreignRequests], [[], 0]);
+      });
+
+      await t.test('seller leg', async () => {
+        const r = await runInPty({ kind: 'seller-stop' });
+        assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
+        assert.equal(r.linksCount, 1);
+        assert.deepEqual(r.linkStatusesAfterClose, [0], 'every approval page link is closed after shutdown');
+        assert.equal(r.barrierFactories.length, 1);
+        assert.ok(r.barrierFactories[0].getCalls >= 1);
+        assert.equal(r.barrierFactories[0].built, true);
+        assert.ok(r.sellerRequestsList.includes('/dacs/v1/agreements/context'), 'seller context request reached and counted');
+        assert.deepEqual(
+          [r.barrierCounts.permitEntries, r.barrierCounts.confirms, r.barrierCounts.broadcasts, r.barrierCounts.committedCount],
+          [0, 0, 0, 0],
+          'no permit, confirm, broadcast, or commitment on the seller leg',
+        );
+        assert.deepEqual(r.whileHeld, {
+          factoryCloseCalls: 1,
+          factoryCloseState: 'pending',
+          transportCloseCalls: 0,
+          closeIsFactoryClose: true,
+        });
+        assert.deepEqual(r.afterCounts, {
+          permitEntries: 0,
+          confirms: 0,
+          broadcasts: 0,
+          sellerRequests: r.barrierCounts.sellerRequests,
+          committedCount: 0,
+        }, 'no further permit, confirm, broadcast, seller command or effect after the barrier');
+        assert.deepEqual(r.locksAfter, [], 'wallet lock is released on shutdown');
+        assert.deepEqual(r.events, ORDER);
+        assert.deepEqual(r.wiring.map(({ closeCalls, closeIsFactoryClose, doneCalls }) => [closeCalls, closeIsFactoryClose, doneCalls]), [[1, true, 1]]);
+        assert.equal(r.transports[0].closeCalls, 1);
+        assert.equal(r.transports[0].mcpCloseCallbackCalls, 1);
+        assert.ok(r.opCountAfter >= 1 && r.eventsAfter >= r.eventsBefore, 'purchase history is kept');
+        assert.equal(r.reservationsAfter.length, 2, 'both reservations exist');
+        assert.deepEqual(r.reservationsAfter.map(row => [row.stage, row.released, row.remaining]), r.reservationsAtBarrier.map(row => [row.stage, row.released, row.remaining]));
+        assert.ok(r.reservationsAfter.every(row => row.released === false), 'no reservation is released');
+        assert.deepEqual(r.walletRemovedKeys, [], 'no wallet journal record is removed after shutdown');
         assert.deepEqual([r.unexpected, r.foreignRequests], [[], 0]);
       });
     });
