@@ -9,7 +9,7 @@ import { context, finalReport, importScenarios, validEvidence, validState } from
 import * as output from '../../scripts/public-gate/redact.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-double.mjs';
 import {
-  REPO_ROOT, ROOT_COMMIT, cleanScannerArgs, completeArgs, createRepo, expectedScanIdentity, expectedWordingListSha256, makeTempDir, runCheckReport, runGate, writeList,
+  REPO_ROOT, ROOT_COMMIT, cleanScannerArgs, completeArgs, createRepo, expectedScanIdentity, expectedWordingListSha256, git, makeTempDir, runCheckReport, runGate, writeList,
 } from '../lib/gate-fixtures.mjs';
 import { approvalRecord, BUYER_ROOTS, CLIENT, CORE, DEMOSDK, lockSdkPackage, makeBuyerCheckout, NODE, setApprovedPackages, VERIFIER } from '../lib/workflow-fixtures.mjs';
 
@@ -19,7 +19,8 @@ const DIAGNOSTIC_DIRS = ['scripts/public-gate', 'scripts/ci'];
 const EMITTER_FILE = path.join('scripts', 'public-gate', 'redact.mjs');
 const OUTPUT_SINK = /\bconsole\.|process\.std(?:out|err)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync)\b/;
 // Exact-byte export and materialization writers are data writes, not diagnostics; later cards list theirs here.
-const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')];
+const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs'),
+  path.join('scripts', 'ci', 'provenance.mjs')]; // writes PROVENANCE.md; its messages go through the emitter
 // The eval parser child answers its parent on stdout with line numbers and fixed cause names only; its error text goes through the emitter.
 const PARENT_PIPE_WRITERS = [path.join('scripts', 'public-gate', 'rules-eval-child.mjs')];
 
@@ -70,8 +71,32 @@ function sdkInputCheckout() {
   return dir;
 }
 
+/** Runs the provenance check in a checkout whose one tracked file, without a row, is named with the private value. */
+function runProvenance(...flags) {
+  const dir = makeTempDir('provenance-leak');
+  const table = '# Provenance\n\nFiles: 0 (verbatim 0, edited 0, changed here 0, added 0).\n\n| Path | Blob | Disposition |\n| --- | --- | --- |\n';
+  for (const [name, content] of [[`${PRIVATE_VALUE} file.txt`, 'x\n'], ['PROVENANCE.md', table]]) writeFileSync(path.join(dir, name), content);
+  git(dir, ['init', '-q']);
+  git(dir, ['add', '--all']);
+  cpSync(path.join(REPO_ROOT, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
+  return spawnSync(process.execPath, [path.join(dir, 'scripts', 'ci', 'provenance.mjs'), ...flags], { encoding: 'utf8' });
+}
+
 const scenarios = {
   ...importScenarios,
+  'provenance.stdout': () => {
+    const result = runProvenance('--write');
+    assert.deepEqual([result.status, result.stderr], [0, '']);
+    assert.match(result.stdout, /^Wrote 1 provenance rows, 1 new with an unknown origin\./);
+    leaksNothing(result.stdout);
+  },
+  'provenance.stderr': () => {
+    const result = runProvenance();
+    assert.deepEqual([result.status, result.stderr], [1, 'index: missing: 1\nworktree: missing: 1\n']);
+    leaksNothing(result.stdout, result.stderr);
+    const refused = runProvenance(`--${PRIVATE_VALUE}`);
+    assert.deepEqual([refused.status, refused.stdout, refused.stderr], [1, '', 'usage: node scripts/ci/provenance.mjs [--write]\n']);
+  },
   'test-all.stdout': () => {
     const checkout = sdkInputCheckout();
     cpSync(path.join(REPO_ROOT, 'scripts'), path.join(checkout, 'scripts'), { recursive: true });
@@ -227,8 +252,8 @@ test('at this PR: gate `--scope` and the gate\'s own routes; later owners add th
     assert.deepEqual(sinks, []);
   });
 
-  await t.test('the exact-byte exception covers only the preparation and test-all writers, so the import-check wrapper stays under the diagnostic-sink scan', () => {
-    for (const file of [path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')]) {
+  await t.test('the exact-byte exception covers only the preparation, test-all and provenance writers, so the import-check wrapper stays under the diagnostic-sink scan', () => {
+    for (const file of [path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs'), path.join('scripts', 'ci', 'provenance.mjs')]) {
       assert.ok(EXACT_BYTE_WRITERS.includes(file));
       assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, file), 'utf8'), /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
     }

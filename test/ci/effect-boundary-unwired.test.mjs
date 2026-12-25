@@ -11,6 +11,7 @@ const ALLOWLIST = [
   'http-mcp/public/portal/embedded-wallet/effect-records.mjs',
   'http-mcp/test/',
   'test/ci/effect-boundary-unwired.test.mjs',
+  'PROVENANCE.md', // Manifest rows describe files; they do not wire runtime imports.
 ];
 // The signer and transmitter both re-read authority and stop at the effect tail.
 // Require their exact imports and keep checking the rest of each adapter.
@@ -190,6 +191,15 @@ for (const moduleName of ['effect-boundary.mjs', 'effect-records.mjs']) {
     }
     for (const file of ['test/ci/fixture.test.mjs', 'http-mcp/tests/fixture.mjs', `${ALLOWLIST[0]}.copy`]) {
       assert.equal(matchesUnwiredModule(file, source), true, file);
+    }
+  });
+
+  test(`allows ${moduleName} provenance rows only in the root manifest`, () => {
+    const source = `| \`http-mcp/public/portal/embedded-wallet/${moduleName}\` | current blob | added |`;
+    assert.doesNotThrow(() => assertUnwired([{ file: 'PROVENANCE.md', source }]));
+    for (const file of ['PROVENANCE.md.copy', 'docs/PROVENANCE.md', 'http-mcp/public/PROVENANCE.md', 'http-mcp/src/fixture.mjs']) {
+      assert.equal(matchesUnwiredModule(file, source), true, file);
+      assert.throws(() => assertUnwired([{ file, source }]), assert.AssertionError, file);
     }
   });
 
