@@ -53,7 +53,8 @@ test('start route parser-error middleware matches status and passes a statusCode
     address: () => '0x0',
   });
   app.use(router);
-  app.use((error, _req, res, _next) => {
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
     res.status(error.status ?? error.statusCode ?? 500).json({ error: 'fallback', hasStatus: Object.hasOwn(error, 'status'), statusCode: error.statusCode ?? null });
   });
   const server = await new Promise((resolve) => {
