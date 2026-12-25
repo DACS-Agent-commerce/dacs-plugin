@@ -45,7 +45,7 @@
     "pretest:buyer:floor": "node buyer/scripts/stage-config.mjs",
     "test:buyer:floor": "node --test --test-concurrency=1 buyer/test/floor/*.test.mjs",
     "pretest:buyer:installed": "node buyer/scripts/stage-config.mjs",
-    "test:buyer:installed": "node --test buyer/test/installed/install-archive.test.mjs",
+    "test:buyer:installed": "node --test buyer/test/installed/install-archive.test.mjs buyer/test/installed/config-pack.test.mjs",
     "validate:plugin": "claude plugin validate .",
     "check:thin-plugin": "node scripts/check-thin-plugin.mjs",
     "test:thin-plugin": "node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs test/local-dependency-paths.test.mjs"

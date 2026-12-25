@@ -19,29 +19,61 @@ export const SCOPE = 'dacs.account.read dacs.agents.write dacs.purchases.write d
 const mounts = new WeakMap(), { use } = express.Router.prototype;
 express.Router.prototype.use = function (...args) {
   const before = this.stack.length, result = use.apply(this, args);
-  if (typeof args[0] === 'string') for (const layer of this.stack.slice(before)) mounts.set(layer, args[0]);
+  let first = args[0];
+  while (Array.isArray(first) && first.length !== 0) first = first[0];
+  if (typeof first !== 'function') for (const layer of this.stack.slice(before)) mounts.set(layer, args[0]);
   return result;
 };
 
+function readPaths(raw) {
+  const list = Array.isArray(raw) ? raw.flat(Infinity) : [raw];
+  if (list.length === 0) throw new Error('routeInventory: unreadable empty path');
+  for (const part of list) {
+    if (part instanceof RegExp) continue;
+    if (typeof part !== 'string' || part.length === 0) throw new Error(`routeInventory: unreadable path ${String(part)}`);
+  }
+  return list;
+}
+const formatPath = (part) => (part instanceof RegExp ? part.toString() : part);
+const joinPrefix = (prefix, part) => prefix + (part instanceof RegExp ? part.toString() : part.replace(/\/$/, ''));
+
 /**
  * Every route the app `app` (an Express app) really has, as sorted `METHOD path` lines, one per registration: a route
- * mounted twice is listed twice. A router given a path shows it as a prefix; static folders and the provider are `USE path`.
- * A shared check registered over a list of paths is listed only for a path that no route of its own answers.
+ * mounted twice is listed twice. A router given a path, list of paths or pattern shows each as a prefix; static folders,
+ * middleware with paths and the provider are `USE path`. A shared check registered over a list of paths is listed only for
+ * a path that no route of its own answers. Any route or layer whose path cannot be read throws an error.
  */
 export function routeInventory(app) {
+  const root = app?.router ?? app;
+  if (!Array.isArray(root?.stack)) throw new Error('routeInventory: unreadable router');
   const found = [], shared = [];
   (function walk(router, prefix) {
     for (const layer of router.stack) {
-      const mount = prefix + (mounts.get(layer) ?? '').replace(/\/$/, '');
       if (layer.route) {
-        const named = Object.keys(layer.route.methods).map((method) => method.toUpperCase());
+        const named = Object.keys(layer.route.methods ?? {}).map((method) => method.toUpperCase());
+        if (named.length === 0) throw new Error('routeInventory: unreadable route without methods');
         const methods = METHODS.every((method) => named.includes(method)) ? ['ALL'] : named;
+        const paths = readPaths(layer.route.path);
         const list = Array.isArray(layer.route.path) ? shared : found;
-        for (const path of [layer.route.path].flat()) for (const method of methods) list.push(`${method} ${prefix}${path}`);
-      } else if (layer.handle.stack) walk(layer.handle, mount);
-      else if (mount !== prefix) found.push(`USE ${mount}`);
+        for (const path of paths) for (const method of methods) list.push(`${method} ${prefix}${formatPath(path)}`);
+        continue;
+      }
+      if (typeof layer.handle !== 'function') throw new Error('routeInventory: unreadable layer without handler');
+      const recorded = mounts.has(layer);
+      if (!recorded && layer.slash !== true) throw new Error(`routeInventory: unreadable mount path for ${layer.name || '<anonymous>'}`);
+      if (!layer.handle.stack && layer.handle.name === 'mounted_app') throw new Error('routeInventory: unreadable mounted app');
+      const mountPaths = recorded ? readPaths(mounts.get(layer)) : ['/'];
+      for (const part of mountPaths) {
+        const mount = joinPrefix(prefix, part);
+        if (layer.handle.stack) {
+          if (!Array.isArray(layer.handle.stack)) throw new Error('routeInventory: unreadable nested router');
+          walk(layer.handle, mount);
+        } else if (mount !== prefix || layer.slash !== true) {
+          found.push(`USE ${mount || '/'}`);
+        }
+      }
     }
-  })(app.router, '');
+  })(root, '');
   const own = new Set(found);
   return [...found, ...shared.filter((line) => !own.has(line))].sort();
 }
