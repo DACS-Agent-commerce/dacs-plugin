@@ -57,6 +57,7 @@ test('a crash after any step of ending an unsent Start is finished by the next r
     const killed = await startChild(t, { home, startAt: deadline + 1000, realReconciliation: true, killAt, resume: { stage: 'cleanup' } }).ended;
     assert.equal(killed.signal, 'SIGKILL', killed.log);
     await unlockKilled(home);
+    const repeatHome = expectUnmatched ? copyDir(t, home) : null;
 
     // Reopen and run status: changes no byte.
     const journalPath = join(home, readdirSync(home, { recursive: true }).find(name => name.endsWith('.purchases.json'))), beforeStart = readFileSync(journalPath, 'utf8');
@@ -79,6 +80,21 @@ test('a crash after any step of ending an unsent Start is finished by the next r
     const beforeRepeat = readFileSync(w.journalFile, 'utf8');
     await rs({ purchaseId: id, operationId: id, stage: 'cleanup' });
     assert.equal(readFileSync(w.journalFile, 'utf8'), beforeRepeat);
+    await w.close();
+    if (!repeatHome) return;
+
+    // A repeat of the purchase finishes the same release: once, and without a page, a key or a send.
+    const again = await createStartWorld(t, { home: repeatHome, startAt: deadline + 2000, realReconciliation: true });
+    assert.equal(again.reconciliation.heldStep(id), 'unmatched-reservation');
+    const { code, value: view } = await again.buy(), freed = await again.saved(id);
+    assert.deepEqual([code, view?.purchaseId, view?.status, view?.outcome.class, again.reconciliation.heldStep(id)], [null, id, 'expired', 'readback-only', null]);
+    assert.deepEqual([freed.held, freed.approval1.closed, freed.debits.length], [[], true, 2]);
+    assert.ok(freed.debits.every(d => d.released && d.settlements.length === 1));
+    assert.deepEqual([again.effects().keystoreEntries, again.pages.length, sentOf(again.effects())], [0, 0, NOTHING]);
+    const settled = readFileSync(again.journalFile, 'utf8');
+    assert.equal((await again.buy()).value?.purchaseId, id);
+    assert.equal(readFileSync(again.journalFile, 'utf8'), settled);
+    await again.close();
   });
 
   // Post-capture retirement cut: kill right after real retireUnsentAgreementPlan resolves before its reply -> next resume repeats idempotently.

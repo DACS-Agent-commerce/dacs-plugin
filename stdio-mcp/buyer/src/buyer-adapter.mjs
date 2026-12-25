@@ -790,11 +790,12 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   /**
    * End a purchase whose saved time is over, each only on saved proof: a Start that sent nothing with its cleanup, which frees its amounts,
    * and one that was never approved or whose recorded order was never paid with a cancel, which frees none. Every other one stays as it is,
-   * and so does one whose reservations do not match.
+   * and so does one whose reservations do not match, unless the cleanup proves that only its own release was cut off.
    */
   async function endOverdue({ id, state: { protocol } }) {
-    if (reconciliation.heldStep(id) === 'unmatched-reservation') return;
-    if (!protocol.agreement?.anchorReceipt && (await resumeStartStage({ purchaseId: id, operationId: id, stage: 'cleanup' })).diagnostics) return;
+    const isRecorded = Boolean(protocol.agreement?.anchorReceipt);
+    if (isRecorded && isUnmatched(id)) return;
+    if (!isRecorded && (await resumeStartStage({ purchaseId: id, operationId: id, stage: 'cleanup' })).diagnostics) return;
     if (UNPAID.includes(readers.operation(id).status)) await journal.withLock(async owner => {
       const { approvals, useIntents } = journal.approvalView(owner), operation = readers.operation(id);
       const end = endingOf({ ...operation, status: 'cancelled' }, historyOf(readers, id))?.code;
@@ -812,8 +813,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     }).catch(() => {});
   }
 
-  /** Whether the saved time of a purchase is over while it is open, or while an ended one still has an amount reserved. */
-  const isOverdue = kept => approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && isKept(kept.id)));
+  const isUnmatched = purchaseId => reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
+  /** Whether the saved time of a purchase is over while it is open, or while an ended one still has an amount reserved or a release to finish. */
+  const isOverdue = kept => approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && (isKept(kept.id) || isUnmatched(kept.id))));
 
   return Object.freeze({
     async buy(args) {
