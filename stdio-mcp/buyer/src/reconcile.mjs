@@ -231,7 +231,7 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  * - readAgreementDelivery(request) is what that client asks before it gives up a plan. It names a request only while `release` ends it.
  * - recheckPayments(owner, purchaseId?) lets the client read the chain again for each payment, or that one, that was claimed and has no result.
  *   The client looks only for the hash that it or the wallet's own journal saved, and signs and sends no transaction. A read that fails
- *   changes nothing here. It resolves nothing: `run` then decides from what the client saved. It needs `service` and `tokenOf(purchaseId)`.
+ *   changes nothing here. While effects are stopped no payment is read, and the next opening or repeat after the stop reads it. It resolves nothing: `run` then decides from what the client saved. It needs `service` and `tokenOf(purchaseId)`.
  *   It starts one time limit for all payment reads under this owner, those of `run` too. A payment that is not reached stays as it is saved.
  * - `paymentReads` runs each of these reads, `read(work, owner)`, and starts that time limit, `startRound(owner)`. Without it there is none.
  */
@@ -314,6 +314,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const {useIntents} = journal.approvalView(owner);
     paymentReads.startRound(owner);
     for (const id of purchaseId === undefined ? Object.keys(useIntents) : [purchaseId]) {
+      if (stopped && stopped() !== false) return;
       try {
         if (useIntents[id]?.['2:payment']?.writeState !== 'issued' || !PAYMENT_OUT.includes(readers.operation(id)?.status)) continue;
         await paymentReads.read(() => service.protocolRecheck({operationId: id, token: tokenOf(id)}), owner);

@@ -10,13 +10,13 @@ const IDS = ['one', 'two', 'three'], OWNER = {}, LATER_OWNER = {};
 const lasts = async work => { const start = performance.now(); await work(); return performance.now() - start; };
 
 /** The reconciliation of three payments that were claimed and have no result. `read` is what the client does for one of them. */
-function openPayments({ read, paymentReads }) {
+function openPayments({ read, paymentReads, stopped }) {
   const asked = [], none = () => {}, issued = { '2:payment': { writeState: 'issued' } };
   const journal = { isLive: () => true, liveView: none, archivedApproval: none, releaseIssuedPayment: none, approvalView: () => ({ approvals: {}, useIntents: Object.fromEntries(IDS.map(id => [id, issued])) }) };
   const ledger = { keyedAll: () => [], release: none }, lane = { settleStage: none, reconcileAtOpen: none, coverage: none };
   const readers = { operation: id => ({ id, status: 'broadcast_reported' }), history: () => [], withEffectHistory: none, passiveVerification: none };
   const service = { async protocolRecheck({ operationId }) { asked.push(operationId); await read(); } };
-  const reconciliation = createReconciliation({ journal, ledger, lane, readers, settlementEvidence: createSettlementEvidence({ readers, journal, ledger }), service, tokenOf: () => 'token', paymentReads });
+  const reconciliation = createReconciliation({ journal, ledger, lane, readers, settlementEvidence: createSettlementEvidence({ readers, journal, ledger }), service, tokenOf: () => 'token', stopped, paymentReads });
   return { asked, reconciliation };
 }
 
@@ -32,6 +32,17 @@ test('all open payments together have one time limit, and no request goes on aft
 
   await reconciliation.recheckPayments(LATER_OWNER);
   assert.deepEqual(asked, ['one', 'one'], 'the next opening or repeat reads again, with a time limit of its own');
+});
+
+test('a stop during one read leaves the later payments unread, and the next opening after it reads them', async () => {
+  let isStopped = false;
+  const { asked, reconciliation } = openPayments({ read: () => { isStopped = true; }, stopped: () => isStopped, paymentReads: createPaymentReads(new AbortController().signal) });
+  await reconciliation.recheckPayments(OWNER);
+  await reconciliation.recheckPayments(OWNER, 'two');
+  assert.deepEqual(asked, ['one']);
+  isStopped = false;
+  await reconciliation.recheckPayments(LATER_OWNER, 'two');
+  assert.deepEqual(asked, ['one', 'two']);
 });
 
 test('a close ends the request that is open and begins no other one', async t => {
