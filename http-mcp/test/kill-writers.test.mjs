@@ -721,6 +721,20 @@ test('work without a request that meets a stop keeps it as a pause of that purch
   assert.deepEqual([paused(met), stopGuard.isSuspended(met.id), paused(other)], [true, true, false]);
 });
 
+test('isPaused counts a purchase as paused when the stop itself could not be saved', (t) => {
+  let stopped = true;
+  const { stopGuard, db, seed } = makeMountedPortal(t, { stopCallback: () => stopped });
+  const p = seed('unrecorded-is-paused', { status: 'agreement_pending' });
+  db.exec('PRAGMA query_only = ON');
+  const first = stopGuard.isPaused({ operationId: p.id, route: 'restart-readback' });
+  db.exec('PRAGMA query_only = OFF');
+  assert.equal(first, true);
+  assert.equal(stopGuard.isSuspended(p.id), false);
+  assert.equal(stopGuard.stoppedNow(), true);
+  stopped = false;
+  assert.equal(stopGuard.isPaused({ operationId: p.id, route: 'restart-readback' }), true);
+});
+
 test('a stop met after the door ends no purchase by decline, and a view under a stop never ends a purchase that ran out', async (t) => {
   const ended = [];
   let stops = [];
