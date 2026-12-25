@@ -91,6 +91,30 @@ function recordMentionsHash(w, order, hash, statusOut) {
   return { inEvents, inReports, inStatus };
 }
 
+function paymentSnapshot(w, order) {
+  const coords = w.coordinates(order);
+  const op = w.h.app.services.ops.get(w.buyer.accountId, order.id);
+  const grant = w.h.app.db.prepare(
+    `SELECT lane_stage AS stage, expires_at AS expires, lease_hash AS lease, confirmed_hash AS confirmed
+     FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay'`,
+  ).get(order.id);
+  const nonceConsumptions = w.h.app.db.prepare('SELECT count(*) AS n FROM wallet_nonce_consumptions WHERE operation_id = ?').get(order.id).n;
+  return {
+    amountOs: coords.amountOs,
+    payloadAmount: coords.payload.content.amount,
+    termsAmountOs: op.terms.price.amountOs,
+    nonceFence: coords.nonceFence,
+    expectedNonce: coords.expectedNonce,
+    payloadNonce: coords.payload.content.nonce,
+    payloadHash: coords.payloadHash,
+    target: coords.target,
+    lane: w.laneOf(order),
+    laneApp: w.laneOfApp(order),
+    grant: { ...grant },
+    nonceConsumptions,
+  };
+}
+
 function assertNotPaid(body, label) {
   assert.notEqual(body.status, 'settled_verified', `${label}: status`);
   assert.notEqual(body.verification?.outcome, 'verified', `${label}: verification.outcome`);
@@ -198,5 +222,49 @@ for (const kind of OTHER_CASES) {
 
     // Next purchase for the same wallet still refuses after a restart.
     await assert.rejects(w.prepare(`next-restart-${kind}`), unresolved(order));
+  });
+
+  test(`other payment hash (${kind}): never frees or changes amount, nonce or lane, and own hash settles later`, LIMIT, async (t) => {
+    const { w, order, otherTx } = await setupOtherHash(t, kind);
+
+    // The payment's own grant executes once; its hash is not reported yet.
+    const paid = await w.pay(order);
+    assert.equal(paid.refused, null, JSON.stringify(paid.refused));
+    assert.notEqual(paid.hash, otherTx.hash);
+
+    const before = paymentSnapshot(w, order);
+    assert.equal(before.nonceConsumptions, 0);
+
+    const reported = await postJson(w.h, `/portal/api/purchase/${order.id}/report`, reportBody(order, otherTx.hash));
+    assert.equal(reported.status, 200, JSON.stringify(reported.body));
+    assertNotPaid(reported.body, 'report');
+
+    const rechecked = await w.recheck(order);
+    assertNotPaid(rechecked, 'recheck');
+
+    const after = paymentSnapshot(w, order);
+    assert.deepEqual(after, before);
+    assert.equal(w.coordinates(order).verifiedAt, null);
+    assert.deepEqual(w.events(order, 'handoff_not_issued'), []);
+
+    // When the payment's own hash is reported later, it is accepted and settles the purchase.
+    const settled = await postJson(w.h, `/portal/api/purchase/${order.id}/report`, { token: order.token, txHash: paid.hash });
+    assert.equal(settled.status, 200, JSON.stringify(settled.body));
+    assert.equal(settled.body.status, 'settled_verified', JSON.stringify(settled.body));
+
+    const coords = w.coordinates(order);
+    assert.equal(coords.reportedTxHash, paid.hash);
+    assert.ok(coords.verifiedAt);
+    assert.equal(coords.amountOs, before.amountOs);
+    assert.equal(coords.expectedNonce, before.expectedNonce);
+    assert.equal(coords.observation.txHash, paid.hash);
+    assert.equal(coords.observation.observation.amountOs, before.amountOs);
+    assert.equal(coords.observation.txNonce, before.expectedNonce);
+
+    const status = await toolRaw(w.h, w.buyer.user, 'get_purchase_status', { operationId: order.id });
+    assert.equal(status.isError, undefined, JSON.stringify(status.content));
+    assert.equal(status.structuredContent.status, 'settled_verified');
+    assert.equal(status.structuredContent.reportedTxHash, paid.hash);
+    assert.equal(status.structuredContent.settlement.txHash, paid.hash);
   });
 }
