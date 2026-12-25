@@ -18,7 +18,7 @@ import { payable, paymentContent, sendCreate } from './signed-relay-world.mjs';
 
 export const CHAIN = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
 export const NETWORK = TP1_APPROVED_IDENTITY_RECORD.network;
-export const COPY_EVENT = 'payment_confirmed_copy';
+export const COPY_EVENT = 'payment_signed_copy_saved';
 export const digest = (value) => sha256Hex(canonicalize(value));
 
 export const grantRow = (db, operationId = 'purchase') => db.prepare(

@@ -5,7 +5,8 @@
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { sameWallet } from './signed-relay-request.mjs';
 
-export const CONFIRMED_PAYMENT_COPY_EVENT = 'payment_confirmed_copy';
+/** The event that holds the copy. Its name says that a signed copy is saved, not that the payment was sent or is on the chain. */
+export const CONFIRMED_PAYMENT_COPY_EVENT = 'payment_signed_copy_saved';
 
 const HASH = /^[a-f0-9]{64}$/;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;

@@ -418,16 +418,18 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     requireRelay(db.prepare(`UPDATE signed_relay_grants SET confirmed_hash=?, confirmed_canonical_hash=?
       WHERE capability_hash=? AND confirmed_hash IS NULL`).run(hash, canonical, grant.capability_hash).changes === 1);
     if (grant.kind === 'pay') {
-      saveConfirmedPaymentCopy({
-        db,
-        operationId: grant.operation_id,
-        capabilityHash: grant.capability_hash,
-        wallet: grant.wallet,
-        hash,
-        canonicalHash: canonical,
-        transaction,
-        now,
-      });
+      try {
+        saveConfirmedPaymentCopy({
+          db,
+          operationId: grant.operation_id,
+          capabilityHash: grant.capability_hash,
+          wallet: grant.wallet,
+          hash,
+          canonicalHash: canonical,
+          transaction,
+          now,
+        });
+      } catch { throw refusal('signed_relay_copy_unsaved'); }
     }
   }
 
