@@ -22,6 +22,8 @@ export const APPROVAL_CHALLENGE_PURPOSE = 'approve-purchase', APPROVAL_CHALLENGE
 /** The client's terminal statuses. Nothing here decides by this list: `operationIsOver` says when a purchase is finished. */
 export const PURCHASE_FINISHED_STATUSES = Object.freeze(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired',
   'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
+/** The statuses of a payment that may be out and has no result yet. With these the client's recheck only reads, until the payment is proven. */
+export const PAYMENT_OUT = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
 /** Every member of the client's service whose use of a handoff value after 24 hours was reviewed. */
 export const PURCHASE_SERVICE_MEMBERS = Object.freeze(['prepare', 'status', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
   'nativePaymentLaneRead', 'reportWalletResult', 'verifyDeal', 'verifyDealPassive', 'cancel', 'retireUnsentAgreementPlan', 'portalOperation', 'portalEvidence',

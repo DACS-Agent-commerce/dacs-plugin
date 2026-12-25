@@ -11,7 +11,7 @@ import { CAN_CONTINUE, earlierAttemptsOf, endingOf, isClientAnswer, KEPT, limitR
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
-import { PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
+import { PAYMENT_OUT, PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
 import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 import { createStartResume } from './start-resume.mjs';
 
@@ -672,7 +672,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
   const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock });
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
-  const asking = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
+  const asking = new Set(), paying = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
   function moveIdFor(purchaseId) {
     const { revision, moves = [] } = journal.liveView(), keys = ['anchor', 'payment'].map(s => JSON.stringify([purchaseId, s]));
     const open = moves.filter(m => m?.state === 'open' && keys.includes(m.key));
@@ -813,6 +813,15 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     });
   }
 
+  /** Read the chain again for the payment of a repeated purchase, then its journal and ledger. A failure changes nothing, and the view shows what is
+   * saved. While this process still pays for it, that step holds the lock and reads the result itself. */
+  async function recheckPayment(purchaseId) {
+    if (!paying.has(purchaseId)) await journal.withLock(async owner => {
+      await reconciliation.recheckPayments(owner, purchaseId);
+      await reconciliation.run(owner, { purchaseId });
+    }).catch(() => {});
+  }
+
   /** Whether the saved time of a purchase is over while it is open, or while an ended one still has an amount reserved. */
   const isOverdue = kept => approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && isKept(kept.id)));
 
@@ -838,6 +847,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
           return isKept(left.id, await mayBeReserved(left)) ? withKept(view) : view;
         }
       }
+      if (isKnown && PAYMENT_OUT.includes(known.status)) await recheckPayment(known.id);
       if (!isKnown) {
         requirePassword();
         await gates.beforeNew();
@@ -876,6 +886,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const started = await start(readers.operation(id));
         const after = readers.operation(id);
         if (started.outcome.class === 'progress' && after?.status === 'awaiting_approval' && after.state?.protocol?.agreement?.anchorReceipt && after.state?.protocol?.sellerReceipt) {
+          paying.add(id);
           return await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) });
         }
         return started;
@@ -884,7 +895,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const left = leftView(id, error) ?? (isKept(id) ? withKept(mapPurchaseView(readers.operation(id), { clientResult: error })) : null);
         if (left) return left;
         throw error;
-      }
+      } finally { paying.delete(id); }
     },
     async resume() { refuse('resume_unbuilt'); },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */

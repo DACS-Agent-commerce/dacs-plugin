@@ -46,7 +46,7 @@ const RPC_URL = 'https://rpc.example.invalid/';
 const DIRECTORY_ORIGIN = 'https://directory.example.invalid';
 const APPROVAL_ORIGIN = 'https://buyer.example.invalid';
 const SELLER_ORIGIN = 'https://seller.example.com';
-const LISTING_ID = 'fixture-report';
+const LISTING_ID = 'fixture-report', OTHER_LISTING_ID = 'fixture-second-report';
 const PASSPHRASE = 'TEST-factory-passphrase';
 const BLOCK_TWO_HASH = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
 const ENROLL_BLOCK = { height: 1200, blockHash: 'c'.repeat(64) };
@@ -141,10 +141,9 @@ async function createFactoryWorld(t, {
   t.mock.method(Date, 'now', clock.now);
   new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
 
-  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: START });
-  const locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
-  const listingAnchor = { kind: 'storage-program', locator };
-  const listings = new Map([[LISTING_ID, listing]]);
+  const listings = new Map([LISTING_ID, OTHER_LISTING_ID].map(listingId => [listingId, signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START })]));
+  const locatorOf = listingId => `stor-${sha256Hex(`${SELLER.claim} ${listingId} factory`).slice(0, 40)}`;
+  const listingAt = address => listings.get([...listings.keys()].find(id => locatorOf(id) === address));
   const blocks = [];
   const node = {
     nonce: 7,
@@ -156,6 +155,12 @@ async function createFactoryWorld(t, {
     broadcasts: 0,
     applied: [],
     proofs: [],
+    /** Puts the last transaction that the node took and did not show into a block, as `change` leaves it. */
+    include(change = signed => signed) {
+      const number = Math.max(node.height + 1, FIRST_BLOCK);
+      blocks.push({ signed: change(structuredClone(broadcastOf(node.applied.at(-1)))), number, timestamp: Math.floor(clock.now() / 1000) });
+      node.height = number;
+    },
   };
 
   const broadcastOf = data => data?.response?.data?.transaction ?? data;
@@ -169,7 +174,8 @@ async function createFactoryWorld(t, {
     const url = new URL(input?.url ?? input);
     const progLocator = url.pathname.split('/storage-program/')[1];
     if (progLocator) {
-      if (progLocator === locator) return reply(url, { success: true, storageAddress: locator, owner: SELLER.address, data: listing });
+      const listing = listingAt(progLocator);
+      if (listing) return reply(url, { success: true, storageAddress: progLocator, owner: SELLER.address, data: listing });
       const prog = blocks.map(programOf).find(({ storageAddress }) => storageAddress === progLocator);
       return reply(url, prog ?? { success: false }, prog ? 200 : 404);
     }
@@ -230,7 +236,8 @@ async function createFactoryWorld(t, {
     if (message === 'getNetworkParameters') return reply(url, accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }));
     if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
     if (message === 'getStorageProgram') {
-      if (data?.storageAddress === locator) return reply(url, accepted({ storageAddress: locator, owner: SELLER.address, data: listing }));
+      const listing = listingAt(data?.storageAddress);
+      if (listing) return reply(url, accepted({ storageAddress: data.storageAddress, owner: SELLER.address, data: listing }));
       return reply(url, accepted(null));
     }
     if (message === 'getParticipantEnrollmentProof') {
@@ -266,27 +273,18 @@ async function createFactoryWorld(t, {
 
   async function directoryFetch(input) {
     const url = new URL(input?.url ?? input);
+    const summaries = () => [...listings].map(([id, listing]) => listingRow(listing, {
+      anchor: { kind: 'storage-program', locator: locatorOf(id) },
+      catalogObservedAt: START - 3_600_000,
+      offering: { title: listing.offering.title },
+      pricing: { kind: 'fixed' },
+    }));
     if (url.pathname === `/api/dacs/sellers/${encodeURIComponent(SELLER.claim)}`) {
-      const summary = listingRow(listing, {
-        anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
-        offering: { title: listing.offering.title },
-        pricing: { kind: 'fixed' },
-      });
-      return reply(url, { identity: listing.seller.identity, reputation: {}, deals: [], listings: [summary] });
+      return reply(url, { identity: listings.get(LISTING_ID).seller.identity, reputation: {}, deals: [], listings: summaries() });
     }
-    if (url.pathname === `/api/dacs/listings/${LISTING_ID}/1` && url.searchParams.get('seller') === SELLER.claim) {
-      return reply(url, listing);
-    }
-    if (url.pathname === '/api/dacs/listings') {
-      const summary = listingRow(listing, {
-        anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
-        offering: { title: listing.offering.title },
-        pricing: { kind: 'fixed' },
-      });
-      return reply(url, { listings: [summary] });
-    }
+    const named = listings.get(/^\/api\/dacs\/listings\/([^/]+)\/1$/.exec(url.pathname)?.[1]);
+    if (named && url.searchParams.get('seller') === SELLER.claim) return reply(url, named);
+    if (url.pathname === '/api/dacs/listings') return reply(url, { listings: summaries() });
     return reply(url, { error: 'not_found' }, 404);
   }
 
@@ -371,7 +369,7 @@ async function createFactoryWorld(t, {
         }
       : stopWithClient;
 
-  const factory = createPurchaseFactory(purchaseConfig, {
+  const seams = {
     fetchImpl: ownerFetch,
     directoryFetchImpl: directoryFetch,
     chainFetchImpl: nodeFetch,
@@ -381,39 +379,49 @@ async function createFactoryWorld(t, {
     disconnect,
     stopWithClient: stopFn,
     exit: () => assert.fail('unexpected exit'),
-  });
+  };
+  const factory = createPurchaseFactory(purchaseConfig, seams);
   t.after(() => factory.close());
+  /** A further factory over the same files, node and Directory, with a client that is there. The seller answers over its connection from now on. */
+  async function anotherFactory() {
+    const settings = Object.freeze({ ...purchaseConfig }), next = createPurchaseFactory(settings, { ...seams, disconnect: new AbortController() });
+    t.after(() => next.close());
+    world.seller = await openSeller(portOf(settings));
+    return next;
+  }
 
-  const port = listingPortFor(purchaseConfig, { fetchImpl: ownerFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock });
-  const { binding, owner: transportOwner } = await port.ready();
-
-  const seller = createStartSeller({
-    party: SELLER,
-    listings,
-    binding,
-    currentLocal: transportOwner.currentLocal,
-    clock,
-    origin: SELLER_ORIGIN,
-    committed(jobId, anchored) {
-      const { data, storageAddress, metadata } = anchored.content.data[1];
-      const saved = {
-        hash: metadata.contentHash,
-        nativeAddress: storageAddress,
-        createHash: anchored.hash,
-        calls: {},
-        unread: false,
-        commitment: {
-          address: `dacs2:commitment:${jobId}`,
-          contentHash: sha256Hex(`commitment ${data.jobId}`),
-          signer: SELLER.claim,
-          committedAt: new Date(clock.now()).toISOString(),
-          anchored: { jobId, by: SELLER.claim },
-        },
-      };
-      doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
-    },
-  });
-  doubles.sellers.set(SELLER_ORIGIN, seller);
+  const portOf = settings => listingPortFor(settings, { fetchImpl: ownerFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock }), port = portOf(purchaseConfig);
+  async function openSeller(from) {
+    const { binding, owner: transportOwner } = await from.ready(), opened = createStartSeller({
+      party: SELLER,
+      listings,
+      binding,
+      currentLocal: transportOwner.currentLocal,
+      clock,
+      origin: SELLER_ORIGIN,
+      committed(jobId, anchored) {
+        const { data, storageAddress, metadata } = anchored.content.data[1];
+        const saved = {
+          hash: metadata.contentHash,
+          nativeAddress: storageAddress,
+          createHash: anchored.hash,
+          calls: {},
+          unread: false,
+          commitment: {
+            address: `dacs2:commitment:${jobId}`,
+            contentHash: sha256Hex(`commitment ${data.jobId}`),
+            signer: SELLER.claim,
+            committedAt: new Date(clock.now()).toISOString(),
+            anchored: { jobId, by: SELLER.claim },
+          },
+        };
+        doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
+      },
+    });
+    doubles.sellers.set(SELLER_ORIGIN, opened);
+    return opened;
+  }
+  const seller = await openSeller(port);
   t.after(() => {
     doubles.sellers.delete(SELLER_ORIGIN);
     doubles.agreements.clear();
@@ -421,7 +429,8 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild, asked: () => asked };
+  const world = { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild, anotherFactory, asked: () => asked, advance(ms) { offset += ms; } };
+  return world;
 }
 
 /** Once the seller has the recorded order, the node names no network fee. So the payment step stops before its page, and the purchase stays open. */
@@ -517,6 +526,135 @@ for (const [name, change] of Object.entries({
     assert.deepEqual(amounts().find(([, stage]) => stage === 'payment'), kept);
   });
 }
+
+const UNKNOWN_PAYMENT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
+/** Everything that left this wallet: message signatures, transaction signatures, confirm requests and broadcasts. */
+const leftWallet = w => [w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts];
+const paymentMarkOf = (w, purchaseId) => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).entries[purchaseId].payment;
+/** A purchase whose payment was sent once and has no result. `change` runs on the page of the exact payment, `onSent` right after the send. */
+async function buyUnconfirmed(t, { change = node => { node.mode = 'hidden'; }, onSent = () => {} } = {}) {
+  const w = await createFactoryWorld(t, { answer({ number, node }) { if (number === 4) change(node); return 'approve'; }, onBroadcast(node) { if (node.broadcasts === 2) onSent(w); } });
+  const { adapter } = await w.factory.get(), first = await settle(adapter.buy(w.request)), purchaseId = first.value?.purchaseId;
+  await Promise.allSettled(w.visits);
+  assert.ok(UNKNOWN_PAYMENT.includes(first.value?.status), inspect(first));
+  assert.deepEqual([w.sigs.transactions, w.node.broadcasts, paymentMarkOf(w, purchaseId)], [2, 2, 'issued']);
+  return { w, adapter, purchaseId, sent: leftWallet(w) };
+}
+/** The purchase is shown as paid, its amount counts once and its wallet is free, with nothing signed or sent for it since `sent`. */
+async function assertPaidOnce({ w, purchaseId, sent }, adapter) {
+  const view = await adapter.status(purchaseId), rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === purchaseId && row.stage === 'payment');
+  assert.deepEqual([view.status, view.outcome.code, paymentMarkOf(w, purchaseId)], ['settled_verified', 'settled_verified', 'done'], JSON.stringify(view));
+  assert.deepEqual([rows.length, rows[0].settlements.length, rows[0].settlements[0].retained], [1, 1, rows[0].parts], 'the whole amount stays counted, once');
+  assert.deepEqual(leftWallet(w), sent, 'nothing was signed or sent again');
+}
+/** The purchase stays unknown with its whole amount, nothing is signed or sent, and no other purchase starts. */
+async function assertStaysHeld({ w, purchaseId, sent }, adapter) {
+  const view = await adapter.status(purchaseId), pages = w.links.length, kept = w.budgetLedger().keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment');
+  assert.ok(UNKNOWN_PAYMENT.includes(view.status), JSON.stringify(view));
+  assert.deepEqual([view.outcome.class, paymentMarkOf(w, purchaseId), kept.released, kept.remaining], ['unknown', 'issued', false, kept.parts]);
+  const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
+  assert.deepEqual([next.code, next.error?.details?.blockingPurchaseId], ['purchase_wallet_blocked', purchaseId], inspect(next));
+  assert.deepEqual([leftWallet(w), w.links.length], [sent, pages], 'nobody was asked, and nothing was signed or sent');
+}
+async function assertNextIsPaid({ w, sent }, adapter) {
+  w.node.mode = 'answer';
+  const next = await settle(adapter.buy({ ...w.request, listingId: OTHER_LISTING_ID }));
+  await Promise.allSettled(w.visits);
+  assert.deepEqual([next.code, next.value?.status], [null, 'settled_verified'], inspect(next));
+  assert.deepEqual(leftWallet(w).slice(1), sent.slice(1).map(count => count + 2), 'one order record and one payment more');
+}
+
+for (const [name, setup] of Object.entries({
+  'the node shows late': {},
+  'was sent without an answer of the node': { change: node => { node.mode = 'lost'; } },
+  'was sent right before the client left': { onSent: w => w.disconnect.abort() },
+})) {
+  test(`a payment that ${name} is confirmed at the next start, and the next purchase goes through`, async t => {
+    const bought = await buyUnconfirmed(t, setup), { w } = bought;
+    await w.factory.close();
+    w.node.include();
+    const { adapter } = await (await w.anotherFactory()).get();
+    await assertPaidOnce(bought, adapter);
+    assert.deepEqual(w.seller.requests, [], 'the start sent the seller nothing');
+    await assertNextIsPaid(bought, adapter);
+  });
+}
+
+test('a payment that the node shows after the approved time is still confirmed at the next start, and the seller is sent nothing', async t => {
+  const bought = await buyUnconfirmed(t), { w } = bought;
+  await w.factory.close();
+  w.advance(25 * 3_600_000);
+  w.node.include();
+  const { adapter } = await (await w.anotherFactory()).get();
+  await assertPaidOnce(bought, adapter);
+  assert.deepEqual(w.seller.requests, []);
+});
+
+test('a repeat while the payment is being sent answers at once and signs and sends nothing', async t => {
+  let repeat = null, isOpen = true;
+  const { w, purchaseId } = await buyUnconfirmed(t, { onSent(world) { repeat = settle(world.factory.get().then(({ adapter }) => adapter.buy(world.request))).then(answer => ({ ...answer, isFirstOpen: isOpen })); } });
+  isOpen = false;
+  const { value, isFirstOpen } = await repeat;
+  assert.deepEqual([value?.purchaseId, value?.outcome.class, isFirstOpen], [purchaseId, 'unknown', true]);
+  assert.deepEqual(leftWallet(w).slice(1), [2, 2, 2]);
+});
+
+for (const [name, setup] of Object.entries({
+  'the node shows late': {},
+  'was sent without an answer of the node': { change: node => { node.mode = 'lost'; } },
+})) {
+  test(`a payment that ${name} is confirmed by a repeat of its purchase, and the next purchase goes through`, async t => {
+    const bought = await buyUnconfirmed(t, setup), { w, adapter } = bought, early = await adapter.buy(w.request);
+    assert.deepEqual([early.purchaseId, early.outcome.class], [bought.purchaseId, 'unknown'], JSON.stringify(early));
+    await assertStaysHeld(bought, adapter);
+    w.node.include();
+    const requests = w.seller.requests.length, view = await adapter.buy(w.request);
+    assert.deepEqual([view.purchaseId, view.status], [bought.purchaseId, 'settled_verified'], JSON.stringify(view));
+    // The client tells the seller of a proven payment, as after a payment that is confirmed in its own call. The wallet signs nothing for that.
+    assert.deepEqual(w.seller.requests.slice(requests), [DACS_SELLER_HTTP_PATHS.payments]);
+    await assertPaidOnce(bought, adapter);
+    await assertNextIsPaid(bought, adapter);
+  });
+}
+
+test('a payment that is still not in a block, or cannot be read, stays held at a start, and a later start confirms it', async t => {
+  const bought = await buyUnconfirmed(t), { w } = bought;
+  await w.factory.close();
+  const early = await w.anotherFactory();
+  await assertStaysHeld(bought, (await early.get()).adapter);
+  await early.close();
+  w.node.include();
+  w.node.onMessage = message => { if (['getTransactionStatus', 'getTxByHash'].includes(message)) throw new TypeError('fetch failed'); };
+  const unread = await w.anotherFactory();
+  await assertStaysHeld(bought, (await unread.get()).adapter);
+  await unread.close();
+  w.node.onMessage = null;
+  const { adapter } = await (await w.anotherFactory()).get();
+  await assertPaidOnce(bought, adapter);
+  await assertNextIsPaid(bought, adapter);
+});
+
+test('another transaction at the nonce of an unconfirmed payment proves nothing: the purchase is not shown as paid and its wallet stays held', async t => {
+  const bought = await buyUnconfirmed(t), { w, purchaseId } = bought, other = 'ab'.repeat(32);
+  w.node.include(signed => ({ ...signed, hash: other }));
+  assert.equal((await bought.adapter.buy(w.request)).outcome.class, 'unknown');
+  await assertStaysHeld(bought, bought.adapter);
+  await w.factory.close();
+  const { adapter, readers } = await (await w.anotherFactory()).get();
+  await assertStaysHeld(bought, adapter);
+  assert.equal(JSON.stringify([readers.operation(purchaseId), readers.history(purchaseId)]).includes(other), false, 'the other hash is saved nowhere');
+});
+
+test('two processes that start at once confirm a late payment once', async t => {
+  const bought = await buyUnconfirmed(t), { w } = bought;
+  await w.factory.close();
+  w.node.include();
+  const start = () => w.inChild({ jobs: [{ direct: true }] }), answers = (await Promise.all([start(), start()])).map(([[{ answer }]]) => answer.code);
+  assert.ok(answers.includes(null) && answers.every(code => [null, 'journal_locked'].includes(code)), inspect(answers));
+  const { adapter } = await (await w.anotherFactory()).get();
+  await assertPaidOnce(bought, adapter);
+  await assertNextIsPaid(bought, adapter);
+});
 
 test('factory.get() builds to completion and factory.close() closes every opened resource so a fresh factory can reopen', async t => {
   const w = await createFactoryWorld(t);

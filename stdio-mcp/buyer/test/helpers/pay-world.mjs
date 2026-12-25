@@ -328,7 +328,7 @@ export async function createPayWorld(t, {
   }));
   const walletIdentity = { ...record, address };
   rawReconciliation = createReconciliation({
-    journal, ledger, lane, readers: reconcilePorts, settlementEvidence, service: rawService ?? service, accountId: built.accountId,
+    journal, ledger, lane, readers: reconcilePorts, settlementEvidence, service: rawService ?? service, accountId: built.accountId, tokenOf: readers.token,
     walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
   });
   await journal.withLock(owner => rawReconciliation.run(owner));

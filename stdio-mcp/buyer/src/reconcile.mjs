@@ -10,7 +10,7 @@ import {agreementRequestHash} from '@kynesyslabs/dacs-client';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {closeSlots, endClaim, operationIsOver} from './approval-records.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
-import {paymentIssued} from './purchase-store.mjs';
+import {PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
 
 /** How often one run decides about a stage while newer client events or journal writes keep overtaking it. */
@@ -227,8 +227,11 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  *   dispatch records of the wallet. A claim from before this process is released only if they show no started request. `stopped()` is asked
  *   before the first save, and any answer but false leaves the order record as it is.
  * - readAgreementDelivery(request) is what that client asks before it gives up a plan. It names a request only while `release` ends it.
+ * - recheckPayments(owner, purchaseId?) lets the client read the chain again for each payment, or that one, that was claimed and has no result.
+ *   The client looks only for the hash that it or the wallet's own journal saved, and signs and sends no transaction. A read that fails
+ *   changes nothing here. It resolves nothing: `run` then decides from what the client saved. It needs `service` and `tokenOf(purchaseId)`.
  */
-export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, walletRecords, stopped} = {}) {
+export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, tokenOf, walletRecords, stopped} = {}) {
   requirePorts({journal, ledger, lane, readers});
   const parts = evidenceParts.get(settlementEvidence);
   if (parts?.journal !== journal || parts.ledger !== ledger) throw invalidPorts();
@@ -291,6 +294,16 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     try { await service.retireUnsentAgreementPlan(request); } finally { ending = null; }
     await save(section => closeSlots(section, {purchaseId, approval: 1, closedRevision: journal.liveView().revision + 1}));
     return true;
+  }
+
+  async function recheckPayments(owner, purchaseId) {
+    const {useIntents} = journal.approvalView(owner);
+    for (const id of purchaseId === undefined ? Object.keys(useIntents) : [purchaseId]) {
+      try {
+        if (useIntents[id]?.['2:payment']?.writeState !== 'issued' || !PAYMENT_OUT.includes(readers.operation(id)?.status)) continue;
+        await service.protocolRecheck({operationId: id, token: tokenOf(id)});
+      } catch { /* The payment stays as it was saved. The next start or repeat asks again. */ }
+    }
   }
 
   /** Decides about one stage with its wallet history open. Answers the step that keeps it open, or null. Unless `matched` it only looks. */
@@ -420,5 +433,5 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (step) throw incomplete(step);
     if (named) served = true;
   }
-  return Object.freeze({run, requireReconciled, heldStep, release, readAgreementDelivery});
+  return Object.freeze({run, requireReconciled, heldStep, release, readAgreementDelivery, recheckPayments});
 }

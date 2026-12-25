@@ -258,7 +258,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
   // Without `realReconciliation` nothing is read back or held at the start. The end of a step still releases through the real one.
   const walletRecords = realHistoryPort ? createWalletRecords({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : async () => [];
-  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, walletRecords, stopped: () => stopReason !== null });
+  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, tokenOf: built.readers.token, walletRecords, stopped: () => stopReason !== null });
   let openBuys = 0;
   // This world ends with the Start: in each `buy` of its buyer the step frame of the payment is cut off before it does anything.
   const cutPayEntry = id => {
