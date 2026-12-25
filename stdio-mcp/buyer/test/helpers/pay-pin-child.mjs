@@ -1,7 +1,7 @@
 // Child process for the payment identity-pin check over a real stdio server restarted on an already-anchored purchase.
 // Reads the substituted network record named by DACS_TEST_PIN_RECORD via the existing pin-record-hook.mjs.
 import './pin-record-hook.mjs';
-import { chmodSync, cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock } from 'node:test';

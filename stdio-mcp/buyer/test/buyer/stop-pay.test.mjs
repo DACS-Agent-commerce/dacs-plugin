@@ -294,7 +294,8 @@ describe('payment event order and step registration checks', () => {
     const { world, anchored } = await openPayBarrierFromTemplate(t, await getTpl(), {
       wrapWalletFor(real, lockOwner, step) {
         if (step.approval === 2) {
-          const { stillCovers: _dropped, ...without } = step;
+          const without = { ...step };
+          delete without.stillCovers;
           return real(lockOwner, without);
         }
         return real(lockOwner, step);

@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { doubles } from './purchase-doubles.mjs';
-import { adapterClient } from './start-client.mjs';
 
 process.env.NODE_ENV = 'test';
 process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
@@ -15,7 +14,7 @@ await import('./activation-hook.mjs');
 const {
   createDemDeliveryContextRouteCaller, createDevnetNativeCommitmentCapability, createNativePaymentEvidenceConsumer,
   createPurchaseOperations, createSourceDemoSellerTransport, OperationError, PAID_WRITE_FEE_CEILING_OS,
-  paymentFeeCeilingOs, verifyDealPassive,
+  verifyDealPassive,
 } = await import('@kynesyslabs/dacs-client');
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
 const { composeNodeWalletSession, createNodeTransportOwner, demosNetworkBindingId } = await import('@kynesyslabs/dacs-client/node-wallet');
