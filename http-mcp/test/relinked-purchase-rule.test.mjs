@@ -36,7 +36,21 @@ test('after the same wallet is linked again the cancel passes only with an activ
     await refuses(w, order, CHANGED);
     put(row.delivery_id);
   });
-  await t.test('the same purchase with its row recovered and its ids unchanged', async () => { assert.equal((await cancel(w, order)).cancelled, true); });
+  // A saved pause refuses this cancel only on a purchase that a restart holds.
+  w.h.app.db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'TEST')").run(order.id, new Date().toISOString());
+  await t.test('the same purchase with its row recovered and its ids unchanged, paused and not held', async () => { assert.equal((await cancel(w, order)).cancelled, true); });
+});
+
+test('a request that is fetched while the cancel of a held purchase waits under a new link refuses it with the code of the hold', async (t) => {
+  const w = await startToDeliveryWorld(t), order = await w.issued('first'), expected = await newLink(w, 'after');
+  let left = null;
+  w.hooks.beforeSource = async () => {
+    w.h.app.db.prepare("UPDATE agreement_create_deliveries SET state = 'claimed', journal_capability_hash = ?, claimed_at = ? WHERE operation_id = ?").run('ab'.repeat(32), new Date().toISOString(), order.id);
+    left = [w.purchase(order), w.history(order), w.recovery(order), outside(w)];
+  };
+  await assert.rejects(cancel(w, order), { code: expected });
+  assert.equal(expected, HELD);
+  assert.deepEqual([w.purchase(order), w.history(order), w.recovery(order), outside(w)], left);
 });
 
 test('a purchase that a restart holds because its ids had changed is not cancelled under a new link of the wallet', async (t) => {
@@ -50,12 +64,24 @@ test('a purchase that a restart holds because its ids had changed is not cancell
   assert.equal((await cancel(w, order)).cancelled, true, 'the next restart names the new link alone');
 });
 
-test('the delivery of a paid purchase is checked under a new link only while its recovery row is open', async (t) => {
-  const w = await startToDeliveryWorld(t), { order } = await paidOrder(w), recheck = async () => { const { status, body } = await w.route(order, 'protocol/recheck'); return [status, body.error]; };
+test('the delivery of a paid purchase is checked under a new link only while its recovery row is open and its payment is verified', async (t) => {
+  const w = await startToDeliveryWorld(t), { order } = await paidOrder(w), { db } = w.h.app, recheck = async () => { const { status, body } = await w.route(order, 'protocol/recheck'); return [status, body.error]; };
+  const refused = async () => { const before = await w.saved(), quiet = outside(w); assert.deepEqual(await recheck(), [409, CHANGED]); assert.deepEqual([await w.saved(), outside(w)], [before, quiet]); };
   await newLink(w);
   assert.equal((await recheck())[0], 200);
+  await t.test('not beside a status from before the payment was settled', async () => {
+    const set = db.prepare('UPDATE operations SET status = ? WHERE id = ?');
+    set.run('payment_uncertain', order.id);
+    await refused();
+    set.run('settled_verified', order.id);
+  });
+  await t.test('not without the time at which the payment was verified', async () => {
+    const { at } = db.prepare('SELECT verified_at AS at FROM write_coordinates WHERE operation_id = ?').get(order.id), set = db.prepare('UPDATE write_coordinates SET verified_at = ? WHERE operation_id = ?');
+    set.run(null, order.id);
+    await refused();
+    set.run(at, order.id);
+  });
+  assert.equal((await recheck())[0], 200);
   writeState(w, order, 'terminal');
-  const before = await w.saved(), quiet = outside(w);
-  assert.deepEqual(await recheck(), [409, CHANGED]);
-  assert.deepEqual([await w.saved(), outside(w)], [before, quiet]);
+  await t.test('not once its recovery row ended', refused);
 });
