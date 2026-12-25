@@ -18,7 +18,7 @@ const REFUSED = [503, 'not_configured'];
 async function world(t, build = null) {
   const relay = { build }, base = { ...installedClient, createKeylessSignedRelayTransport: options => (relay.build ?? installedClient.createKeylessSignedRelayTransport)(options) };
   const w = await releaseWorld(t, { settings: { intentApproval: 'on' }, base });
-  return { w, relay, relayLog: () => w.h.logs.map(line => JSON.parse(line)).filter(line => line.event.startsWith('signed_relay')) };
+  return { w, relay, relayLog: () => w.h.logs.map(line => JSON.parse(line, (key, value) => (key === 'at' ? undefined : value))).filter(line => line.event.startsWith('signed_relay')) };
 }
 const prepare = (w, buyer) => toolRaw(w.h, buyer.user, 'prepare_purchase', { listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey: 'relay-order-1', protocol: OFFLINE_AGREEMENT_MODE });
 
@@ -31,7 +31,7 @@ test('a server that cannot build its signed relay prepares no purchase, and logs
   };
   for (const [name, [build, code]] of Object.entries(failures)) await t.test(name, async t => {
     const { w, relayLog } = await world(t, build), buyer = await w.linkBuyer(), before = await w.saved();
-    assert.deepEqual(relayLog().map(({ at, ...line }) => line), [{ level: 'warn', event: 'signed_relay_unavailable', cause: code }, { level: 'warn', event: 'signed_relay_admission_unavailable' }]);
+    assert.deepEqual(relayLog(), [{ level: 'warn', event: 'signed_relay_unavailable', cause: code }, { level: 'warn', event: 'signed_relay_admission_unavailable' }]);
     assert.ok(!w.h.logs.some(line => line.includes(KEY)), 'no address and no key');
     const answer = await prepare(w, buyer);
     assert.deepEqual([answer.isError, answer.content[0].text.includes('not_configured')], [true, true], answer.content[0].text);

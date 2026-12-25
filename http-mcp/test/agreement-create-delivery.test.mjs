@@ -775,7 +775,7 @@ test('app retirement after an issued client handoff leaves the same buyer fenced
     planned: issued.nonce, wallet: w.wallet.address });
 });
 
-async function checkRetiredWriter(t, w, { token, capability, planned, wallet }) {
+async function checkRetiredWriter(t, w, { token, capability, wallet }) {
   const { journal } = held;
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
   const origin = await mountEvidence(t, { ...w, journal, recorder,
@@ -893,7 +893,7 @@ test("binding a Start moves the row's Start id with the delivery in one transact
 
 test('delivery.retire called directly with a started history and the whole proof stays pending-retirement', async t => {
   const w = worldFor(t);
-  const { lane, planned, deliveryId } = await seedNeverSigned(w);
+  const { lane, deliveryId } = await seedNeverSigned(w);
   const result = w.delivery.retire({ operationId: 'purchase', hash: null, history: startedHistory, lane,
     proof: spentProof(w.db) });
   assert.deepEqual(result, { state: 'pending-retirement' });

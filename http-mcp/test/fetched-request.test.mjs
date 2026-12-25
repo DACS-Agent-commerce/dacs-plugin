@@ -112,7 +112,7 @@ test('an answer of the node that does not prove both parts keeps the purchase he
     'the transaction carries the request': spent({}, { content: { data: requested.data } }),
     'the transaction was read under another hash': spent({ getTxByHash: tx => ({ ...tx, hash: 'c'.repeat(64) }) }),
     'the transaction is not confirmed': spent({ getTxByHash: tx => ({ ...tx, status: 'pending' }) }),
-    'the transaction has no block': spent({ getTxByHash: ({ blockNumber: _, ...tx }) => tx }),
+    'the transaction has no block': spent({ getTxByHash: tx => ({ ...tx, blockNumber: undefined }) }),
     'the transaction is gone': spent({ getTxByHash: () => null }),
     'the signature is of another kind': spent({ getTxByHash: tx => ({ ...tx, signature: { ...tx.signature, type: 'falcon' } }) }),
     'the result of its block is not recorded yet': spent({ getTransactionStatus: answer => ({ ...answer, checkedThroughBlock: 15, resultCommittedInBlock: null }) }),
