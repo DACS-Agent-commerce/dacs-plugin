@@ -613,8 +613,10 @@ function sellerWrites(operatorState,present,sellers,buyers,stateRoots,purchases,
 }
 // networkInfo is the configured node's getNetworkInfo answer, when the caller
 // has one; it only decides how a retained failed transfer's signature is checked.
-export function opsHealth({databasePath,operatorState=null,logPath=null,now=Date.now(),recentHours=24,limit=100,thresholds={},networkInfo=null}={}) {
+// logTail lets a caller pass a pre-read readLogTail result so piped logs are read once.
+export function opsHealth({databasePath,operatorState=null,logPath=null,logTail,now=Date.now(),recentHours=24,limit=100,thresholds={},networkInfo=null}={}) {
   if(!Number.isSafeInteger(now)||now<0||!Number.isSafeInteger(limit)||limit<1||limit>10000||!Number.isFinite(recentHours)||recentHours<=0)fail();
+  if(logTail!==undefined&&logTail!==null&&(typeof logTail!=='object'||typeof logTail.text!=='string'))fail();
   for(const [key,value] of Object.entries(thresholds))if(!Object.hasOwn(STAGE_THRESHOLDS,key)||!Number.isSafeInteger(value)||value<1)fail();
   const configured={...STAGE_THRESHOLDS,...thresholds};
   // Every selected file set is validated, and every directory holding live
@@ -633,7 +635,7 @@ export function opsHealth({databasePath,operatorState=null,logPath=null,now=Date
       stateRoots.push(...fileSet(path).roots);present.push(source);
     }
   }
-  const {rows,legacyPublications}=readPurchases(databasePath,now,stateRoots),tail=logPath?readLogTail(logPath):null,logged=tail?purchaseTimeline(tail.text,{truncated:tail.truncated}):new Map();
+  const {rows,legacyPublications}=readPurchases(databasePath,now,stateRoots),tail=logTail!==undefined?logTail:(logPath?readLogTail(logPath):null),logged=tail?purchaseTimeline(tail.text,{truncated:tail.truncated}):new Map();
   // An unresolved write attempt alerts at once, on any stage (expired,
   // cancelled and completed included), until a resolving attempt. The unknown
   // payment stages are never terminal and keep their thresholds. Possible

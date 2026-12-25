@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { createOperationStore } from '../src/operations.mjs';
 import { formatOpsHealth, opsHealth } from '../src/ops/health.mjs';
 import { MAX_TIMELINE_LOG_BYTES } from '../src/ops/purchase-timeline.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { ACTIVE, INACTIVE, exitWith, health, sha, stateWith, withTransfer } from './helpers/health-signature-world.mjs';
+import { ACTIVE, INACTIVE, exitWith, health, node, sha, stateWith, withTransfer } from './helpers/health-signature-world.mjs';
 
 const UNREADABLE = /could not read valid state/;
 const at = Date.parse('2026-11-01T12:00:00Z');
@@ -163,4 +163,41 @@ test('ops health reports a truncated server log without changing healthy, stuck 
   const withoutLog = opsHealth({ databasePath: s.databasePath, operatorState: s.state, now: at });
   assert.equal(withoutLog.logTruncated, undefined);
   assert.doesNotMatch(formatOpsHealth(withoutLog), /^server log:/m);
+});
+
+test('ops health reads a piped server log once even when it queries the node for a retained transfer', async (t) => {
+  const s = withTransfer(t, ACTIVE);
+  const logPath = join(s.state, 'pipe.log');
+  const now = Date.now();
+  const oldLine = `${JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_old', timestampMs: now - 2000, step: 'sign', phase: 'complete', pad: 'x'.repeat(2000) })}\n`;
+  const count = Math.ceil((MAX_TIMELINE_LOG_BYTES + 4096) / oldLine.length);
+  const stageLine = `${JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_AAAAAAAAAAAAAAAA', timestampMs: now - 1000, step: 'stage-change', phase: 'complete', stage: 'cancelled' })}\n`;
+  writeFileSync(logPath, oldLine.repeat(count) + stageLine);
+
+  const server = await node(ACTIVE);
+  t.after(() => server.close());
+  const bin = new URL('../bin/dacs-ops-health.mjs', import.meta.url).pathname;
+  const env = { ...process.env, NODE_OPTIONS: '', DACS_CHAIN_RPC_URL: server.url };
+
+  const runPipe = (extraArgs) => new Promise((resolve, reject) => {
+    const child = spawn('sh', ['-c', 'file="$1"; node="$2"; bin="$3"; db="$4"; state="$5"; shift 5; cat "$file" | "$node" "$bin" --database "$db" --operator-state "$state" --log /dev/stdin "$@"', 'sh', logPath, process.execPath, bin, s.databasePath, s.state, ...extraArgs], { env });
+    let stdout = '', stderr = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('piped health command timed out')); }, 10000);
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+    child.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+  });
+
+  const jsonRun = await runPipe(['--json']);
+  assert.equal(jsonRun.status, 0, jsonRun.stderr);
+  const parsed = JSON.parse(jsonRun.stdout);
+  assert.equal(parsed.healthy, true);
+  assert.equal(parsed.logTruncated, true);
+  assert.equal(parsed.purchases[0].timeline.some((event) => event.source === 'server-log'), true);
+
+  const plainRun = await runPipe([]);
+  assert.equal(plainRun.status, 0, plainRun.stderr);
+  assert.match(plainRun.stdout, /^server log: older purchase lines were not read$/m);
+  assert.match(plainRun.stdout, /source=server-log/);
 });
