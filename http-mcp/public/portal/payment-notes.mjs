@@ -6,6 +6,11 @@ const keyOf = (id) => `dacs:payment:${id}`;
 
 // The bytes left the wallet when its confirm request started, so only these records show that they never did.
 const KEPT = new Set(['signing-started', 'signed', 'signed-held', 'confirm-started', 'confirm-withheld']);
+const isNonce = (value) => (typeof value === 'string' && value.length > 0) || (Number.isSafeInteger(value) && value >= 0);
+const isTxHash = (value) => value === null || (typeof value === 'string' && value.length > 0);
+const isNote = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  && Object.hasOwn(value, 'nonce') && isNonce(value.nonce)
+  && Object.hasOwn(value, 'txHash') && isTxHash(value.txHash);
 /** Whether the wallet's record of a payment it started to sign proves that the payment never left the wallet. An empty record proves nothing. */
 export const neverLeftWallet = (kinds) => ['signing-started', 'signed'].includes(kinds[0]) && kinds.every((kind) => KEPT.has(kind))
   && (!kinds.includes('confirm-started') || kinds.includes('confirm-withheld'));
@@ -14,11 +19,24 @@ export const neverLeftWallet = (kinds) => ['signing-started', 'signed'].includes
 export function createPaymentNotes(storage, locks) {
   // Holds the note for this page when the browser refuses to save it.
   const held = new Map();
+  function readSaved(id) {
+    let raw;
+    try { raw = storage().getItem(keyOf(id)); } catch { return { missing: true }; }
+    if (raw === null) return { missing: true };
+    try {
+      const value = JSON.parse(raw);
+      return isNote(value) ? { note: value } : { damaged: true };
+    } catch {
+      return { damaged: true };
+    }
+  }
   function saved(id) {
-    try { return JSON.parse(storage().getItem(keyOf(id))); } catch { return null; }
+    const entry = readSaved(id);
+    return entry.damaged ? { nonce: null, txHash: null } : (entry.note ?? null);
   }
   const read = (id) => saved(id) ?? held.get(id) ?? null;
   function write(id, note) {
+    if (readSaved(id).damaged) return;
     held.set(id, note);
     try { storage().setItem(keyOf(id), JSON.stringify(note)); } catch { /* This page still holds it. */ }
   }
