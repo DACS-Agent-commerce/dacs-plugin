@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import './helpers/lift-purchase-hold.mjs';
-import { WALLET_RELEASE_STATES, purchaseEndedText, walletReleaseText } from '../src/sdk/purchase-refusals.mjs';
+import { WALLET_RELEASE_STATES, outcomeUnknownText, purchaseEndedText, walletReleaseText } from '../src/sdk/purchase-refusals.mjs';
 
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { PURCHASE_LIMITS } = await import('../src/config.mjs');
@@ -75,6 +75,29 @@ test('no sentence about a wallet that stays locked sends the buyer to another wa
   const kept = WALLET_RELEASE_STATES.filter(state => state !== 'free').map(state => walletReleaseText({ state, purchaseId: 'pur_TEST' }));
   assert.equal(kept.length, 7);
   for (const text of [...ended, ...kept]) assert.doesNotMatch(text, /(?:new|another|different) wallet/i);
+});
+
+test('a cancel from the chat of a purchase that ran out says what is not known only when a wallet fetched its request', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), runOut = ({ operationId }) => w.h.app.db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + PAST).toISOString(), operationId);
+  const cancel = async ({ operationId }) => {
+    const { isError, content, structuredContent } = await toolRaw(w.h, buyer.user, 'cancel_wallet_handoff', { operationId });
+    return { isError: isError === true, text: content.map(part => part.text).join('\n'), answer: structuredContent };
+  };
+  const unfetched = await strandedAgreement(w, buyer);
+  runOut(unfetched);
+  const refused = await cancel(unfetched);
+  assert.equal(refused.isError, true);
+  assert.doesNotMatch(refused.text, /It is not known whether/);
+
+  const fetched = await strandedAgreement(w, buyer, { read: null });
+  assert.equal(fetchRequest(w, buyer, fetched).delivery.state, 'claimed');
+  runOut(fetched);
+  const before = wireCounts(w);
+  assert.deepEqual(await cancel(fetched), { isError: false, text: `Not cancelled: ${outcomeUnknownText(fetched.operationId)}`,
+    answer: { operationId: fetched.operationId, status: 'agreement_pending', cancelled: false } });
+  assert.deepEqual(wireCounts(w), before);
+  assert.equal(w.stored(buyer, fetched).status, 'expired');
+  assert.equal(await stageOf(fetched), 'handoff-issued', 'the wallet stays held');
 });
 
 test('an Agreement that was handed to the wallet stays locked, and cancel and prepare name that purchase', async t => {

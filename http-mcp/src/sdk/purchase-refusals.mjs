@@ -43,19 +43,24 @@ export function paymentStatusText({ status, outcome, held = false }) {
 /** Returns the text of a cancel that leaves the payment open: the client's own sentence for a payment that it keeps held. */
 export const paymentKeptText = id => `Not cancelled: nothing shows that this payment was never sent. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
 
-/** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */
-export const outcomeUnknownText = (id, place = 'This page') => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+/** Returns the text of a purchase whose time to approve is over while a wallet may have its request. */
+export const outcomeUnknownText = (id) => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
 
-/** Returns the text of a purchase whose payment lane is unknown. `place` shows the result. */
-export const paymentOutcomeUnknownText = (id, place = 'This page') => `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+/** Returns the text of a purchase whose payment lane is unknown. */
+export const paymentOutcomeUnknownText = (id) => `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}.`;
 
 /** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
-export const deliveryOpenText = (id, { place = 'on this page', held = false } = {}) => `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${held ? 'This server has paused deliveries.' : `Check again ${place} to go on with the delivery.`}`;
+export const deliveryOpenText = (id, { place = 'on this page', held = false, stopped = false, paused = false } = {}) => {
+  const next = held || stopped ? 'This server has paused deliveries.'
+    : paused ? `Deliveries are paused for this purchase. Use “Re-check DACS steps” ${place} to go on with the delivery.`
+    : `Check again ${place} to go on with the delivery.`;
+  return `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${next}`;
+};
 
 /** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
 /** The text when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. `recordMayCome`: its order record can still be found by a check. */
-export const withdrawnFetchedText = ({ recordMayCome }) => `This purchase cannot go on, and the wallet that fetched its request stays locked for it.${recordMayCome ? ' If its order record is on the chain, cancel the purchase and check it again: that frees the wallet.' : ''}`;
+export const withdrawnFetchedText = ({ recordMayCome }) => `This purchase cannot go on, and the wallet that fetched its request stays locked for it.${recordMayCome ? ' If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.' : ''}`;
 /** The text when a withdrawal comes while no wallet fetched the saved Agreement request. It names only the steps that are open. */
 export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase cannot go on. No wallet fetched its request.${pathHeld ? '' : held ? ' Say No on its page: that ends it.'
   : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;

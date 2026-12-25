@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
 
 const { transaction } = await import('../src/store/database.mjs');
-const { confirmedCopyMatchesChain, executedPaymentMatches, osString, saveConfirmedPaymentCopy } = await import('../src/wallet/confirmed-payment-copy.mjs');
+const { confirmedCopyMatchesChain, executedPaymentMatches, osString, resultRecorded, saveConfirmedPaymentCopy } = await import('../src/wallet/confirmed-payment-copy.mjs');
 const { createConfirmedCopyReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { OTHER_WALLET } = await import('./helpers/relay-world.mjs');
 const { payable, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
@@ -90,6 +90,27 @@ test('a payment settles from its copy only once the result of its block is recor
   const { reader } = await buildChainReader(s, { transactionStatus: async () => { throw new Error('the node did not answer'); } });
   assert.deepEqual(await reader.observePurchaseTransfer(hash), UNVERIFIED);
   await assert.rejects(buildChainReader(s, { transactionStatus: null }), TypeError);
+});
+
+test('a four-member status answer for block 0 is never recorded or pending', () => {
+  assert.equal(resultRecorded({ state: 'included', blockNumber: 0, checkedThroughBlock: 1, resultCommittedInBlock: 1 }, 0), null);
+  assert.equal(resultRecorded({ state: 'included', blockNumber: 0, checkedThroughBlock: 5, resultCommittedInBlock: 1 }, 0), null);
+  assert.equal(resultRecorded({ state: 'included', blockNumber: 0, checkedThroughBlock: 0, resultCommittedInBlock: null }, 0), null);
+  assert.equal(resultRecorded({ state: 'included', blockNumber: 0 }, 0), true);
+  assert.equal(resultRecorded({ state: 'included', blockNumber: 0, checkedThroughBlock: 0 }, 0), true);
+});
+
+test('a session that ends after the transfer read asks neither the status nor the transaction', async (t) => {
+  const { s, hash } = await landed(t), ended = Object.assign(new Error('not found'), { code: 'not_found' });
+  let current = true, statusCalls = 0;
+  const { calls, reads } = watched({ transfer: () => { current = false; } });
+  const { reader } = await buildChainReader(s, {
+    reads,
+    assertCurrent: () => { if (!current) throw ended; },
+    transactionStatus: async () => { statusCalls += 1; return { state: 'included', blockNumber: 1 }; },
+  });
+  await assert.rejects(reader.observePurchaseTransfer(hash), (error) => error === ended);
+  assert.deepEqual([calls.transfer, statusCalls, calls.body], [1, 0, 0]);
 });
 
 test('a session that ends or an abort during the status read throws its own error, and the transaction is not read', async (t) => {

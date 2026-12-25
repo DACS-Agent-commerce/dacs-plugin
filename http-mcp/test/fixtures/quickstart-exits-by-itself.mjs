@@ -27,4 +27,6 @@ const server = createServer((req, res) => {
     if (method === 'tools/call') setTimeout(() => process.exit(0), 10);
   });
 });
-server.listen(Number(process.env.PORT), '127.0.0.1');
+server.listen(0, '127.0.0.1', () => {
+  process.stdout.write(`${server.address().port}\n`);
+});

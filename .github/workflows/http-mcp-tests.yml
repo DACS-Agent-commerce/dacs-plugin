@@ -5,17 +5,29 @@ on:
     paths:
       - 'http-mcp/**'
       - '.github/workflows/http-mcp-tests.yml'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
       - 'scripts/ci/**'
       - 'package.json'
       - 'package-lock.json'
+      - '**/*.tgz'
+      - '**/*.tar'
+      - '**/*.tar.gz'
+      - 'stdio-mcp/package-lock.json'
   push:
     branches: [main, phase0-completion]
     paths:
       - 'http-mcp/**'
       - '.github/workflows/http-mcp-tests.yml'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
       - 'scripts/ci/**'
       - 'package.json'
       - 'package-lock.json'
+      - '**/*.tgz'
+      - '**/*.tar'
+      - '**/*.tar.gz'
+      - 'stdio-mcp/package-lock.json'
 
 permissions:
   contents: read
