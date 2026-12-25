@@ -129,6 +129,27 @@ export async function createPurchaseRuntime(e = process.env, {
   return Object.freeze({config, directoryOrigin: origin, directory, admission, rpcUrl, fetchImpl, purchaseConfig});
 }
 
+/**
+ * The reads that can confirm a native payment, for the purchase service. Three come from the wallet's own `sourceCapability`, which compares an
+ * included payment with the signed copy in the wallet's journal, and `observePassiveTransfer` from `passiveChain`. The source must read the node
+ * and chain of the public reader `chain` on the approved network. An included payment without a signed copy is answered `unavailable`. Once
+ * `isClosing()`, or once the node marked an answer as simulated (`isSimulated()`), nothing is answered.
+ */
+export function paymentReadsFrom({ sourceCapability, passiveChain, chain, isClosing, isSimulated }) {
+  const { endpoint, network, chainIdentity } = sourceCapability.pins, source = sourceCapability.chainReader();
+  if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, TP1_APPROVED_IDENTITY_RECORD.network, chain.pinnedIdentity])) throw invalid('sourceCapability.pins');
+  const read = (from, name) => {
+    if (!isFn(from?.[name])) throw invalid(`chain.${name}`);
+    return async (...given) => {
+      if (isClosing()) throw closedNow();
+      const seen = await from[name](...given);
+      if (isSimulated()) throw refusal('network_identity_mismatch');
+      return name === 'observePurchaseTransfer' && seen?.status === 'included' && !Object.hasOwn(seen, 'sourceDisposition') ? { status: 'unavailable', reason: 'no signed copy to compare with' } : seen;
+    };
+  };
+  return Object.freeze({ observeTransfer: read(source, 'observeTransfer'), observePurchaseTransfer: read(source, 'observePurchaseTransfer'), getTransaction: read(source, 'getTransaction'), observePassiveTransfer: read(passiveChain, 'observePassiveTransfer') });
+}
+
 function manageEnrollments(source) {
   if (!isFn(source?.openEnrollmentReader)) throw invalid('enrollments');
   const pending = new Set(), live = new Set(), closeOne = r => (live.delete(r) ? r.close() : undefined);
@@ -180,7 +201,8 @@ function createListingPort(config, seams, display) {
   const fetchImpl = seams.fetchImpl === undefined ? globalThis.fetch : seams.fetchImpl, directoryFetchImpl = seams.directoryFetchImpl === undefined ? fetchImpl : seams.directoryFetchImpl;
   const chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl, clock = seams.clock === undefined ? { now: Date.now } : seams.clock;
   const snap = Object.freeze({ chainRpcUrl: config.chainRpcUrl, chainIdentity: config.expectedChainIdentity, network: config.network, directoryOrigin: config.directoryOrigin });
-  let pending = null, owner = null, closed = false, closePromise = null, currentAtt = null;
+  let pending = null, owner = null, closed = false, closePromise = null, currentAtt = null, simulated = false;
+  const observedFetch = async (...request) => { const answer = await fetchImpl(...request); if (answer.headers.get('x-dacs-simulation')) simulated = true; return answer; };
   async function readScopedParticipants(peer) {
     const att = currentAtt, scope = authorityScope.getStore();
     if (!att) throw invalid('participantImplementations');
@@ -220,7 +242,7 @@ function createListingPort(config, seams, display) {
     const [dacsClient, nodeWallet, demosSub, { bindStdioTestnet }] = await Promise.all([
       import('@kynesyslabs/dacs-client'), import('@kynesyslabs/dacs-client/node-wallet'), import('@kynesyslabs/dacs-client/substrate/demos'), import('./guards.mjs')]);
     if (closed) throw closedNow();
-    const createdOwner = nodeWallet.createNodeTransportOwner({ endpoint, transportAuthority: TRANSPORT_AUTHORITY, fetchImpl, chainIdentity: snap.chainIdentity });
+    const createdOwner = nodeWallet.createNodeTransportOwner({ endpoint, transportAuthority: TRANSPORT_AUTHORITY, fetchImpl: observedFetch, chainIdentity: snap.chainIdentity });
     owner = createdOwner;
     try {
       const claim = display ? () => null : () => currentAtt?.ownClaim ?? null, authority = nodeWallet.createNodeAuthorityCapability({ owner: createdOwner, claim });
@@ -243,7 +265,7 @@ function createListingPort(config, seams, display) {
         return verdict;
       } });
       if (closed) throw closedNow();
-      return Object.freeze({ owner: createdOwner, binding, reader: readAuthority, verifier, endpoint });
+      return Object.freeze({ owner: createdOwner, binding, reader: readAuthority, verifier, endpoint, isSimulated: () => simulated });
     } catch (error) { owner = null; await Promise.resolve(createdOwner.close()).catch(() => {}); throw error; }
   }
   // A refused setting stays refused, because the settings are read once at the start. Any other failure may pass, so the next request tries again.
@@ -337,7 +359,7 @@ export function createPurchaseFactory(config, seams = {}) {
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
       { openPurchaseStore, buildPurchaseService, createAuthorityJobLookup }, { readWalletJournalIdentity, recordWalletJournalIdentity },
-      { openWalletJournal, createRecoveryReaders, createWalletRecords }, { createSettlementEvidence, createReconciliation, withSettlementHistory },
+      { openWalletJournal, createRecoveryReaders, createWalletRecords, createWalletRows }, { createSettlementEvidence, createReconciliation, withSettlementHistory },
       { openStdioEnrollmentSource }, { createStdioAuthoritySources }, { operationIsOver }, dacsClient, nodeWallet, demosSub, { createReadOnlyListingVerifier }] = await Promise.all([
       import('./composition-close.mjs'), import('./keystore-address.mjs'), import('./listing-terms.mjs'), import('./wallet-seam.mjs'),
       import('./purchase-store.mjs'), import('./journal.mjs'), import('./wallet-journal.mjs'), import('./reconcile.mjs'),
@@ -387,7 +409,7 @@ export function createPurchaseFactory(config, seams = {}) {
         await ownResource(closer, 'durableJournal', () => opened.close()); return opened;
       });
       port = listingPortFor(config, { clock, fetchImpl, directoryFetchImpl, chainFetchImpl }); activePort = port;
-      const { owner, binding, verifier } = await port.ready();
+      const { owner, binding, verifier, isSimulated } = await port.ready();
       closer.own('transportOwner', () => (unwinding ? undefined : port.close()));
       const jobLookup = createAuthorityJobLookup({ db, accountId, ownClaim }), enrollments = manageEnrollments(openStdioEnrollmentSource({ owner, trustedNode: config.trustedNode, clock }));
       await ownResource(closer, 'enrollments', enrollments.close);
@@ -411,9 +433,9 @@ export function createPurchaseFactory(config, seams = {}) {
         import('./approval-guard.mjs'), import('./page.mjs'), import('./step-wallet.mjs'), import('./wallet-for.mjs'),
         import('./seller-client.mjs'), import('@kynesyslabs/dacs-client/purchase/wallet-bridge'), import('./buyer-adapter.mjs')]);
       const protocolNetwork = sourceCapability.pins.network;
-      const servicePublicChain = demosSub.createDemosPublicChainReader({ rpcUrl: endpoint, network: config.network, pinnedIdentity: config.expectedChainIdentity, fetchImpl: chainFetchImpl }), evidenceChain = evidenceSourceCapability.chainReader();
-      if (!isFn(evidenceChain?.observePassiveTransfer)) throw invalid('chain.observePassiveTransfer');
-      const serviceChain = Object.freeze({ ...servicePublicChain, network: protocolNetwork, get evidenceMode() { return servicePublicChain.evidenceMode; }, observePassiveTransfer: (hash, options) => evidenceChain.observePassiveTransfer(hash, options) });
+      const servicePublicChain = demosSub.createDemosPublicChainReader({ rpcUrl: endpoint, network: config.network, pinnedIdentity: config.expectedChainIdentity, fetchImpl: chainFetchImpl });
+      const serviceChain = Object.freeze({ ...servicePublicChain, network: protocolNetwork, get evidenceMode() { return servicePublicChain.evidenceMode; },
+        ...paymentReadsFrom({ sourceCapability, passiveChain: evidenceSourceCapability.chainReader(), chain: servicePublicChain, isClosing: closer.closing, isSimulated }) });
       const baseRouter = createStepBoundaryRouter(), draftRouter = { signerFor: (...a) => baseRouter.signerFor(...a), withSession: (...a) => baseRouter.withSession(...a), trackStep: (...a) => closer.trackStep(...a), closing: (...a) => closer.closing(...a) };
       const { bridgeWalletFactory, getPublicAccount, getWriteProfile } = stepBridgeFor(draftRouter), router = Object.freeze({ signerFor: baseRouter.signerFor, withSession: draftRouter.withSession }), openerCloser = Object.freeze({ ...closer, trackStep: draftRouter.trackStep });
       if (!isFn(createAnchorPermitPort)) throw invalid('anchorPermit');
@@ -445,7 +467,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
       reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service, accountId, walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped });
       await journal.withLock(async lockOwner => { boundReaders = recoveryReaders; await reconciliation.run(lockOwner); });
-      const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed });
+      const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed, walletRows: createWalletRows({ durableJournal, walletIdentity }) });
       await ownResource(closer, 'guard', () => guard.close());
       const rawPage = createPageApproval({ now: () => clock.now() }); await ownResource(closer, 'page', () => rawPage.close());
       const wrappedPage = trackPageApprovals(seams.stopWithClient(rawPage, seams.disconnect.signal), closer);

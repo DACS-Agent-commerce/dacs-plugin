@@ -54,6 +54,9 @@ const NEXTS = words('re-approve resume none'), APPROVALS = words('none open appr
 const ENDINGS = words('cancelled_unpaid expired_unpaid order_recorded_never_paid ended_record_unknown');
 const STATUS_KEYS = words('agreement_pending agreement_rejected awaiting_approval approved payment_handoff broadcast_reported payment_uncertain settled_verified payment_failed payment_mismatch expired terms_changed superseded cancelled order_recorded_never_paid');
 const OUTCOME_CODES = new Set([...ENDINGS, ...STATUS_KEYS, ...words('not_found approval_write_spent unavailable seller_delegation_expired buyer_operation_refused operation_suspended seller_stopped explicit_resume_required seller_unavailable seller_tls_unusable')]);
+// The wallet's own codes for a keystore that does not open. A seller can answer the same word, so they count only where no seller was reached.
+const WALLET_CODES = words('keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
+const isOwnCode = ({ code, transportInvoked }) => hasOutward(code) || OUTCOME_CODES.has(code) || (WALLET_CODES.has(code) && transportInvoked !== true);
 const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap');
 const POST_CREATE_STAGES = words('agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed');
 const STAGES = new Set([...words('identity agreement-signing agreement-rejected'), ...POST_CREATE_STAGES]);
@@ -137,7 +140,7 @@ function projectView(toolName, value, ownTexts) {
   if (value === undefined || value === null) return value;
   if (!isPlain(value)) return sellerData(value);
   const allowedKeys = toolName === 'dacs_purchase_status' ? STATUS_ROOT : BUY_KEYS, purchaseId = isPid(value.purchaseId) ? value.purchaseId : null;
-  const rawOut = isPlain(value.outcome) ? value.outcome : null, outCode = rawOut && (hasOutward(rawOut.code) || OUTCOME_CODES.has(rawOut.code)) ? rawOut.code : null;
+  const rawOut = isPlain(value.outcome) ? value.outcome : null, outCode = rawOut && isOwnCode(rawOut) ? rawOut.code : null;
   const outCause = rawOut && OUTCOME_CAUSES.has(rawOut.cause) ? rawOut.cause : null, stage = STAGES.has(value.stage) ? value.stage : null;
   const outClass = rawOut && OUTCOME_CLASSES.has(rawOut.class) ? rawOut.class : null, outRetry = rawOut && RETRIES.has(rawOut.retry) ? rawOut.retry : null;
   const status = STATUS_KEYS.has(value.status) ? value.status : null;
@@ -155,7 +158,7 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'verified' || k === 'fundedPurchaseAvailable' || k === 'purchasable') out[k] = keep(v, x => typeof x === 'boolean');
     else if (k === 'blockingPurchaseId') { if (blockingPurchaseId) out.blockingPurchaseId = blockingPurchaseId; }
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
-    else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? keep(ov, x => hasOutward(x) || OUTCOME_CODES.has(x)) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
+    else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? keep(ov, x => x === outCode) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
     else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? keep(lv, x => STATUS_HELP.has(x) || own.includes(x)) : keep(lv, x => VER_LABELS.has(x)));
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;

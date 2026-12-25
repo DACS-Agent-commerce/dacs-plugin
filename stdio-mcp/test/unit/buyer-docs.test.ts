@@ -144,6 +144,12 @@ test('buyer documentation tool table equals the registered buyer tools', () => {
   }
 });
 
+test('the buyer guide offers no way to continue a purchase', () => {
+  const text = read(GUIDE).replace(/\s+/g, ' ');
+  assert.doesNotMatch(text, /to continue (one|a|the|your) purchase|do not continue a/i);
+  assert.match(text, /Continuing a purchase is not built/);
+});
+
 test('buyer guide SDK and wallet library versions match package.json', () => {
   const guide = read(GUIDE);
   const stdioDeps: Record<string, string> = JSON.parse(read('package.json')).dependencies;

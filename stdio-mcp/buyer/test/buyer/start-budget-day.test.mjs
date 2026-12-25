@@ -55,7 +55,7 @@ test('a declined or expired order-record reservation ends with its budget day an
     assert.deepEqual(recon.unmatched, []);
 
     const nextDay = await finished(world, await world.buy('next-day-report'));
-    assert.deepEqual([nextDay.answer.code, nextDay.view?.status, nextDay.view?.outcome.class], [null, 'awaiting_approval', 'progress']);
+    assert.deepEqual([nextDay.answer.code, nextDay.view?.status, nextDay.view?.outcome.code], [null, 'awaiting_approval', 'start_only_cut']);
     assert.deepEqual([nextDay.saved.held, world.ledger.spentToday()], [BOTH, ONE_PURCHASE_OS]);
     const day1After = world.ledger.keyedAll().filter(row => row.purchaseId === first.id);
     assert.deepEqual(day1After.map(row => [row.stage, row.day, row.moves.length]).sort(), [['anchor', day1, 0], ['payment', day1, 0]]);
@@ -166,7 +166,9 @@ test('after a first page whose time was over, a new purchase of the same Listing
     const { world, buy, view: ended } = await buyLate(sub, way, { limitOs }), shown = world.pages.length, day = () => new Date(world.clock.now()).toISOString().slice(0, 10);
     const view = await buy(true), rows = world.ledger.keyedAll();
     assert.notEqual(view.purchaseId, ended.purchaseId);
-    assert.deepEqual([view.status, view.outcome.class, view.message], ['awaiting_approval', 'progress', ORDER_RECORDED]);
+    // The order is recorded and accepted by the seller, and this world ends right before the payment step.
+    assert.deepEqual([view.status, view.stage, view.message], ['awaiting_approval', 'seller-committed', KEPT]);
+    assert.ok(world.newest().state.protocol.agreement.anchorReceipt);
     // The new purchase asked on two pages of its own, and only its own amounts are in the ledger.
     assert.deepEqual(world.pages.slice(shown).map(({ kind, reply }) => [kind, reply]), [['start', 200], ['anchor', 200]]);
     assert.deepEqual(rows.map(row => [row.purchaseId, row.stage, row.day, row.released]).sort(), BOTH.map(stage => [view.purchaseId, stage, new Date(START).toISOString().slice(0, 10), false]));
@@ -241,7 +243,7 @@ test('showing a started purchase with seller text in its view leaves its files, 
   };
   const plain = await registerBuyer(t, world.buyer), call = await registerBuyer(t, { buy: withSellerText(world.buyer.buy), resume: withSellerText(world.buyer.resume), status: withSellerText(world.buyer.status) });
   const request = { ...world.requestOf(), new_purchase: false }, started = (await plain('dacs_buy', request)).structuredContent, { purchaseId } = started;
-  assert.deepEqual([started.status, started.outcome.class, started.outcome.code], ['awaiting_approval', 'progress', 'awaiting_approval']);
+  assert.deepEqual([started.status, started.stage, started.message], ['awaiting_approval', 'seller-committed', KEPT]);
   /** Every file of the purchase with its bytes, the saved purchase with its signed texts, and its rows. */
   const saved = async () => ({
     files: readdirSync(world.home, { recursive: true, withFileTypes: true }).filter(file => file.isFile()).map(({ parentPath, name }) => [join(parentPath, name), readFileSync(join(parentPath, name), 'base64')]).sort(),
@@ -322,11 +324,12 @@ test('a fixed Start sentence leaves unwrapped only in its own view state', async
 });
 
 test('registered buy leaves Start step fixed sentences unwrapped for their view states and keeps a seller copy of approval_declined wrapped', async t => {
-  await t.test('recorded order', async sub => {
+  await t.test('recorded order, before and after the commitment of the seller', async sub => {
+    const waiting = await buyRegistered(sub, { onAnchor: () => 'approve', before(world) { world.seller.refuse('/dacs/v1/commitments', REFUSAL); } });
+    assert.deepEqual([waiting.status, waiting.outcome.class, waiting.message], ['agreement_pending', 'progress', ORDER_RECORDED]);
+    // From the commitment on the payment step gives the answer. Before its page it names the amount that stays reserved.
     const view = await buyRegistered(sub, { onAnchor: () => 'approve' });
-    assert.equal(view.status, 'awaiting_approval');
-    assert.equal(view.outcome.class, 'progress');
-    assert.equal(view.message, ORDER_RECORDED);
+    assert.deepEqual([view.status, view.outcome.class, view.message], ['awaiting_approval', 'unknown', KEPT]);
   });
 
   await t.test('declined order-record page', async sub => {

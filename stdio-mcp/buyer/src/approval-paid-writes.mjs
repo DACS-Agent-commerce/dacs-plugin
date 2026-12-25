@@ -65,16 +65,22 @@ function plainTransaction({content}, names, address) {
 /**
  * Create the paid half of the approval guard from the guard's own functions. Only `createApprovalGuard` calls this.
  * - record(owner, input) and refresh(owner, input) resolve {revision} once the previewed write reads back as `approved`.
- * - claim(owner, input) resolves {revision} once it reads back as `issued`, an order record as `claimed`. Nothing claims it again. A payment
- *   first gets room by moving finished approvals, and refuses purchase_history_full, still `approved`, when the rest of its purchase does not fit.
+ * - claim(owner, input) resolves {revision} once it reads back as `issued`, an order record as `claimed`. Only withdraw undoes a claim, and only of
+ *   a payment. A payment first gets room by moving finished approvals, and refuses purchase_history_full, still `approved`, when the rest of its
+ *   purchase does not fit.
  * - startSending({phase}) resolves once a claimed order record reads back as `issued`. It does nothing for a payment or a signature.
+ * - withdraw(owner, {...input, refusal}) resolves {revision} once this step's claim of a payment reads back as `approved` again. It needs two
+ *   proofs that nothing was signed. The wallet's gate asks finalCheck right before the key, and no such check passed since the claim, or only
+ *   the one for the signature did and the wallet then refused the content (`refusal` is paid_approval_mismatch, which it gives before the key).
+ *   And the wallet's whole journal, read with its lane held, is the one from before the claim, with no transfer claimed. Otherwise it refuses
+ *   approval_write_unclaimed or approval_write_unproven and the claim stays. The next claim needs a refresh first.
  * - checkClaimed(step, open, phase) throws unless the step claimed its write, its state fits the phase and nothing was saved since.
  * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write.
  * Every refusal throws a coded error and grants nothing.
  */
 export function createPaidWrites({
   journal, binding, currentStep, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent, makeRoom, approvedOperation, agreementMessage,
-  challengeApproved, refuse, demand, same, matches,
+  challengeApproved, refuse, demand, same, matches, walletRows,
 }) {
   /** The network declaration a CREATE carries, taken from the bound transport and never from the payload. It does not hold the origin. */
   const {transportBinding: declared} = keylessAgreementProfile({binding, publicOrigin: new URL(binding.local.endpoint).origin});
@@ -184,7 +190,7 @@ export function createPaidWrites({
     demand(!saved.unchanged, SPENT);
     readBack(owner, scope, kept, 'approved', saved.revision);
     check(checkNow(step, stage));
-    step.paid = {slot, stage, kept, check, claimTried: false, claimRevision: null};
+    step.paid = {slot, stage, kept, check, claimTried: false, claimRevision: null, savedRevision: null, recorded: null, passed: [], isWithdrawn: false};
     return {revision: saved.revision};
   }
   async function record(owner, input) {
@@ -199,9 +205,9 @@ export function createPaidWrites({
     return paid;
   }
   /**
-   * Whether the stored write was approved on another connection than this one and never claimed. A claim is saved before the wallet is
-   * asked, as `issued` for a payment and as `claimed` for an order record, so nothing was signed for it. Only a payment names its
-   * connection. The stored preview itself stays unusable here.
+   * Whether the stored write was approved on another connection than this one and has no claim. A claim is saved before the wallet is
+   * asked, as `issued` for a payment and as `claimed` for an order record, and is taken back only with proof, so nothing was signed for it.
+   * Only a payment names its connection. The stored preview itself stays unusable here.
    */
   function isFromEarlierConnection(owner, {slots, slot, selector}) {
     if (slots[slot]?.writeState !== 'approved') return false;
@@ -214,6 +220,11 @@ export function createPaidWrites({
     let preview;
     // A preview that does not match the approval is another write than the recorded one.
     try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }
+    const keptSlot = scope.slots[scope.slot];
+    demand(keptSlot, SPENT);
+    const keptHeight = JSON.parse(keptSlot.request).content.content.referenceBlock;
+    const freshHeight = JSON.parse(preview.kept.request).content.content.referenceBlock;
+    demand(freshHeight >= keptHeight, BAD_RECORD);
     return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent), intent.purchaseId));
   }
 
@@ -237,7 +248,11 @@ export function createPaidWrites({
     unclaimed(scope);
     // The move comes before every check of this claim, because it can take seconds and changes the revision.
     if (kind === 'payment') await makeRoom(owner, purchaseId);
+    // Without a copy of what the wallet recorded before, this claim can never be taken back.
+    const recorded = kind === 'payment' && walletRows ? await walletRows(rows => rows).catch(() => null) : null;
     const paid = unclaimed(scope);
+    demand(!paid.isWithdrawn, SPENT);
+    paid.recorded = recorded;
     // A claim is tried once. After a refused or uncertain one the write is only read back in this step, or on this connection.
     paid.claimTried = true;
     const {revision: before} = journal.liveView();
@@ -254,6 +269,7 @@ export function createPaidWrites({
       return issued;
     };
     const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue) : commit(owner, issue, purchaseId));
+    paid.savedRevision = revision;
     readBack(owner, scope, paid.kept, writeState, revision);
     checkNow(step, stage);
     paid.claimRevision = revision;
@@ -275,6 +291,23 @@ export function createPaidWrites({
     Object.assign(step.paid, {claimRevision: revision, isSending: true});
   }
 
+  async function withdraw(owner, {purchaseId, approval, kind, operationId, refusal}) {
+    const step = currentStep(), paid = step?.paid, expectedRevision = paid?.savedRevision ?? null;
+    demand(kind === 'payment' && owner === step?.owner && purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval &&
+      paid?.slot === `${approval}:${kind}` && expectedRevision !== null, 'approval_write_unclaimed');
+    // From here on no check of this claim passes, so a request that still runs cannot reach the key.
+    paid.claimRevision = paid.savedRevision = null;
+    const isUnsigned = () => paid.passed.length === 0 || (paid.passed.join() === 'sign' && refusal === 'paid_approval_mismatch');
+    if (!walletRows || !paid.recorded || !isUnsigned()) refuse('approval_write_unproven');
+    return walletRows(async rows => {
+      demand(rows && same(rows, paid.recorded), 'approval_write_unproven');
+      const {revision} = await journal.withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven: isUnsigned});
+      readBack(owner, {step, selector: {purchaseId, approval, kind}}, paid.kept, 'approved', revision);
+      Object.assign(paid, {claimTried: false, isWithdrawn: true});
+      return {revision};
+    });
+  }
+
   function checkClaimed(step, {slots}, phase) {
     const {slot, stage, claimRevision = null} = step.paid ?? {}, wanted = stage === 'anchor' && phase === 'sign' ? 'claimed' : 'issued';
     demand(claimRevision !== null && slots[slot]?.writeState === wanted && journal.liveView().revision === claimRevision, 'approval_write_unclaimed');
@@ -288,5 +321,5 @@ export function createPaidWrites({
     requireMatch(BAD_RECORD, () => { checkWrite(selector, {content, material, originalRequest}, approved, content.content.networkBinding.connectionId); return true; });
     return Object.freeze({operationId, content, originalRequest, writeState});
   }
-  return {record, refresh, claim, startSending, checkClaimed, read};
+  return {record, refresh, claim, startSending, withdraw, checkClaimed, read};
 }
