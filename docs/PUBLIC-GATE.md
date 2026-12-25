@@ -53,7 +53,7 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   `<name#n>` placeholders are not references. The twelve upstream deprecation notices that npm copied into four lockfiles pass only through
   `lockfileDispositions` (`path`, `blob`, `field`, `line`, `valueSha256`, `reason`): all five facts of the occurrence must match, and the
   field is found by parsing the lockfile. An entry whose path the target holds only at another blob stops the run with
-  `stale-lockfile-disposition` (exit 2), so a later lockfile change needs a new review; a seventh link or a wildcard needs a new owner decision.
+  `stale-lockfile-disposition` (exit 2), so a later lockfile change needs a new review; a thirteenth link or a wildcard needs a new owner decision.
 - **Wording (`R-WORDING`, complete scope).** In every text blob that is not source code (the `R-EVAL` extensions and `.css` and `.sh`; a `.json`
   manifest by every string in it, keys and repeated keys included, every other file, Markdown and HTML included, as text), paragraphs (runs of non-blank lines, wrapped lines joined,
   emphasis marks and invisible characters removed, white space collapsed, the entries normalised the same way) are read in three views: as
@@ -249,7 +249,7 @@ All output leaves through `scripts/public-gate/redact.mjs` on a route listed in 
   line on the header, or line 0 from any rule but `pkcs12-file` is `scanner-report-malformed`. Results on one line of one
   occurrence (repeated, or from several rules) are one finding, so `R-SECRET` never has more findings than
   `maxReportEntries`.
-- **Baseline.** `secretBaseline` holds the ten reviewed non-secret rulings of the imported tree (path, blob id, rule, line,
+- **Baseline.** `secretBaseline` holds the twenty reviewed non-secret rulings of the imported tree (path, blob id, rule, line,
   reason). Each ruling, and each exception, is one exact line of the run-owned ignore, `<neutral name>:<rule>:<line + 1>`,
   for the one occurrence at its path and blob, so the scanner drops exactly that result; the same bytes at another path, a
   changed blob or a shifted line are not covered, and a `.gitleaksignore` in the target is never read. A ruling's line is at
