@@ -174,7 +174,7 @@ test('a wrong, missing or unknown field in a buy request is refused by name with
   assert.deepEqual(Object.values(properties).map(({ type }) => type), ['string', 'integer', 'string', 'boolean', 'string']);
   assert.equal(tools.find(({ name }) => name === 'dacs_buy').description,
     'Rehearse a purchase with separate local approvals for Start and Pay. '
-    + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the first purchase of that Listing. '
+    + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the purchase of that Listing that was started without new_purchase. '
     + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
     + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.');
 });

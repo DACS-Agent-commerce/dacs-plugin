@@ -59,7 +59,7 @@ test('the opener refuses a missing binding input, a missing fee ceiling source o
   const holed = Array(1), bad = {
     lockOwner: [undefined, null, 'owner'], purchaseId: ['', undefined, 7], operationId: ['', undefined, 7],
     stages: [undefined, 'anchor', ['refund'], holed, ['anchor', 'anchor']], approval: [0, 3, '1', 'r', undefined], deadlineAt: [undefined, NaN, 0, 1.5],
-    approve: [undefined, true], synchronousChecks: [undefined, [() => {}], [() => {}, () => {}, () => {}], [() => {}, undefined], Array(2)],
+    approve: [undefined, true], startSending: [undefined, true], synchronousChecks: [undefined, [() => {}], [() => {}, () => {}, () => {}], [() => {}, undefined], Array(2)],
   };
   for (const [field, values] of Object.entries(bad)) for (const value of values)
     await (field === 'lockOwner' ? refuses(field, inputs, value, step()) : refuses(field, inputs, owner, step({ [field]: value })));
@@ -144,7 +144,7 @@ test('an installed fee limit that is not a plain amount refuses every step befor
     const open = createStepSessionOpener({owner: all('acquireConnectionFence currentLocal getContext'), durableJournal: all('get put entries withWalletLock appendUnderLock withOwnedOrAcquiredLane'),
       keystore: {path: '/there/is/no/keystore', passphrase: () => 'TEST', address: '0x' + '1'.repeat(64)}, chain: {identityRecord, listings: all('isRegistered'), purchases: all('findByJobId'), participantImplementations: all('entriesFor')},
       stopped: f, clock: all('now'), closer: all('trackStep enterPass closing trackRenewal'), router: all('signerFor withSession'), readOperation: f, stepFeeCeilings: () => ({sessionCeilingOs: '1', passCeilingOs: '1'})});
-    const step = {purchaseId: 'p', operationId: 'p', stages: ['anchor'], deadlineAt: 1, approval: 1, approve: f, synchronousChecks: [f, f]};
+    const step = {purchaseId: 'p', operationId: 'p', stages: ['anchor'], deadlineAt: 1, approval: 1, approve: f, startSending: f, synchronousChecks: [f, f]};
     console.log(JSON.stringify(await open({}, step).catch(({code, details}) => [code, details?.field])));`;
   const run = async limit => {
     const child = spawn(process.execPath, ['--import', hook.href, '--input-type=module', '-e', program], { cwd: new URL('../../', import.meta.url), timeout: 60_000, stdio: ['ignore', 'pipe', 'inherit'],
@@ -238,7 +238,7 @@ test('a request outside runStep is refused as effect pass required with zero sig
   }
 });
 
-test("the pass runs exactly the guard's final check and the reservation check, and no option removes either", async t => {
+test("the pass runs exactly the guard's final check and the reservation check after the guard's save, and no option removes one of them", async t => {
   // Each check alone stops a claimed payment after its signature, while the other one still passes.
   for (const [name, code, change] of [['guard', 'approval_expired', fresh => fresh.advance(5_001)], ['reservation', UNBOUND, fresh => fresh.unbind()]]) {
     const fresh = await createProductionOpenerWorld(t);
@@ -257,12 +257,27 @@ test("the pass runs exactly the guard's final check and the reservation check, a
   const world = await createProductionOpenerWorld(t);
   await world.runLocked(async owner => {
     await world.pay(owner);
-    assert.deepEqual(world.trace, ['guard:sign', 'guard:confirmTx', 'reservation', 'guard:broadcastTx', 'reservation']);
+    assert.deepEqual(world.trace, ['save:sign', 'guard:sign', 'save:confirmTx', 'guard:confirmTx', 'reservation', 'save:broadcastTx', 'guard:broadcastTx', 'reservation']);
     const pair = [() => {}, () => {}], wallet = await world.open(owner, world.step({ synchronousChecks: pair }));
     const [first, second] = pair.splice(0);
     await wallet.runStep(async () => {}, { feeCeilingOs: '1', synchronousChecks: [] });
     const { synchronousChecks } = entry.passes.at(-1);
     assert.ok(synchronousChecks.length === 2 && synchronousChecks[0] === first && synchronousChecks[1] === second, 'the pass has the two checks the step was opened with');
+  });
+});
+
+test('a pass whose save before the first request does not go through sends nothing', async t => {
+  const world = await createProductionOpenerWorld(t), failure = Object.assign(new Error('the journal refused'), { code: 'purchase_journal_conflict' });
+  await world.runLocked(async owner => {
+    const paid = await world.payStep(owner);
+    // The wallet of this step waits for this save instead of the guard's own.
+    const wallet = await world.open(owner, world.step({ stages: ['payment'], approval: 2, startSending: async ({ phase }) => { if (phase === 'confirmTx') throw failure; } }));
+    const { content, prepared } = await wallet.preparePaidWrite(paid.originalRequest, { feeCeilingOs: world.fees.limitOs }), permit = await wallet.authorizePaidWrite(prepared, content);
+    const answer = await wallet.runStep(async () => { await paid.claim(); return wallet.request(paid.originalRequest, { paidApproval: permit }); });
+    assert.equal(answer.success, false);
+    assert.deepEqual([world.counts().signatures, world.counts().confirms, world.counts().broadcasts], [1, 0, 0]);
+    assert.ok(world.reasons(answer).includes(failure.code), String(world.reasons(answer)));
+    await wallet.close();
   });
 });
 

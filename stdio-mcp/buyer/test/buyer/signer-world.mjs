@@ -424,9 +424,13 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
       w.trace.push(input.phase);
       try { return w.guard.finalCheck(input); } catch (error) { w.refusal = error; throw error; }
     };
+    // The wallet awaits this before the final check of the same phase, as it does in a step of the product.
+    const startSending = async input => {
+      try { await w.guard.startSending(input); } catch (error) { w.trace.push(input.phase); w.refusal = error; throw error; }
+    };
     try {
       const pass = w.session.effectPass({fence, deadline: w.now + 10_000, refreshAuthority: async ({phase}) => { await w.onPhase?.(phase); },
-        finalStop: () => {}, synchronousChecks: [finalCheck], feeCeilingOs});
+        finalStop: startSending, synchronousChecks: [finalCheck], feeCeilingOs});
       return await w.session.runInEffectPass(pass, () => w.session.wallet.request(originalRequest, {paidApproval: permit}));
     } finally { await fence.release(); }
   };
@@ -445,6 +449,8 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
   return w;
 }
 
+/** What the journal says about a paid write right after its claim. An order record is `issued` only from its first request on. */
+export const claimedAs = kind => kind === 'payment' ? 'issued' : 'claimed';
 /** Prepare a purchase for one paid write, open its step and run `work` there with the unsigned request. */
 export const paidStep = (w, kind, work, {purchase = makePurchase(), prepare, ...step} = {}) => w.journal.withLock(async owner => {
   await w.preparePaid(owner, purchase, kind, prepare);
@@ -459,12 +465,20 @@ export async function everyPaid(t, work, options = () => ({})) {
   }
 }
 
+/** The journal once a claimed write was sent. An order record became `issued` in one save of its own, and a payment with its claim. */
+function journalOnceSent(text, {purchaseId, approval, kind}) {
+  if (kind === 'payment') return text;
+  const saved = JSON.parse(text), slot = saved.useIntents[purchaseId][approval + ':' + kind];
+  assert.equal(slot.writeState, claimedAs(kind));
+  slot.writeState = 'issued';
+  return JSON.stringify({...saved, revision: saved.revision + 1});
+}
 /** Send one claimed write and require exactly one transaction signature and one send. */
 export async function sendsOnce(w, {shown, permit}) {
   const {transactionSignatures, dispatches, rpcSignatures, ...start} = w.effects(), answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs);
   assert.equal(answer.success, true, JSON.stringify(answer));
   const {rpcSignatures: logins, ...end} = w.effects();
-  assert.deepEqual(end, {...start, transactionSignatures: transactionSignatures + 1, dispatches: dispatches + 1});
+  assert.deepEqual(end, {...start, transactionSignatures: transactionSignatures + 1, dispatches: dispatches + 1, journal: journalOnceSent(start.journal, shown)});
   assert.ok(logins > rpcSignatures, 'the wallet logs in to the node with its own signatures');
 }
 /**

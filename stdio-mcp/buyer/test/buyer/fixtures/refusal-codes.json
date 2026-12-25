@@ -196,6 +196,8 @@
         "purchase_reservation_missing",
         "purchase_reservation_released",
         "purchase_reservation_unbound",
+        "purchase_resolution_invalid",
+        "purchase_resolution_mismatch",
         "purchase_revocation_unproven",
         "purchase_settlement_invalid_request",
         "purchase_settlement_stale_evidence",

@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { IMPORT_CHECK_LIMITS } from '../../scripts/public-gate/redact.mjs';
-import { realGraphProblems } from '../lib/real-graph-acceptance.mjs';
+import { realGraphProblems, resultLabels } from '../lib/real-graph-acceptance.mjs';
 
 function readReport(runRoot, plugin) {
   const file = path.join(runRoot, `import-check-${plugin}.json`);
@@ -14,6 +14,18 @@ function readReport(runRoot, plugin) {
   assert.match(report.runIdentity, /^[0-9a-f]{32}$/);
   return report;
 }
+
+/** The http-mcp report of the run, or null when there is no absolute run root or the report is missing or malformed. */
+function httpReport(runRoot) {
+  try {
+    return path.isAbsolute(runRoot) ? readReport(runRoot, 'http-mcp') : null;
+  } catch {
+    return null;
+  }
+}
+
+// Printed before the test, so that the lines are there whether it passes or fails.
+console.log(resultLabels(httpReport(process.env.DACS_IMPORT_CHECK_RUN_ROOT)).join('\n'));
 
 test('the final report of http-mcp shows a finished scan of all twelve tools and of src/app.mjs, in the same run as the stdio report', () => {
   const runRoot = process.env.DACS_IMPORT_CHECK_RUN_ROOT;

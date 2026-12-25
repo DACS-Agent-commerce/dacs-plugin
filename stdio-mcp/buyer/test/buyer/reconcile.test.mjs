@@ -217,6 +217,7 @@ async function endedStart(t, {older = false, ...options}) {
 test('an anchor that may have been handed over keeps its charge and holds its purchase when the history shows no record of it', async t => {
   const rows = {'records under the ID of the lease': {anchor: SENT}, 'an older copy of the wallet journal': {anchor: SENT, named: true, older: true}, 'only the claimed intent of the client': {intent: true},
     'a claimed intent that the client dropped': {intent: true, dropped: true}, 'an intent without a claim, with the claim in the journal': {intent: 'unclaimed', slot: 'issued', dropped: true},
+    'only an order record that was claimed': {slot: 'claimed'}, 'only an order record that is saved as never sent': {slot: 'unsent'},
     'only the claim in the journal': {slot: 'issued'}, 'a claim that names no state': {slot: 'stateless'},
     'only the closed claim in the journal': {slot: 'closed'}, 'only the claim in the archive': {slot: 'archived'}};
   for (const [name, {dropped = false, ...options}] of Object.entries(rows)) {
@@ -873,13 +874,15 @@ test('two runs for one purchase while the answer is missing give one payment', a
 
 test('every write a run can cause is on the list, and only a run releases a payment', async () => {
   const READ = 'read', calls = {'lane.settleStage': 'settlement', 'lane.reconcileAtOpen': 'settlement', 'journal.releaseIssuedPayment': 'release after its settlement', 'lane.coverage': READ,
-    'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
+    'journal.updateApprovals': 'the closing mark of an unsent order record, and its close', 'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
   const text = source('reconcile.mjs');
   assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
   assert.deepEqual(text.match(/ledger\.release\([^)]*\)/g), ["ledger.release('')"]);
   assert.ok(text.indexOf('await lane.settleStage(') < text.indexOf('await journal.releaseIssuedPayment('));
   assert.deepEqual(Object.keys(reconcileModule).sort(), ['SETTLEMENT_RETRY_LIMIT', 'createReconciliation', 'createSettlementEvidence', 'withSettlementHistory']);
-  assert.doesNotMatch(text, /verifyDeal\b|\.prepare\(|\.approve\(|\.cancel\(|protocolRecheck|\bfetch\b/);
+  // Only the release of an unsent order record ends a purchase and lets the client give up its plan, each at one place.
+  assert.deepEqual(text.match(/\bservice\.\w+\(/g), ['service.cancel(', 'service.retireUnsentAgreementPlan(']);
+  assert.doesNotMatch(text.replace('service.cancel(', ''), /verifyDeal\b|\.prepare\(|\.approve\(|\.cancel\(|protocolRecheck|\bfetch\b/);
   const src = new URL('../../src/', import.meta.url);
   assert.deepEqual(readdirSync(src).filter(name => /releaseIssuedPayment/.test(readFileSync(new URL(name, src), 'utf8'))).sort(), ['journal.mjs', 'reconcile.mjs']);
 });

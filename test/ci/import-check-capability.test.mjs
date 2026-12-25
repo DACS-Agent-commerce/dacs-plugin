@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { REPO_ROOT, makeTempDir, sha256 } from '../lib/gate-fixtures.mjs';
 import { CAPABILITY_FIXTURES, EARLIER_CHECKER, PRODUCT_VIOLATION, makeFlowCheckout, runFlow } from '../lib/import-check-flow-fixtures.mjs';
-import { HTTP_TOOLS, realGraphProblems } from '../lib/real-graph-acceptance.mjs';
+import { HTTP_TOOLS, realGraphProblems, resultLabels } from '../lib/real-graph-acceptance.mjs';
 import { CLIENT, readJson } from '../lib/workflow-fixtures.mjs';
 
 const PROBE = path.join(REPO_ROOT, 'scripts', 'ci', 'import-check-capability.mjs');
@@ -183,13 +183,16 @@ test('the acceptance of the real http-mcp graph needs a finished scan of the twe
     report.evidence.process.status = 1;
     return report;
   };
+  const labels = (result) => [`server-import: ${result}`, `served-assets: ${result}`, 'browser: not met'];
 
   await t.test('a pass and a violation with either recorded cause are accepted, and the violation stays in the report', () => {
     assert.deepEqual(realGraphProblems(passing()), []);
+    assert.deepEqual(resultLabels(passing()), labels('pass'));
     for (const cause of ['checker-suite-failed', null]) {
       const report = failing(cause);
       const before = structuredClone(report);
       assert.deepEqual(realGraphProblems(report), []);
+      assert.deepEqual(resultLabels(report), labels('fail'));
       assert.deepEqual(report, before);
     }
     const unverifiable = passing();
@@ -197,9 +200,11 @@ test('the acceptance of the real http-mcp graph needs a finished scan of the twe
     Object.assign(unverifiable.evidence.report, { status: 'unverifiable', exitCode: 2, unverifiable: [finding('computed-member-read')] });
     unverifiable.evidence.process.status = 2;
     assert.deepEqual(realGraphProblems(unverifiable), []);
+    assert.deepEqual(resultLabels(unverifiable), labels('unverifiable'));
     const configFailed = structuredClone(unverifiable);
     configFailed.evidence.report.unverifiable.push(finding('configuration-or-check-failure'));
     assert.equal(realGraphProblems(configFailed).length, 1);
+    assert.deepEqual(resultLabels(configFailed), labels('unverifiable'));
   });
 
   await t.test('the tool list is the committed configuration\'s', () => {
@@ -207,47 +212,70 @@ test('the acceptance of the real http-mcp graph needs a finished scan of the twe
     assert.deepEqual(entries.map(({ name }) => name).sort(), HTTP_TOOLS);
   });
 
-  for (const [label, edit] of [
+  // The third value is the result of the violation after the edit; the pass after the edit is always unverifiable.
+  for (const [label, edit, violation = 'fail'] of [
     ['a missing tool', ({ evidence }) => { evidence.report.entries.pop(); }], ['another tool', ({ evidence }) => { evidence.report.entries[0].name = 'other'; }],
     ['src/app.mjs not scanned', ({ evidence }) => { evidence.report.modules.shift(); }],
     ['a registration that was not found', ({ evidence }) => { evidence.report.violations.push(finding('missing-handler-registration', 'search_agents:search_agents')); }],
     ['a refused configuration', ({ evidence }) => { evidence.report.unverifiable.push(finding('invalid-config')); }],
     ['no evidence', (report) => { report.evidence = null; }], ['another checker exit', ({ evidence }) => { evidence.process.status = 2; }], ['a checker that a signal stopped', ({ evidence }) => { evidence.process = { status: null, signal: 'SIGKILL' }; }],
     ['another checker status', ({ evidence }) => { evidence.report.status = 'unverifiable'; }],
-    ...['checker-unverifiable', 'not-run', 'preparation-failed', 'subprocess-timeout'].map((cause) => [`unverifiable with ${cause}`, (report) => { Object.assign(report, { status: 'unverifiable', cause }); }]),
+    ...['checker-unverifiable', 'not-run', 'preparation-failed', 'subprocess-timeout'].map((cause) => [`unverifiable with ${cause}`, (report) => { Object.assign(report, { status: 'unverifiable', cause }); }, 'unverifiable']),
   ]) {
     await t.test(`${label} is a problem in a pass and in a violation`, () => {
-      for (const report of [passing(), failing()]) {
+      for (const [report, result] of [[passing(), 'unverifiable'], [failing(), violation]]) {
         edit(report);
         assert.equal(realGraphProblems(report).length, 1);
+        assert.deepEqual(resultLabels(report), labels(result));
       }
     });
   }
 
   await t.test('a pass with the cause of a violation, and no report at all, are problems', () => {
-    assert.equal(realGraphProblems({ ...passing(), cause: 'checker-suite-failed' }).length, 1);
+    const otherCause = { ...passing(), cause: 'checker-suite-failed' };
+    assert.equal(realGraphProblems(otherCause).length, 1);
+    assert.deepEqual(resultLabels(otherCause), labels('unverifiable'));
     assert.equal(realGraphProblems(null).length, 1);
+    for (const missing of [null, undefined]) assert.deepEqual(resultLabels(missing), labels('unverifiable'));
   });
 
-  await t.test('the step fails without its run root, and on a missing or malformed report', () => {
+  await t.test('the labels of a pass whose evidence has another shape are unverifiable', () => {
+    for (const evidence of [{ process: { status: 0, signal: null }, report: {} }, { process: {}, report: { ...passing().evidence.report, entries: null } }]) {
+      assert.deepEqual(resultLabels({ ...passing(), evidence }), labels('unverifiable'));
+    }
+  });
+
+  await t.test('the step prints the three labels once each and in order for every report, and fails without its run root and on a missing or malformed report', () => {
     const env = { ...process.env };
     // A nested `node --test` that inherits this variable reports to the outer runner instead of running its file.
     delete env.NODE_TEST_CONTEXT;
     delete env.DACS_IMPORT_CHECK_RUN_ROOT;
-    const runs = (runRoot) => spawnSync(process.execPath, ['--test', 'test/ci/import-check-real-graph.mjs'], { cwd: REPO_ROOT, encoding: 'utf8', env: { ...env, ...(runRoot && { DACS_IMPORT_CHECK_RUN_ROOT: runRoot }) } });
+    /** Runs the step and requires the labels of `result` in its output. The runner puts `# ` before what a test file prints, or prints it as it is. */
+    const runs = (runRoot, result) => {
+      const run = spawnSync(process.execPath, ['--test', 'test/ci/import-check-real-graph.mjs'], { cwd: REPO_ROOT, encoding: 'utf8', env: { ...env, ...(runRoot && { DACS_IMPORT_CHECK_RUN_ROOT: runRoot }) } });
+      const printed = run.stdout.split('\n').map((line) => line.replace(/^# /, '')).filter((line) => /^(?:server-import|served-assets|browser)\b/.test(line));
+      assert.deepEqual(printed, labels(result), run.stdout);
+      return run;
+    };
     const runRoot = makeTempDir('reports');
     const write = (plugin, value) => writeFileSync(path.join(runRoot, `import-check-${plugin}.json`), typeof value === 'string' ? value : JSON.stringify(value));
-    for (const missing of [undefined, 'relative/run']) assert.match(runs(missing).stdout, /DACS_IMPORT_CHECK_RUN_ROOT must be an absolute path/);
+    for (const missing of [undefined, 'relative/run']) assert.match(runs(missing, 'unverifiable').stdout, /DACS_IMPORT_CHECK_RUN_ROOT must be an absolute path/);
+    write('stdio-mcp', { ...passing(), plugin: 'stdio-mcp' });
+    assert.notEqual(runs(runRoot, 'unverifiable').status, 0, 'no http-mcp report');
+    rmSync(path.join(runRoot, 'import-check-stdio-mcp.json'));
     write('http-mcp', passing());
-    assert.notEqual(runs(runRoot).status, 0, 'no stdio report');
+    assert.notEqual(runs(runRoot, 'pass').status, 0, 'no stdio report');
     write('stdio-mcp', { ...passing(), plugin: 'stdio-mcp' });
-    assert.equal(runs(runRoot).status, 0);
+    assert.equal(runs(runRoot, 'pass').status, 0);
+    assert.notEqual(runs(path.relative(REPO_ROOT, runRoot), 'unverifiable').status, 0, 'the same reports by a relative path');
     write('stdio-mcp', { ...passing(), plugin: 'stdio-mcp', runIdentity: 'b'.repeat(32) });
-    assert.notEqual(runs(runRoot).status, 0, 'another run');
+    assert.notEqual(runs(runRoot, 'pass').status, 0, 'another run');
     write('stdio-mcp', { ...passing(), plugin: 'stdio-mcp' });
-    for (const report of ['{', { ...passing(), schemaVersion: 2 }, { ...passing(), status: 'unverifiable', cause: 'not-run', evidence: null }]) {
+    write('http-mcp', failing());
+    assert.equal(runs(runRoot, 'fail').status, 0, 'a violation in a finished scan');
+    for (const report of ['{', { ...passing(), schemaVersion: 2 }, { ...passing(), evidence: { process: {}, report: {} } }, { ...passing(), status: 'unverifiable', cause: 'not-run', evidence: null }]) {
       write('http-mcp', report);
-      assert.notEqual(runs(runRoot).status, 0);
+      assert.notEqual(runs(runRoot, 'unverifiable').status, 0);
     }
   });
 });

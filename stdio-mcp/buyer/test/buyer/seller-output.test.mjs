@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import { isPurchaseOperationId, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
+import { createPurchaseViewMapper } from '../../src/buyer-adapter.mjs';
 import { CLAIM, LISTING_ID } from '../../src/directory.mjs';
 import { projectListing } from '../../src/listing.mjs';
-import { endingTexts, OUTCOME_CLASSES } from '../../src/outcomes.mjs';
+import { endingTexts, OUTCOME_CLASSES, outcomeOf } from '../../src/outcomes.mjs';
 import { PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { isPurchaseId } from '../../src/purchase-id.mjs';
@@ -85,6 +86,40 @@ function baseView(overrides = {}) {
     ...overrides,
   };
 }
+
+test('the answer for a held purchase names no command while the command cannot open the wallet', async t => {
+  const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. '
+    + 'It cannot be resolved by hand yet. Do not buy it again.';
+  const now = Date.now(), operation = { id: PID, status: 'agreement_pending', createdAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString(),
+    terms: { protocol: {}, domain: { chainIdentity: 'c'.repeat(64) } }, state: { protocol: { stage: 'identity' } } };
+  let step, thrown;
+  const view = createPurchaseViewMapper({ readers: { history: () => [{ seq: 1, at: '', type: 'created' }] }, guard: {}, guards: { effectsStoppedReason: () => null },
+    clock: { now: () => now }, handoffTtlMs: 86_400_000, outcomeOf, heldStep: () => step });
+  const unused = () => assert.fail('not asked for'), answer = async () => { if (thrown) throw thrown; return view(operation); };
+  const call = await connectTools(t, createBuyerServer({ directoryClient: { search: unused }, getListing: unused, projectListing: unused, buyer: { buy: answer, resume: unused, status: answer } }));
+  const refusal = at => Object.assign(Error('words of the store'), { code: 'purchase_reconciliation_incomplete', step: at });
+  for (const [tool, args] of [['dacs_buy', { listingId: 'report', version: 1, seller: SELLER }], ['dacs_purchase_status', { purchaseId: PID }]]) {
+    [step, thrown] = ['unmatched-reservation', undefined];
+    expectResult(await call(tool, args), { ...structuredClone(view(operation)), outcome: { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null }, next: 'none', message: HELD_TEXT });
+    thrown = refusal('unmatched-reservation');
+    expectResult(await call(tool, args), { code: 'purchase_held_unmatched', message: HELD_TEXT }, true);
+    // A purchase held at another step keeps its own answer.
+    [step, thrown] = ['anchor-readback-unavailable', undefined];
+    expectResult(await call(tool, args), { ...structuredClone(view(operation)), outcome: { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: false }, next: 'none', message: null });
+    thrown = refusal('anchor-readback-unavailable');
+    expectResult(await call(tool, args), { code: 'purchase_reconciliation_incomplete' }, true);
+  }
+  // The text says nothing about the whole call, so it needs no proof. The code is in the table of the shown ones and in no other list.
+  assert.deepEqual([OUTWARD_REFUSALS.purchase_held_unmatched, fixedRefusalText('purchase_held_unmatched', Error('any'))], [HELD_TEXT, HELD_TEXT]);
+  const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')), lists = read('./fixtures/refusal-codes.json');
+  assert.doesNotMatch(JSON.stringify(lists), /purchase_held_unmatched/);
+  // The guide alone names the command, and says that it does not open the wallet yet. It is there: its script, the staging before it and its published file.
+  assert.doesNotMatch(HELD_TEXT, /npm|resolve:/);
+  const guide = readFileSync(new URL('../../../BUYER.md', import.meta.url), 'utf8'), { scripts } = read('../../../package.json');
+  const [, name] = /`npm run ([a-z:]+) -- <purchase id>` .* In this version the command always stops before it opens the wallet, says so and changes nothing; a later version turns it on\. /.exec(guide);
+  assert.deepEqual([scripts[name], scripts[`pre${name}`]], ['node buyer/src/resolve-purchase.mjs', 'node buyer/scripts/stage-config.mjs']);
+  assert.ok(read('../../package.json').files.includes('src/resolve-purchase.mjs') && existsSync(new URL('../../src/resolve-purchase.mjs', import.meta.url)));
+});
 
 test('ordinary seller text uses the established label, delimiters and bounds in both MCP representations; repeat and concurrent projections keep independent output copies', async () => {
   // Re-exported formatter constants and function match seller-data.mjs.

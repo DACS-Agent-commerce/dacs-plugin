@@ -169,7 +169,7 @@ export function makeImportProject({ delivered = true } = {}) {
   writeExecutable(path.join(dir, 'stand-in-bin', 'git'), gitStandIn(dir));
   writeFileSync(path.join(dir, 'stand-in-bin', 'git-main.cjs'), gitStandInMain(dir));
   cpSync(path.join(REPO_ROOT, 'public-gate.config.json'), path.join(dir, 'public-gate.config.json'));
-  if (delivered) for (const row of IMPORT_ROWS) replaceOnce(dir, RUNNER, `{ suite: '${row.suite}', pending: 'P54c2c' }`, JSON.stringify(row));
+  if (delivered) for (const row of IMPORT_ROWS) replaceOnce(dir, RUNNER, `{ suite: '${row.suite}', pending: 'P50' }`, JSON.stringify(row));
   return dir;
 }
 
