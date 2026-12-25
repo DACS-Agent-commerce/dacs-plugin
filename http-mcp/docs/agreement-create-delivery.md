@@ -148,4 +148,6 @@ route reads them before it asks for the retirement. Both `pending-retirement` an
 grants, admissions, leases and sends). Reads and result reports remain available.
 A retry after `retired` returns that state without another chain read or result check,
 even after a late result report.
-The client wallet fence remains. A new CREATE on that wallet can still be refused.
+The client reads a delivery with a whole `retired` as `retired`, and is asked to free the
+wallet. A client that doesn't know that state keeps its wallet fence: the release is then
+`fetched-not-freed`, and a new CREATE on that wallet is still refused.

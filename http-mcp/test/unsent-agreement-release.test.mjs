@@ -73,7 +73,7 @@ test('a purchase that expired while nobody looked and a rejected one are freed b
 test('no sentence about a wallet that stays locked sends the buyer to another wallet', () => {
   const ended = ['already-started', 'record-unreadable'].flatMap(state => ['start', 'agreement'].map(page => purchaseEndedText({ state, page })));
   const kept = WALLET_RELEASE_STATES.filter(state => state !== 'free').map(state => walletReleaseText({ state, purchaseId: 'pur_TEST' }));
-  assert.equal(kept.length, 6);
+  assert.equal(kept.length, 7);
   for (const text of [...ended, ...kept]) assert.doesNotMatch(text, /(?:new|another|different) wallet/i);
 });
 

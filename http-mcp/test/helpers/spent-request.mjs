@@ -2,6 +2,7 @@
 // a buyer takes on the page of such a purchase.
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import * as installedClient from '@kynesyslabs/dacs-client';
 import { bindStart, strandedAgreement } from './stranded-agreement.mjs';
 
 const OTHER = '0x' + '7'.repeat(64);
@@ -81,6 +82,17 @@ export const TRIES = {
   // The client refuses it while another purchase of the account is open and unpaid.
   'the next purchase': (w, buyer) => w.nextPrepare(buyer).then(walletRelease => ({ http: 200, walletRelease }), ({ code }) => ({ http: 200, refused: code })),
 };
+
+/** The installed client, except that a request which the host calls `retired` is as good to it as one that no wallet fetched. */
+export const takesRetired = { ...installedClient, createProtocolPurchases(options) {
+  const { dacsProtocol } = options, { walletAgreement } = dacsProtocol ?? {};
+  if (!walletAgreement?.readAgreementDelivery) return installedClient.createProtocolPurchases(options);
+  const readAgreementDelivery = args => {
+    const record = walletAgreement.readAgreementDelivery(args);
+    return record.delivery?.state === 'retired' ? { ...record, delivery: { ...record.delivery, state: 'issued' } } : record;
+  };
+  return installedClient.createProtocolPurchases({ ...options, dacsProtocol: { ...dacsProtocol, walletAgreement: { ...walletAgreement, readAgreementDelivery } } });
+} };
 
 /** Moves the app's time past the longest pause between two tries. */
 export const wait = (w, ms = 61_000) => { w.clock.at = (w.clock.at ?? Date.now()) + ms; };

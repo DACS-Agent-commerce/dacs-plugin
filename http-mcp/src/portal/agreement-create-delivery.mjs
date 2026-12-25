@@ -183,6 +183,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
   const wasFetched = operationId => stored.get(operationId)?.state === 'claimed';
+  // Whether the request in `row` has a retirement event that names its whole proof.
+  const isSpent = row => provesSpent(latestRetirement(events(row.delivery_id))?.proofs, row);
   function signedCreate(operationId) {
     try { const state = signedLane({ operationId, kind: 'create' }); if (state === 'signed' || state === 'unsigned') return { provenSigned: state === 'signed', mayBeSigned: state === 'signed' }; } catch {}
     return { provenSigned: false, mayBeSigned: true };
@@ -205,7 +207,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     try {
       const row = stored.get(operationId), operation = purchase.get(operationId), retained = row ? events(row.delivery_id) : [];
       if (row?.state !== 'claimed' || gate() || gates.recoveryHeld?.(operationId) || !releaseRecord({ accountId: operation.account_id, operationId }).complete
-        || JSON.parse(operation.state).protocol?.agreement || provesSpent(latestRetirement(retained)?.proofs, row)
+        || JSON.parse(operation.state).protocol?.agreement || isSpent(row)
         || retained.some(({ kind }) => kind !== 'retirement') || retirementStarted(retained)
         || (signedCreate(operationId).mayBeSigned && !neverLeased(operationId))) return null;
       return { row, jobId: operation.job_id, request: JSON.parse(Buffer.from(row.request_bytes).toString('utf8')), wallet: row.wallet };
@@ -322,12 +324,12 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function forOperation(operationId) {
     const row = stored.get(operationId), delivery = view(row);
     if (!delivery) return null;
-    const retained = events(delivery.id);
     // A mark that does not name its whole proof counts as pending.
-    return { ...delivery, retirement: provesSpent(latestRetirement(retained)?.proofs, row) ? 'retired' : retirementBlocks(retained) ? 'pending-retirement' : null };
+    return { ...delivery, retirement: isSpent(row) ? 'retired' : retirementBlocks(events(delivery.id)) ? 'pending-retirement' : null };
   }
 
-  // The client's `readAgreementDelivery`: `delivery` is null only when the store was read and holds no request for the purchase.
+  // The client's `readAgreementDelivery`: `delivery` is null only when the store was read and holds no request for the purchase. A
+  // fetched request that is proven spent has the state `retired`.
   // A row of another account, or bytes that are not the hashed request, is not complete. A failed read throws.
   function releaseRecord({ accountId, operationId }) {
     const row = stored.get(operationId), answer = (complete, delivery) => ({ operationId, complete, delivery });
@@ -336,7 +338,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     let hash = null;
     try { hash = agreementRequestHash(JSON.parse(Buffer.from(row.request_bytes).toString())); }
     catch (error) { if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error; }
-    return row.account_id === accountId && hash === row.request_hash ? answer(true, { state: row.state, requestHash: row.request_hash }) : answer(false, null);
+    return row.account_id === accountId && hash === row.request_hash ? answer(true, { state: isSpent(row) ? 'retired' : row.state, requestHash: row.request_hash }) : answer(false, null);
   }
   /**
    * Whether the purchase only waits for its wallet to fetch the one saved request. The purchase, the claim the client saved for
@@ -419,12 +421,12 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       return await ask();
     } finally { asking.delete(call); call.resolve(left); }
   }
-  /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
+  /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request, or that it is spent. */
   function provenUnfetched(operationId) {
     const operation = purchase.get(operationId);
     if (!operation || !['cancelled', 'expired', 'agreement_rejected'].includes(operation.status)) return false;
     const { complete, delivery } = releaseRecord({ accountId: operation.account_id, operationId });
-    return complete && (delivery === null || delivery.state === 'issued');
+    return complete && (delivery === null || delivery.state !== 'claimed');
   }
 
   /**
@@ -440,7 +442,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       if (!historyShapeValid(history)) fail('history_invalid');
       const retained = events(row.delivery_id), latest = latestRetirement(retained);
       // A concurrent request can finish while this one waits for the node.
-      if (provesSpent(latest?.proofs, row)) return { state: 'retired' };
+      if (isSpent(row)) return { state: 'retired' };
       const { planned } = binding, proven = !gates.stopped() && provesSpent(proof, row);
       // A signed lane passes only without a signature: its lease never came and cannot come, and the request is proven spent.
       const unsigned = proven && hash === null && (history.length === 0 || onlySigningStarted(history)) && neverLeased(operationId);

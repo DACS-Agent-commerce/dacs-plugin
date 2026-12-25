@@ -145,19 +145,19 @@ const retireRoute = async (t, { s, f }, { hash = null, history = [], read = () =
   readRequestProof: async () => read(), ...more,
 }))('retire', { token: 'purchase', hash, history }, f.journalCapability);
 
-test('a lane where only the bind was admitted is retired once its purchase is withdrawn or closed and its request is proven spent, and its wallet stays held', async (t) => {
+test('a lane where only the bind was admitted is retired once its purchase is withdrawn or closed and its request is proven spent, and its record then says retired', async (t) => {
   for (const state of ['withdrawn', 'closed']) for (const [name, history] of [['an empty history', []], ['a history of one started signing', STARTED]]) await t.test(`${state}, ${name}`, async (t) => {
     const w = await boundFlow(t, state), { s, f } = w;
     assert.deepEqual(await retireRoute(t, w, { history }), { status: 200, body: { retirement: { state: 'retired' } } });
     const { events } = snapshot(s.w.db, f.deliveryId);
     assert.deepEqual(events.map(event => [event.kind, JSON.parse(event.body).state]), [['retirement', 'pending'], ['retirement', 'retired']]);
     assert.deepEqual(JSON.parse(events[1].body), { state: 'retired', hash: null, proofs: { lane: { browserStages: 0 }, ...spentProof(s.w.db) } });
-    // The relay still takes no step of it, a repeat reads nothing more, and the record that frees a wallet still says fetched.
+    // The relay still takes no step of it, a repeat reads nothing more, and the record that frees a wallet says retired.
     for (const step of [() => f.steps.signature({}), () => f.steps.bind(), () => f.steps.confirm(f.tx)]) assert.equal((await step()).status, 403);
     assert.deepEqual((await retireRoute(t, w, { history, read: unread })).body, { retirement: { state: 'retired' } });
     assert.equal(snapshot(s.w.db, f.deliveryId).events.length, 2);
-    assert.equal(s.w.delivery.releaseRecord({ accountId: s.w.load().accountId, operationId: 'purchase' }).delivery.state, 'claimed');
-    assert.equal(s.w.delivery.provenUnfetched('purchase'), false);
+    assert.equal(s.w.delivery.releaseRecord({ accountId: s.w.load().accountId, operationId: 'purchase' }).delivery.state, 'retired');
+    assert.equal(s.w.delivery.provenUnfetched('purchase'), true);
     assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
   });
 });
@@ -271,7 +271,7 @@ test('Condition B: two-connection races between relay admission and retire() exe
   });
 });
 
-test('Conditions C & D: after pending and after retired, no relay write or grant is allowed, readback stays open, and wallet stays held before and after reopen', async (t) => {
+test('Conditions C & D: after pending and after retired, no relay write or grant is allowed, readback stays open, and only a retired request asks the client for the wallet, before and after reopen', async (t) => {
   for (const targetState of ['pending', 'retired']) {
     await t.test(`state ${targetState}`, async (t) => {
       const s = await signedWorld(t), f = await claimedFlow(s);
@@ -316,7 +316,8 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
         assert.equal(view?.retirement, expectedViewState);
         const rec = w.delivery.releaseRecord({ accountId, operationId: 'purchase' });
         assert.equal(rec.complete, true);
-        assert.equal(rec.delivery?.state, 'claimed');
+        const isRetired = targetState === 'retired';
+        assert.equal(rec.delivery?.state, isRetired ? 'retired' : 'claimed');
         assert.equal(w.delivery.admitJournal({ operationId: 'purchase', presented: f.journalCapability }).state, 'claimed');
         assert.equal(await w.delivery.hasReadbackHash({ operationId: 'purchase', wallet: world.wallet.address, hash: payHash }), true);
         assert.equal(await w.delivery.hasReadbackHash({ operationId: 'purchase', wallet: world.wallet.address, hash: f.tx.hash }), false);
@@ -325,10 +326,11 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
         const got = await evPost('journal', { token: 'purchase', op: 'get', lane }, f.journalCapability);
         assert.deepEqual(got, { status: 200, body: { record: savedJournal } });
 
-        // D: wallet stays held (releaseRecord claimed, provenUnfetched false, endAgreement already-started, releaseUnsentAgreement locked).
-        assert.equal(w.delivery.provenUnfetched('purchase'), false);
-        assert.equal(endAgreement({ db: w.db, ops: w.ops, delivery: w.delivery, accountId, operationId: 'purchase', why: 'agreement', now: world.clock.now }).state, 'already-started');
-        // Set up an ended anchor intent so releaseUnsentAgreement walks this purchase and confirms it stays locked without calling act().
+        // D: a pending one keeps the wallet held (releaseRecord claimed, provenUnfetched false, endAgreement already-started,
+        // releaseUnsentAgreement locked). A retired one is over, and the client is asked once.
+        assert.equal(w.delivery.provenUnfetched('purchase'), isRetired);
+        assert.equal(endAgreement({ db: w.db, ops: w.ops, delivery: w.delivery, accountId, operationId: 'purchase', why: 'agreement', now: world.clock.now }).state, isRetired ? 'ended' : 'already-started');
+        // Set up an ended anchor intent so releaseUnsentAgreement walks this purchase; a pending one stays locked without calling act().
         const fakeOps = {
           list: () => [{ id: 'purchase', kind: 'purchase', status: 'cancelled', expiresAt: new Date(world.clock.now() - 1000).toISOString(),
             terms: { buyer: { wallet: world.wallet.address } }, state: { protocol: {} } }],
@@ -340,8 +342,8 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
           end: () => ({ state: 'ended' }), delivery: w.delivery, ops: fakeOps,
           accountId, wallet: world.wallet.address, now: world.clock.now, pathHeld: () => false,
         });
-        assert.deepEqual(release, { state: 'may-have-been-sent', purchaseId: 'purchase' });
-        assert.equal(actCalls, 0);
+        assert.deepEqual(release, { state: isRetired ? 'free' : 'may-have-been-sent', purchaseId: 'purchase' });
+        assert.equal(actCalls, isRetired ? 1 : 0);
       };
 
       await verifyAll(s);

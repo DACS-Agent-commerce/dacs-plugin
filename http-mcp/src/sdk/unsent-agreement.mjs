@@ -1,7 +1,8 @@
-// Frees a buyer wallet whose planned Agreement CREATE never reached it, and ends a purchase whose request no wallet fetched.
+// Frees a buyer wallet whose planned Agreement CREATE never reached it or is proven spent, and ends a purchase whose request no
+// wallet fetched.
 //
 // A wallet is freed only on the client's own `{ retired: true }`; every other answer leaves it locked. The delivery record is read
-// first: a fetched request, or a record that cannot be read, is never asked about. Nothing here signs or sends.
+// first: a fetched request that is not retired, or a record that cannot be read, is never asked about. Nothing here signs or sends.
 import { transaction } from '../store/database.mjs';
 
 const ANCHOR_INTENT = 'protocol_wallet_anchor_intent', ANCHOR_NOT_ISSUED = 'protocol_wallet_anchor_not_issued', FENCED = 'wallet-fenced';
@@ -51,12 +52,12 @@ export function walletHolder(buyer) {
   return null;
 }
 
-// `fetched`, `waiting`, `absent` or `unreadable`: what the delivery's record says about the request of a purchase.
+// `fetched`, `retired`, `waiting`, `absent` or `unreadable`: what the delivery's record says about the request of a purchase.
 function fetchState(delivery, args) {
   try {
     const record = delivery.releaseRecord(args);
     if (!record.complete) return 'unreadable';
-    return record.delivery ? { claimed: 'fetched', issued: 'waiting' }[record.delivery.state] ?? 'unreadable' : 'absent';
+    return record.delivery ? { claimed: 'fetched', retired: 'retired', issued: 'waiting' }[record.delivery.state] ?? 'unreadable' : 'absent';
   } catch { return 'unreadable'; }
 }
 
@@ -68,7 +69,7 @@ function payLaneState(signedLane, operationId) {
 
 /**
  * Returns how a purchase read as `status` is shown: `{ status }`, or `{ status, outcomeUnknown: true }` with the status it waited in
- * when its time to approve is over and nothing proves that no wallet got its request, or with `paymentUnknown: true` when the
+ * when its time to approve is over and nothing proves that its request was not fetched or is spent, or with `paymentUnknown: true` when the
  * signed lane reader answers `unknown` (or cannot be read) for an open payment. The client reads and saves every elapsed
  * purchase as expired; some answers still carry the saved row, so the time is checked here too. A paid purchase whose delivery is
  * not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
@@ -88,7 +89,7 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
     // The client sets its mark before it gives the request to the server. The stored request then says whether a wallet fetched it;
     // with the mark but no stored request nothing says so.
     const request = fetchState(delivery, { accountId, operationId });
-    if (request === 'waiting' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status: 'expired' };
+    if (request === 'waiting' || request === 'retired' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status: 'expired' };
   }
   return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
 }
@@ -108,7 +109,7 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
     if (signedLane && payLaneState(signedLane, operationId) !== 'unsigned') return answer('record-unreadable', 'agreement');
     const fetched = fetchState(delivery, { accountId, operationId });
     if (fetched === 'fetched' || fetched === 'unreadable') return answer(fetched === 'fetched' ? 'already-started' : 'record-unreadable', 'agreement');
-    if (!pending) return answer('ended');
+    if (!pending) return fetched === 'retired' ? { ...answer('ended', 'agreement'), retired: true } : answer('ended');
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'fetched' || (why === 'expired' && !elapsed(operation, now))) return answer('not-pending');
     ops.transition(operationId, 'agreement_pending', why === 'expired' ? 'expired' : 'cancelled',
@@ -166,7 +167,8 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
         const answer = tell(retired === true ? 'free' : 'uncertain');
         return answer.state === 'free' && unread ? unread : answer;
       } catch (error) {
-        if (error?.code !== NOTHING_HELD) return tell(REFUSED.get(error?.code) ?? 'uncertain');
+        // A client that does not know `retired` takes the record of a spent request for an unproven one.
+        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
       }
     }
     return unread;
