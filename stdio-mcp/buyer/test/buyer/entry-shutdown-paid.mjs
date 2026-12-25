@@ -3,7 +3,7 @@
 //   from stdio-mcp:       node --test --test-concurrency=1 buyer/test/buyer/entry-shutdown-paid.mjs
 //   from stdio-mcp/buyer: node --test --test-concurrency=1 test/buyer/entry-shutdown-paid.mjs
 // Covers the status-read checks (32c: plain HTTP, HTTPS open, HTTPS ended), the open-approval shutdown leg (30e approval leg plus decline control),
-// and the payment-confirm and seller-context shutdown legs (30e payment and seller legs).
+// the payment-confirm and seller-context shutdown legs (30e), shared pending shutdown on close notice (31e), and all four stop events with a purchase (32).
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -533,7 +533,7 @@ async function waitWithTimeout(promise, label, timeoutMs = 60_000) {
   try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
 }
 
-async function runPurchaseLeg(scope, { leg }) {
+async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHeld = false }) {
   const masterFd = Number(process.env.DEMO_MASTER);
   assert.ok(Number.isInteger(masterFd) && masterFd >= 0, 'DEMO_MASTER fd required');
   const { fixedPriceAgreementLogicalAddress } = await import('@kynesyslabs/dacs');
@@ -795,7 +795,9 @@ async function runPurchaseLeg(scope, { leg }) {
   const reservationsAtBarrier = readBudgetReservations(keystoreRealPath);
   const walletRecordsAtBarrier = readWalletJournalRecords(keystoreRealPath);
 
-  child.signal('SIGTERM');
+  if (stopEvent === 'endInput') child.endInput();
+  else if (stopEvent === 'closeTransport') child.closeTransport();
+  else child.signal(stopEvent);
   const heldSnap = await child.waitFor('factory-close-start');
   const whileHeld = {
     factoryCloseCalls: heldSnap.factories[0]?.closeCalls ?? 0,
@@ -803,10 +805,17 @@ async function runPurchaseLeg(scope, { leg }) {
     transportCloseCalls: heldSnap.transports[0]?.closeCalls ?? 0,
     closeIsFactoryClose: heldSnap.wiring[0]?.closeIsFactoryClose ?? null,
   };
+  if (notifyWhileHeld) await child.notifyClose();
 
   barrierRelease.resolve();
-  await buyCall.catch(() => {});
+  let doneSnap = null;
+  if (notifyWhileHeld) {
+    doneSnap = await child.waitFor('done');
+    child.endInput();
+  }
   const end = await child.end();
+  if (!notifyWhileHeld) await buyCall.catch(() => {});
+  const finalSnap = doneSnap ?? end.snapshot;
 
   const linkStatusesAfterClose = await Promise.all(seenUrls.map(url => postDecision(url, 'approve')));
   const recordsAfter = readSavedRecords(keystoreRealPath);
@@ -820,6 +829,8 @@ async function runPurchaseLeg(scope, { leg }) {
 
   const result = {
     leg,
+    stopEvent,
+    notifyWhileHeld,
     linksCount: seenUrls.length,
     linkStatusesAfterClose,
     savedLimitOs,
@@ -857,10 +868,10 @@ async function runPurchaseLeg(scope, { leg }) {
     journalAfterKeys: Object.keys(recordsAfter.journal?.useIntents ?? {}).length,
     unexpected: doubles.unexpected,
     foreignRequests: end.snapshot.foreignRequests,
-    factories: end.snapshot.factories,
-    wiring: end.snapshot.wiring,
-    transports: end.snapshot.transports,
-    events: ordered(end.snapshot.events),
+    factories: finalSnap.factories,
+    wiring: finalSnap.wiring,
+    transports: finalSnap.transports,
+    events: ordered(finalSnap.events),
     code: end.code,
     signal: end.signal,
     stderr: end.stderr,
@@ -882,6 +893,7 @@ async function controller(leg) {
     else if (leg.kind === 'approval-decline') result = await runApprovalLeg(scope, { decline: true });
     else if (leg.kind === 'pay-stop') result = await runPurchaseLeg(scope, { leg: 'pay' });
     else if (leg.kind === 'seller-stop') result = await runPurchaseLeg(scope, { leg: 'seller' });
+    else if (leg.kind === 'purchase-stop') result = await runPurchaseLeg(scope, { leg: leg.leg, stopEvent: leg.stopEvent, notifyWhileHeld: leg.notifyWhileHeld });
     else throw new Error(`unknown leg: ${leg.kind}`);
     process.stdout.write(JSON.stringify(result) + '\n');
   } finally {
@@ -897,6 +909,69 @@ async function runInPty(leg) {
   );
   assert.equal(stderr, '');
   return JSON.parse(stdout);
+}
+
+function assertDrainedPurchase(r, { leg, stopEvent = 'SIGTERM', notifyWhileHeld = false }) {
+  assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
+  assert.equal(r.barrierFactories.length, 1);
+  assert.ok(r.barrierFactories[0].getCalls >= 1);
+  assert.equal(r.barrierFactories[0].built, true);
+  assert.equal(r.whileHeld.factoryCloseCalls, 1);
+  assert.equal(r.whileHeld.factoryCloseState, 'pending');
+  assert.equal(r.whileHeld.closeIsFactoryClose, true);
+  if (stopEvent !== 'closeTransport') assert.equal(r.whileHeld.transportCloseCalls, 0);
+  if (notifyWhileHeld) {
+    assert.deepEqual(r.events, ['factory-close-start', 'factory-close-settled', 'done']);
+    assert.equal(r.transports[0].closeCalls, 0);
+  } else if (stopEvent === 'closeTransport') {
+    assert.ok(r.events.includes('transport-close-start'));
+    assert.ok(r.events.includes('transport-close-settled'));
+    assert.ok(r.events.includes('factory-close-settled'));
+    assert.ok(r.events.indexOf('factory-close-settled') < r.events.indexOf('done'), r.events.join());
+    assert.equal(r.transports[0].closeCalls, 1);
+  } else {
+    assert.deepEqual(r.events, ORDER);
+    assert.equal(r.transports[0].closeCalls, 1);
+  }
+  assert.deepEqual(r.wiring.map(({ closeCalls, closeIsFactoryClose, doneCalls }) => [closeCalls, closeIsFactoryClose, doneCalls]), [[1, true, 1]]);
+  assert.equal(r.transports[0].mcpCloseCallbackCalls, 1);
+  assert.deepEqual(r.afterCounts, {
+    permitEntries: r.barrierCounts.permitEntries,
+    confirms: r.barrierCounts.confirms,
+    broadcasts: r.barrierCounts.broadcasts,
+    sellerRequests: r.barrierCounts.sellerRequests,
+    committedCount: r.barrierCounts.committedCount,
+  }, 'no further permit, confirm, broadcast, seller command or effect after the barrier');
+  assert.deepEqual(r.locksAfter, [], 'wallet lock is released on shutdown');
+  assert.ok(r.linkStatusesAfterClose.every(status => status === 0), 'every approval page link is closed after shutdown');
+  assert.ok(r.opCountAfter >= 1 && r.eventsAfter >= r.eventsBefore, 'purchase history is kept');
+  assert.equal(r.reservationsAfter.length, 2, 'both reservations exist');
+  assert.deepEqual(r.reservationsAfter.map(row => [row.stage, row.released, row.remaining]), r.reservationsAtBarrier.map(row => [row.stage, row.released, row.remaining]));
+  assert.ok(r.reservationsAfter.every(row => row.released === false), 'no reservation is released');
+  assert.deepEqual(r.walletRemovedKeys, [], 'no wallet journal record is removed after shutdown');
+  if (leg === 'pay') {
+    assert.equal(r.linksCount, 4);
+    assert.deepEqual(
+      [r.barrierCounts.permitEntries - r.barrierCounts.afterStartPermitEntries, r.barrierCounts.confirms, r.barrierCounts.broadcasts],
+      [1, 2, 1],
+    );
+    assert.deepEqual(r.blockTxTypes, ['storageProgram'], 'payment bytes are never included on the node');
+    assert.ok(r.savedLimitOs && BigInt(r.savedLimitOs) > 0n && BigInt(r.savedLimitOs) < BigInt(r.installedCeilingOs), 'payment limit comes from saved purchase below 18 DEM');
+    assert.deepEqual(r.writeLimitShows18, [false, false], 'payment write fee limit is not flat 18 DEM');
+    assert.deepEqual(r.pageMatchesSavedLimit, [true, true], 'payment pages show the saved payment fee ceiling');
+    const paymentRow = r.reservationsAfter.find(row => row.stage === 'payment');
+    assert.deepEqual([paymentRow.released, paymentRow.remaining], [false, paymentRow.parts], 'payment reservation stays fully held');
+    const removedOrCleared = r.walletChangedKeys.filter(key => /hold|intent|debit|reservation/i.test(key));
+    assert.deepEqual(removedOrCleared, [], `hold/intent records unchanged: ${JSON.stringify(r.walletChangedKeys)}`);
+  } else {
+    assert.equal(r.linksCount, 1);
+    assert.ok(r.sellerRequestsList.includes('/dacs/v1/agreements/context'), 'seller context request reached and counted');
+    assert.deepEqual(
+      [r.barrierCounts.permitEntries, r.barrierCounts.confirms, r.barrierCounts.broadcasts, r.barrierCounts.committedCount],
+      [0, 0, 0, 0],
+    );
+  }
+  assert.deepEqual([r.unexpected, r.foreignRequests], [[], 0]);
 }
 
 if (process.argv[1] === self) {
@@ -1068,6 +1143,24 @@ if (process.argv[1] === self) {
         assert.deepEqual(r.walletRemovedKeys, [], 'no wallet journal record is removed after shutdown');
         assert.deepEqual([r.unexpected, r.foreignRequests], [[], 0]);
       });
+    });
+
+    test('a close notification shares the pending shutdown', async t => {
+      for (const leg of ['pay', 'seller']) await t.test(`${leg} leg`, async () => {
+        const r = await runInPty({ kind: 'purchase-stop', leg, stopEvent: 'SIGTERM', notifyWhileHeld: true });
+        assertDrainedPurchase(r, { leg, stopEvent: 'SIGTERM', notifyWhileHeld: true });
+      });
+    });
+
+    test('the active wallet locks without late effects', async t => {
+      for (const leg of ['pay', 'seller']) {
+        for (const stopEvent of ['endInput', 'closeTransport', 'SIGINT', 'SIGTERM']) {
+          await t.test(`${leg} leg on ${stopEvent}`, async () => {
+            const r = await runInPty({ kind: 'purchase-stop', leg, stopEvent, notifyWhileHeld: false });
+            assertDrainedPurchase(r, { leg, stopEvent });
+          });
+        }
+      }
     });
   }
 }

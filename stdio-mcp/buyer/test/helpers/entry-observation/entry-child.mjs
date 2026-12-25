@@ -105,6 +105,7 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
     /** The reading end of the entry's output goes away, as when the app is gone. */
     closeOutput: () => { child.stdout.destroy(); },
     closeTransport: () => { child.send({ id: ++commandId, command: 'closeTransport' }); },
+    notifyClose: () => ask('notifyClose'),
     endInput: () => { child.stdin.end(); },
     signal: name => { assert.equal(child.kill(name), true); },
     linksWritten: () => seen.filter(message => message.kind === 'entry-observation-link-written').length,
