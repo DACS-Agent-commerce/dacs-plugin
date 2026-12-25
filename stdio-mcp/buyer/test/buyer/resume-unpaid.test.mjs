@@ -16,13 +16,18 @@ const resume = (world, id, driver = world.payDriver) => settle(driver.resume({ p
 const driverAs = (world, { isCreator = true, ...more } = {}) => createPayDriver({ ...world.payDriverPorts, ...more, resuming: { ...world.payDriverPorts.resuming, isCreator: () => isCreator } });
 const standing = async (world, id) => { const saved = { ...await world.saved(id) }; delete saved.active; return { saved, file: readFileSync(world.journalFile, 'utf8'), ledger: readFileSync(world.ledgerFile, 'utf8'), history: world.readers.history(id), status: world.readers.operation(id).status, effects: world.effects() }; };
 const kinds = world => world.pages.map(({ kind }) => kind);
-/** Stop the first process right after Approval 2 was recorded, and start again at `startAt`. */
-async function restartAfterYes(t, startAt, opts) {
+/** Stop the first process right after Approval 2 was recorded, and start again at `startAt`. With `isHandedOut` it stops later, when the payment is handed out and not claimed. */
+async function restartAfterYes(t, startAt, { isHandedOut = false, ...opts } = {}) {
   const { world, id, anchored } = await open(t);
-  world.on('guard.recordApproval2', async run => { await run(); throw new Error('cut'); });
+  if (isHandedOut) {
+    // A process that ends right before the claim ends and closes nothing any more.
+    world.on('guard.claimPreparedWrite', () => { world.stop('kill'); throw new Error('cut'); });
+    world.on('guard.closeBinding', () => { throw new Error('cut'); });
+  } else world.on('guard.recordApproval2', async run => { await run(); throw new Error('cut'); });
   await world.pay(anchored);
   const { approval2, slots } = await world.saved(id), { challenge } = JSON.parse(approval2.binding);
-  assert.deepEqual([approval2.closed, slots['2:payment'], world.readers.operation(id).status], [false, undefined, 'awaiting_approval']);
+  if (isHandedOut) assert.deepEqual([approval2.closed, slots['2:payment'].writeState, world.readers.operation(id).status, world.history(id).includes('payment_handoff')], [false, 'approved', 'payment_handoff', true]);
+  else assert.deepEqual([approval2.closed, slots['2:payment'], world.readers.operation(id).status], [false, undefined, 'awaiting_approval']);
   await world.close();
   const times = { issued: Date.parse(challenge.issuedAt), ends: Date.parse(challenge.expiresAt) };
   return { world: await createPayWorld(t, { home: world.home, startAt: startAt(times), allowAnchorHold: true, ...opts }), id, ...times };
@@ -151,9 +156,10 @@ test('after a restart a given approval is held and not used, whatever the clock 
     ['no end', ({ ends }) => ends + MINUTE, malformed(binding => { delete binding.expiresAt; }), true],
     ['after its end', ({ ends }) => ends + 1, null, false],
     ['a closed approval', ({ issued }) => issued + MINUTE, world => world.on('journal.approvalView', run => { const view = structuredClone(run()); for (const records of Object.values(view.approvals)) records[2].closed = true; return view; }), false],
+    ['a payment that was handed out and not claimed', ({ issued }) => issued + 2 * MINUTE, null, false, { isHandedOut: true }],
   ];
-  for (const [name, startAt, change, hasText] of rows) {
-    const { world, id } = await restartAfterYes(t, startAt), before = await standing(world, id);
+  for (const [name, startAt, change, hasText, opts] of rows) {
+    const { world, id } = await restartAfterYes(t, startAt, opts), before = await standing(world, id);
     change?.(world);
     const { code, value } = await resume(world, id);
     world.on('journal.approvalView');

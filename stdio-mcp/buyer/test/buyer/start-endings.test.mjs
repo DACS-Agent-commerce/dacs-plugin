@@ -29,6 +29,13 @@ test('a seller refusal at begin accept or a declined anchor page ends Start, clo
       const [[, closed]] = run.world.argsOf('guard.closeBinding'), [[, freed]] = run.world.argsOf('lane.releaseUnsentStart');
       assert.deepEqual([closed, freed], [{ purchaseId: run.id, approval: 1 }, { purchaseId: run.id, operationId: run.id, bindingClosedRevision: run.saved.approval1.closedRevision }]);
     },
+    async 'a signed seller refusal with the code of a seller that is not ready'(t) {
+      const run = await runStart(t, { before(world) { world.seller.refuse('begin', { ...REFUSAL, error: 'seller_not_ready' }); } });
+      assert.ok(run.operation.state.protocol.sessionBegin.body.buyerProof.signature);
+      assert.ok(run.world.history(run.id).includes('protocol_seller_session_refused'));
+      assertUnsent(run, 'seller_not_ready', { attempted: false });
+      assert.deepEqual(endsOf(run.world), ['service.cancel', 'guard.closeBinding', 'lane.releaseUnsentStart']);
+    },
     async 'a seller refusal of a purchase whose anchor intent is saved as null'(t) {
       const run = await runStart(t, { before(world) { refuseBegin(world); world.on('service.cancel', run => { world.changeSaved(protocol => { protocol.walletAnchor = null; }); return run(); }); } });
       assertUnsent(run, 'context_generated_at', { attempted: false });
