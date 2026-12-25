@@ -788,6 +788,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     if (['settled_verified', 'payment_failed', 'payment_mismatch'].includes(status)) return mapPurchaseView(operation);
     return unansweredView(operation, code, isSettled && PURCHASE_FINISHED_STATUSES.includes(status) ? 'explicit-new' : 'none') ?? mapPurchaseView(operation, { clientResult: new OperationError(code, code) });
   }
+  /** Whether the journal has the first approval of a purchase as open. It takes no lock. */
+  const isFirstOpen = async purchaseId => (await journal.read()).approvals?.[purchaseId]?.[1]?.closed === false;
   /**
    * End a purchase whose saved time is over, each only on saved proof: a Start that sent nothing with its cleanup, which frees its amounts,
    * and one that was never approved or whose recorded order was never paid with a cancel, which frees none. Every other one stays as it is,
@@ -797,7 +799,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     const isRecorded = Boolean(protocol.agreement?.anchorReceipt);
     if (isRecorded && isUnmatched(id)) return;
     if (!isRecorded && (await resumeStartStage({ purchaseId: id, operationId: id, stage: 'cleanup' })).diagnostics) return;
-    if (isRecorded || UNPAID.includes(readers.operation(id).status)) await journal.withLock(async owner => {
+    // An order that has ended needs the lock only while its first approval is open.
+    if (UNPAID.includes(readers.operation(id).status) || await isFirstOpen(id)) await journal.withLock(async owner => {
       const { approvals, useIntents } = journal.approvalView(owner), operation = readers.operation(id);
       const end = endingOf({ ...operation, status: 'cancelled' }, historyOf(readers, id))?.code;
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
