@@ -8,11 +8,13 @@ import * as clientNamespace from '@kynesyslabs/dacs-client';
 import { createDemosPublicChainReader } from '@kynesyslabs/dacs-client/substrate/demos';
 import { createKeylessPurchaseSource } from '@kynesyslabs/dacs-client/node-wallet';
 import { createDemosChainReader } from '../../src/sdk/chain-reader.mjs';
-import { purchaseStore } from '../../src/store/database.mjs';
+import { purchaseStore, transaction } from '../../src/store/database.mjs';
 import { createChallengeService, PURPOSES } from '../../src/wallet/challenges.mjs';
+import { saveConfirmedPaymentCopy } from '../../src/wallet/confirmed-payment-copy.mjs';
+import { RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
 import { createConfirmedCopyReader } from '../../src/wallet/signed-relay-admission.mjs';
 import { PUBLIC_ORIGIN } from './relay-world.mjs';
-import { payable, sendCreate } from './signed-relay-world.mjs';
+import { payable, paymentContent, sendCreate } from './signed-relay-world.mjs';
 
 export const CHAIN = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
 export const NETWORK = TP1_APPROVED_IDENTITY_RECORD.network;
@@ -37,6 +39,23 @@ export async function confirmWithoutBroadcast(s) {
   await s.w.nativeTransport.walletBinding({ phase: 'release', address: s.wallet.address, leaseId: p.leaseId }, s.header());
   assert.equal(s.node.broadcasts.filter((tx) => tx.content.type === 'native').length, 0);
   return { create, p, confirmed };
+}
+
+/**
+ * Adds a second purchase of the same wallet to the same database, with its own terms, coordinates and signed pay grant, whose
+ * confirmed payment `tx` (by default one at the next nonce) is saved by the product's own function. Returns its id, `tx` and relay.
+ */
+export function secondPurchase(s, { tx = s.signTx(paymentContent(s.wallet.address, { nonce: 3 })) } = {}) {
+  const { db, relayAccess, clock } = s.w, id = 'second', { nonce } = tx.content;
+  const insert = (table, row) => db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
+  return transaction(db, () => {
+    insert('operations', { ...db.prepare("SELECT * FROM operations WHERE id='purchase'").get(), id, idempotency_key: id, job_id: null, handoff_token_hash: sha256Hex(id) });
+    insert('write_coordinates', { ...db.prepare("SELECT * FROM write_coordinates WHERE operation_id='purchase'").get(), operation_id: id, nonce_fence: nonce - 1, expected_nonce: nonce });
+    const relay = relayAccess.mint({ operationId: id, phases: RELAY_PHASES }), confirmed = { confirmed_hash: tx.hash, confirmed_canonical_hash: digest(tx) };
+    insert('signed_relay_grants', { ...grantRow(db), capability_hash: relay.capabilityHash, operation_id: id, ...confirmed });
+    saveConfirmedPaymentCopy({ db, operationId: id, capabilityHash: relay.capabilityHash, wallet: s.wallet.address, hash: tx.hash, canonicalHash: digest(tx), transaction: tx, now: clock.now });
+    return { id, tx, relay };
+  });
 }
 
 /**
