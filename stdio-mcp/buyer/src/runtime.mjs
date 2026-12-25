@@ -235,7 +235,7 @@ function createListingPort(config, seams, display) {
   const chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl, clock = seams.clock === undefined ? { now: Date.now } : seams.clock;
   const snap = Object.freeze({ chainRpcUrl: config.chainRpcUrl, chainIdentity: config.expectedChainIdentity, network: config.network, directoryOrigin: config.directoryOrigin });
   let pending = null, owner = null, closed = false, closePromise = null, currentAtt = null, simulated = false;
-  const readFetch = endsWithPaymentRead(fetchImpl), observedFetch = async (...request) => { const answer = await readFetch(...request); if (answer.headers.get('x-dacs-simulation')) simulated = true; return answer; };
+  const readFetch = endsWithPaymentRead(fetchImpl), observedFetch = async (...request) => { const answer = await readFetch(...request); if (answer.headers.has('x-dacs-simulation')) simulated = true; return answer; };
   async function readScopedParticipants(peer) {
     const att = currentAtt, scope = authorityScope.getStore();
     if (!att) throw invalid('participantImplementations');

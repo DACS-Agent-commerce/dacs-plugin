@@ -264,10 +264,10 @@ async function createFactoryWorld(t, {
     throw new Error(`unexpected node message: ${message}`);
   }
 
-  /** The same node over the connection that carries the wallet's own reads. Its answers are marked while `isMarked`. */
+  /** The same node over the connection that carries the wallet's own reads. Its answers are marked with `mark` while there is one. */
   const ownerFetch = async (input, init) => {
     const answer = await nodeFetch(input, init);
-    if (node.isMarked) answer.headers.set('x-dacs-simulation', 'fixture');
+    if (node.mark !== undefined) answer.headers.set('x-dacs-simulation', node.mark);
     return answer;
   };
 
@@ -509,7 +509,8 @@ for (const [name, options] of Object.entries({
   'the node takes and never shows': onPage(4, node => { node.mode = 'hidden'; }),
   'is sent without an answer of the node': onPage(4, node => { node.mode = 'lost'; }),
   // The answer to the send is the first one with the mark.
-  'the node shows only in answers marked as simulated': { onBroadcast(node) { node.isMarked = node.broadcasts === 2; } },
+  'the node shows only in answers marked as simulated': { onBroadcast(node) { if (node.broadcasts === 2) node.mark = 'fixture'; } },
+  'the node shows only in answers with an empty mark': { onBroadcast(node) { if (node.broadcasts === 2) node.mark = ''; } },
 })) {
   test(`a payment that ${name} stays unknown, keeps its whole amount and refuses the next purchase`, async t => {
     const w = await createFactoryWorld(t, options);
@@ -533,7 +534,7 @@ for (const [name, options] of Object.entries({
 for (const [page, name, isKept] of [[1, 'the purchase', false], [2, 'the order record', true], [3, 'the payment', true], [4, 'the exact payment', true]]) {
   test(`a connection whose answers are marked as simulated from the page of ${name} on signs and sends nothing more`, async t => {
     let sent;
-    const w = await createFactoryWorld(t, onPage(page, node => { node.isMarked = true; sent = leftWallet(w); }));
+    const w = await createFactoryWorld(t, onPage(page, node => { node.mark = 'fixture'; sent = leftWallet(w); }));
     const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.deepEqual([w.links.length, leftWallet(w)], [page, sent], inspect({ code, view }));
