@@ -14,6 +14,10 @@ export function createMemoryVaultStore(initial = null) {
     async get() {
       return record;
     },
+    async create(value) {
+      if (record !== null) throw new VaultError('vault_exists', 'a wallet is already stored');
+      record = assertVaultRecord(value);
+    },
     async put(value) {
       record = assertVaultRecord(value);
     },
@@ -51,10 +55,11 @@ export function createIndexedDbVaultStore({ dbName = 'dacs-embedded-wallet-exper
     });
     return opening;
   };
-  const run = async (mode, action) => {
+  const run = async (mode, action, mapError = unavailable) => {
     const db = await open();
     return new Promise((resolve, reject) => {
       let result;
+      let reqError;
       let tx;
       try {
         tx = db.transaction(STORE, mode);
@@ -62,12 +67,15 @@ export function createIndexedDbVaultStore({ dbName = 'dacs-embedded-wallet-exper
         req.onsuccess = () => {
           result = req.result;
         };
+        req.onerror = () => {
+          reqError = req.error;
+        };
       } catch (error) {
-        return reject(unavailable(error));
+        return reject(mapError(error));
       }
       tx.oncomplete = () => resolve(result);
-      tx.onerror = () => reject(unavailable(tx.error));
-      tx.onabort = () => reject(unavailable(tx.error));
+      tx.onerror = () => reject(mapError(tx.error ?? reqError));
+      tx.onabort = () => reject(mapError(tx.error ?? reqError));
     });
   };
   return {
@@ -75,6 +83,13 @@ export function createIndexedDbVaultStore({ dbName = 'dacs-embedded-wallet-exper
     async get() {
       const value = await run('readonly', (store) => store.get(KEY));
       return value == null ? null : assertVaultRecord(value);
+    },
+    async create(value) {
+      const record = assertVaultRecord(value);
+      const mapError = (cause) => (cause?.name === 'ConstraintError'
+        ? new VaultError('vault_exists', 'a wallet is already stored')
+        : unavailable(cause));
+      await run('readwrite', (store) => store.add(JSON.parse(JSON.stringify(record)), KEY), mapError);
     },
     async put(value) {
       const record = assertVaultRecord(value);

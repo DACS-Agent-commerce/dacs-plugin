@@ -236,14 +236,23 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
     publish();
   }
 
+  async function showExistingVault() {
+    const existing = await vaultStore.get().catch(() => null);
+    if (!existing || destroyed) return;
+    hasVault = true;
+    storedAddress = existing.address;
+    if (!live) status = 'locked';
+    render({ focus: true });
+    publish();
+  }
+
   // Store, then show: the encrypted vault is saved before the new phrase is
   // displayed, so nothing is lost if the page closes while it is on screen.
   async function saveNewWallet(started, opened, account, password) {
     const mnemonic = await opened.session.exportMnemonicForUser();
     const record = await encryptVault({ mnemonic, password, account });
     if (started !== epoch) throw new UiError('interrupted');
-    if (await vaultStore.get()) throw new UiError('vault_exists');
-    await vaultStore.put(record);
+    await vaultStore.create(record);
     return mnemonic;
   }
 
@@ -270,7 +279,9 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
     try {
       await fn();
     } catch (failure) {
-      setError(errorCode(failure, fallback));
+      const code = errorCode(failure, fallback);
+      if (code === 'vault_exists') await showExistingVault();
+      setError(code);
     } finally {
       setBusy(false);
     }
@@ -380,8 +391,7 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
     const restoreForm = form(run('restore_failed', async () => {
       const file = fileInput.files?.[0];
       const record = parseBackup(file ? await file.text() : textInput.value);
-      if (await vaultStore.get()) throw new UiError('vault_exists');
-      await vaultStore.put(record);
+      await vaultStore.create(record);
       hasVault = true;
       storedAddress = record.address;
       status = 'locked';
