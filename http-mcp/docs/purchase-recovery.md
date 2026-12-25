@@ -29,7 +29,7 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only, with five exceptions. A purchase whose payment
+A held purchase remains read-back-only, with six exceptions. A purchase whose payment
 the server verifies after the restart leaves the hold (see the last section). The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
 that no wallet fetched it, also after a restart, and also after a changed wallet
@@ -38,8 +38,11 @@ also ends an open held purchase when no wallet fetched its Agreement request.
 The buyer can also withdraw the approval of a held purchase, which only saves
 the withdrawal. From the chat (`cancel_wallet_handoff`), behind the purchase hold,
 a buyer can cancel a held purchase whose saved state is exactly what `prepare`
-leaves (see the next section). None of these signs or sends anything. There is no operator
-release.
+leaves, or whose handed-out payment stopped before signing (see the section on the cancel after a restart).
+And after a new link of the same wallet two actions pass, as without a hold
+(see the section on a new wallet link). None of these signs anything with a wallet or sends anything
+to the chain. The check of a paid purchase may ask the seller for the delivery (same section).
+There is no operator release.
 While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
 actions after `prepare`, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
 refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
@@ -54,8 +57,46 @@ cause can be `recovery_readback_only`,
 `recovery_row_missing`, a startup binding failure, or a readback refusal.
 Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
 `recovery_generation_changed`, `recovery_ids_changed` or `recovery_binding_changed`.
+The Agreement CREATE steps `challenge`, `claim` and `pass` compare the wallet link too: once the
+wallet was linked again they refuse with `recovery_generation_changed` (409), and a hold answers first.
 A journal failure gives `recovery_readback_failed`. A stale revision gives
 `recovery_conflict`. Before gate installation, actions refuse with `recovery_gate_missing`.
+
+## After a new link of the same wallet
+
+A purchase keeps the wallet link it was prepared under. When the same wallet is linked to the same account again,
+the recovery row and the present state differ in that link and in nothing else. Two actions then pass, also on a
+held purchase, and every other action refuses with `recovery_generation_changed`, or `recovery_held` after a restart:
+
+- the buyer's cancel, while nothing of the purchase waits at a wallet. The status is `agreement_pending`,
+  `awaiting_approval` or `approved`, and no payment coordinates, payment grant, event of a handed-out payment or
+  wallet report is saved. The delivery record of the Agreement CREATE is complete and shows no request, one that no
+  wallet fetched and that has no relay grant, or one that is read back: the saved stage is `seller-committed` and the
+  receipt of the CREATE is saved. A field that is missing or cannot be read refuses, and after a restart a saved
+  pause does too. This is read when the cancel is asked for and again when the purchase client reads
+  the purchase, in the tick in which the client saves the end (`src/sdk/unissued-purchase.mjs`). In between, the open
+  mark of a payment handout is closed, as in every cancel that goes to the client, so a handout that is still on its
+  way gets no grant.
+- the plain check of the delivery (`protocol/recheck` without `resume`) of a paid purchase, whose payment is verified.
+
+A resume (`resume: true`, with or without a suspension id) and an attach (`verifyDeal` with `attachOnly`, which the page's
+automatic check and the delivery start after a restart use) are refused like every other action. They change nothing, and a
+saved pause stays. The plain check waits for a saved pause as always, so a paused purchase under a new link is only read. On a
+held purchase an attach goes to the passive reader instead of the gate: it reads the payment, writes and sends nothing and ends
+no pause. When the readback after a restart ends the hold of a purchase whose wallet was linked again since, it leaves the
+delivery to the plain check of the page and logs the refusal once, at level info.
+
+Neither changes the recovery row or a hold. A purchase whose payment was handed out stays as it is and is only read.
+
+The plain check signs nothing with the wallet and sends nothing to the chain. It reads the node, and it may ask the seller
+for the delivery: one HTTPS request with the hash of the payment, the capability that the seller issued for the session and
+the delegation that the wallet signed when the session began. This server adds no signature; the seller signs its answer.
+The seller is asked while no final delivery is saved, with a new request as long as its answer is that the delivery is
+pending, and only within the time of the purchase's approval and over the node connection that the approval was given on.
+A restart opens a new connection. From then on, with or without a new link, a check asks the seller nothing: an answer saved
+before the restart is read back from the chain and the delivery saved, and without one the purchase stays paid with no
+delivery saved. Once the delivery and the signed records it was read from are saved, a check reads the chain and asks the
+seller for nothing. While one of those records is missing, a check may ask for it, a limited number of times.
 
 ## Cancel after a restart
 

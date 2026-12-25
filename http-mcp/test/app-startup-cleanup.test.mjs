@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
+import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { PURCHASE_POLL_DRAIN_MS } from '../src/portal/purchase-poll.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createLogger } from '../src/util/log.mjs';
@@ -50,7 +52,7 @@ function startup(t, { unref, drainPurchasePolls, routerError } = {}) {
     return Object.assign(() => {}, { drainPurchasePolls });
   }
 
-  const options = { config, logger, routerFactories: { portal }, fetchImpl: () => assert.fail('unexpected fetch') };
+  const options = { config, logger, routerFactories: { portal, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter }, fetchImpl: () => assert.fail('unexpected fetch') };
   function state() {
     return { open: database.isOpen, timeouts: timeouts.size, intervals: intervals.size, steps: [...steps] };
   }

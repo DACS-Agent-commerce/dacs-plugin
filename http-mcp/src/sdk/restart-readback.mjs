@@ -337,7 +337,7 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
  */
 export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce }) {
   const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce }) : null;
-  const pausedRow = db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id IN (?, '*') LIMIT 1");
+  const pausedRow = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
   const rawOp = db.prepare("SELECT status, terms, state, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
   const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
   const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
@@ -357,7 +357,7 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
     // The purchase and its unchanged recovery row, as every cancel after a restart needs them.
     function read() {
       if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
-      if (pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'writes for this purchase are suspended, so it was not cancelled');
+      if (pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
       if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
       if (!row) throw new OperationError('not_found', 'operation not found');

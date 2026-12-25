@@ -115,6 +115,14 @@ const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTrans
 // Testnet authority reads a client address may make per minute; the embedded wallet reads it before its signatures.
 const TP1_AUTHORITY_READS_PER_MINUTE = 240;
 
+const ROUTER_FACTORIES = Object.freeze({ portal: createPortalRouter, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter });
+
+function assertRouterFactories(given) {
+  const names = Object.keys(ROUTER_FACTORIES), isPlain = given !== null && typeof given === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(given));
+  const wrong = isPlain ? names.find((name) => !Object.hasOwn(given, name) || typeof given[name] !== 'function') ?? Reflect.ownKeys(given).find((key) => !names.includes(key)) : 'routerFactories';
+  if (wrong !== undefined) throw new TypeError(`createApp routerFactories needs exactly the portal, agreementCreate and evidence functions; ${String(wrong)} is missing, not a function or unknown`);
+}
+
 /**
  * Builds the app for `config`: the Express `app`, an async `close`, the
  * database and the services. With SDK purchases on it binds at startup first
@@ -125,8 +133,10 @@ const TP1_AUTHORITY_READS_PER_MINUTE = 240;
  * namespace its buyer sessions read their keyless sources from, and
  * `receiptsNamespace`, the receipt subpath namespace of their receipt reader (the
  * installed ones when absent). `listingVerifierFactory` and `routerFactories`
- * (`{ portal, agreementCreate }`) replace the client's listing verifier and the
- * two router constructors for a direct test of the switch-on wiring, and
+ * replace the client's listing verifier and the three router constructors for a
+ * direct test of the switch-on wiring. A given map replaces all three: it holds
+ * exactly the functions `portal`, `agreementCreate` and `evidence`, and any other
+ * map is refused with a TypeError before the database is opened.
  * `purchaseClientNamespace` (the client root's purchase factories and fee
  * ceiling) and `walletBridgeNamespace` (the wallet bridge subpath) replace the
  * installed client's for it. `nodeObserverFactory` (the client's
@@ -172,12 +182,13 @@ async function closeApp(cleanup, { startupFailed = false } = {}) {
 
 async function assembleApp(options, cleanup) {
   const { config, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = createLogger({ level: config.logLevel }), preparedOwner = null, recorderNamespace = null,
-    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace,
+    listingVerifierFactory, routerFactories = ROUTER_FACTORIES, purchaseClientNamespace, walletBridgeNamespace,
     nodeWalletNamespace, receiptsNamespace, nodeObserverFactory = createNodeObserver } = options;
   assertTp1RecordCopy();
   if (options.tp1Relay !== undefined && options.tp1Relay !== null) throw new TypeError('createApp takes no caller-supplied relay');
   const removed = REMOVED_BROKER_OPTIONS.filter((name) => Object.hasOwn(options, name));
   if (removed.length > 0) throw new TypeError(`createApp takes no ${removed.join(', ')}: the client's Agreement CREATE goes only to the CREATE delivery`);
+  assertRouterFactories(routerFactories);
   if (config.sellerWriteBatches === 'on') throw new TypeError('seller write batches are held until native SDK preparation and batch transport integration are reviewed');
   if (config.showcaseReportView === true && config.showcaseLedger === true) throw new TypeError('the showcase report view and the showcase ledger cannot be enabled together');
   if (config.intentApproval === 'on' && config.portalAutoAdvance === 'on') throw new TypeError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
@@ -390,15 +401,19 @@ async function assembleApp(options, cleanup) {
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
     if (sdk?.restartParts) {
+      // After a new link of the wallet only the plain check of the page goes on with the delivery, so that refusal is no warning.
       const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
-        .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
-      restartCheck = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
+        .catch((error) => logger[error?.code === 'recovery_generation_changed' ? 'info' : 'warn']('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
+      const check = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
         paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
         stopped: (id) => {
           if (!stopGuard.stoppedNow()) return false;
           stopGuard.commitObservation({ operationId: id, route: 'restart-readback', cause: 'stopped' });
           return true;
         } });
+      // A resume under a new link reads nothing back here, so it goes on to the recovery gate, which decides it.
+      const { linkCurrent } = createRecoveryRows({ db, now });
+      restartCheck = { ...check, recheck: (operation, options) => (options?.resume && !linkCurrent(operation.id, accounts) ? null : check.recheck(operation, options)) };
       cleanup.closeRestartSource = () => restartCheck.close();
     }
     const createDelivery = intents ? delivery : null;
@@ -435,17 +450,18 @@ async function assembleApp(options, cleanup) {
       if (!await portalRouter.drainPurchasePolls({ timeoutMs: PURCHASE_POLL_DRAIN_MS })) logger.warn('portal_poll_drain_timeout', { timeoutMs: PURCHASE_POLL_DRAIN_MS });
     };
     app.use(portalRouter);
-    // A retained delivery pins its own chain, including after a restart with purchases off.
+    // A retained delivery pins its own chain, including after a restart with purchases off. The client's reader calls the approved
+    // record's network `testnet`; any other name goes to it as it is saved.
     const readRetirementNonce = async ({ network, chainIdentity, wallet }) => {
       if (!config.chain) return { status: 'unavailable' };
       try {
-        const reader = createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network, pinnedIdentity: chainIdentity,
+        const reader = createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network: network === TP1_APPROVED_IDENTITY_RECORD.network ? 'testnet' : network, pinnedIdentity: chainIdentity,
           timeoutMs: config.chain.timeoutMs, fetchImpl });
         const nonce = await reader.getAddressNonce(wallet);
         return Number.isSafeInteger(nonce) && nonce >= 0 ? { status: 'observed', nonce } : { status: 'unavailable' };
       } catch { return { status: 'unavailable' }; }
     };
-    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, stopGuard, logger, now, readRetirementNonce }));
+    app.use(routerFactories.evidence({ delivery, journal, readPurchase, accounts, recorder, stopGuard, logger, now, readRetirementNonce }));
   }
   if (routeInputs.agreementCreate) app.use(routerFactories.agreementCreate(routeInputs.agreementCreate));
 
