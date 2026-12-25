@@ -58,7 +58,7 @@ test('mounting refuses a vault store that lacks a method the page calls, names t
   const root = document.getElementById('wallet');
   const whole = createIndexedDbVaultStore({ indexedDB: createFakeIndexedDb() });
   for (const method of ['get', 'create', 'forget']) {
-    const { [method]: _left, ...store } = whole;
+    const store = Object.fromEntries(Object.entries(whole).filter(([name]) => name !== method));
     assert.throws(() => mountEmbeddedWallet(root, { sessionFactory: async () => ({}), vaultStore: store }),
       (error) => error instanceof TypeError && new RegExp(`vaultStore.*\\b${method}\\b`).test(error.message), method);
   }
