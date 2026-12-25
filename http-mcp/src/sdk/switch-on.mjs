@@ -1128,10 +1128,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
   // When this cannot be read or saved the cancel ends here with that error, and the client is not asked.
+  const unclosed = new WeakSet();
   function closeHandout(operationId) {
     try { transaction(db, () => { if (!hasPayGrant(db, operationId)) handoutMarks.close(operationId); }); }
     catch (error) {
       logger.warn('payment_handout_close_failed', { operationId, cause: error?.code ?? 'unknown' });
+      unclosed.add(error);
       throw error;
     }
   }
@@ -1161,7 +1163,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   async function cancelPurchase(name, args) {
     if (!held.has(args?.operationId)) {
       try { return await actAndRelease(name, args); } catch (error) {
-        if (isUnprovenCancel(error)) return keepPaymentHeld(args, error);
+        // A payment that is saved as uncertain already stays as it is, so the buyer reads that instead of the store's error.
+        const isKept = unclosed.has(error) && ops.get(args.accountId, args.operationId)?.status === 'payment_uncertain';
+        if (isKept || isUnprovenCancel(error)) return keepPaymentHeld(args, error);
         // A purchase that a cancel ended refuses every later action: its row ended, its link changed or its status is final. Asked
         // again, the cancel only says so.
         if (!['recovery_held', 'recovery_generation_changed', 'invalid_state'].includes(error?.code)) throw error;
