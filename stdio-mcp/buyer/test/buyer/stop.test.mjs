@@ -267,7 +267,7 @@ test('a stop before approval, signing, broadcast or recovery blocks the next eff
     // The stop is still there: another call reads at most, and asks nobody.
     const repeat = await settle(adapter.buy(w.request));
     assert.ok(repeat.code === 'writes_stopped' || (purchaseId && repeat.value?.purchaseId === purchaseId), JSON.stringify(repeat));
-    if (purchaseId) assert.equal((await settle(adapter.resume({ purchaseId }))).code, 'resume_unbuilt');
+    if (purchaseId) assert.equal((await settle(adapter.resume({ purchaseId }))).code, 'writes_stopped');
     assert.deepEqual([w.links.length, w.effects()], [left.links, effects]);
     await w.factory.close();
     if (left.order) assert.deepEqual(orderStates(await w.records()), left.order, 'what was signed and sent stays on record');
@@ -284,7 +284,10 @@ test('removing a marker never resumes a suspension without a new authorized requ
     const repeat = await settle(from.adapter.buy(w.request));
     if (isStopped) assert.equal(repeat.code, 'writes_stopped'); else isSuspended(repeat);
     isSuspended(await settle(from.adapter.status(purchaseId)));
-    for (let asked = 0; asked < 2; asked++) assert.equal((await settle(from.adapter.resume({ purchaseId }))).code, 'resume_unbuilt', when);
+    for (let asked = 0; asked < 2; asked++) {
+      const resumed = await settle(from.adapter.resume({ purchaseId }));
+      if (isStopped) assert.equal(resumed.code, 'writes_stopped', when); else isSuspended(resumed);
+    }
     assert.deepEqual([w.links.length, w.effects(), suspensions(from.readers)], [left.links, effects, first], when);
   };
   await unchanged({ adapter, readers }, 'while the stop is there', true);
@@ -347,7 +350,7 @@ test('queued work stays suspended through the composed server', async t => {
   for (const isStopped of [true, false]) {
     if (!isStopped) { w.clear(STOP); await new Promise(resolve => setTimeout(resolve, 100)); }
     for (const args of [status, again, status]) assert.deepEqual(await view(args), isStopped && args === again ? 'writes_stopped' : suspended, `${args[0]}, ${isStopped}`);
-    assert.equal((await call('dacs_buy', { purchaseId })).isError, true, 'a purchase cannot be continued by its ID');
+    assert.deepEqual(await view(['dacs_buy', { purchaseId }]), isStopped ? 'writes_stopped' : suspended, 'continuing it by its ID ends no suspension');
     assert.deepEqual([w.links.length, w.effects()], [2, effects]);
   }
 });

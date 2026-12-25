@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { networkIdentityLabel, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { CREATE_STORAGE_RESERVE_OS, networkIdentityLabel, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { createPurchaseTools, showDecisionPage } from '../../src/buyer-adapter.mjs';
 import { paidWriteLines } from '../../src/page.mjs';
 import { DEM, MINUTE, newest, openBuyer, person, settle, statusOf, textOf } from './buyer-world.mjs';
@@ -230,7 +230,7 @@ const roles = {
   },
   /** The daily limit of the wallet, read before a purchase is saved and again right before the first card. `tool` is the answer of the tool call. */
   async limits(world) {
-    const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), rows = [], put = text => file => writeFileSync(file, text), limit = { version: 1, dailyCapOs: '1', setAt: '2026-01-01T00:00:00.000Z' };
+    const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS) + BigInt(CREATE_STORAGE_RESERVE_OS), rows = [], put = text => file => writeFileSync(file, text), limit = { version: 1, dailyCapOs: '1', setAt: '2026-01-01T00:00:00.000Z' };
     const spent = (file, { totalsFile }) => { mkdirSync(dirname(totalsFile), { recursive: true }); writeFileSync(totalsFile, '{"version":1'); };
     for (const [name, limitOs, change] of [['missing', DEM, file => rmSync(file)], ['malformed', DEM, put('{"version":1')], ['another version', DEM, put(JSON.stringify({ ...limit, version: 2 }))], ['an unknown member', DEM, put(JSON.stringify({ ...limit, more: 1 }))],
       ['too large', DEM, put(JSON.stringify(limit) + ' '.repeat(5000))], ['a folder', DEM, file => { rmSync(file); mkdirSync(file); }], ['exceeded', need - 1n], ['nothing left', 0n], ['enough', need], ['damaged record', need, spent]]) {

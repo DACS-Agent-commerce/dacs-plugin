@@ -36,6 +36,16 @@ test('all open payments together have one time limit, and no request goes on aft
   assert.deepEqual(asked, ['one', 'one'], 'the next opening or repeat reads again, with a time limit of its own');
 });
 
+test('once the time limit has ended a read, no later read of that owner begins', async () => {
+  const waits = endsWithPaymentRead((_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
+  for (let round = 0; round < 20; round += 1) {
+    const paymentReads = createPaymentReads(new AbortController().signal, 3.9);
+    paymentReads.startRound(OWNER);
+    await assert.rejects(paymentReads.read(() => waits('http://node.invalid/'), OWNER), { name: 'AbortError' });
+    await assert.rejects(paymentReads.read(() => assert.fail('the time of this owner is over'), OWNER), { name: 'AbortError' });
+  }
+});
+
 test('a stop during one read leaves the later payments unread, and the next opening after it reads them', async () => {
   let isStopped = false;
   const { asked, reconciliation } = openPayments({ read: () => { isStopped = true; }, stopped: () => isStopped, paymentReads: createPaymentReads(new AbortController().signal) });

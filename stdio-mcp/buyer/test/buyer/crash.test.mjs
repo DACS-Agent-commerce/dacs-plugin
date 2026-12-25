@@ -76,20 +76,24 @@ describe('nine crash cuts of an order retain exact signed and dispatch evidence 
     assert.equal(existsSync(lock), Boolean(cut.kill));
     if (cut.kill) {
       // A killed process leaves its lock. The server refuses until a person has removed it, as BUYER.md says.
-      assert.deepEqual(read(await call('dacs_buy', world.request)).code, 'buyer_operation_refused');
+      assert.deepEqual(read(await call('dacs_buy', world.request)).code, 'journal_locked');
       isUnchanged('while the lock is there');
       rmSync(lock);
     }
     let purchaseId;
-    const isReadOnly = async when => {
+    const isAsked = cut.records.includes('p1 confirm-started'), isReadOnly = async when => {
       const isStopped = existsSync(world.markers[STOP]);
       for (let round = 0; round < 2; round++) {
         const again = read(await call('dacs_buy', world.request));
         purchaseId ??= again.purchaseId;
-        const views = [...isStopped ? [] : [again], ...purchaseId ? [read(await call('dacs_purchase_status', { purchaseId }))] : []];
+        const views = [...isStopped ? [] : [again], ...purchaseId ? [read(await call('dacs_purchase_status', { purchaseId }))] : []], shown = ({ purchaseId: id, status, outcome }) => [id, status, outcome?.class, outcome?.code, outcome?.transportInvoked];
         if (isStopped) assert.equal(again.code, 'writes_stopped', when);
-        for (const { purchaseId: id, status, outcome } of views) assert.deepEqual([id, status, outcome?.class, outcome?.code, outcome?.transportInvoked], [purchaseId, ...cut.view, null], when);
-        if (purchaseId) assert.equal((await call('dacs_buy', { purchaseId })).isError, true, 'a purchase cannot be continued by its ID');
+        for (const view of views) assert.deepEqual(shown(view), [purchaseId, ...cut.view, null], when);
+        if (!purchaseId) continue;
+        // Continuing it by its ID holds an order that the node was asked about, and shows every other one as it is.
+        const continued = read(await call('dacs_buy', { purchaseId }));
+        if (isStopped) assert.equal(continued.code, 'writes_stopped', when);
+        else assert.deepEqual(shown(continued), [purchaseId, ...isAsked ? [cut.view[0], 'unknown', 'purchase_reconciliation_incomplete'] : cut.view, null], when);
       }
       await later();
       isUnchanged(when);

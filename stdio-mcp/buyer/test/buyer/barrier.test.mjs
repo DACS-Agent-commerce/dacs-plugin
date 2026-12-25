@@ -119,7 +119,9 @@ describe('the final checks refuse a changed connection, a stop or a client that 
       for (let round = 0; round < 2; round++) {
         const again = read(await call('dacs_buy', world.request)), view = read(await call('dacs_purchase_status', { purchaseId }));
         assert.deepEqual([codeOf(again), again.purchaseId ?? purchaseId, codeOf(view)], [isStopped ? 'writes_stopped' : row.left[0], purchaseId, row.left[0]]);
-        assert.equal((await call('dacs_buy', { purchaseId })).isError, true, 'a purchase cannot be continued by its ID');
+        // Continuing it by its ID holds an order whose send is unknown, and shows every other one as it is.
+        const continued = read(await call('dacs_buy', { purchaseId })), shown = row.left[0] === UNKNOWN ? 'purchase_reconciliation_incomplete' : row.left[0];
+        assert.deepEqual([codeOf(continued), continued.purchaseId ?? purchaseId], [isStopped ? 'writes_stopped' : shown, purchaseId]);
       }
       await later();
       assert.deepEqual([effectsOf(world), world.links.length], [row.left[1], links], `a new server signs, sends and asks for nothing, stopped: ${isStopped}`);

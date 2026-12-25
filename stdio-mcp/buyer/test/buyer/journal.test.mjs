@@ -197,6 +197,26 @@ test('withLock: O_EXCL, released after the callback, never stolen on age; in-pro
   assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes);
 });
 
+test('a keystore with a second hard link, or with a count that cannot be read, takes no lock and changes nothing', async t => {
+  const h = setup(t), second = join(h.dir, 'second.json'), linked = {code: 'keystore_hard_linked'};
+  await h.journal.open();
+  const refusesAll = async (journal, what) => {
+    const before = readdirSync(h.dir).sort(), bytes = readFileSync(h.paths.journal, 'utf8');
+    for (const run of [() => journal.open(), () => journal.update(assert.fail), () => journal.withLock(assert.fail)]) await assert.rejects(run(), linked, what);
+    assert.deepEqual([readdirSync(h.dir).sort(), readFileSync(h.paths.journal, 'utf8')], [before, bytes], what);
+  };
+  fs.linkSync(h.keystorePath, second);
+  await refusesAll(h.journal, 'the first name');
+  await refusesAll(createPurchaseJournal({keystorePath: second}), 'the second name');
+  assert.equal((await h.journal.read()).revision, 0, 'a read takes no lock');
+  rmSync(second);
+  assert.equal(await h.journal.withLock(() => 'done'), 'done', 'one name takes the lock');
+
+  const counted = change => h.another({...fs, statSync: (path, ...rest) => path === realpathSync(h.keystorePath) ? change() : fs.statSync(path, ...rest)});
+  for (const [what, change] of [['a failed read', () => { throw Object.assign(new Error('injected EIO'), {code: 'EIO'}); }], ['no count', () => ({})], ['zero', () => ({nlink: 0})], ['a text', () => ({nlink: '1'})]])
+    await refusesAll(counted(change), what);
+});
+
 test('a lock file that took the place of this one is left alone and refuses the next caller', async t => {
   const h = setup(t); await h.journal.open();
   const other = '{"pid":1}';
@@ -214,13 +234,40 @@ test('a lock file with the same inode on another device is left alone and refuse
       const stat = fs.lstatSync(path, ...rest);
       if (path !== h.paths.lock) return stat;
       checked++;
-      return {ino: stat.ino, dev: stat.dev + 1};
+      return {ino: stat.ino, dev: stat.dev + 1n};
     },
   });
   assert.equal(await swapped.withLock(() => 'done'), 'done');
   assert.equal(checked, 1);
   assert.ok(existsSync(h.paths.lock));
   await assert.rejects(h.journal.withLock(assert.fail), {code: 'journal_locked'});
+});
+
+test('two lock files whose file numbers are equal as plain numbers are told apart', async t => {
+  const h = setup(t), mine = 2n ** 53n + 1n; await h.journal.open();
+  let named = mine;
+  const numbered = (stat, ino) => Object.assign(stat, {ino: typeof stat.ino === 'bigint' ? ino : Number(ino)});
+  const journal = h.another({...fs, fstatSync: (...args) => numbered(fs.fstatSync(...args), mine),
+    lstatSync: (path, ...rest) => path === h.paths.lock ? numbered(fs.lstatSync(path, ...rest), named) : fs.lstatSync(path, ...rest)});
+  await journal.withLock(owner => {
+    assert.deepEqual([journal.isLockLost(), journal.isLive(owner)], [false, true]);
+    named = 2n ** 53n;
+    assert.deepEqual([journal.isLockLost(), journal.isLive(owner)], [true, false]);
+  });
+  assert.ok(existsSync(h.paths.lock), 'the other file is left alone');
+});
+
+test('while the keystore has a second name the lock counts as lost, and what is known can still be saved', async t => {
+  const h = setup(t), second = join(h.dir, 'second.json'); await h.journal.open();
+  await h.journal.withLock(async owner => {
+    assert.equal(h.journal.isLockLost(), false);
+    fs.linkSync(h.keystorePath, second);
+    assert.deepEqual([h.journal.isLockLost(), h.journal.isLive(owner)], [true, true]);
+    await h.journal.updateUnderOwner(owner, () => {});
+    rmSync(second);
+    assert.deepEqual([h.journal.isLockLost(), h.journal.isLive(owner)], [false, true]);
+  });
+  assert.equal(h.onDisk().revision, 1);
 });
 
 test('a lock file whose identity cannot be checked is left alone and refuses the next caller', async t => {
@@ -790,10 +837,17 @@ test("Wallet owners nest explicitly, queue outside callers and expire on return"
 });
 
 test("journal owner callback guard rejects an escaped live owner", async t => {
-  let calls = 0;
+  // The identity of the held lock file is all that these checks may read. Every other call to node:fs counts.
+  let calls = 0, lockFd = null;
+  const isLockRead = (name, target) => (name === 'fstatSync' && lockFd !== null && target === lockFd) || (name === 'lstatSync' && target === paths.lock);
   const counted = Object.fromEntries(Object.entries(fs).map(([k, v]) =>
-    [k, typeof v !== 'function' ? v : (...args) => { calls++; return v(...args); }]));
-  const {journal: j, another} = setup(t, counted), foreign = another();
+    [k, typeof v !== 'function' ? v : (...args) => {
+      if (!isLockRead(k, args[0])) calls++;
+      const result = v(...args);
+      if (k === 'openSync' && args[0] === paths.lock) lockFd = result;
+      return result;
+    }]));
+  const {journal: j, another, paths} = setup(t, counted), foreign = another();
   await j.open();
   const start = Promise.withResolvers(), end = Promise.withResolvers();
   const held = j.withLock(async owner => {
@@ -815,6 +869,33 @@ test("journal owner callback guard rejects an escaped live owner", async t => {
   end.resolve();
   await held;
   assert.equal(j.isInOwnerCallback(owner), false);
+});
+
+test('an owner is live only while the lock path names the held file, and nothing is written after that', async t => {
+  const h = setup(t), {journal: j, paths} = h, moved = paths.lock + '.moved';
+  await j.open();
+  assert.equal(j.isLockLost(), false, 'no lock is held');
+  await j.withLock(async owner => {
+    const before = readFileSync(paths.journal, 'utf8');
+    fs.renameSync(paths.lock, moved);
+    for (const replace of [() => {}, () => writeFileSync(paths.lock, '{"pid":1}')]) {
+      replace();
+      assert.deepEqual([j.isLockLost(), j.isLive(owner), j.isInOwnerCallback(owner)], [true, false, false]);
+      assert.throws(j.liveView, ownerRequired);
+      assert.throws(() => j.approvalView(owner), ownerRequired);
+      await assert.rejects(j.withLock(assert.fail, {owner}), ownerRequired);
+      await assert.rejects(j.updateUnderOwner(owner, assert.fail), ownerRequired);
+      for (const free of [j.withdrawPaymentClaim, j.releaseIssuedPayment]) await assert.rejects(free(owner, {purchaseId: 'p', to: 'done', expectedRevision: 0, isProven: assert.fail}), ownerRequired);
+    }
+    assert.equal(readFileSync(paths.journal, 'utf8'), before);
+    fs.renameSync(moved, paths.lock);
+    assert.deepEqual([j.isLockLost(), j.isLive(owner)], [false, true], 'the held file is back at its path');
+    // The file goes away while the mutator runs, so the save after it is refused.
+    await assert.rejects(j.updateUnderOwner(owner, () => { fs.renameSync(paths.lock, moved); }), ownerRequired);
+    assert.equal(readFileSync(paths.journal, 'utf8'), before);
+    assert.deepEqual(temps(h.dir), []);
+  });
+  assert.equal(j.isLockLost(), false, 'the lock was given back');
 });
 
 test("Owner writes publish only durable revisions and reconcile an uncertain rename on reacquisition", async t => {

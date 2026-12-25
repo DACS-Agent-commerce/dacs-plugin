@@ -98,6 +98,27 @@ test('buyer guide status precedes install and start instructions and keeps walle
   }
 });
 
+test('buyer guide says what a changed network fee does', () => {
+  const [, section = ''] = read(GUIDE).split('\n## Limits and cost\n'), limits = section.split('\n## ')[0]!;
+  for (const sentence of [
+    'If the network fee changes after you approved the order record and before it is sent, nothing is sent by itself: a new page shows the new amount, and only a new approval sends it.',
+  ]) assert.ok(limits.includes(sentence), sentence);
+});
+
+test('buyer guide says how the wallet lock, a second name and a mounted keystore show', () => {
+  const guide = read(GUIDE), [status, limits] = ['Status', 'Limits and cost'].map((heading) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' '));
+  for (const sentence of [
+    'On a startup refusal the server prints only `Buyer startup refused` to stderr, with no error code, and exits with code `1`.',
+    'The wallet opens with a purchase call, not at the start.',
+    '`dacs_buy` then says in a fixed text without a path that the wallet is in use (`journal_locked`, while `<keystore>.purchase-lock` is there) or that the keystore file has more than one name (`keystore_hard_linked`).',
+  ]) assert.ok(status!.includes(sentence), sentence);
+  for (const sentence of [
+    'To use the keystore in a container or on another computer, mount its whole folder, never the single file, and never use a copy of the file beside the original.',
+    'A wallet file that is mounted on its own has two places and so two locks: both can sign at the same time, and each counts a daily limit of its own.',
+  ]) assert.ok(limits!.includes(sentence), sentence);
+  assert.doesNotMatch(guide, /says so when it starts/);
+});
+
 test('buyer signing seam is present in the checker document and design note and linked files are packed', () => {
   assert.ok(headings(read(CHECKER_GUIDE)).includes(SEAM_HEADING));
   assert.ok(headings(read(DESIGN_NOTE)).includes(SEAM_HEADING));
@@ -144,10 +165,21 @@ test('buyer documentation tool table equals the registered buyer tools', () => {
   }
 });
 
-test('the buyer guide offers no way to continue a purchase', () => {
+test('the buyer guide names the one way to continue a purchase, and says that it is switched off and that no view offers it', () => {
   const text = read(GUIDE).replace(/\s+/g, ' ');
-  assert.doesNotMatch(text, /to continue (one|a|the|your) purchase|do not continue a/i);
-  assert.match(text, /Continuing a purchase is not built/);
+  for (const sentence of [
+    'Buying is still switched off (`STDIO_PURCHASE_ACTIVATION` is `held`), and so is continuing a purchase.',
+    'A later `dacs_buy` with the `purchaseId` alone continues that purchase, as far as its saved records allow. No purchase view offers it.',
+    'No view offers to continue a purchase, so `next` is always `none` and `retry` never names a continuation.',
+    '`dacs_buy` with its `purchaseId` alone reads a payment that may be out on the network again and pays nothing for it.',
+    'it continues no purchase. Only a `dacs_buy` with its `purchaseId` alone does that.',
+    '| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`), or `purchaseId` alone to continue one purchase;',
+    'To continue one purchase, give `dacs_buy` its `purchaseId` alone, with no other field.',
+    'A held purchase is not continued before the time that its message names.',
+    'No tool cancels a purchase on request.',
+  ]) assert.ok(text.includes(sentence), sentence);
+  // The guide keeps the paragraph next to the table of the tools.
+  assert.match(sectionBody(read(GUIDE), 'Tools') ?? '', /\n\nTo continue one purchase, give `dacs_buy` its `purchaseId` alone/);
 });
 
 test('buyer guide SDK and wallet library versions match package.json', () => {
@@ -212,19 +244,16 @@ const READ_ONLY_STATUS_SENTENCE =
 const UNBUILT_RESUME_SENTENCE =
   'Continuing an existing purchase is not built in this version (`dacs_buy` takes a `purchaseId` alone for it, and `resume` refuses with `resume_unbuilt`).';
 
+const BUILT_RESUME_SENTENCE =
+  '`dacs_buy` with a `purchaseId` alone continues that one purchase, as far as its saved records allow (see [Tools](#tools)).';
+/** What a guide says while continuing a purchase is not built. */
+const UNBUILT_WORDS = /\bresume_unbuilt\b|continuing\s+(?:a|an\s+existing)\s+purchase(?:\s+with\s+its\s+`purchaseId`\s+alone)?\s+is\s+not\s+built/i;
+
 /** Verify the resume-status honesty rule against the buyer adapter source. */
 function assertResumeHonesty(sectionText: string, statusBullet: string, adapterSource: string): void {
   const resumeUnbuilt = /async\s+resume\s*\([^)]*\)\s*\{\s*refuse\(\s*'resume_unbuilt'\s*\);\s*\}/.test(adapterSource);
-  if (resumeUnbuilt) {
-    assert.equal(statusBullet, `${READ_ONLY_STATUS_SENTENCE} ${UNBUILT_RESUME_SENTENCE}`);
-  } else {
-    assert.ok(
-      statusBullet.startsWith(`${READ_ONLY_STATUS_SENTENCE} `),
-      'status bullet must keep the read-only dacs_purchase_status rule',
-    );
-    assert.doesNotMatch(sectionText, /\bresume_unbuilt\b/);
-    assert.doesNotMatch(statusBullet, /Continuing an existing purchase is not built/i);
-  }
+  assert.equal(statusBullet, `${READ_ONLY_STATUS_SENTENCE} ${resumeUnbuilt ? UNBUILT_RESUME_SENTENCE : BUILT_RESUME_SENTENCE}`);
+  if (!resumeUnbuilt) assert.doesNotMatch(sectionText, UNBUILT_WORDS);
 }
 
 test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, and read-only status', () => {
@@ -257,11 +286,16 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   assert.ok(statusBullet, `${GUIDE} is missing the reading-versus-continuing bullet`);
 
   const adapter = read('buyer/src/buyer-adapter.mjs');
-  assertResumeHonesty(rawSection, statusBullet, adapter);
-  const builtAdapter = 'async resume(id) { return resumePurchase(id); }';
+  // The whole guide says it, not only this section.
+  assertResumeHonesty(read(GUIDE), statusBullet, adapter);
+  const builtAdapter = 'async resume(id) { return resumePurchase(id); }', unbuiltAdapter = "async resume() { refuse('resume_unbuilt'); },";
   const staleBullet = `${READ_ONLY_STATUS_SENTENCE} ${UNBUILT_RESUME_SENTENCE}`;
-  const builtBullet = `${READ_ONLY_STATUS_SENTENCE} Continuing an existing purchase uses the resume flow.`;
+  const builtBullet = `${READ_ONLY_STATUS_SENTENCE} ${BUILT_RESUME_SENTENCE}`;
   assert.throws(() => assertResumeHonesty(staleBullet, staleBullet, builtAdapter), assert.AssertionError);
+  assert.throws(() => assertResumeHonesty(builtBullet, builtBullet, unbuiltAdapter), assert.AssertionError);
+  for (const stale of ['`resume` refuses with `resume_unbuilt`.', 'Continuing a purchase\nis not built.', 'Continuing a purchase with its `purchaseId` alone is not built yet.']) {
+    assert.throws(() => assertResumeHonesty(`${builtBullet}\n${stale}`, builtBullet, builtAdapter), assert.AssertionError, stale);
+  }
   assert.doesNotThrow(() => assertResumeHonesty(builtBullet, builtBullet, builtAdapter));
 });
 
@@ -306,7 +340,7 @@ test('buyer guide states the seller receipt range rule, single Start reservation
   const receiptBullet = bullets.get('The seller receipt before Pay.');
   assert.equal(
     receiptBullet,
-    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call never starts it.",
+    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call for the Listing never starts it. One with the `purchaseId` alone can, only on the server that started the purchase and only if Pay was not asked for before (see [Tools](#tools)).",
   );
 
   assert.doesNotMatch(guide, /\bbuyerMandateCapOs\b/);
