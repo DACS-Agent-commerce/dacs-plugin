@@ -197,12 +197,16 @@ async function journalRequest(delivery, view, row, { lane, record }, now, checkR
   });
 }
 
-async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) {
+async function resultRequest(res, { delivery, recorder, row, jobId }, { hash, nonce, state }) {
   if (!recorder) return res.status(503).json({ error: 'not_configured', message: 'sdk_part_missing: P19r createPurchaseEvidenceRecorder' });
-  const result = await recorder.recordWalletResult({ deliveryId, hash, nonce, state });
+  const result = await recorder.recordWalletResult({ deliveryId: jobId, hash, nonce, state });
   switch (result.status) {
     case 'recorded':
-    case 'repeat': return res.json({ recorded: true, count: result.count });
+    case 'repeat':
+      // The client's journal holds this result. Without another sign of a signature on the delivery, the delivery names it too, so the
+      // page and the withdrawal answer no longer call the request unsigned.
+      if (!delivery.events(row.delivery_id).some(({ kind }) => kind !== 'retirement')) delivery.appendEvent({ deliveryId: row.delivery_id, kind: 'result', body: { hash, nonce, state } });
+      return res.json({ recorded: true, count: result.count });
     case 'evidence_limit': return res.status(409).json({ error: 'evidence_limit', count: result.count });
     case 'invalid_report': return fail('invalid_request');
     default: throw new Error('unexpected recorder status');
@@ -235,7 +239,7 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
       };
       const operation = checkRead();
       if (action === 'retire') return res.json({ retirement: await retireRequest({ delivery, journal, recorder, jobId: operation.terms?.protocol?.jobId, row, hash: body.hash, history: body.history, readRequestProof }) });
-      if (action === 'result') return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
+      if (action === 'result') return resultRequest(res, { delivery, recorder, row, jobId: operation.terms.protocol.jobId }, body);
       const answer = await journalRequest(delivery, view, row, body, now, checkRead, stopGuard);
       if (body.op === 'get') checkRead();
       res.json(answer);

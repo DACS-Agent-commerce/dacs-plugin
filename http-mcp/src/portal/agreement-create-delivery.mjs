@@ -427,6 +427,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         left = earlier;
         throw new OperationError('purchase_busy', 'Another step of this purchase is still running. This request changed nothing. Check the purchase again in a moment.');
       }
+      // The hold of a Start counts from here, not from the wait behind an earlier call.
+      call.startedAt = now();
       check();
       if (earlier) requireStillOpen(operationId);
       if (await endWithdrawn(operationId) || await endFetched(operationId) || awaitsFetch(operationId) || await fetchedUnproven(operationId, journal)) return await readBack();

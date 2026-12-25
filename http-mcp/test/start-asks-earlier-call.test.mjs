@@ -183,7 +183,7 @@ test('a call that never ends stops holding intent/start after askWaitMs on the s
 
 test('hold counts only from the oldest running call, and a backward clock jump holds nothing longer than one wait', async (t) => {
   const askWaitMs = 30_000;
-  const w = await makeWorld(t, { askWaitMs }), firstStarted = later(), releaseFirst = later(), releaseSecond = later(), otherStarted = later(), releaseOther = later();
+  const w = await makeWorld(t, { askWaitMs }), firstStarted = later(), releaseFirst = later(), secondStarted = later(), releaseSecond = later(), otherStarted = later(), releaseOther = later();
   t.after(() => { releaseFirst.resolve(); releaseSecond.resolve(); releaseOther.resolve(); });
   const firstCall = w.delivery.askClient({
     operationId: w.first.id, journal: null,
@@ -197,16 +197,24 @@ test('hold counts only from the oldest running call, and a backward clock jump h
   assert.equal(w.delivery.isAsking(w.first.id), true);
   const secondCall = w.delivery.askClient({
     operationId: w.first.id, journal: null,
-    ask: async () => { await releaseSecond.promise; return 'second'; },
+    ask: async () => { secondStarted.resolve(); await releaseSecond.promise; return 'second'; },
     readBack: async () => 'readback',
   });
   w.clock.at += 1_000;
   assert.equal(w.delivery.isAsking(w.first.id), false);
   assert.equal((await w.postStart(w.first)).status, 200);
 
+  // Once the second call has its turn, it holds a Start for one whole wait of its own.
   releaseFirst.resolve();
+  await firstCall;
+  await secondStarted.promise;
+  assert.equal(w.delivery.isAsking(w.first.id), true);
+  w.clock.at += askWaitMs - 1;
+  assert.equal(w.delivery.isAsking(w.first.id), true);
+  w.clock.at += 1;
+  assert.equal(w.delivery.isAsking(w.first.id), false);
   releaseSecond.resolve();
-  await Promise.all([firstCall, secondCall.catch(() => {})]);
+  await secondCall;
 
   // A clock jumping backwards must not extend the hold beyond one wait.
   const otherCall = w.delivery.askClient({
