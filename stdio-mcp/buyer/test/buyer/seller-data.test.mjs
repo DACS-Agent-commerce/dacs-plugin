@@ -189,4 +189,28 @@ test("the buyer's seller-data formatter answers exactly like the established one
     assert.deepEqual(second, whole('{"list":["\\u003c",{"a":1}]}'));
     assert.deepEqual(value, { list: ['<', { a: 1 }] });
   });
+
+  await t.test('an optional limit changes the bound without altering the default call, and an optional lineLimit caps escaped output cleanly', () => {
+    assert.deepEqual(copy.sellerData('a'.repeat(10), 10), whole(`"${'a'.repeat(10)}"`));
+    assert.deepEqual(copy.sellerData('a'.repeat(11), 10), cut(`"${'a'.repeat(10)}"`));
+    assert.deepEqual(copy.sellerData('a'.repeat(5000), 5000), whole(`"${'a'.repeat(5000)}"`));
+    assert.deepEqual(copy.sellerData('a'.repeat(5001), 5000), cut(`"${'a'.repeat(5000)}"`));
+    assert.deepEqual(copy.sellerData({ text: 'a'.repeat(5000) }, 6000), whole(`{"text":"${'a'.repeat(5000)}"}`));
+    assert.deepEqual(copy.sellerData({ text: 'a'.repeat(5000) }, 4096).truncated, true);
+    // Astral unsafe characters cut cleanly at lineLimit without splitting a surrogate escape.
+    const limited = copy.sellerData('\u{E0041}'.repeat(5), 10, 30);
+    assert.equal(limited.truncated, true);
+    const line = limited.text.split('\n')[1];
+    assert.ok(line.length <= 30, String(line.length));
+    assert.equal(JSON.parse(line), '\u{E0041}'.repeat(2));
+    // Objects whose escaped line exceeds lineLimit are cut and marked with no unescaped unsafe characters.
+    const objLimited = copy.sellerData({ text: '\u{E0041}'.repeat(5) }, 100, 40);
+    assert.equal(objLimited.truncated, true);
+    const objLine = objLimited.text.split('\n')[1];
+    assert.ok(objLine.length <= 40, String(objLine.length));
+    assert.doesNotMatch(objLine, /[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u);
+    assert.equal(typeof JSON.parse(objLine), 'string');
+    // Omitted lineLimit preserves the default escaping behavior.
+    assert.deepEqual(copy.sellerData('\u{E0041}'.repeat(4096)), whole(`"${'\\udb40\\udc41'.repeat(4096)}"`));
+  });
 });
