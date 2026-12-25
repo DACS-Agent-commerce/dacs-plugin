@@ -20,13 +20,14 @@ const refused = (error, status = 409) => () => ({ ok: false, status, data: { err
 const history = (...kinds) => ({ success: true, data: { lane: '["pay","TEST",7]', hash: kinds.length ? HASH : null, records: kinds.map((kind) => ({ kind })) } });
 
 /** Opens `page` on the purchase `status`. `note` is this browser's note, `connected` the wallet at the start, `report` answers the reports in turn. */
-async function open(page, { status = 'payment_handoff', view = native(), note = { nonce: 7, txHash: HASH }, noted = 'TEST', shared = tabStorage(), connected = BUYER, profile = PROFILE, wallet = () => assert.fail('no wallet request'), report = [], token } = {}) {
+async function open(page, { status = 'payment_handoff', view = native(), note = { nonce: 7, txHash: HASH }, noted = 'TEST', shared = tabStorage(), connected = BUYER, profile = PROFILE, wallet = () => assert.fail('no wallet request'), report = [], recheck, token } = {}) {
   if (note) shared.setItem(`dacs:payment:${noted}`, JSON.stringify(note));
   const answers = [...report], saved = { status, ...view };
   const h = portalHarness(saved, async (path, body, enrich) => {
     if (path.endsWith('/handoff')) saved.status = 'payment_handoff';
     if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...native() }), payload: enrich.payment({ nonce: 7 }) } };
     if (path.endsWith('/report')) return (answers.shift() ?? (() => ({ ok: true, data: enrich({ status: 'broadcast_reported', ...native({ reportedTxHash: body.txHash }) }) })))(body, enrich);
+    if (recheck && path.endsWith('recheck')) return recheck(body, enrich);
     return { ok: true, data: enrich(saved) };
   }, { page, auto: page === 'auto-advance', pageSdk: true, domain: DOMAIN, profile, shared, ...(token ? { token } : {}) });
   h.context.fakeProvider.request = async (request) => { h.wallet.push(request); return request.method === 'connect' ? { success: true, data: h.connects ?? BUYER } : wallet(request); };
@@ -111,6 +112,22 @@ for (const page of PAGES) {
     }
   });
 
+  test(`${page} page: while the server answers the report no action can be pressed, and a payment still being read is followed`, async () => {
+    const answered = Promise.withResolvers(), asked = Promise.withResolvers();
+    const h = await open(page, { connected: null, report: [async (_body, enrich) => { asked.resolve(); await answered.promise; return { ok: true, data: enrich({ status: 'broadcast_reported', ...native({ reportedTxHash: HASH }), poll: { pending: true, afterMs: 1000 } }) }; }],
+      recheck: (_body, enrich) => ({ ok: true, data: enrich({ status: 'payment_mismatch', ...native({ reportedTxHash: HASH }) }) }) });
+    assert.equal(h.locked(), 0);
+    const connected = h.connect();
+    await asked.promise;
+    assert.ok(h.locked() > 0);
+    await h.click(RECHECK);
+    assert.equal(h.requests.filter(({ path }) => path.endsWith('recheck')).length, 0);
+    answered.resolve();
+    await connected;
+    assert.deepEqual([h.reports(), h.locked()], [REPORT, 0]);
+    assert.match(h.text(), /payment_mismatch/);
+  });
+
   test(`${page} page: a refused or lost report is told once and not repeated`, async () => {
     for (const [answer, said] of [[refused('invalid_report'), true], [refused('hash_conflict'), true], [refused('evidence_limit'), true], [refused('not_found', 404), true], [lost, false]]) {
       const h = await open(page, { report: [answer, answer, answer] });
@@ -147,6 +164,14 @@ for (const page of PAGES) {
     assert.deepEqual(h.reports(), [{ token: 'TEST-link', txHash: HASH }]);
   });
 }
+
+test('auto-advance page: after its own checks have ended the page still reports the hash once its wallet is connected', async () => {
+  const h = await open('auto-advance', { connected: null, recheck: refused('TEST-refused') });
+  await h.clock.advance(1000);
+  assert.match(h.log(), /TEST the report was refused/);
+  await h.connect();
+  assert.deepEqual([h.reports(), h.asked()], [REPORT, ['connect']]);
+});
 
 test('plain page: the advice says what verify_deal does and who reports the hash', async () => {
   const noted = await open('plain', { connected: null });

@@ -927,7 +927,7 @@ Files: 1298 (verbatim 366, edited 242, changed here 127, added 563).
 | `http-mcp/test/portal-auto-create-reload.test.mjs` | `717d660fa15e289ac7344463557b3a3d6f9db867` | verbatim |
 | `http-mcp/test/portal-delivery-evidence-label.test.mjs` | `ec2ce29273491a38b81442e663a6ffc5c80f76c9` | edited: comments and test names: internal review and process references removed; no behaviour change. The render test supplies the statuses that remove a saved approval.; then changed here: supply sellerTextLine to portal VM contexts; then changed here: give the drawn purchase page an empty kept payment |
 | `http-mcp/test/portal-embedded-wallet-profile.test.mjs` | `6bcce62051d3c1bc11b8cde6fb13c6c6499fd2e3` | added: wallet profile tests with the page's approval store; then changed here: supply sellerTextLine to portal VM context |
-| `http-mcp/test/portal-known-hash.test.mjs` | `c137706348855fd2e3591a7ceeaf5233ab8b0e62` | added: tests of the purchase page's report of a known payment hash |
+| `http-mcp/test/portal-known-hash.test.mjs` | `6061ad93705affe0efffe85f9024fae36b82a933` | added: tests of the purchase page's report of a known payment hash |
 | `http-mcp/test/portal-payment-not-sent.test.mjs` | `b3d232aa5d3fe5ac8bfb8274cb5c5ce858ed7d73` | added: the page text of a payment that was not sent |
 | `http-mcp/test/portal-refused-recheck.test.mjs` | `0e75a85fe8e53e68d7056a71ba012a34e7c127d3` | added: tests of the purchase page after a refused re-check click |
 | `http-mcp/test/portal-saved-purchase.test.mjs` | `f864454a8cedfb1b70b966b20cadb5ac03353534` | added: tests of the page, ledger and status tools of a purchase that is already saved, in each saved state before and after its window |
