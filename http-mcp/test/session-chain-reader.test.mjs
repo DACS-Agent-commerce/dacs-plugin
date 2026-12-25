@@ -1,5 +1,5 @@
-// Session chain reader checks: live getIdentities and observeTransfer delegation from the session's source,
-// evidenceMode fallback to the process reader, and refusal of evidenceMode once the session has ended.
+// Session chain reader checks: getIdentities is the reader's own request to the node, observeTransfer reads through the session's
+// source, evidenceMode falls back to the process reader, and an ended session refuses all three.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
@@ -23,7 +23,7 @@ function withIdentities(node, headers = {}) {
   return identityCalls;
 }
 
-test('a live session reader delegates getIdentities and observeTransfer to its source, falls back to the process evidenceMode, and refuses evidenceMode once ended', async (t) => {
+test('a live session reader asks the node itself for getIdentities, reads observeTransfer through its source, falls back to the process evidenceMode, and refuses all three once ended', async (t) => {
   const node = paymentNode();
   const identityCalls = withIdentities(node);
   const p = await paidPurchase(t, { node });
@@ -41,12 +41,14 @@ test('a live session reader delegates getIdentities and observeTransfer to its s
   assert.deepEqual(identityCalls[0].body, { method: 'gcr_routine', params: [{ method: 'getIdentities', params: [p.wallet] }] });
   assert.deepEqual([identityCalls[0].headers.identity, identityCalls[0].headers.signature, identityCalls[0].headers.timestamp], ['ed25519:', '', '']);
 
-  // observeTransfer in a live session reads through the session's source capability.
-  const askedBefore = node.asked.length;
+  // observeTransfer in a live session reads through the session's source, which compares an included payment with the signed copy
+  // in the wallet journal. The process reader has no such copy, so a changed body tells the two apart.
   const observed = await chain.observeTransfer(p.signed.hash);
   assert.equal(observed.status, 'included');
   assert.equal(observed.txHash, p.signed.hash);
-  assert.ok(node.asked.length > askedBefore, 'observeTransfer reads from the session source');
+  node.tx.content.timestamp += 1;
+  assert.equal((await p.w.h.app.services.chain.observeTransfer(p.signed.hash)).status, 'included', 'the process reader answers the changed body');
+  await assert.rejects(chain.observeTransfer(p.signed.hash), { code: 'readback_unverified' });
   assert.deepEqual(node.sent, [], 'no confirm or broadcast sent');
 
   // Once the session ends (wallet unlinked), evidenceMode and reads refuse not_found and ask the node nothing.

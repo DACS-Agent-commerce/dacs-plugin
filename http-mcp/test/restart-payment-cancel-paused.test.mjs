@@ -1,6 +1,6 @@
 // The cancel after a restart of a payment that stopped before signing, while the purchase carries its own pause. The pause is no
-// reason to refuse this one cancel. The proof is the same as without a pause, the pause stays saved, and a signature and the
-// cancel exclude each other in both orders. Every case runs over a copy of the store of one such payment.
+// reason to refuse this one cancel, and neither is the general one. The proof is the same as without a pause, the pause stays saved,
+// and a signature and the cancel exclude each other in both orders. Every case runs over a copy of the store of one such payment.
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,6 +58,21 @@ test('the cancel of a payment that stopped before signing, while the purchase ca
     assert.equal(recordOf(copy.db), before, 'nothing changed');
     assert.deepEqual([held.has(id), pausesOf(copy)], [true, [id]]);
   });
+
+  // The general pause alone, without the purchase's own one: the proof decides.
+  for (const [name, entries, cancelled] of [['the proof is complete', [], true], ['a claim is in the wallet journal', [[claimsKey, claim(clock.now() + MINUTE)]], false]]) {
+    await t.test(`beside the general pause alone it ${cancelled ? 'cancels' : 'refuses'} when ${name}`, async () => {
+      const copy = p.open(), held = new Map([[id, 'recovery_readback_only']]);
+      pause(copy, '*');
+      const before = recordOf(copy.db);
+      if (cancelled) assert.equal((await p.cancel(copy, { held, entries })).cancelled, true);
+      else {
+        await assert.rejects(p.cancel(copy, { held, entries }), { code: 'recovery_held', message: /holds a claim on this payment/ });
+        assert.equal(recordOf(copy.db), before, 'nothing changed');
+      }
+      assert.deepEqual([copy.status(id), held.has(id), pausesOf(copy)], [cancelled ? 'cancelled' : 'payment_handoff', !cancelled, ['*']]);
+    });
+  }
 
   await t.test('a stop that comes while the chain is asked refuses with the grant still open', async () => {
     const { copy, held } = paused(), before = recordOf(copy.db);
