@@ -1,10 +1,12 @@
 // What becomes of a payment's claim when the payment fails between the claim and the end of the wallet request. The claim is taken back only
 // with proof that the key was not called for it. The journals, the wallet lock, the client's wallet and the guard are the real ones.
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import test from 'node:test';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
+const { SpendLedger } = await import('../../dist/spend.js');
 const { createPurchaseGates } = await import('../../src/purchase-gates.mjs');
 const coded = code => new OperationError(code, code);
 
@@ -149,6 +151,18 @@ test('a failure between the claim and the signature takes the claim back, and th
     assert.deepEqual([refused.code, isPrepared, world.count('service.cancel') - cancels], ['writes_stopped', true, 0]);
     assert.deepEqual(await world.journal.read(), before);
     await assertEnding(world, anchored.id, OPEN);
+    await assertBuysAgain(world, anchored.id);
+  });
+
+  await t.test('the amount that the end of an earlier purchase frees is room for the new one', async t => {
+    const priced = { price: { kind: 'fixed', amount: '2.5', currency: 'DEM', amountOs: '2500000000' } };
+    const world = await createPayWorld(t, { ports: ({ getListing }) => ({ getListing: async request => ({ ...await getListing(request), ...priced }) }) }), anchored = await world.startAnchored();
+    inRequest(world, () => { world.stop('kill'); });
+    await world.pay(anchored);
+    world.stop(null);
+    const { debits } = await world.saved(anchored.id), sumOf = amounts => Object.values(amounts).reduce((sum, os) => sum + os, 0n);
+    const need = debits.reduce((sum, { parts }) => sum + sumOf(parts), 0n), freed = sumOf(debits.find(({ stage }) => stage === 'payment').remaining);
+    new SpendLedger(join(world.home, 'state'), 1n << 62n, () => new Date(world.clock.now())).setUserLimit(world.ledger.spentToday() - freed + need);
     await assertBuysAgain(world, anchored.id);
   });
 

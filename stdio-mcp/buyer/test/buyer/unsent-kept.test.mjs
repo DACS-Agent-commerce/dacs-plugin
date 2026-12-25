@@ -11,6 +11,7 @@ import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { accepted, createFactoryWorld, LISTING_ID, observed, SELLER, SELLER_ORIGIN } from '../helpers/factory-world.mjs';
 import { atOrderRecord } from '../helpers/journal-cuts.mjs';
+import { blockedBy } from '../helpers/start-answers.mjs';
 
 const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { CREATE_STORAGE_RESERVE_OS, PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
@@ -152,13 +153,13 @@ async function assertBuysOther(stopped, os) {
   assert.deepEqual(jobs, [savedPurchase(w, view.purchaseId).jobId]);
   assert.deepEqual([amountsOf(w, id), savedPurchase(w, id)], first, 'the first purchase stays as it was');
 }
-/** The next purchase is refused under a limit of `os`, with the daily limit as its reason. Nothing is reserved, signed or sent, and the seller is not asked. */
+/** The next purchase is refused under a limit of `os`, with the daily limit as its reason. Nothing is reserved, signed or sent, and neither a person nor the seller is asked. */
 async function assertRefusesOther(stopped, os) {
   const { w } = stopped, rows = w.reserved();
   setLimit(w, os);
-  const { isError, view, effects, sent, jobs } = await buyOther(stopped);
+  const { isError, view, effects, sent, jobs, pages } = await buyOther(stopped);
   assert.deepEqual([isError, view.code], [true, 'purchase_budget_cap_exceeded'], JSON.stringify(view));
-  assert.deepEqual([effects, sent, jobs], [NO_EFFECT, [], []]);
+  assert.deepEqual([effects, sent, jobs, pages], [NO_EFFECT, [], [], []]);
   assert.deepEqual(w.reserved(), rows);
 }
 
@@ -186,6 +187,14 @@ test('a purchase that stops at the open page of its order record leaves the dail
     const stopped = await ended(t);
     await assertRefusesOther(stopped, stopped.need - 1n);
   });
+});
+
+test('an order for another Listing names the purchase that is open, also under a limit whose room that purchase has used up', async t => {
+  const stopped = await stoppedWorld(t, PAGE), { w, id, reserved, need } = stopped;
+  setLimit(w, need);
+  const { isError, view, effects, pages, sent, jobs } = await buyOther(stopped);
+  assert.deepEqual([isError, view], [true, blockedBy(id, Date.parse(savedPurchase(w, id).end))]);
+  assert.deepEqual([effects, pages, sent, jobs, amountsOf(w, id)], [NO_EFFECT, [], [], [], reserved]);
 });
 
 const createsOf = async w => (await w.records()).filter(({ kind }) => kind === 'create').map(({ state }) => state);
@@ -222,5 +231,6 @@ for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a pur
     const stopped = await ended(t), { reserved, need } = stopped;
     await assertRefusesOther(stopped, totalOf(reserved, 'remaining') + need - 1n);
     assertKept(stopped, await stopped.restart(), 'cancelled');
+    await assertBuysOther(stopped, totalOf(reserved, 'remaining') + need);
   });
 });

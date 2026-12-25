@@ -6,6 +6,7 @@ import { canonicalize, CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
+import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
 import { CAN_CONTINUE, earlierAttemptsOf, endingOf, isClientAnswer, KEPT, limitRefusal, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
@@ -729,14 +730,14 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     });
   }
 
-  /** Throw unless the Listing, read and checked now, is the requested one and for sale. Resolves the exact Listing that was checked. */
+  /** Throw unless the Listing, read and checked now, is the requested one and for sale. Resolves the exact Listing that was checked and its price. */
   async function requirePurchasable(request) {
     let isHeld = false;
     const noting = { async verify(asked) { try { return await verifier.verify(asked); } catch (error) { isHeld = error?.code === 'profile_not_admitted'; throw error; } } };
     const projection = await projectBuyerListing(await getListing({ ...request }), { request, verifier: noting, activation: STDIO_PURCHASE_ACTIVATION, mode });
     if (isHeld) refuse('profile_not_admitted');
     if (projection.purchasable !== true) refuse('listing_not_transactable', 'the listing is not available for purchase');
-    return { ...request, contentHash: projection.contentHash };
+    return { listing: { ...request, contentHash: projection.contentHash }, price: projection.price };
   }
 
   /** Throw unless the signed operator list admits the seller of this checked Listing. A list that cannot be read has its own refusal. The read keeps
@@ -761,6 +762,15 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
       throw ['purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded'].includes(code) ? markRefusalProof(err, 'before-approval') : err;
     }
   }
+
+  /** Throw unless today's limit leaves room for everything that both stages of a purchase at this price reserve. */
+  function requireRoom(priceOs) {
+    const parts = Object.values(reservationParts(BigInt(priceOs), BigInt(CREATE_STORAGE_RESERVE_OS)));
+    requireLimit(parts.flatMap(part => Object.values(part)).reduce((sum, os) => sum + os, 0n));
+  }
+  /** Whether another purchase is open. The client's prepare then says which one it is, or that one can be ended first and make room. What cannot be read counts as open. */
+  const isAnotherOpen = () => orElse(() => openStarts().length > 0
+    || ledger.keyedAll().some(({ purchaseId, released }) => !released && !PURCHASE_FINISHED_STATUSES.includes(readers.operation(purchaseId)?.status)), true);
 
   const hasDebit = (purchaseId, isMeant, unread = true) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), unread);
   /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing: `unread` is false only when nothing can have been reserved. */
@@ -787,7 +797,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     const { id: operationId, terms: { seller, price, buyer } } = operation, { offering, seller: shown } = operation.state.protocol.listing;
     gates.payee(operation);
     const expiresAt = decisionDeadlineMs(approvalDeadlineMs(operation), clock);
-    requireLimit(BigInt(price.amountOs) + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
+    // Nobody is asked for a purchase that does not fit, so it ends here and blocks no other one.
+    try { requireRoom(price.amountOs); } catch (error) { await endPurchase(operationId, error.code).catch(() => {}); throw error; }
     const { message } = await service.agreementBeginRequest({ operationId, token: readers.token(operationId), address: buyer.wallet });
     let card;
     try {
@@ -908,8 +919,11 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
         requirePassword();
         await gates.beforeNew();
         requireLimit(0n);
-        await requireAdmitted(await requirePurchasable(request));
+        const { listing, price } = await requirePurchasable(request);
+        await requireAdmitted(listing);
         await gates.cost().catch(error => { throw beforeApproval(error); });
+        // A purchase that does not fit is refused before it is saved. The saved price is compared again before the page.
+        if (price && !isAnotherOpen()) requireRoom(price.amountOs);
       }
       // The key was free a moment ago, so a conflict now is another process with the same request: read what it saved, once.
       const { operation: { id }, created } = await prepare().catch(async error => { if (isKnown) throw error; if (error?.code !== 'idempotency_conflict') await endEarlier(error); return prepare(); })
