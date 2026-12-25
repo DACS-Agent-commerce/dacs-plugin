@@ -16,15 +16,17 @@ const read = result => JSON.parse(result.content[0].text), later = () => new Pro
 const loseAnswer = wanted => ({ onNode(event) { if (event === wanted) throw new TypeError('fetch failed'); } });
 const CONFIRMED = ['p1 signed', 'p1 confirm-started', 'p1 confirm-acknowledged'], STARTED = [...CONFIRMED, 'p2 signed', 'p2 dispatch-started'];
 const UNKNOWN = ['agreement_pending', 'unknown', 'purchase_in_progress'], REFUSED = ['agreement_rejected', 'readback-only', 'agreement_rejected'];
+// Nothing was asked of the node yet, so the repeated call ends the purchase. Its reserved amounts stay.
+const ENDED = ['cancelled', 'readback-only', 'ended_record_unknown'];
 
 /**
  * How the write is cut, and what it leaves: the records of the order (the pass, the state and the cause), the signatures (messages, transactions),
  * the calls that reached the node (checks, sends), and how the purchase reads.
  */
 const CUTS = {
-  'P1, a kill after the signature and before its record': { kill: 'signature', records: [], effects: [6, 1, 0, 0], view: UNKNOWN },
+  'P1, a kill after the signature and before its record': { kill: 'signature', records: [], effects: [6, 1, 0, 0], view: ENDED },
   'P2, a disk that refuses the record of the signature': { record: ['signed', () => {}, { fails: true }], records: [], effects: [7, 1, 0, 0], view: REFUSED },
-  'P3, a kill after the record of the signature': { kill: 'signed', records: ['p1 signed'], effects: [7, 1, 0, 0], view: UNKNOWN },
+  'P3, a kill after the record of the signature': { kill: 'signed', records: ['p1 signed'], effects: [7, 1, 0, 0], view: ENDED },
   'P4, a stop after the record of the signature': { record: ['signed', world => world.raise(STOP)], records: ['p1 signed', 'p1 signed-held writes_stopped'], effects: [7, 1, 0, 0], view: REFUSED },
   'P5, a kill after the record of the intent to send': { kill: 'dispatch-started', records: STARTED, effects: [8, 1, 1, 0], view: UNKNOWN },
   'P6, a send whose answer is lost': { world: loseAnswer('broadcastTx'), records: [...STARTED, 'p2 dispatch-unknown effect_failed'], effects: [8, 1, 1, 1], view: UNKNOWN },

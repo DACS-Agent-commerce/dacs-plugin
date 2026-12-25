@@ -166,13 +166,15 @@ test('one stop callback outlives a failed attempt and closes every open approval
 // ---- One state folder ----
 
 const sources = new Map(readdirSync(new URL('../../src/', import.meta.url)).sort().map(name => [name, readFileSync(new URL('../../src/' + name, import.meta.url), 'utf8')]));
-// The settings loader alone reads the state folder. This list only checks that a person named the setting before the repair command starts.
+// The settings loader alone reads the state folder. The first list only checks that a person named the setting before the repair command starts,
+// the second names the settings that are passed on to that loader.
 const NAMED_SETTINGS = "'DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',";
+const PASSED_ON = "  'DEMOS_RECIPIENT_ALLOWLIST', 'DEMOS_CONFIRM_CHANNELS', 'DEMOS_CONFIRM_WEBHOOK_URL', 'DEMOS_CONFIRM_TTL_SEC', 'DEMOS_STATE_DIR',";
 /** Every line that takes the state folder, a stop file or the approved chain from somewhere else than its one source. */
 function secondSources(files) {
   const found = [];
   for (const [name, text] of files) for (const line of text.split('\n')) {
-    const isNamedSetting = name === 'resolve-purchase.mjs' && line === `const REQUIRED_SETTINGS = [${NAMED_SETTINGS}`;
+    const isNamedSetting = (name === 'resolve-purchase.mjs' && line === `const REQUIRED_SETTINGS = [${NAMED_SETTINGS}`) || (name === 'purchase-settings.mjs' && line === PASSED_ON);
     if (/DEMOS_STATE_DIR|\.demos-mcp|\bhomedir\b/.test(line) && !isNamedSetting) found.push(`${name}: state folder`);
     if (/existsSync\(.*(KILL|STOP)|killSwitch|markerPresent|stopPolicy/.test(line) || (name !== 'guards.mjs' && /['"`/](KILL|STOP)['"`]/.test(line))) found.push(`${name}: stop file`);
     if (/['"`](0x)?[0-9a-f]{64}['"`]|dacs-demos-testnet-identity/.test(line)) found.push(`${name}: approved chain`);
@@ -188,6 +190,7 @@ test('an unset, empty or unsubstituted DEMOS_STATE_DIR resolves to the configure
       ['server.mjs', "const stateDir = env.DEMOS_STATE_DIR?.trim() || join(root, 'state');", 'server.mjs: state folder'],
       ['runtime.mjs', "const stateDir = join(homedir(), '.demos-mcp');", 'runtime.mjs: state folder'],
       ['resolve-purchase.mjs', 'const stateDir = source.DEMOS_STATE_DIR;', 'resolve-purchase.mjs: state folder'],
+      ['purchase-settings.mjs', 'const stateDir = env.DEMOS_STATE_DIR;', 'purchase-settings.mjs: state folder'],
       ['buyer-adapter.mjs', "if (existsSync(join(stateDir, 'KILL'))) refuse('writes_stopped');", 'buyer-adapter.mjs: stop file'],
       ['wallet-seam.mjs', "const stopCheck = () => ['KILL', 'STOP'].some(name => lstatSync(join(stateDir, name)));", 'wallet-seam.mjs: stop file'],
       ['server.mjs', 'const stopPolicy = () => killSwitchEngaged(stateDir);', 'server.mjs: stop file'],
