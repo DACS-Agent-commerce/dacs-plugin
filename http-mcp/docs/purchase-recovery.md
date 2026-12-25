@@ -196,13 +196,20 @@ is verified keeps its own text.
 After startup the server reads the held purchases whose payment was handed out, in the background
 (`src/sdk/restart-readback.mjs`). This applies to `payment_handoff`, `broadcast_reported` and
 `payment_uncertain` with the hold cause `recovery_readback_only`. It reads the chain identity,
-the status, the transaction and the block. The reader compares with the signed copy in the
-wallet journal first; when no matching journal copy exists, it reads the confirmed payment copy
-saved with the confirmation (`payment_signed_copy_saved`) through `createConfirmedCopyReader`
-bound to that purchase and wallet, and decides on a copy of the purchase first. The session's
-chain reader (`sessionChainReader` in `src/sdk/switch-on.mjs`) also passes
-`createConfirmedCopyReader({ db, wallet })` to `createDemosChainReader`; when the source names
-its own `sourceDisposition`, the saved copy is not consulted.
+the status, the transaction and the block. The reader compares with the signed copy in the wallet journal first: the wanted hash is the
+reported hash, or else the hash confirmed by the purchase's signed pay grant. A wallet journal
+lane record counts as this payment's copy only when its hash matches the wanted hash (or when
+neither hash is known), and when a wanted hash is known its own `devnet/native-transfer/<hash>`
+record must also exist. Otherwise, when a wanted hash is known, restart readback reads the
+confirmed payment copy saved with the confirmation (`payment_signed_copy_saved`) through
+`createConfirmedCopyReader` bound to that purchase and wallet, and decides on a copy of the
+purchase first. A reported hash that differs from the confirmed hash finds no saved copy and
+reads or settles nothing from it. The session's chain reader (`sessionChainReader` in
+`src/sdk/switch-on.mjs`) also passes `createConfirmedCopyReader({ db, wallet })` to
+`createDemosChainReader`; when the source names its own `sourceDisposition`, the saved copy is
+not consulted. On restart readback, `observeTransfer` always passes `allowUnretained: false`;
+only `observePurchaseTransfer` (which compares the observation and full confirmed transaction
+body against the saved copy) passes `allowUnretained: true` when settling from the saved copy.
 
 - A hash reported on the purchase page after a restart is saved as reported and unproven only
   (`purchase_wallet_reports`). It never moves the purchase by itself; a second, different hash is

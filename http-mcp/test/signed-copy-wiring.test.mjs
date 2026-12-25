@@ -9,8 +9,10 @@ const { transaction } = await import('../src/store/database.mjs');
 const { saveConfirmedPaymentCopy, CONFIRMED_PAYMENT_COPY_EVENT } = await import('../src/wallet/confirmed-payment-copy.mjs');
 const { RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
+const { buildPurchaseReceipt, exportPurchaseEvidence } = await import('../src/portal/purchase-receipt.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { paidPurchase, paymentNode, includedAnswers, signedPayment, until } = await import('./helpers/paid-readback-world.mjs');
+const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 
 const digest = (value) => sha256Hex(canonicalize(value));
@@ -58,6 +60,19 @@ test('a payment confirmed without broadcast settles once after a restart from th
       assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
       assertNoCopy(await p.services().purchases.status(p.accountId, p.operationId), p.signed, 'status');
       assertNoCopy(p.services().ops.history(p.operationId), p.signed, 'history');
+      const token = p.services().ops.handoffTokenFor(p.operationId);
+      const view = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/view`, { token });
+      assert.equal(view.status, 200, 'page view status');
+      assertNoCopy(view.body, p.signed, 'page view');
+      const op = p.services().ops.get(p.accountId, p.operationId);
+      const exportOp = { ...op, terms: { ...op.terms, listing: { ...op.terms.listing, anchor: { kind: 'storage-program', locator: `dacs4:listing:${p.operationId}` } } } };
+      const exportOpts = { accountId: p.accountId, enabled: true, now: () => Date.now() };
+      const receipt = buildPurchaseReceipt(exportOp, exportOpts);
+      assert.equal(receipt.schema, 'dacs-chatgpt-plugin/purchase-receipt/v1');
+      assertNoCopy(receipt, p.signed, 'receipt export');
+      const evidence = exportPurchaseEvidence(exportOp, exportOpts);
+      assert.equal(evidence.schema, 'dacs-chatgpt-plugin/purchase-evidence/v1');
+      assertNoCopy(evidence, p.signed, 'evidence export');
     });
   }
 });
@@ -113,6 +128,9 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
     ['wrong payee', (node) => { node.tx.content.to = other; }, false],
     ['wrong block', (node) => { node.tx.blockNumber = 99; }, false],
     ['failed status', (node) => { node.tx.status = 'failed'; }, false],
+    ['pending payment', (node) => { node.status = { state: 'pending' }; }, false],
+    ['block does not list it', (node) => { node.block.content.ordered_transactions = []; }, false],
+    ['another chain', (node) => { node.chainIdentity = 'f'.repeat(64); }, true],
     ['unreachable', (node) => { node.mode = 'unreachable'; }, true],
     ['throws on body', (node) => { node.during = (message) => { if (message === 'getTxByHash') throw new TypeError('node closed'); }; }, false],
   ];
@@ -167,6 +185,135 @@ test('a restart with another account copy stays held without asking the node', a
   assert.equal(await p.restart(), 'no_signed_copy');
   assert.deepEqual(p.node.asked, []);
   assert.equal((await p.state()).blocked, true);
+});
+
+test('a restart with only the copy of another purchase of the same wallet stays held without asking the node', async (t) => {
+  for (const reported of [true, false]) {
+    await t.test(reported ? 'reported hash' : 'unreported hash', async (t) => {
+      const p = await paidPurchase(t, { reported: false, retained: false });
+      const { db, services: { coordinates } } = p.w.h.app;
+      const otherSigned = signedPayment({ wallet: p.buyer.user.wallet, payee: SELLER.address, amountOs: p.signed.content.amount, nonce: p.signed.content.nonce + 1 });
+      const otherOpId = 'pur_other-same-wallet';
+      const baseOp = db.prepare('SELECT * FROM operations WHERE id = ?').get(p.operationId);
+      const baseCoords = db.prepare('SELECT * FROM write_coordinates WHERE operation_id = ?').get(p.operationId);
+      const insertRow = (table, row) => db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
+      insertRow('operations', { ...baseOp, id: otherOpId, idempotency_key: otherOpId, job_id: null, handoff_token_hash: sha256Hex(otherOpId), status: 'settled_verified' });
+      insertRow('write_coordinates', { ...baseCoords, operation_id: otherOpId, nonce_fence: otherSigned.content.nonce - 1, expected_nonce: otherSigned.content.nonce, verified_at: new Date().toISOString() });
+      seedConfirmedCopy(p, { tx: asConfirmed(otherSigned), operationId: otherOpId });
+      if (reported) {
+        assert.equal(coordinates.reportHash(p.operationId, otherSigned.hash), true);
+        db.prepare("UPDATE operations SET status = 'broadcast_reported' WHERE id = ?").run(p.operationId);
+      }
+      assert.equal(await p.restart(), 'no_signed_copy');
+      assert.deepEqual(p.node.asked, []);
+      assert.equal((await p.state()).verified, false);
+      assert.equal((await p.state()).blocked, true);
+      assert.deepEqual(p.deliveries, []);
+    });
+  }
+});
+
+test('a restart settles from the saved copy when the wallet journal holds another payment or only the lane record', async (t) => {
+  for (const reported of [true, false]) {
+    await t.test(`another journal payment (${reported ? 'reported' : 'unreported'})`, async (t) => {
+      const p = await paidPurchase(t, { reported, retained: false });
+      const journal = p.services().clientJournal;
+      const earlier = signedPayment({ wallet: p.buyer.user.wallet, payee: SELLER.address, amountOs: p.signed.content.amount, nonce: p.signed.content.nonce + 10 });
+      const binding = { network: p.services().switchOn.restartParts.chain.network, chainIdentity: p.services().switchOn.restartParts.chain.pinnedIdentity };
+      const earlierRow = { hash: earlier.hash, nonce: earlier.content.nonce, stage: 'observed', signedTransaction: structuredClone(earlier), networkBinding: binding };
+      await journal.put(`devnet/native-transfer/${earlier.hash}`, earlierRow);
+      await journal.put(p.lane, earlierRow);
+      seedConfirmedCopy(p);
+      assert.equal(await p.restart(), 'verified');
+      const state = await p.state();
+      assert.deepEqual({ status: state.status, hash: state.hash, verified: state.verified, blocked: state.blocked },
+        { status: 'settled_verified', hash: p.signed.hash, verified: true, blocked: false });
+      await until(() => p.deliveries.length > 0);
+      assert.equal(p.deliveries.length, 1);
+      assert.deepEqual(p.node.sent, []);
+      assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
+    });
+  }
+
+  for (const reported of [true, false]) {
+    await t.test(`lane names payment without own record (${reported ? 'reported' : 'unreported'})`, async (t) => {
+      const p = await paidPurchase(t, { reported, retained: 'lane' });
+      seedConfirmedCopy(p);
+      assert.equal(await p.restart(), 'verified');
+      const state = await p.state();
+      assert.deepEqual({ status: state.status, hash: state.hash, verified: state.verified, blocked: state.blocked },
+        { status: 'settled_verified', hash: p.signed.hash, verified: true, blocked: false });
+      await until(() => p.deliveries.length > 0);
+      assert.equal(p.deliveries.length, 1);
+      assert.deepEqual(p.node.sent, []);
+      assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
+    });
+  }
+});
+
+test('a restart with a reported hash that differs from the confirmed hash reads and settles nothing from the copy', async (t) => {
+  for (const retained of [false, 'lane']) {
+    await t.test(`retained=${retained}`, async (t) => {
+      const p = await paidPurchase(t, { reported: false, retained });
+      const other = signedPayment({ wallet: p.buyer.user.wallet, payee: SELLER.address, amountOs: p.signed.content.amount, nonce: p.signed.content.nonce + 1 });
+      assert.equal(p.services().coordinates.reportHash(p.operationId, other.hash), true);
+      p.w.h.app.db.prepare("UPDATE operations SET status = 'broadcast_reported' WHERE id = ?").run(p.operationId);
+      seedConfirmedCopy(p);
+      assert.equal(await p.restart(), 'no_signed_copy');
+      assert.deepEqual(p.node.asked, []);
+      const state = await p.state();
+      assert.equal(state.status, 'broadcast_reported');
+      assert.equal(state.verified, false);
+      assert.equal(state.blocked, true);
+      assert.deepEqual(p.deliveries, []);
+    });
+  }
+});
+
+test('restart readback keeps allowUnretained false on observeTransfer while observePurchaseTransfer compares the saved copy', async (t) => {
+  const p = await paidPurchase(t, { reported: false, retained: false });
+  const { tx } = seedConfirmedCopy(p);
+  const { db, services } = p.w.h.app;
+  const seenCalls = [];
+  const baseParts = services.switchOn.restartParts;
+  let observeTransferResult = null;
+  let observePurchaseResult = null;
+  const holds = new Map([[p.operationId, 'recovery_readback_only']]);
+  const { check, due, close } = createRestartCheck({
+    parts: {
+      ...baseParts,
+      openSource: async () => {
+        const real = await baseParts.openSource();
+        const realReader = real.chainReader();
+        return {
+          ...real,
+          chainReader: () => ({
+            ...realReader,
+            observePassiveTransfer: async (hash, opts) => {
+              seenCalls.push({ hash, allowUnretained: opts?.allowUnretained });
+              if (!opts?.allowUnretained) return { status: 'unavailable', reason: 'no retained copy' };
+              return { status: 'included', execution: 'executed', txHash: hash, blockNumber: p.node.block.number, includedAt: Date.now(), nonce: tx.content.nonce, amountOs: tx.content.amount, payer: tx.content.from, payee: tx.content.to };
+            },
+          }),
+        };
+      },
+      verifyDealOver: ({ chain }) => async () => {
+        observeTransferResult = await chain.observeTransfer(tx.hash);
+        observePurchaseResult = await chain.observePurchaseTransfer(tx.hash);
+        return { verification: { outcome: 'awaiting_inclusion' } };
+      },
+    },
+    db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: holds, deliver: async () => {}, now: Date.now,
+  });
+  await check(due()[0], new AbortController().signal);
+  await close();
+  assert.deepEqual(seenCalls, [
+    { hash: tx.hash, allowUnretained: false },
+    { hash: tx.hash, allowUnretained: true },
+  ]);
+  assert.notEqual(observeTransferResult?.status, 'included');
+  assert.equal(observePurchaseResult?.sourceDisposition, 'included');
 });
 
 test('the session chain reader uses the saved copy bound to its wallet and rejects when the session ends during the read', async (t) => {

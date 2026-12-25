@@ -96,7 +96,10 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       if (!answers.has(key)) answers.set(key, read(...args));
       return answers.get(key);
     };
-    const transfer = once('transfer', async (hash) => (await getSource()).chainReader().observePassiveTransfer(hash, { signal, allowUnretained }));
+    const passiveTransfer = once('passiveTransfer', async (hash) => (await getSource()).chainReader().observePassiveTransfer(hash, { signal, allowUnretained: false }));
+    const purchaseTransfer = allowUnretained
+      ? once('purchaseTransfer', async (hash) => (await getSource()).chainReader().observePassiveTransfer(hash, { signal, allowUnretained: true }))
+      : passiveTransfer;
     const tx = once('transaction', async (hash) => {
       const opened = await getSource();
       if (typeof opened.readRpc !== 'function') return chain.getTransaction(hash, { signal });
@@ -105,7 +108,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       return answer.response;
     });
     const chainReads = { ...chain, get evidenceMode() { return chain.evidenceMode; }, networkIdentity: once('identity', () => chain.networkIdentity({ signal })),
-      getTransaction: tx, observeTransfer: transfer, observePurchaseTransfer: transfer };
+      getTransaction: tx, observeTransfer: passiveTransfer, observePurchaseTransfer: purchaseTransfer };
     const confirmedCopy = createConfirmedCopyReader({ db, operationId, wallet });
     const reader = createDemosChainReader({
       rpcUrl: chain.rpcOrigin,
@@ -137,9 +140,12 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
 
   async function runCheck({ operationId, accountId, wallet }, signal) {
     const { reportedTxHash, verifiedAt } = coordinates.get(operationId);
+    const confirmedHash = verifiedAt ? null : confirmedHashOf(operationId);
+    const wanted = reportedTxHash ?? confirmedHash;
     const signed = verifiedAt ? null : await journal.get(nativeWalletLaneKey({ network: chain.network, chainIdentity: chain.pinnedIdentity }, wallet));
-    const hasJournalCopy = Boolean(signed?.signedTransaction && (!reportedTxHash || signed.hash === reportedTxHash));
-    const savedHash = verifiedAt || hasJournalCopy ? null : (reportedTxHash ?? confirmedHashOf(operationId));
+    const laneMatches = Boolean(signed?.signedTransaction && (!wanted || signed.hash === wanted));
+    const hasJournalCopy = laneMatches && (!wanted || (await journal.get(`devnet/native-transfer/${wanted}`)) != null);
+    const savedHash = verifiedAt || hasJournalCopy ? null : wanted;
     const savedCopy = savedHash ? createConfirmedCopyReader({ db, operationId, wallet })(savedHash) : null;
     const txHash = reportedTxHash ?? (hasJournalCopy ? signed.hash : savedCopy?.hash);
     if (!verifiedAt && !hasJournalCopy && !savedCopy) return 'no_signed_copy';
