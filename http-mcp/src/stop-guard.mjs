@@ -48,9 +48,10 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
   const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
+  const getRow = db.prepare('SELECT observed_at, cause FROM stop_suspensions WHERE operation_id = ?');
   const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
     VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
-  const deleteRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ?');
+  const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
   const summary = db.prepare(`SELECT MIN(observed_at) AS since,
     SUM(CASE WHEN operation_id = '*' THEN 0 ELSE 1 END) AS purchases FROM stop_suspensions`);
   const isoNow = () => new Date(now()).toISOString();
@@ -113,10 +114,18 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   // `still()`, for a click that waits, refuses once a pause of this purchase was saved since; an older one does not count.
   function beginResume({ operationId, route }) {
     afterAuthorization({ operationId, route });
-    const count = () => observed.get(operationId) ?? 0, suspended = isSuspended(operationId), seen = stopsSeen, opSeen = count();
+    const count = () => observed.get(operationId) ?? 0, row = operationId ? getRow.get(operationId) ?? null : null, suspended = Boolean(row), seen = stopsSeen, opSeen = count();
     return Object.freeze({
       still() { if (count() !== opSeen) throw new WritesStopped('writes_suspended', { operationId, route }); },
-      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && count() === opSeen) deleteRow.run(operationId); },
+      taken() {
+        if (!row || stoppedNow() || stopsSeen !== seen || count() !== opSeen) return;
+        transaction(db, () => {
+          const current = getRow.get(operationId);
+          if (current && current.observed_at === row.observed_at && current.cause === row.cause) {
+            deleteExactRow.run(operationId, row.observed_at, row.cause);
+          }
+        });
+      },
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });
   }
