@@ -531,7 +531,8 @@ for (const [name, options] of Object.entries({
   });
 }
 
-for (const [page, name, isKept] of [[1, 'the purchase', false], [2, 'the order record', true], [3, 'the payment', true], [4, 'the exact payment', true]]) {
+// Up to the page of the order record nothing was given out for sending, so both amounts are free again. From the recorded order on they stay.
+for (const [page, name, isKept] of [[1, 'the purchase', false], [2, 'the order record', false], [3, 'the payment', true], [4, 'the exact payment', true]]) {
   test(`a connection whose answers are marked as simulated from the page of ${name} on signs and sends nothing more`, async t => {
     let sent;
     const w = await createFactoryWorld(t, onPage(page, node => { node.mark = 'fixture'; sent = leftWallet(w); }));

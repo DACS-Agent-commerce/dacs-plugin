@@ -95,7 +95,10 @@ test('a restart ends an unsent Start only after its saved deadline and only when
   const seedId = seedProbe.newest().id, seedDeadline = Date.parse(seedProbe.newest().expiresAt);
   // The real reconciliation gate must not hold a bound, never-claimed CREATE after restart.
   assert.equal(seedProbe.reconciliation.heldStep(seedId), null);
+  assert.deepEqual((await seedProbe.saved(seedId)).held, BOTH);
   await seedProbe.close();
+  /** No stage is held any more, and the ledger freed each one once. */
+  const assertFreedOnce = (saved, ended) => assert.deepEqual([ended.diagnostics.reservation, saved.held, saved.debits.map(({ settlements }) => settlements.length)], ['released', [], [1, 1]]);
 
   await t.test('ends: case 1 (anchor page open), case 2 (after recordPreparedWrite), pre-capture bound, case 3 (before reserve), case 4 (budget refusal)', async t => {
     // Case 2 from seed copy
@@ -108,9 +111,10 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       const saved = await w.saved(seedId);
       assert.deepEqual([ended.status, saved.approval1.closed, w.count('service.retireUnsentAgreementPlan'), ended.diagnostics?.plan, w.count('adapter.walletFor'), sentOf(w.effects())], ['expired', true, 1, 'retired', 0, NOTHING]);
       assert.ok(!JSON.stringify(saved.slots).includes('exactCreate'));
-      const bytesAfter = readFileSync(w.journalFile, 'utf8');
+      assertFreedOnce(saved, ended);
+      const after = durableState(w);
       await rs({ purchaseId: seedId, operationId: seedId, stage: 'cleanup' });
-      assert.equal(readFileSync(w.journalFile, 'utf8'), bytesAfter);
+      assert.deepEqual(durableState(w), after);
     }
     // Case 1 (anchor page open), pre-capture bound, case 3 (before reserve)
     for (const [label, job] of [
@@ -131,7 +135,13 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       assert.deepEqual([ended.status, saved.approval1.closed, w.count('adapter.walletFor'), sentOf(w.effects())], ['expired', true, 0, NOTHING], label);
       if (label === 'pre-capture bound') assert.deepEqual([saved.held, w.count('lane.releaseUnsentStart')], [[], 1], label);
       if (label.startsWith('case 3')) assert.deepEqual([saved.held, w.count('lane.releaseUnsentStart')], [[], 0], label);
-      if (label.startsWith('case 1')) assert.equal(w.count('service.retireUnsentAgreementPlan'), 1);
+      if (label.startsWith('case 1')) {
+        assert.equal(w.count('service.retireUnsentAgreementPlan'), 1);
+        assertFreedOnce(saved, ended);
+        const after = durableState(w);
+        await rs({ purchaseId: id, operationId: id, stage: 'cleanup' });
+        assert.deepEqual(durableState(w), after);
+      }
     }
     // Case 4: budget refusal after Approval 1 is recorded (intents closed-refused, zero debits).
     {
@@ -202,6 +212,9 @@ test('a restart ends an unsent Start only after its saved deadline and only when
     }
   });
 
+  /** Changes the saved journal of a world as another writer of the file would. */
+  const editJournal = change => async w => { const doc = JSON.parse(readFileSync(w.journalFile, 'utf8')); change(doc); writeFileSync(w.journalFile, JSON.stringify(doc)); await w.journal.open(); };
+
   await t.test('holds: endUnsentStart proof arms, gate run-incomplete, terminal statuses, journal behind readIssued, and no Approval 1', async t => {
     for (const [label, mutate] of [
       ['issued slot', async w => { const doc = JSON.parse(readFileSync(w.journalFile, 'utf8')); doc.useIntents[seedId]['1:anchor-create'].writeState = 'issued'; writeFileSync(w.journalFile, JSON.stringify(doc)); await w.journal.open(); }],
@@ -209,6 +222,12 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       ['unmatched anchor intent', async w => { w.ops.record(seedId, 'protocol_wallet_anchor_intent', { logicalAddress: 'addr', agreementHash: 'hash' }); }],
       ['unreadable history', async w => { w.on('readers.history', () => { throw coded('history_unreadable'); }); }],
       ['Approval 2 record', async w => { w.on('journal.approvalView', run => { const v = structuredClone(run()); v.approvals[seedId][2] = { binding: '{}', bindingHash: 'a'.repeat(64), closed: false }; return v; }); }],
+      ['payment row bound to a transfer', editJournal(doc => { doc.reservations.find(r => r.purchaseId === seedId && r.stage === 'payment').binding = { operationId: seedId, reservedWriteId: 'dem-transfer:0x1:1' }; })],
+      ['order record marked as claimed by the client', async w => { w.changeSaved(p => { p.walletAnchorClaimed = true; }); }],
+      ...['agreementAnchor', 'payment'].flatMap(write => ['issued', 'done'].map(state => [`journal entry with ${write} ${state}`, editJournal(doc => {
+        doc.entries[seedId] = { agreementAnchor: 'approved', payment: 'approved', [write]: state };
+        if (state === 'issued') doc.active = seedId;
+      })])),
     ]) {
       const w = await createStartWorld(t, { home: copyDir(t, seed), startAt: seedDeadline + 1000, realReconciliation: true });
       await mutate(w);

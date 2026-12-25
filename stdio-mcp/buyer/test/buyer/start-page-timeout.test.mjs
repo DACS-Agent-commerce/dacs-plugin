@@ -17,7 +17,7 @@ test('an anchor page that ends because the client left, the page closed or it co
   });
 });
 
-test('an anchor page that times out exactly at the purchase deadline ends the Start as expired and closes Approval 1 in the same call', async t => {
+test('an anchor page that times out exactly at the purchase deadline ends the Start as expired and frees both stages in the same call', async t => {
   /** Open the page one minute before the purchase ends, and let time pass until `early` ms before that end. */
   const timeOut = (t, early, before = () => {}) => runStart(t, { before(world) {
     before(world);
