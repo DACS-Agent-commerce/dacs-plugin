@@ -83,13 +83,15 @@ test('a reported hash that the client does not know keeps the member away', asyn
   const w = await declinedPaymentWorld(t), order = await w.handedOut('first'), kill = join(w.h.config.dataDir, 'KILL');
   await w.pay(order, DECLINED);
   assert.equal(shown(await w.report(order, 'user_rejected')), true);
-  // While writes are stopped the report is kept beside the client's records.
-  writeFileSync(kill, '');
-  const kept = await w.reportHash(order, 'c'.repeat(64));
-  rmSync(kill);
-  assert.deepEqual([shown(kept), kept.walletReports.length, w.coordinates(order).reportedTxHash, await read(w, order)], ['absent', 1, null, 'absent']);
-  w.h.app.db.prepare('DELETE FROM purchase_wallet_reports WHERE operation_id = ?').run(order.id);
-  assert.equal(await read(w, order), true, 'only that kept report kept the member away');
+  // While writes are stopped the report is kept beside the client's records, also one that came with a wallet error.
+  for (const error of [{}, { walletError: 'TEST outcome_unknown', walletErrorCode: 'outcome_unknown' }]) {
+    writeFileSync(kill, '');
+    const { body: kept } = await postJson(w.h, `/portal/api/purchase/${order.id}/report`, { token: order.token, txHash: 'c'.repeat(64), ...error });
+    rmSync(kill);
+    assert.deepEqual([shown(kept), kept.walletReports.length, w.coordinates(order).reportedTxHash, await read(w, order)], ['absent', 1, null, 'absent']);
+    w.h.app.db.prepare('DELETE FROM purchase_wallet_reports WHERE operation_id = ?').run(order.id);
+    assert.equal(await read(w, order), true, 'only that kept report kept the member away');
+  }
   // The client's own record of the payment names a hash too, also where no event tells of it.
   const name = (hash) => w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run(hash, order.id);
   name('c'.repeat(64));

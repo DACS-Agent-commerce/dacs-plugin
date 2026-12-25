@@ -153,11 +153,11 @@ for (const page of PAGES) {
     assert.deepEqual([h.reports().length, h.asked(), h.locked()], [4, ['connect', 'connect', 'connect'], 0]);
   });
 
-  test(`${page} page: a refused report of the payment itself is not repeated, and the hash of a lost one is given once its wallet connects`, async () => {
+  test(`${page} page: a refused report of the payment itself is not repeated, and a hash that was lost or came with a wallet error is given alone once its wallet connects`, async () => {
     const sent = { success: true, data: { hash: HASH, nonce: 7 } }, unknown = unknownOutcome({ hash: HASH, nonce: 7 });
     // A wallet that says it sent this payment answers for it, also without a nonce.
     const sentOnly = { success: true, data: { hash: HASH } };
-    for (const [answer, report, more] of [[sent, refused('hash_conflict'), []], [unknown, refused('hash_conflict'), []], [sent, refused('rate_limited', 429), REPORT], [unknown, refused('server_error', 500), REPORT], [sent, lost, REPORT], [unknown, lost, REPORT], [sentOnly, lost, REPORT]]) {
+    for (const [answer, report, more] of [[sent, refused('hash_conflict'), []], [unknown, refused('hash_conflict'), REPORT], [sent, refused('rate_limited', 429), REPORT], [unknown, refused('server_error', 500), REPORT], [sent, lost, REPORT], [unknown, lost, REPORT], [sentOnly, lost, REPORT]]) {
       const h = await open(page, { status: 'approved', note: null, wallet: () => answer, report: [report] });
       await h.click('Send payment from wallet');
       assert.deepEqual([h.reports().map(({ txHash }) => txHash), h.note()], [[HASH], { nonce: 7, txHash: HASH }]);

@@ -242,6 +242,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const address = (value) => normalizeDemosAddress(value);
   // A hash that came with a wallet error can name another payment of that wallet, so only one that was reported alone is this payment's.
   const latestRecordedHash = db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id = ? AND tx_hash IS NOT NULL AND wallet_error IS NULL ORDER BY seq DESC LIMIT 1');
+  const anyRecordedHash = db.prepare('SELECT 1 FROM purchase_wallet_reports WHERE operation_id = ? AND tx_hash IS NOT NULL LIMIT 1');
   const formatError = (error) => {
     const status = errorStatus(error), body = errorBody(error, status);
     body.message = savedField(body.message);
@@ -469,7 +470,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const handoff = history.findLastIndex(({ type }) => type === 'payment_handoff'), since = history.slice(handoff + 1);
       return handoff >= 0 && protocol?.nativePayment && ['payment_handoff', 'payment_uncertain'].includes(operation.status)
         && since.some(({ type }) => type === 'wallet_error') && !coordinates?.reportedTxHash && !since.some(({ data }) => data?.txHash || data?.hashNamed)
-        && !latestRecordedHash.get(operationId) && signedAdmission.hasPaymentGrant(operationId) && signedLane({ operationId, kind: 'pay' }) === 'unsigned' ? { paymentNotSent: true } : {};
+        && !anyRecordedHash.get(operationId) && signedAdmission.hasPaymentGrant(operationId) && signedLane({ operationId, kind: 'pay' }) === 'unsigned' ? { paymentNotSent: true } : {};
     } catch { return {}; }
   };
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
