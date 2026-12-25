@@ -9,7 +9,7 @@ const { confirmedCopyMatchesChain, executedPaymentMatches, osString, saveConfirm
 const { createConfirmedCopyReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { OTHER_WALLET } = await import('./helpers/relay-world.mjs');
 const { payable, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
-const { COPY_EVENT, buildChainReader, confirmWithoutBroadcast, copyEvents, digest, grantRow, secondPurchase } = await import('./helpers/confirmed-copy-world.mjs');
+const { buildChainReader, confirmWithoutBroadcast, copyEvents, digest, grantRow, secondPurchase } = await import('./helpers/confirmed-copy-world.mjs');
 
 const UNVERIFIED = { status: 'unavailable', reason: 'confirmed payment readback unverified' }, NO_COPY = { status: 'unavailable', reason: 'no signed copy to compare with' };
 
