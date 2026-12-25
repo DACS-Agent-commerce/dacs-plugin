@@ -36,7 +36,7 @@ const { createDisplayListingVerifier, createPurchaseFactory, createPurchaseRunti
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
 const { consumeApprovedSelection } = await import('../../src/page.mjs');
 const { noteRefusal, OUTWARD_REFUSALS, toToolResult } = await import('../../src/seller-output.mjs');
-const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
+const { createBuyerServer, createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { parts } = await import('../helpers/factory-parts.mjs');
@@ -478,9 +478,9 @@ async function createFactoryWorld(t, {
 }
 
 /** Once the seller has the recorded order, the node names no network fee. So the payment step stops before its page, and the purchase stays open. */
-async function buyUpToPayment(w) {
+async function buyUpToPayment(w, buy = async () => (await w.factory.get()).adapter.buy(w.request)) {
   w.node.onMessage = message => { if (message === 'getNetworkParameters' && w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.commitments)) throw new TypeError('fetch failed'); };
-  try { return await (await w.factory.get()).adapter.buy(w.request); } finally { w.node.onMessage = null; }
+  try { return await buy(); } finally { w.node.onMessage = null; }
 }
 /** A purchase whose order is recorded, and whose payment nobody was asked for. */
 async function recordOrder(t) {
@@ -1705,6 +1705,131 @@ test('only a pinned operator list admits a seller on testnet', async t => {
     assert.equal(await discover(), null, name + ': the control, with the seller on the list');
   }
   assert.deepEqual([w.sigs, w.seller.requests, w.links], [{ messages: 0, transactions: 0 }, [], []], 'no answer signed, asked the seller or opened a page');
+});
+
+const NOT_ADMITTED = { code: 'seller_not_admitted', message: 'This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. Nothing was signed or paid.' };
+const UNCHECKED = { code: 'seller_check_unavailable', message: 'The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. Nothing was signed or paid.' };
+/** How often the keystore file is opened or read from now on, as `{count}`. */
+function watchKeystore(t, { keystorePath }) {
+  const seen = { count: 0 };
+  for (const name of ['openSync', 'readFileSync']) {
+    const { [name]: real } = fs, { mock } = t.mock.method(fs, name, (path, ...rest) => { if (String(path) === keystorePath) seen.count++; return Reflect.apply(real, fs, [path, ...rest]); });
+    t.after(() => { mock.restore(); syncBuiltinESMExports(); });
+  }
+  syncBuiltinESMExports();
+  return seen;
+}
+/** Everything that a purchase can leave behind, as counts. */
+function tracesOf(w) {
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`, { readOnly: true });
+  try {
+    return { pages: w.links.length, reservations: w.budgetLedger().keyedAll().length, purchases: db.prepare('SELECT count(*) AS n FROM operations').get().n, signatures: { ...w.sigs },
+      sellerRequests: w.seller.requests.length, sent: w.node.confirms + w.node.broadcasts };
+  } finally { db.close(); }
+}
+/** The registered tools over the open factory of this world. Its seller answers over the same connection. */
+async function toolsOf(t, w) {
+  const never = async () => assert.fail('this tool is not asked');
+  return connectTools(t, createBuyerServer({ buyer: (await w.factory.get()).adapter, directoryClient: { search: never }, getListing: never, projectListing: never }));
+}
+const NO_TRACES = { pages: 0, reservations: 0, purchases: 0, signatures: { messages: 0, transactions: 0 }, sellerRequests: 0, sent: 0 };
+
+/** The entry that the test node signs for the seller of a question, to be changed by a case. */
+const entryOf = request => signEnrollmentAnswer({ request, block: ENROLL_BLOCK }).response.entries[0];
+/** The questions about a seller that reached the node since `from`, without their nonces, in the order of their Listings. */
+const askedOf = (w, from = 0) => w.node.proofs.slice(from).map(({ sellerClaim, participantClaim, listingPin }) => ({ sellerClaim, participantClaim, listingPin })).sort((a, b) => a.listingPin.listingId < b.listingPin.listingId ? -1 : 1);
+const questionAbout = ({ listing }) => ({ sellerClaim: SELLER.claim, participantClaim: SELLER.claim, listingPin: { listingId: listing.listingId, version: 1, contentHash: contentHash(listing) } });
+
+test('dacs_buy asks the signed operator list about the seller before the first page, and each answer but a yes has its own refusal', async t => {
+  const other = 'did:demos:agent:' + '7'.repeat(64), silent = Promise.withResolvers();
+  t.after(() => silent.resolve());
+  for (const [name, [expected, list]] of Object.entries({
+    'an empty list': [NOT_ADMITTED, () => ({ entries: [] })],
+    'a revoked entry': [NOT_ADMITTED, entry => ({ entries: [{ ...entry, revoked: true }] })],
+    'a revoked entry beside a current one': [NOT_ADMITTED, entry => ({ entries: [entry, { ...entry, revoked: true }] })],
+    'two current entries': [NOT_ADMITTED, entry => ({ entries: [entry, { ...entry, evidence: 'operator row 2' }] })],
+    'a list under a key that the pin does not name': [UNCHECKED, () => ({ wrongKey: true })],
+    'an entry of another seller': [UNCHECKED, entry => ({ entries: [{ ...entry, claim: other }] })],
+    'an entry of another network profile': [UNCHECKED, entry => ({ entries: [{ ...entry, profile: { ...entry.profile, chainIdentity: 'd'.repeat(64) } }] })],
+    'an answer for another nonce': [UNCHECKED, (entry, request) => ({ request: { ...request, nonce: 'e'.repeat(64) } })],
+    'an answer for another Listing': [UNCHECKED, (entry, request) => ({ request: { ...request, listingPin: { ...request.listingPin, version: 2 } } })],
+    'an answer about another seller': [UNCHECKED, (entry, request) => ({ request: { ...request, sellerClaim: other } })],
+    'an answer at a block that the node does not have': [UNCHECKED, () => ({ block: { height: ENROLL_BLOCK.height, blockHash: 'f'.repeat(64) } })],
+    'a node that names another network after its answer': [UNCHECKED, (entry, request, node) => { node.chainIdentity = 'd'.repeat(64); return {}; }],
+    'a node whose connection fails': [UNCHECKED, () => { throw new TypeError('fetch failed'); }],
+    'a node that does not answer': [UNCHECKED, () => silent.promise],
+  })) await t.test(name, async t => {
+    let w;
+    w = await createFactoryWorld(t, { enroll: request => list(entryOf(request), request, w.node) });
+    // The purchase parts are open now, which has read the address from the keystore.
+    const call = await toolsOf(t, w), keystore = watchKeystore(t, w), shown = await call('dacs_buy', w.request);
+    assert.deepEqual(shown.structuredContent, expected);
+    expectResult(shown, expected, true);
+    assert.deepEqual([tracesOf(w), keystore.count], [NO_TRACES, 0]);
+    assert.deepEqual(askedOf(w), [questionAbout(w.offers[0])], 'one question about the exact Listing');
+  });
+});
+
+test('each new purchase asks the operator list again about its own Listing, and an admitted seller gets to the end of the Start', async t => {
+  let answer = () => ({ entries: [] });
+  const w = await createFactoryWorld(t, { enroll: () => answer() }), call = await toolsOf(t, w), keystore = watchKeystore(t, w);
+  // Two Listings of the seller at once.
+  for (const shown of await Promise.all(w.offers.map(({ listing: { listingId } }) => call('dacs_buy', { ...w.request, listingId })))) expectResult(shown, NOT_ADMITTED, true);
+  assert.deepEqual(askedOf(w), w.offers.map(questionAbout).sort((a, b) => a.listingPin.listingId < b.listingPin.listingId ? -1 : 1));
+  assert.deepEqual([tracesOf(w), keystore.count], [NO_TRACES, 0]);
+
+  // The same server and the same request, once the list names the seller.
+  const from = w.node.proofs.length;
+  answer = () => ({});
+  const { structuredContent: view } = await buyUpToPayment(w, () => call('dacs_buy', w.request));
+  await Promise.allSettled(w.visits);
+  assert.equal(view.status, 'awaiting_approval', inspect(view));
+  assert.deepEqual(tracesOf(w), { pages: 2, reservations: 2, purchases: 1, signatures: { ...w.sigs, transactions: 1 }, sellerRequests: w.seller.requests.length, sent: 2 });
+  assert.ok(w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.commitments) && w.sigs.messages > 0 && keystore.count > 0, 'the counters see a purchase');
+  assert.deepEqual(askedOf(w, from)[0], questionAbout(w.offers[0]));
+  assert.equal(new Set(w.node.proofs.map(({ nonce }) => nonce)).size, w.node.proofs.length, 'each question has its own nonce');
+});
+
+test('a seller that leaves the operator list between the two checks keeps the purchase unknown with both amounts reserved', async t => {
+  let w;
+  w = await createFactoryWorld(t, { enroll: request => w.links.length ? { entries: [{ ...entryOf(request), revoked: true }] } : {} });
+  const { structuredContent: view } = await (await toolsOf(t, w))('dacs_buy', w.request);
+  await Promise.allSettled(w.visits);
+  assert.deepEqual([view.outcome?.class, view.status, view.next, view.message], ['unknown', 'agreement_pending', 'none', KEPT], inspect(view));
+  assert.ok(view.outcome.code.text.includes(`"${MISMATCH}"`), inspect(view.outcome));
+  assert.deepEqual([w.seller.requests, w.sigs, w.node.confirms, w.node.broadcasts, w.links.length], [['begin'], { messages: 1, transactions: 0 }, 0, 0, 1]);
+  assert.deepEqual(stagesOf(w), BOTH_KEPT);
+});
+
+test('a repeat of a saved purchase is answered as before while the operator list cannot be read, and only a new purchase asks for it', async t => {
+  const { w, view: { purchaseId } } = await preparedWorld(t, recordOrder), call = await w.serverTools(), asked = w.node.proofs.length;
+  const { structuredContent: before } = await call('dacs_buy', w.request), traces = tracesOf(w);
+  assert.deepEqual([before.purchaseId, before.status], [purchaseId, 'awaiting_approval'], inspect(before));
+  w.node.onMessage = message => { if (message === 'getParticipantEnrollmentProof') { w.node.proofs.push('refused'); throw new TypeError('fetch failed'); } };
+  expectResult(await call('dacs_buy', w.request), before);
+  assert.equal(w.node.proofs.length, asked, 'a repeat asks nothing about the seller');
+  expectResult(await call('dacs_buy', { ...w.request, new_purchase: true }), UNCHECKED, true);
+  assert.deepEqual([w.node.proofs.length, tracesOf(w)], [asked + 1, traces]);
+});
+
+test('a stop, a client that leaves and a factory that closes end the question about the seller, each with its own code', async t => {
+  const reached = [], late = Promise.withResolvers();
+  t.after(() => late.resolve());
+  const stopFile = w => join(w.stateDir, 'STOP');
+  for (const [name, { end, isLate = true, code, reason }] of Object.entries({
+    'a stop file while the node is silent': { end: w => writeFileSync(stopFile(w), ''), code: 'writes_stopped', reason: 'kill' },
+    'a stop file right before the answer': { end: w => writeFileSync(stopFile(w), ''), isLate: false, code: 'writes_stopped', reason: 'kill' },
+    'a client that leaves while the node is silent': { end: w => w.disconnect.abort(), code: 'writes_stopped', reason: 'client_disconnected' },
+    'a factory that closes while the node is silent': { end: w => { reached.push(w.factory.close()); }, code: 'purchase_composition_closed' },
+  })) await t.test(name, async t => {
+    let w;
+    w = await createFactoryWorld(t, { enroll() { end(w); return isLate ? late.promise : {}; } });
+    const { adapter } = await w.factory.get(), began = performance.now(), { code: given, error } = await settle(adapter.buy(w.request));
+    assert.deepEqual([given, error?.details?.reason], [code, reason], inspect(error));
+    assert.ok(performance.now() - began < 8_000, 'the call does not wait for the time limit of the read');
+    await Promise.all(reached.splice(0));
+    assert.deepEqual(tracesOf(w), NO_TRACES);
+  });
 });
 
 /** Everything the files of a world hold, as one text. `keep(name)` may leave files out. */

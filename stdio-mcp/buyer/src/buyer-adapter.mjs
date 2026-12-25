@@ -50,6 +50,8 @@ const isPairs = rows => Array.isArray(rows) && rows.every(row => Array.isArray(r
 const isCard = card => typeof card?.headline === 'string' && typeof card.digest === 'string' && isPairs(card.rows) && (card.untrusted === undefined || isPairs(card.untrusted));
 const orRefuse = (run, refusal) => { try { return run(); } catch (error) { throw refusal(error); } };
 const orElse = (run, other) => { try { return run(); } catch { return other; } };
+/** How often a read that a stop has to end looks for that stop. */
+const STOP_LOOK_MS = 100;
 const noTerminal = () => new OperationError('approval_terminal_unavailable', 'approval_terminal_unavailable');
 
 /**
@@ -654,9 +656,11 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * `readback` has the two calls of the service that read the result of a sent payment, `reportWalletResult` and `protocolRecheck`.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
+ * `isSellerAdmitted({listingId, version, seller, contentHash}, {signal})` answers whether the node's signed operator list admits the seller for that
+ * Listing now, true or false, and rejects when the list cannot be read or proven. Only a new purchase asks it, once, before it is prepared.
  */
-export function createBuyerAdapter({ accountId, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
-  needFunctions(requirePassword, purchasesOf, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
+export function createBuyerAdapter({ accountId, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, isSellerAdmitted, requirePassword = () => {} }) {
+  needFunctions(requirePassword, purchasesOf, isSellerAdmitted, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed, lane });
@@ -717,13 +721,27 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     });
   }
 
-  /** Throw unless the Listing, read and checked now, is the requested one and for sale. */
+  /** Throw unless the Listing, read and checked now, is the requested one and for sale. Resolves the exact Listing that was checked. */
   async function requirePurchasable(request) {
     let isHeld = false;
     const noting = { async verify(asked) { try { return await verifier.verify(asked); } catch (error) { isHeld = error?.code === 'profile_not_admitted'; throw error; } } };
     const projection = await projectBuyerListing(await getListing({ ...request }), { request, verifier: noting, activation: STDIO_PURCHASE_ACTIVATION, mode });
     if (isHeld) refuse('profile_not_admitted');
     if (projection.purchasable !== true) refuse('listing_not_transactable', 'the listing is not available for purchase');
+    return { ...request, contentHash: projection.contentHash };
+  }
+
+  /** Throw unless the signed operator list admits the seller of this checked Listing. A list that cannot be read has its own refusal. The read keeps
+   * the time limit of its reader, and a stop or a client that leaves ends it with the code of a stop. */
+  async function requireAdmitted(listing) {
+    const over = new AbortController(), look = setInterval(() => { if (isStopped()) over.abort(); }, STOP_LOOK_MS);
+    let isAdmitted = null, failure = null;
+    try { isAdmitted = await isSellerAdmitted(listing, { signal: over.signal }); } catch (error) { failure = error; } finally { clearInterval(look); }
+    resuming.requireRunning();
+    if (failure?.code === 'purchase_composition_closed') throw failure;
+    if (isAdmitted === true) return;
+    const code = isAdmitted === false ? 'seller_not_admitted' : 'seller_check_unavailable';
+    throw beforeApproval(new OperationError(code, code));
   }
 
   /** Throw unless today's limit leaves room for `needOs`. With 0n that is a limit that is there and readable. A later reservation compares again and decides. */
@@ -863,7 +881,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
         requirePassword();
         await gates.beforeNew();
         requireLimit(0n);
-        await requirePurchasable(request);
+        await requireAdmitted(await requirePurchasable(request));
         await gates.cost().catch(error => { throw beforeApproval(error); });
       }
       // The key was free a moment ago, so a conflict now is another process with the same request: read what it saved, once.
@@ -945,5 +963,5 @@ export function unboundPurchasePorts() {
   return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode', 'assertSellerReceiptReservation']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
     walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: Object.freeze({ requireReconciled: rejects, heldStep: refuses }),
     journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses),
-    anchorPermit: port(['withStep']), savedPurchases: port(['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']), binding: Object.freeze({}), purchasesOf: refuses };
+    anchorPermit: port(['withStep']), savedPurchases: port(['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']), binding: Object.freeze({}), purchasesOf: refuses, isSellerAdmitted: rejects };
 }
