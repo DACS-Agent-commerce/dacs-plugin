@@ -333,14 +333,14 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
   assert.equal(requests.some(({ url }) => url.includes('offline-agreement-broker')), false);
   return { page, scope, password, headers, requests, consoleErrors, extCalls,
     /**
-     * Waits until `count` payments have ended. The relay here refuses every call but the connection probe, so a payment that matches ends at the wallet's first node read.
+     * Waits until `count` payments have ended. The relay here refuses its access to every call but the connection probe, so a payment that matches ends at the wallet's first node read, which names that refusal.
      * Each relay call carried exactly `access`. The page made `signatures` signatures, none of them for a payment, and asked for no binding,
      * which the wallet needs before it signs or sends a payment.
      */
     async paymentStopped({ access, count = 1, signatures = 0 }) {
       await page.waitForFunction((n) => window.results.filter((r) => r.error).length === n, count);
       const codes = await page.evaluate(() => window.results.filter((r) => r.error).map((r) => r.error.code));
-      assert.deepEqual(codes, Array(count).fill('upstream_unavailable'));
+      assert.deepEqual(codes, Array(count).fill('relay_access_denied'));
       assert.ok(headers.length > 0);
       assert.deepEqual([...new Set(headers)], [access]);
       assert.equal(await page.evaluate(() => window.primitives), signatures);
