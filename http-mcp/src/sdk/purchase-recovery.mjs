@@ -11,6 +11,7 @@ import { RESTART_HELD_TEXT, earlierVersionText } from './purchase-refusals.mjs';
 
 /** The durable states of a purchase reservation, including the final write fence. */
 export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered', 'terminal']);
+const OPEN_STATES = ['active', 'recovered'];
 const ID_BYTES = 16, HISTORY_READ_LIMIT = 256, STAGE_LIMIT = 64, MAX_OPERATION_ID = 128;
 const GATED_EFFECTS = [...PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare'), ...SESSION_BEGIN_ACTIONS];
 const CLOSED_BUT_ACTIONABLE = ['settled_verified', 'cancelled'];
@@ -54,7 +55,10 @@ const releases = (effect, operationId, provenUnfetched) => {
  * Returns transactional reservation and revision methods. Conflicts throw OperationError and database errors propagate. `create`
  * writes the one row of a purchase that `prepare` saves, in the caller's transaction; `reserve` reads it and never writes one. With
  * `provenUnfetched(operationId)` true, `reserve` lets `retireUnsentAgreementPlan` pass on a row that is not active, and past a
- * changed wallet link while no payment was handed out. It reads that row and does not write it.
+ * changed wallet link while no payment was handed out. It reads that row and does not write it. `onlyRelinked(args, holds)`
+ * says whether the row is active or recovered and differs from the present state in its wallet link and in nothing else, the ids of
+ * the delivery and its Start included, and `holds()`, read in the same transaction, is true. It writes nothing, and any doubt
+ * answers false.
  */
 export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const iso = () => new Date(now()).toISOString();
@@ -62,6 +66,7 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const get = id => byId.get(id);
   const purchase = db.prepare("SELECT account_id, terms FROM operations WHERE id = ? AND kind = 'purchase'");
   const payment = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ?');
+  const delivery = db.prepare('SELECT delivery_id, start_record_id FROM agreement_create_deliveries WHERE operation_id = ?');
   const insert = db.prepare(`INSERT INTO purchase_session_recovery
     (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)`);
@@ -103,8 +108,19 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
       return { startId: row.start_id, deliveryId: row.delivery_id };
     });
   }
+  function onlyRelinked({ operationId, accountId, wallet, accounts, currentBindingDigest }, holds) {
+    try {
+      return transaction(db, () => {
+        const row = get(operationId), link = accounts.walletLinkGeneration(wallet), stored = delivery.get(operationId);
+        if (!OPEN_STATES.includes(row?.state) || !row.binding_generation || !link || link === row.binding_generation) return false;
+        assertSameContext(row, { accountId, wallet, walletOwner: accounts.walletOwner(wallet), linkGeneration: row.binding_generation, bindingDigest: currentBindingDigest(),
+          delivery: stored && { id: stored.delivery_id, startRecordId: stored.start_record_id } });
+        return holds() === true;
+      });
+    } catch { return false; }
+  }
   return {
-    get, create, reserve,
+    get, create, reserve, onlyRelinked,
     /** Whether the purchase has a row and its wallet still has that row's account and link. */
     linkCurrent(id, accounts) {
       const row = get(id);
@@ -131,12 +147,21 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
 
 /**
  * Returns an admission callback that refuses startup holds and otherwise reads both reserved ids. A held purchase with a
- * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true.
+ * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true. After a new link of the same
+ * wallet the descriptor's `relinkDecision(args)` may answer for a `cancel` with an object, which the gate returns, and its
+ * `mayRecheckRelinked(args)` lets the `protocolRecheck` of a paid purchase pass when the caller marks it `plain`, each also after
+ * a restart. Neither reserves anything. A `protocolRecheck` that resumes or attaches comes without the mark and is decided like
+ * every other effect.
  */
 export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
-  return args => {
+  return (args, marks) => {
     const cause = held.get(args?.operationId);
     if (cause === 'recovery_row_missing') throw rowMissing();
+    if (args?.effect === 'cancel') {
+      const decision = descriptor.relinkDecision?.(args);
+      if (decision) return decision;
+    }
+    if (args?.effect === 'protocolRecheck' && marks?.plain === true && descriptor.mayRecheckRelinked?.(args) === true) return undefined;
     if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) throw new OperationError('recovery_held', RESTART_HELD_TEXT, { cause });
     return descriptor.reserveEffectIds(args);
   };

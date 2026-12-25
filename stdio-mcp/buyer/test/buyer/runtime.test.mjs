@@ -563,6 +563,8 @@ test('a purchase needs a valid daily limit, keystore path, writesEnabled, allowl
   for (const dailyCapOs of [undefined, '100', -1n, 100]) {
     const cfg = { ...base, dailyCapOs };
     await assert.rejects(createPurchaseFactory(cfg, h.factorySeams()).get(), { code: 'purchase_limit_invalid' });
+    // The repair of saved records needs the setting too.
+    if (dailyCapOs !== -1n) await assert.rejects(createPurchaseFactory(cfg, h.factorySeams({ recordsOnly: true })).get(), { code: 'purchase_limit_invalid' });
   }
   // Missing keystorePath -> keystore_path_required.
   await assert.rejects(createPurchaseFactory({ ...base, keystorePath: '' }, h.factorySeams()).get(), { code: 'keystore_path_required' });

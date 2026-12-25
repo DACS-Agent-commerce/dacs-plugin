@@ -160,7 +160,7 @@ describe('order and Start barrier checks', () => {
   test('stdio passes reach service, opener and transport barriers, and a stale completion changes nothing', async t => {
     const { world, events } = await barrierWorld(t, { from: 'yes' });
     const { answer } = await buy(world);
-    assert.equal(answer.status, 'awaiting_approval');
+    assert.equal(answer.status, 'settled_verified');
     assert.ok(observed.calls.buildPurchaseService.length >= 1);
     assert.ok(observed.calls.createStepSessionOpener.length >= 1);
     assert.ok(events.includes('stop?'));

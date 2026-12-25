@@ -49,19 +49,21 @@ test('mainnet and self-made records and a refused chain reach no signature or se
   });
 });
 
-test('the approved record permits one composed signature and transmission', async t => {
+test('the approved record permits one composed signature and transmission for the order and one for the payment', async t => {
   const w = await createFactoryWorld(t), { adapter } = await w.factory.get(), { network, chainIdentity, pinVersion } = RECORD;
   const { expected } = observed.calls.createApprovalGuard[0].args[0].admission;
   assert.deepEqual([expected.network, expected.chainIdentity, expected.pinVersion], [network, chainIdentity, pinVersion]);
   const { code, value } = await settle(adapter.buy(w.request));
   await Promise.allSettled(w.visits);
-  assert.deepEqual([code, value.status, value.outcome.class], [null, 'awaiting_approval', 'progress'], JSON.stringify(value));
-  const effects = { messages: 8, transactions: 1, confirms: 1, broadcasts: 1, requests: 12 };
-  assert.deepEqual([w.links.length, w.effects()], [2, effects]);
+  assert.deepEqual([code, value.status, value.outcome.class], [null, 'settled_verified', 'unknown'], JSON.stringify(value));
+  const effects = { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 14 };
+  assert.deepEqual([w.links.length, w.effects()], [4, effects]);
   await w.factory.close();
-  const records = await w.records(), order = records.filter(({ kind }) => kind === 'create');
-  assert.deepEqual(order.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-acknowledged', 'signed', 'dispatch-started', 'dispatch-acknowledged']);
-  assert.equal(new Set(order.map(({ artifactHash }) => artifactHash)).size, 1, 'the bytes that were signed are the ones that were sent');
+  const records = await w.records(), sent = kind => records.filter(record => record.kind === kind);
+  for (const kind of ['create', 'native']) {
+    assert.deepEqual(sent(kind).map(({ state }) => state), ['signed', 'confirm-started', 'confirm-acknowledged', 'signed', 'dispatch-started', 'dispatch-acknowledged'], kind);
+    assert.equal(new Set(sent(kind).map(({ artifactHash }) => artifactHash)).size, 1, `the ${kind} bytes that were signed are the ones that were sent`);
+  }
   assert.deepEqual([...new Set(records.map(record => record.pinVersion))], [pinVersion]);
 
   // The same files over a node of another chain: no approval, signature or send, and the saved purchase can still be read.
@@ -69,8 +71,8 @@ test('the approved record permits one composed signature and transmission', asyn
   const call = await w.serverTools(), { purchaseId } = value;
   assert.equal(read(await call('dacs_buy', w.request)).code, 'testnet_admission_refused');
   const saved = read(await call('dacs_purchase_status', { purchaseId }));
-  assert.deepEqual([saved.purchaseId, saved.status], [purchaseId, 'awaiting_approval']);
-  assert.deepEqual([w.links.length, w.effects()], [2, effects]);
+  assert.deepEqual([saved.purchaseId, saved.status], [purchaseId, 'settled_verified']);
+  assert.deepEqual([w.links.length, w.effects()], [4, effects]);
 });
 
 /** Run a purchase whose connection closes at one moment, then open the same files over a new connection. */

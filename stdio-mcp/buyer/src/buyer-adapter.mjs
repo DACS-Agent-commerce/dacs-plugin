@@ -814,7 +814,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   }
 
   /** Read the chain again for the payment of a repeated purchase, then its journal and ledger. A failure changes nothing, and the view shows what is
-   * saved. While this process still pays for it, that step holds the lock and reads the result itself. */
+   * saved. While this process still pays for it, that step holds the lock and reads the result itself, so this doesn't wait for it. */
   async function recheckPayment(purchaseId) {
     if (!paying.has(purchaseId)) await journal.withLock(async owner => {
       await reconciliation.recheckPayments(owner, purchaseId);

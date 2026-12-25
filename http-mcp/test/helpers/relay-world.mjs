@@ -221,7 +221,10 @@ export async function retainCreate(h, operationId, { wallet, retained, stage }, 
 export async function mountedRelay(t, { appOptions = {}, env = {}, node, settings, account = 'buyer' } = {}) {
   const { switchOnHarness, tp1Node } = await import('./switch-on-world.mjs');
   const { createPortalRouter } = await import('../../src/portal/routes.mjs');
-  const signedIn = { account }, { portal = createPortalRouter, ...factories } = appOptions.routerFactories ?? {};
+  const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
+  const { createAgreementCreateEvidenceRouter } = await import('../../src/portal/agreement-create-evidence.mjs');
+  const signedIn = { account }, { portal, ...factories } = appOptions.routerFactories
+    ?? { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter };
   const routerFactories = account === null ? appOptions.routerFactories
     : { ...factories, portal: (options) => portal({ ...options, requestAccount: async () => signedIn.account }) };
   const clock = testClock(), logger = recordingLogger(), sends = [];
