@@ -1124,10 +1124,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
   const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
-  // When this cannot be saved the client still decides, and the store ends no payment without a grant whose mark is open.
+  // When this cannot be read or saved the cancel ends here with that error, and the client is not asked.
   function closeHandout(operationId) {
     try { transaction(db, () => { if (!hasPayGrant(db, operationId)) handoutMarks.close(operationId); }); }
-    catch (error) { logger.warn('payment_handout_close_failed', { operationId, cause: error?.code ?? 'unknown' }); }
+    catch (error) {
+      logger.warn('payment_handout_close_failed', { operationId, cause: error?.code ?? 'unknown' });
+      throw error;
+    }
   }
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
