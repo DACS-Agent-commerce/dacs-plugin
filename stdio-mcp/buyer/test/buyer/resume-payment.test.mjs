@@ -140,6 +140,24 @@ for (const [name, isRestarted, isCreator] of [['the process that sent the paymen
   });
 }
 
+test('continuing a paid purchase asks for a delivery that a stop held back, once per call, and reads nothing without such a stop', async t => {
+  const { world, id } = await payUntil(t, 'sent, the answer was lost'), from = countsOf(world), rechecks = () => world.events.filter(({ name }) => name === 'service.protocolRecheck').map(({ args: [request] }) => request.resumeSuspensionId);
+  await resume(world, id);
+  const settled = await money(world, id), reads = readsOf(world), asked = rechecks().length;
+  assert.deepEqual([(await resume(world, id)).value.outcome.class, readsOf(world)], ['unknown', reads]);
+  // What the client saves when a stop ends its work after it proved the payment.
+  world.ops.record(id, 'seller_suspended', { cause: 'writes_stopped', path: null });
+  world.db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.sellerSuspension', json(?)) WHERE id = ?").run(JSON.stringify({ id: 'TEST-stop', cause: 'writes_stopped', path: null, at: new Date(START).toISOString() }), id);
+  // The seller drops both connections, so the second call asks again. The client has its own mark only before the first.
+  for (const turn of [1, 2]) {
+    const { code, value } = await resume(world, id);
+    assert.deepEqual([code, value.status, value.outcome.class, value.outcome.code], [null, 'settled_verified', 'suspended', 'writes_stopped'], turn);
+    assert.deepEqual([readsOf(world).map((count, at) => count - reads[at]), zero(world, from)], [[turn, turn, turn], []], turn);
+  }
+  assert.deepEqual(rechecks().slice(asked), ['TEST-stop', undefined]);
+  assert.deepEqual({ ...await money(world, id), effects: { ...world.effects(), sellerRequests: 0 } }, { ...settled, effects: { ...settled.effects, sellerRequests: 0 } });
+});
+
 test('the read is the same whatever else would refuse a step of the purchase, and after a stop nothing more is read, asked or closed', async t => {
   const { world, id } = await payUntil(t, 'sent, the answer was lost'), before = await money(world, id), from = countsOf(world);
   const changed = more => world.on('readers.operation', run => more(structuredClone(run())));

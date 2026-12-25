@@ -8,7 +8,7 @@ import { approvalBinding, operationIsOver, repeatsPreview } from './approval-rec
 import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
-import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
+import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
 const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
@@ -454,7 +454,7 @@ export function createPayDriver({
       const isOut = MAY_BE_OUT.includes(status) || state.protocol.nativePaymentLaneIssued === true || (slots[PAY_SLOT] && slots[PAY_SLOT].writeState !== 'approved')
         || ['issued', 'done'].includes(entry?.payment) || (status === 'payment_handoff' && !hasHandoff)
         || (isAnchored ? endingOf({ ...operation, status: 'cancelled' }, history) === null : hasHandoff);
-      const isFinished = Object.values(records).every(({ closed }) => closed)
+      const isFinished = Object.values(records).every(({ closed }) => closed) && !stoppedDelivery(operation, () => history)
         && (status === 'settled_verified' ? entry?.payment === 'done' : PROVEN_ENDINGS.includes(status) && !isReserved && !['approved', 'issued'].includes(entry?.payment));
       return { operation, isAnchored, isOut, isFinished, records, slots, entry, history };
     } catch { return { operation, isAnchored, isOut: true }; }

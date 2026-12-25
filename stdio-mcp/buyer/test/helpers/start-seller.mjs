@@ -32,6 +32,7 @@ const pinOf = listing => ({ listingId: listing.listingId, version: listing.listi
  * - requests holds every request in order: a session path, or the inner route of a command.
  * - refuse(name, answer) lets the seller refuse the named request, signed, until `refuse(name, null)`. `answer` is `{status, error, message}`.
  * - before(name, fn) runs `fn` before the seller answers the named request.
+ * - answer(name, fn) lets the seller answer the named command, signed, with what `fn(session, payload)` gives. It has no answer to a payment without it.
  * - committed(jobId, anchored) is called when the seller commits, with the signed CREATE that the buyer sent it.
  */
 export function createStartSeller({ party, listings, binding, currentLocal, clock, origin, committed = () => {} }) {
@@ -147,5 +148,5 @@ export function createStartSeller({ party, listings, binding, currentLocal, cloc
     [`POST ${DACS_SELLER_SESSION_PATHS.identity}`]: sessionRoute('identity', identity),
     [`POST ${DACS_SELLER_SESSION_PATHS.commands}`]: command,
   };
-  return { party, routes, calls: {}, requests, before: (name, fn) => hooks.set(name, fn), refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
+  return { party, routes, calls: {}, requests, answer: (name, fn) => { if (fn) commands[name] = fn; else delete commands[name]; }, before: (name, fn) => hooks.set(name, fn), refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
 }

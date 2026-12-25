@@ -11,7 +11,7 @@ import { CAN_CONTINUE, earlierAttemptsOf, endingOf, isClientAnswer, KEPT, limitR
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
-import { PAYMENT_OUT, PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
+import { PAYMENT_OUT, PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS, stoppedDelivery } from './purchase-store.mjs';
 import { isEntryIssued, noneGivenOut } from './reservation-lane.mjs';
 import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 import { createStartResume } from './start-resume.mjs';
@@ -165,7 +165,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const isEnded = isEnding || operationIsOver(operation);
     const answered = outcomeOf(clientResult ?? { code: reapprovalRequired && !reapprovalClosed ? undefined : retained }, {
       earlierAttempts: isLocal && !isUntouched ? whole : earlierAttemptsOf(history, historyMark),
-      context: { knownPurchase: true, purchaseEnded: isEnded, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension,
+      context: { knownPurchase: true, purchaseEnded: isEnded, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension ?? stoppedDelivery(operation, () => history),
         reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason(), heldStep: heldStep(purchaseId) },
     });
     const kept = (cls, code, retry, transportInvoked = isUntouched ? false : null) => Object.freeze({ class: cls, code, retry, transportInvoked });
@@ -831,7 +831,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   const isOverdue = kept => approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && (isKept(kept.id) || isUnmatched(kept.id))));
 
   return Object.freeze({
-    async buy(args) {
+    /** Buy or repeat a purchase. `isJustOpened` says that the same call opened this part, which has asked for every held delivery already. */
+    async buy(args, { isJustOpened = false } = {}) {
       const { newPurchase, ...request } = purchaseInput(args, 'newPurchase');
       if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') refuse('funded_purchase_unavailable');
       if (stopGuard(() => guards.effectsStopped())()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() });
@@ -852,7 +853,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
           return nameKept(view, isKept(left.id, await mayBeReserved(left)));
         }
       }
-      if (isKnown && PAYMENT_OUT.includes(known.status)) await recheckPayment(known.id);
+      if (isKnown && (PAYMENT_OUT.includes(known.status) || (!isJustOpened && stoppedDelivery(known, () => historyOf(readers, known.id))))) await recheckPayment(known.id);
       if (!isKnown) {
         requirePassword();
         await gates.beforeNew();

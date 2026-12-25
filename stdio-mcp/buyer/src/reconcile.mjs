@@ -11,7 +11,7 @@ import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-hi
 import {closeSlots, endClaim, operationIsOver} from './approval-records.mjs';
 import {closeOpenApprovals} from './engine-pay.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
-import {PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
+import {HOST_STOPS, PAYMENT_OUT, paymentIssued, stoppedDelivery} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
 
 /** How often one run decides about a stage while newer client events or journal writes keep overtaking it. */
@@ -234,6 +234,7 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  *   The client looks only for the hash that it or the wallet's own journal saved, and signs and sends no transaction. A read that fails
  *   changes nothing here. While effects are stopped no payment is read, and the next opening or repeat after the stop reads it. It resolves nothing: `run` then decides from what the client saved. It needs `service` and `tokenOf(purchaseId)`.
  *   It starts one time limit for all payment reads under this owner, those of `run` too. A payment that is not reached stays as it is saved.
+ *   A paid purchase whose delivery a stop held back is asked about again in the same way, each time until the seller's answer is saved.
  * - `paymentReads` runs each of these reads, `read(work, owner)`, and starts that time limit, `startRound(owner)`. Without it there is none.
  */
 export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, tokenOf, walletRecords, stopped, paymentReads = {startRound() {}, read: work => work()}} = {}) {
@@ -317,8 +318,11 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     for (const id of purchaseId === undefined ? Object.keys(useIntents) : [purchaseId]) {
       if (stopped && stopped() !== false) return;
       try {
-        if (useIntents[id]?.['2:payment']?.writeState !== 'issued' || !PAYMENT_OUT.includes(readers.operation(id)?.status)) continue;
-        await paymentReads.read(() => service.protocolRecheck({operationId: id, token: tokenOf(id)}), owner);
+        const operation = readers.operation(id), isOut = useIntents[id]?.['2:payment']?.writeState === 'issued' && PAYMENT_OUT.includes(operation?.status);
+        if (!isOut && !stoppedDelivery(operation, () => readers.history(id))) continue;
+        // The client goes on after a stop of this computer only when it is given the number of that suspension.
+        const {id: suspension, cause} = operation.state?.protocol?.sellerSuspension ?? {};
+        await paymentReads.read(() => service.protocolRecheck({operationId: id, token: tokenOf(id), ...(HOST_STOPS.includes(cause) && {resumeSuspensionId: suspension})}), owner);
       } catch { /* The payment stays as it was saved. The next start or repeat asks again. */ }
     }
   }
