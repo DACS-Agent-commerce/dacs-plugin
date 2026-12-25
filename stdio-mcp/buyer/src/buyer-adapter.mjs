@@ -699,7 +699,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
    * `paidViews` holds the views that a continued payment step itself answered with. */
   const createdHere = new Set(), paidViews = new WeakSet(), resuming = Object.freeze({
     reconciliation, isStopped, isCreator: purchaseId => createdHere.has(purchaseId), isPaying: purchaseId => paying.has(purchaseId),
-    async whilePaying(purchaseId, run) { paying.add(purchaseId); try { const view = await run(); paidViews.add(view); return view; } finally { paying.delete(purchaseId); } },
+    async whilePaying(purchaseId, run) { paying.add(purchaseId); try { const view = await run(); if (view) paidViews.add(view); return view; } finally { paying.delete(purchaseId); } },
     requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
   });
   const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, readback, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday, resuming });
