@@ -265,7 +265,7 @@ test("after submission has resolved, the same delivery is claimed sequentially t
 
 test("after a lost Agreement-submit response, with no process killed, /view readback with only the account session and the handoff token returns the same retained delivery id, and a resubmission records no second delivery", async t => {
   const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w); const view = await post('view', { token: 'purchase' });
-  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued', ...TEST_FEE_LIMIT, retirement: null });
+  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued', ...TEST_FEE_LIMIT, retirement: null, canProveUnused: false });
   await w.send(); assert.deepEqual((await post('view', { token: 'purchase' })).body.delivery, view.body.delivery); assert.equal(count(w), 1);
 });
 
