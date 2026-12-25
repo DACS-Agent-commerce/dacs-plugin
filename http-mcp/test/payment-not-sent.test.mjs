@@ -83,7 +83,12 @@ test('a reported hash that the client does not know keeps the member away', asyn
   const w = await declinedPaymentWorld(t), order = await w.handedOut('first'), kill = join(w.h.config.dataDir, 'KILL');
   await w.pay(order, DECLINED);
   assert.equal(shown(await w.report(order, 'user_rejected')), true);
-  // While writes are stopped the report is kept beside the client's records, also one that came with a wallet error.
+  // While writes are stopped the report is kept beside the client's records, also one that came with a wallet error. One without a hash changes nothing.
+  writeFileSync(kill, '');
+  const bare = await w.report(order, 'user_rejected');
+  rmSync(kill);
+  assert.deepEqual([shown(bare), bare.walletReports.length, await read(w, order)], [true, 1, true]);
+  w.h.app.db.prepare('DELETE FROM purchase_wallet_reports WHERE operation_id = ?').run(order.id);
   for (const error of [{}, { walletError: 'TEST outcome_unknown', walletErrorCode: 'outcome_unknown' }]) {
     writeFileSync(kill, '');
     const { body: kept } = await postJson(w.h, `/portal/api/purchase/${order.id}/report`, { token: order.token, txHash: 'c'.repeat(64), ...error });
