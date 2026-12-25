@@ -472,7 +472,7 @@ export function createPayDriver({
       if (error?.code === 'journal_locked') throw error;
       refusal = error;
     }
-    if (isEnded) await journal.withLock(owner => closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'start_ended' })).catch(() => {});
+    if (isEnded) await journal.withLock(owner => closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: readers.operation(purchaseId).status })).catch(() => {});
     return mapPurchaseView(readers.operation(purchaseId), refusal && { historyMark, clientResult: refusal });
   }
 
