@@ -311,7 +311,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
             guard(id, action);
             if (UNFINISHED[error?.code]) throw unfinished(UNFINISHED[error.code], error);
             if (isSignedUnknownSellerStatus(error) && (action === 'presentation' || action === 'context')) {
-              let canContinue = false;
+              let canContinue;
               try { const { plan } = read(); canContinue = plan === null || plan.kind !== 'failed'; } catch { canContinue = false; }
               if (canContinue) throw unfinished('context_attempt_pending', error);
             }
