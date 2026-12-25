@@ -12,17 +12,18 @@ import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createFactoryWorld } from '../helpers/factory-world.mjs';
 import { atOrderRecord } from '../helpers/journal-cuts.mjs';
+import { blockedBy, CLAIMED_TEXT, FREED as SAYS_FREED, unclaimedText, unsentText } from '../helpers/start-answers.mjs';
 import { filesUnder } from '../helpers/world-effects.mjs';
 
 const { KEPT, UNSENT_TEXTS } = await import('../../src/outcomes.mjs');
-const PAGE = 'the page of the order record is open', STARTING = 'its first request is on record as started', REACHED = 'the node has its first request';
+const FIRST_PAGE = 'the page of the purchase is open', PAGE = 'the page of the order record is open', STARTING = 'its first request is on record as started', REACHED = 'the node has its first request';
 
 const [, , moment, savedFile] = process.argv;
 if (moment) {
   let world;
   const leave = () => { writeFileSync(savedFile, JSON.stringify(world.saved())); process.kill(process.pid, 'SIGKILL'); };
   // The client writes the real time into its locks, so this world begins now. The first page asks for the purchase and the second one for its order record.
-  world = await createFactoryWorld({ mock, after() {} }, { startAt: Date.now(), answer({ number }) { if (moment === PAGE && number === 2) leave(); return 'approve'; },
+  world = await createFactoryWorld({ mock, after() {} }, { startAt: Date.now(), answer({ number }) { if (moment === (number === 1 ? FIRST_PAGE : PAGE)) leave(); return 'approve'; },
     onNode(event) { if (moment === REACHED && event === 'confirmTx') leave(); } });
   if (moment === STARTING) atOrderRecord(mock, 'confirm-started', leave);
   await (await world.serverTools())('dacs_buy', world.request);
@@ -70,12 +71,13 @@ async function stoppedWorld(t, when) {
   // The world and the approval guard both follow this clock.
   t.mock.method(performance, 'now', () => realNow() + shift);
   const saved = JSON.parse(readFileSync(file, 'utf8')), w = await createFactoryWorld(t, { from: saved }), { node: { confirms, broadcasts } } = saved;
-  rmSync(`${w.keystorePath}.purchase-lock`);
-  const [id] = Object.keys(journalOf(w).approvals), db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`, { readOnly: true });
-  const { expires_at: end } = db.prepare('SELECT expires_at FROM operations WHERE id = ?').get(id);
+  // While the first page is open the process holds no lock.
+  if (when !== FIRST_PAGE) rmSync(`${w.keystorePath}.purchase-lock`);
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`, { readOnly: true }), [{ id, expires_at: end }, ...others] = db.prepare('SELECT id, expires_at FROM operations').all();
   db.close();
+  assert.deepEqual([others, Object.keys(journalOf(w).approvals ?? {})], [[], when === FIRST_PAGE ? [] : [id]]);
   assert.ok(Date.parse(end) > w.clock.now());
-  return { w, id, passEnd() { shift += Date.parse(end) - w.clock.now() + 1; }, isBeforeEnd: () => Date.parse(end) > w.clock.now(),
+  return { w, id, end: Date.parse(end), moveTo(time) { shift += time - w.clock.now(); }, passEnd() { shift += Date.parse(end) - w.clock.now() + 1; }, isBeforeEnd: () => Date.parse(end) > w.clock.now(),
     /** Runs `work` with the tools of a server that starts on these files and closes again. Nobody is asked, and nothing is signed or sent. */
     async restart(work) {
       const call = await w.serverTools(), answers = await work(call);
@@ -119,10 +121,11 @@ test('declining the page of the order record ends the purchase and frees both am
 });
 
 test('a process that stops at the open page of the order record leaves both amounts reserved until the end of its time, and a later start frees them once', async t => {
-  const { w, id, passEnd, isBeforeEnd, restart } = await stoppedWorld(t, PAGE), stopped = heldFor(w, id);
+  const { w, id, end, passEnd, isBeforeEnd, restart } = await stoppedWorld(t, PAGE), stopped = heldFor(w, id);
   assertReserved(w, id);
   for (const { structuredContent: { purchaseId, status, message, labels } } of await restart(askAll(w, id))) {
-    assert.deepEqual([purchaseId, status, message], [id, 'agreement_pending', KEPT]);
+    assert.deepEqual([purchaseId, status, message], [id, 'agreement_pending', unclaimedText(end)]);
+    assert.doesNotMatch(message, SAYS_FREED);
     assert.match(labels.status, /Nothing is paid until/);
   }
   assert.equal(isBeforeEnd(), true);
@@ -132,6 +135,7 @@ test('a process that stops at the open page of the order record leaves both amou
   for (const answer of await restart(askAll(w, id))) {
     const { purchaseId, status, message } = shown(answer);
     assert.deepEqual([purchaseId, status, message.includes('The seller was not paid.'), message.includes(KEPT)], [id, 'expired', true, false], message);
+    assert.equal(message, unsentText(id));
   }
   assertFreedOnce(w, id);
   assert.deepEqual(await createsOf(w), []);
@@ -139,6 +143,20 @@ test('a process that stops at the open page of the order record leaves both amou
   await restart(askAll(w, id));
   assert.deepEqual(heldFor(w, id), freed, 'another start frees nothing more');
 });
+
+for (const [name, when, isReserved] of [['the order record', PAGE, true], ['the purchase', FIRST_PAGE, false]]) {
+  test(`after a process that stopped at the open page of ${name}, a new purchase is refused one second before the end of its time and works one second after it`, async t => {
+    const { w, id, end, moveTo } = await stoppedWorld(t, when), call = await w.serverTools(), order = { ...w.request, new_purchase: true };
+    assert.equal(amountsOf(w, id).length, isReserved ? 2 : 0);
+    moveTo(end - 1_000);
+    const { isError, structuredContent: refused } = await call('dacs_buy', order);
+    assert.deepEqual([isError, refused, w.links], [true, blockedBy(id, end, { isReserved }), []]);
+    moveTo(end + 1_000);
+    const { structuredContent: { purchaseId, status } } = await call('dacs_buy', order);
+    assert.deepEqual([purchaseId === id, status], [false, 'settled_verified']);
+    await w.closeServer();
+  });
+}
 
 test('a process that stops once the first request of its order record may have started leaves both amounts and the wallet held', async t => {
   for (const when of [STARTING, REACHED]) await t.test(when, async t => {
@@ -148,7 +166,7 @@ test('a process that stops once the first request of its order record may have s
     for (const isOver of [false, true, true]) {
       if (isOver) passEnd();
       const blocked = await restart(async call => {
-        for (const answer of await askAll(w, id)(call)) assert.deepEqual({ ...shown(answer), code: undefined }, { purchaseId: id, status: 'agreement_pending', code: undefined, message: KEPT });
+        for (const answer of await askAll(w, id)(call)) assert.deepEqual({ ...shown(answer), code: undefined }, { purchaseId: id, status: 'agreement_pending', code: undefined, message: CLAIMED_TEXT });
         return call('dacs_buy', { ...w.request, new_purchase: true });
       });
       assert.deepEqual([blocked.isError, blocked.structuredContent.code, blocked.structuredContent.blockingPurchaseId], [true, 'purchase_wallet_blocked', id], JSON.stringify(blocked.structuredContent));
@@ -162,7 +180,7 @@ test('without a readable journal of the wallet nothing is freed, signed, sent or
     'the journal cannot be read': path => writeFileSync(path, 'not a journal'),
     'the journal is missing, and the purchase journal names it': path => rmSync(path),
   })) await t.test(name, async t => {
-    const { w, id, passEnd, restart } = await stoppedWorld(t, PAGE), path = `${w.keystorePath}.wallet-journal.sqlite`;
+    const { w, id, end, passEnd, restart } = await stoppedWorld(t, PAGE), path = `${w.keystorePath}.wallet-journal.sqlite`;
     // One start on whole files puts the last rows of the killed process into the database files.
     await restart(call => call('dacs_buy', w.request));
     passEnd();
@@ -172,7 +190,7 @@ test('without a readable journal of the wallet nothing is freed, signed, sent or
     for (let start = 0; start < 2; start++) {
       const [bought, continued, { structuredContent: status }] = await restart(askAll(w, id));
       for (const { isError, structuredContent: { purchaseId, code } } of [bought, continued]) assert.deepEqual([isError, purchaseId, code], [true, undefined, 'buyer_operation_refused']);
-      assert.deepEqual([status.purchaseId, status.status, status.message], [id, 'agreement_pending', KEPT]);
+      assert.deepEqual([status.purchaseId, status.status, status.message], [id, 'agreement_pending', unclaimedText(end)]);
       assert.deepEqual(savedFiles(w), files, 'every saved file has the same bytes');
       assertReserved(w, id);
     }

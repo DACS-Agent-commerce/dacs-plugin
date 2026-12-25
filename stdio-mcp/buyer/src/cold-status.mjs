@@ -6,7 +6,7 @@ import {OperationError} from '@kynesyslabs/dacs-client';
 import {createPurchaseViewMapper} from './buyer-adapter.mjs';
 import {createPurchaseJournal, isReserved} from './journal.mjs';
 import {readKeystoreAddress} from './keystore-address.mjs';
-import {nameKept, outcomeOf} from './outcomes.mjs';
+import {nameKept, outcomeOf, sayStart} from './outcomes.mjs';
 import {firstPurchaseKey, isPurchaseId} from './purchase-id.mjs';
 import {assertPurchaseRuntime, openSavedPurchases, PURCHASE_HANDOFF_TTL_MS} from './purchase-store.mjs';
 
@@ -38,8 +38,9 @@ export function createColdStatus(config, heldStep) {
       if (!history.length) refuse('purchase_store_unavailable');
       const mapPurchaseView = createPurchaseViewMapper({readers: {operation: id => saved.operation(accountId, id), history: () => history}, guard: {},
         guards: {effectsStoppedReason: () => null}, clock: {now: () => Date.now()}, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep});
-      const view = nameKept(mapPurchaseView(operation), isReserved(await journal.read(), purchaseId));
-      return Object.freeze({...view, verified: false, labels: Object.freeze({...view.labels, verification: isHttps(chainRpcUrl) ? SAVED_ONLY : NOT_HTTPS})});
+      const snapshot = await journal.read(), view = nameKept(mapPurchaseView(operation), isReserved(snapshot, purchaseId));
+      const shown = Object.freeze({...view, verified: false, labels: Object.freeze({...view.labels, verification: isHttps(chainRpcUrl) ? SAVED_ONLY : NOT_HTTPS})});
+      return await sayStart(shown, () => ({operation, history, snapshot}));
     } finally { saved.close(); }
   };
 }

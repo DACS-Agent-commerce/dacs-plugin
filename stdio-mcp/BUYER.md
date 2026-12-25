@@ -171,6 +171,13 @@ This version does not end it after that time either, so it stays held and its am
 stays reserved. No tool cancels a purchase on request. Buying is still switched off
 (`STDIO_PURCHASE_ACTIVATION` is `held`), and so is continuing a purchase.
 
+While a Start has not finished and its order record was never given out for sending, the
+answers about it say that nothing was paid and name the end of its 30 minutes in UTC.
+Until then an order for a new purchase answers `purchase_in_progress` and names that
+purchase. From then on it blocks no new purchase. If you had already approved its order
+record, its `status` stays `agreement_pending` until another purchase runs. Its reserved
+amounts count toward the daily limit of the day on which they were reserved.
+
 Search results are unverified hints (`discoveryOnly: true`, `verified: false`)
 written by sellers. Pass one result's `listingId`, `version`, and `seller` to
 `dacs_get_listing` to check the anchored Listing on chain. A supported Listing that
@@ -253,7 +260,8 @@ answers `buyer_operation_refused`. A purchase whose journal and ledger disagree 
 `purchase_held_unmatched` only once the first `dacs_buy` after a start has opened the
 purchase records; before that, and after a close, status shows the plain saved view.
 Error refusals from `dacs_buy` return `{ code, ... }` with no `purchaseId` (except
-`purchase_wallet_blocked`, which names `blockingPurchaseId`); a declined or expired
+`purchase_wallet_blocked` and the `purchase_in_progress` of an order for a new purchase,
+which name `blockingPurchaseId`); a declined or expired
 first approval, or a repeat of an existing purchase, returns a purchase view with
 its `purchaseId`. No tool lists purchases.
 
@@ -268,7 +276,8 @@ a purchase, so `next` is always `none` and `retry` never names a continuation.
 Other classes can also mean that something is still open:
 `held` after a stop that came later than earlier work, `suspended` when a stop was
 recorded, `not-started` or `refused` with `retry: 'none'`, and `readback-only`, for example
-`ended_record_unknown` when a purchase has ended and this computer cannot tell whether its order was recorded. No tool on
+`ended_record_unknown` when a purchase has ended and this computer cannot tell whether its order was recorded. If the saved
+records prove that the order record was not sent, the `message` beside that code says so. No tool on
 this server settles an unknown purchase without proof. `dacs_buy` with its `purchaseId`
 alone reads a payment that may be out on the network again and pays nothing for it.
 

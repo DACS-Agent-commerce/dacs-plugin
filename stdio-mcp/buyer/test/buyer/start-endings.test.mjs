@@ -5,14 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
-import { OUTWARD_REFUSALS, SELLER_DATA_BEGIN } from '../../src/seller-output.mjs';
+import { OUTWARD_REFUSALS, SELLER_DATA_BEGIN, toToolResult } from '../../src/seller-output.mjs';
 import { anchorPages, assertHeld, assertReleased, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, KEPT, NOTHING, ONE_CREATE, REFUSAL, refuseRelease, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { blockedBy, freeFrom, unclaimedText } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, LISTING_ID, SELLER, START } from '../helpers/start-world.mjs';
 import { connectTools } from '../helpers/tool-client.mjs';
 
 const { OperationError, SellerTlsUnusableError } = await import('@kynesyslabs/dacs-client'), { createStartResume } = await import('../../src/start-resume.mjs');
-const { createBuyerServer } = await import('../../src/server.mjs');
+const { createBuyerServer } = await import('../../src/server.mjs'), { ownStartTexts, toolRefusal } = await import('../../src/outcomes.mjs');
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 /** The seller does not take up the first request, so the start ends right after its reservation. */
@@ -290,7 +291,7 @@ test('a Start that fails after its reservation and before its wallet opens names
     ['a guard that does not begin the step', fails('guard.beginStep'), 'step_failed'],
   ].map(([name, before, code]) => [name, async t => {
     const run = await runStart(t, { before });
-    assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message, run.saved.held], [null, code, 'none', 'none', KEPT, BOTH], run.answer.message);
+    assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message, run.saved.held], [null, code, 'none', 'none', code === 'writes_stopped' ? KEPT : unclaimedText(run.operation.expiresAt), BOTH], run.answer.message);
     assertOnlyApproved(run);
     assert.deepEqual(['adapter.walletFor', 'service.cancel', 'lane.releaseUnsentStart'].map(run.world.count), [0, 0, 0]);
     if (code === 'writes_stopped') return;
@@ -308,7 +309,7 @@ test('a first request that does not start the purchase at the seller leaves it p
   await each(t, Object.fromEntries([['the TLS of the seller cannot be used', () => new SellerTlsUnusableError('private words'), 'seller_tls_unusable'], ['the seller says that nothing started', () => answered('not-started'), 'seller_busy']]
     .map(([name, made, code]) => [name, async t => {
       const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', () => { throw made(); }); } });
-      assert.deepEqual([run.answer.code, run.view?.outcome.class, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message], [null, 'not-started', code, 'none', 'none', KEPT], run.answer.message);
+      assert.deepEqual([run.answer.code, run.view?.outcome.class, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message], [null, 'not-started', code, 'none', 'none', unclaimedText(run.operation.expiresAt)], run.answer.message);
       assert.deepEqual([run.operation.status, run.saved.held, run.world.count('service.cancel'), sentOf(run.effects)], ['agreement_pending', BOTH, 0, NOTHING]);
     }])));
 });
@@ -331,6 +332,9 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
     const { outcome, message: given } = await shown(view);
     assert.deepEqual([outcome.code, given], [code, message]);
     assert.ok(isMarked((await shown({ ...view, message: `${message}!` })).message));
+    // A text with a time is only the text of its own answer, so another time or another state makes it none.
+    const [time] = message.match(/\d{4}-\S+Z/) ?? [], isOwnWith = async change => !isMarked((await shown({ ...view, ...change })).message);
+    if (time) assert.deepEqual([await isOwnWith({ message: message.replace(time, new Date(Date.parse(time) + 1).toISOString()) }), await isOwnWith({ status: 'cancelled' }), await isOwnWith({ purchaseId: `pur_${'c'.repeat(16)}` })], [false, false, false]);
     assert.equal(isMarked((await shown({ ...view, stage: view.stage === 'agreement-anchored' ? 'identity' : 'agreement-anchored' })).message), !anyState);
   }
   const unopened = (code, more = () => {}) => runStart(t, { before(world) { world.on('adapter.walletFor', () => { more(world); return closedWallet(code)(); }); } });
@@ -340,7 +344,8 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
     async 'a wallet that does not open, by each of its codes'() {
       for (const code of ['keystore_unlock_failed', 'keystore_unreadable', 'keystore_address_mismatch']) await assertOwn((await unopened(code)).view, code, ENDED);
       await assertOwn((await unopened(CLOSED, isUnfreed)).view, CLOSED, `${ENDED} ${KEPT}`);
-      await assertOwn((await unopened(CLOSED, isStuck)).view, CLOSED, KEPT, { anyState: true });
+      const stuck = await unopened(CLOSED, isStuck);
+      await assertOwn(stuck.view, CLOSED, unclaimedText(stuck.operation.expiresAt));
       const code = 'keystore_passphrase_unavailable';
       await assertOwn((await unopened(code, world => world.stop('kill'))).view, code, `${OUTWARD_REFUSALS[code]} ${KEPT}`, { anyState: true });
     },
@@ -352,7 +357,7 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
         await assertOwn((await runStart(t, { onAnchor(world) { world.advance(300_001); return 'leave'; }, before })).view, 'approval_expired', `The time to answer ran out, so the order record was not sent to the network. Nothing was paid.${more}`);
       }
       const closed = await runStart(t, { onAnchor(world, page) { page.handle.cancel(); return 'leave'; } });
-      await assertOwn(closed.view, 'buyer_operation_refused', `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${KEPT}`);
+      await assertOwn(closed.view, 'buyer_operation_refused', `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${freeFrom(closed.operation.expiresAt)} ${KEPT}`);
     },
     async 'a recorded order, and an ended purchase that is asked for again'() {
       const recorded = await runStart(t, { before(world) { world.seller.refuse('/dacs/v1/commitments', REFUSAL); } });
@@ -367,6 +372,26 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
       assert.deepEqual([isMarked(outcome.code), message], [true, ENDED], 'the code is the word of the seller, and the text is our own');
     },
   });
+});
+
+test('an order for a new purchase names the open Start in words that only this server can give', async t => {
+  let thrown = null;
+  const fail = async () => { throw thrown ?? new Error('not used'); };
+  const call = await connectTools(t, createBuyerServer({ buyer: { buy: fail, resume: fail, status: fail }, directoryClient: { search: fail }, getListing: fail, projectListing: fail }));
+  const told = async error => { thrown = error; const { isError, structuredContent } = await call('dacs_buy', { listingId: LISTING_ID, version: 1, seller: SELLER.claim }); assert.equal(isError, true); return structuredContent; };
+  const { world, id, operation } = await runStart(t, { onAnchor(_world, page) { page.handle.cancel(); return 'leave'; } }), own = blockedBy(id, operation.expiresAt);
+  // This world lets several purchases be open, so the client's refusal comes from here.
+  world.on('service.prepare', async () => { throw new OperationError('unpaid_purchase_account_limit', 'words of the client'); });
+  const pages = world.count('page.prepare'), error = await world.buyer.buy(world.requestOf(LISTING_ID, { newPurchase: true })).then(() => null, refused => refused);
+  assert.deepEqual([error.code, world.newest().id, world.count('page.prepare')], ['unpaid_purchase_account_limit', id, pages]);
+  assert.deepEqual(await told(error), own);
+  // The same code without the look at the saved records, the same words of a seller, and an answer whose time or purchase was changed.
+  assert.deepEqual(await told(new OperationError(error.code, own.message)), { code: 'buyer_operation_refused' });
+  assert.deepEqual(await told(Object.assign(new OperationError(own.code, own.message, own), own)), { code: own.code });
+  assert.deepEqual(await told(Object.assign(new Error(own.message), own, { answerClass: 'definite' })), { code: 'buyer_operation_refused' });
+  const project = value => toToolResult('dacs_buy', value, { isError: true, ownTexts: ({ source }) => ownStartTexts(source) }).structuredContent, refusal = toolRefusal(error);
+  assert.deepEqual(project(refusal), own);
+  for (const changed of [{}, { message: own.message.replace(new Date(operation.expiresAt).toISOString(), new Date(0).toISOString()) }, { blockingPurchaseId: `pur_${'c'.repeat(16)}` }]) assert.deepEqual(project({ ...refusal, ...changed }), { code: own.code });
 });
 
 test('a process that ends between the cancel and the release frees both stages once when the ending is repeated', async t => {

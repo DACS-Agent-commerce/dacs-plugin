@@ -30,10 +30,11 @@ const isPurchaseEnvelope = v => v !== null && typeof v === 'object' && !Array.is
 
 let ownTextsPromise;
 const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs'), import('./engine-pay.mjs')])
-  .then(([{ endingTexts, KEPT, keptTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
+  .then(([{ endingTexts, KEPT, keptTexts, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source } = {}) {
-      const out = [];
+      // The text that this very answer was given about one Start, and every fixed text of its state.
+      const out = ownStartTexts(source);
       if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code));
       if (view) out.push(...startOwnTexts({ code, view, source }));
       // The two holds of a continued purchase, each only with its own code.

@@ -41,6 +41,7 @@ const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { parts } = await import('../helpers/factory-parts.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
+const { unclaimedText } = await import('../helpers/start-answers.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
 const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
 const { party } = await import('./purchase-world.mjs');
@@ -619,6 +620,11 @@ const savedStatus = async (w, purchaseId) => (await (await w.serverTools())('dac
 /** Everything that left this wallet: message signatures, transaction signatures, confirm requests and broadcasts. */
 const leftWallet = w => [w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts];
 const journalOf = w => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8'));
+/** The saved end of the time of a purchase. */
+function endOf(w, purchaseId) {
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`, { readOnly: true });
+  try { return db.prepare('SELECT expires_at FROM operations WHERE id = ?').get(purchaseId).expires_at; } finally { db.close(); }
+}
 const paymentMarkOf = (w, purchaseId) => journalOf(w).entries[purchaseId].payment;
 /** A purchase whose payment was sent once and has no result. `change` runs on the page of the exact payment, `onSent` right after the send. */
 async function buyUnconfirmed(t, { change = node => { node.mode = 'hidden'; }, onSent = () => {} } = {}) {
@@ -878,7 +884,7 @@ test('a client that leaves right after a wallet signature stops the next request
     assert.deepEqual(w.seller.requests, asked, 'the seller gets no further request');
     assert.deepEqual([w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [number, 0, 0, 0]);
     // The wallet asks for the stop once more before it hands a signature over, so this one stays with it.
-    assert.deepEqual([answer.value?.outcome.code, answer.value?.message], ['wallet_signature_refused', KEPT], inspect(answer));
+    assert.deepEqual([answer.value?.outcome.code, answer.value?.message], ['wallet_signature_refused', unclaimedText(endOf(w, answer.value?.purchaseId))], inspect(answer));
   });
 });
 
@@ -924,7 +930,7 @@ test('a lock file that is replaced during the last node read before a signature 
     // The answer is the view of the purchase. It says that the amount stays reserved, unless the payment is made.
     const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
-    assert.equal(message, count < 7 ? KEPT : null);
+    assert.equal(message, count === 7 ? null : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
     assert.match(purchaseId, /^pur_/);
   });
   // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
@@ -994,7 +1000,7 @@ const BOTH_KEPT = [['anchor', false], ['payment', false]];
 
 test('a seller that is not ready any more after the first request frees nothing, and the answer names the reserved amount', async t => {
   const { w, answer } = await buyFromSellerThatStops(t), { outcome, status, message, next } = answer.value ?? assert.fail(inspect(answer));
-  assert.deepEqual([outcome.class, outcome.code, status, next, message], ['unknown', 'seller_not_ready', 'agreement_pending', 'none', KEPT], inspect(answer));
+  assert.deepEqual([outcome.class, outcome.code, status, next, message], ['unknown', 'seller_not_ready', 'agreement_pending', 'none', unclaimedText(endOf(w, answer.value.purchaseId))], inspect(answer));
   assert.deepEqual([w.seller.requests, w.sigs, w.node.confirms, w.node.broadcasts], [['begin'], { messages: 1, transactions: 0 }, 0, 0]);
   assert.deepEqual(stagesOf(w), BOTH_KEPT);
 });
@@ -1011,7 +1017,7 @@ test('after a restart both amounts of a seller that is not ready any more stay r
   };
   for (const isReady of [false, true]) {
     isReadyFor(isReady);
-    for (const { value: view } of await again()) assert.deepEqual([view?.purchaseId, view?.status, view?.message, view?.next], [purchaseId, 'agreement_pending', KEPT, 'none'], inspect(view));
+    for (const { value: view } of await again()) assert.deepEqual([view?.purchaseId, view?.status, view?.message, view?.next], [purchaseId, 'agreement_pending', unclaimedText(end), 'none'], inspect(view));
     assert.deepEqual([stagesOf(w), w.seller.requests, w.sigs], [BOTH_KEPT, ['begin'], signed], 'nothing is freed, signed or sent');
   }
   w.advance(end - w.clock.now() + 1);
@@ -1795,7 +1801,7 @@ test('a seller that leaves the operator list between the two checks keeps the pu
   w = await createFactoryWorld(t, { enroll: request => w.links.length ? { entries: [{ ...entryOf(request), revoked: true }] } : {} });
   const { structuredContent: view } = await (await toolsOf(t, w))('dacs_buy', w.request);
   await Promise.allSettled(w.visits);
-  assert.deepEqual([view.outcome?.class, view.status, view.next, view.message], ['unknown', 'agreement_pending', 'none', KEPT], inspect(view));
+  assert.deepEqual([view.outcome?.class, view.status, view.next, view.message], ['unknown', 'agreement_pending', 'none', unclaimedText(endOf(w, view.purchaseId))], inspect(view));
   assert.ok(view.outcome.code.text.includes(`"${MISMATCH}"`), inspect(view.outcome));
   assert.deepEqual([w.seller.requests, w.sigs, w.node.confirms, w.node.broadcasts, w.links.length], [['begin'], { messages: 1, transactions: 0 }, 0, 0, 1]);
   assert.deepEqual(stagesOf(w), BOTH_KEPT);

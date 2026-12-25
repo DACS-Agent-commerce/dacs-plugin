@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createStartWorld, CEILING_OS, HOUR, PRICE_OS, START } from '../helpers/start-world.mjs';
 import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, ONE_CREATE, refuseRelease, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { freeFrom } from '../helpers/start-answers.mjs';
 import { connectTools } from '../helpers/tool-client.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS, OperationError } = await import('@kynesyslabs/dacs-client');
@@ -378,10 +379,11 @@ test('registered buy leaves Start step fixed sentences unwrapped for their view 
   }
 
   await t.test('closed order-record page', async sub => {
-    const view = await buyRegistered(sub, { onAnchor: (world, page) => { page.handle.cancel(); return 'leave'; } });
+    let end;
+    const view = await buyRegistered(sub, { onAnchor: (world, page) => { end = world.newest().expiresAt; page.handle.cancel(); return 'leave'; } });
     assert.equal(view.status, 'agreement_pending');
     assert.deepEqual([view.outcome.class, view.outcome.code], ['unknown', 'buyer_operation_refused']);
-    assert.equal(view.message, `${PAGE_ENDED} ${KEPT}`);
+    assert.equal(view.message, `${PAGE_ENDED} ${freeFrom(end)} ${KEPT}`);
   });
 
   await t.test('seller copy of approval_declined never emits raw You declined text and stays wrapped when carried in a view', async sub => {

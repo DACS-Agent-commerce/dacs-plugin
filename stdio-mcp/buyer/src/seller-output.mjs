@@ -210,6 +210,10 @@ function projectRefusal(value, ownTexts) {
     const own = id && typeof ownTexts === 'function' ? ownTexts({ code: rawCode, blockingPurchaseId: id }) : [];
     return id && typeof msg === 'string' && own.includes(msg) ? { code: rawCode, message: msg, blockingPurchaseId: id } : { code: rawCode, message: allowedFixed };
   }
+  if (rawCode === 'purchase_in_progress' && Object.hasOwn(value, 'blockingPurchaseId') && isPid(value.blockingPurchaseId) && typeof ownTexts === 'function') {
+    // Which purchase is open leaves only together with the own text about it.
+    if (typeof msg === 'string' && ownTexts({ code: rawCode, source: value }).includes(msg)) return { code: rawCode, message: msg, blockingPurchaseId: value.blockingPurchaseId };
+  }
   if (rawCode === 'buy_input_invalid') {
     const fields = Object.hasOwn(value, 'fields') ? validFields(value.fields) : null;
     if (!fields) return { code: rawCode };

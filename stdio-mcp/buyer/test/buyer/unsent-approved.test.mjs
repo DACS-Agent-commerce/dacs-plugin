@@ -13,6 +13,7 @@ import { after, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { accepted, createFactoryWorld, LISTING_ID, observed, press, SELLER, SELLER_ORIGIN, settle } from '../helpers/factory-world.mjs';
+import { blockedBy, FREED as SAYS_FREED, freeFrom, unclaimedText, unknownText, unsentText } from '../helpers/start-answers.mjs';
 
 const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { SpendLedger } = await import('../../dist/spend.js');
@@ -68,7 +69,7 @@ async function openWorld(t, saved, { answer = () => 'approve' } = {}) {
     return real(given);
   };
   const { id } = saved, end = Date.parse(savedPurchase(w, id).expires_at), nextOrder = { ...w.request, listingId: OTHER_ID, new_purchase: true };
-  return { w, id, end, nextOrder, passEnd() { shift += end - w.clock.now() + 1; }, passDay() { shift += DAY; },
+  return { w, id, end, nextOrder, passEnd() { shift += end - w.clock.now() + 1; }, passDay() { shift += DAY; }, moveTo(time) { shift += time - w.clock.now(); },
     /** Sets the clock back to ten minutes before the end of the purchase's time. */
     turnBack() { shift += end - 600_000 - w.clock.now(); } };
 }
@@ -182,6 +183,51 @@ test('an approved order record that was never claimed keeps both amounts while t
     assert.deepEqual(savedOf(p), saved);
   }
   assert.deepEqual([w.links, w.effects()], [[], NO_EFFECT]);
+});
+
+const ID = 'a call with the ID', AGAIN = 'the same order again', STATUS = 'a question for the status';
+test('every answer about an approved order record that was never claimed says that nothing was paid, what still counts and from when it blocks no new purchase', async t => {
+  const p = await openWorld(t, await filesOf(APPROVED)), { w, id, end } = p, saved = savedOf(p);
+  for (const isOver of [false, true]) {
+    if (isOver) p.passEnd();
+    // The first question for the status comes before the wallet is open, and each round is a start of its own.
+    const call = await w.serverTools();
+    for (const name of [STATUS, ...Object.keys(QUESTIONS)]) {
+      const { structuredContent: { purchaseId, status, message } } = await call(...QUESTIONS[name](p));
+      assert.deepEqual([purchaseId, status, message], [id, 'agreement_pending', unclaimedText(end)], name);
+      assert.doesNotMatch(message, SAYS_FREED);
+    }
+    await w.closeServer();
+  }
+  assert.deepEqual([savedOf(p), w.links, w.effects()], [saved, [], NO_EFFECT]);
+});
+
+test('an order for another Listing names the open purchase one second before the end of its time and buys one second after it, with no question for the open purchase in between', async t => {
+  const p = await openWorld(t, await filesOf(APPROVED)), { w, id, end } = p, saved = savedOf(p), call = await w.serverTools();
+  p.moveTo(end - 1_000);
+  const { isError, structuredContent: refused } = await call('dacs_buy', p.nextOrder);
+  assert.deepEqual([isError, refused], [true, blockedBy(id, end)]);
+  assert.doesNotMatch(refused.message, SAYS_FREED);
+  assert.deepEqual([savedOf(p), w.links, w.effects()], [saved, [], NO_EFFECT]);
+  p.moveTo(end + 1_000);
+  assert.ok(refused.message.includes(freeFrom(end)) && w.clock.now() < end + 60_000);
+  const { structuredContent: next } = await call('dacs_buy', p.nextOrder);
+  assert.deepEqual([next.status, next.purchaseId === id], ['settled_verified', false], JSON.stringify(next));
+  await w.closeServer();
+});
+
+test('a purchase that ended with an unclaimed order record says that it was not sent once both amounts are freed, and before that names what is not known', async t => {
+  const p = await openWorld(t, await filesOf(DROPPED)), { w, id } = p, messageOf = async (call, name) => (await call(...QUESTIONS[name](p))).structuredContent.message;
+  let call = await w.serverTools();
+  const kept = await messageOf(call, STATUS);
+  assert.ok(kept.startsWith(`${unknownText(id)} `) && kept.includes('still counts toward the daily limit'), kept);
+  assert.doesNotMatch(kept, SAYS_FREED);
+  for (const name of [ID, AGAIN, STATUS]) assert.equal(await messageOf(call, name), unsentText(id), name);
+  await w.closeServer();
+  // Another start says the same, before and after its wallet is open.
+  call = await w.serverTools();
+  for (const name of [STATUS, AGAIN, ID, STATUS]) assert.equal(await messageOf(call, name), unsentText(id), name);
+  await w.closeServer();
 });
 
 /** The functions of the client that lead to the end of an ended purchase's record, from the public call inwards. */
@@ -402,7 +448,6 @@ for (const [when, isPageOpen] of [['its page is open', true], ['the claim is nex
   assert.deepEqual([savedOf(p), w.links.length, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [freed, 2, 0, 0, 0]);
 });
 
-const ID = 'a call with the ID', AGAIN = 'the same order again';
 for (const [title, name, asks] of [['the same order again frees both amounts of a dropped record once', DROPPED, [AGAIN]], ['calls at the same time free both amounts of a dropped record once', DROPPED, [ID, ID, AGAIN, ID, AGAIN]],
   ['orders and calls after the release free nothing more', FREED, [AGAIN, ID, AGAIN, ID]]]) test(`${title}, and nothing is sent`, async t => {
   const p = await openWorld(t, await filesOf(name)), { w } = p, saved = savedOf(p), effects = w.effects();
