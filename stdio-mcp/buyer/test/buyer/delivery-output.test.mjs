@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path';
 import { after, mock, test } from 'node:test';
 import { createPaymentWorld, PAYMENTS } from '../helpers/start-payment-world.mjs';
 
+const { contentHash } = await import('@kynesyslabs/dacs-client');
+
 const {
   MAX_DELIVERY_CODE_POINTS,
   MAX_TOOL_RESULT_CODE_POINTS,
@@ -318,4 +320,59 @@ test('delivery size limit is exact: met stays uncut, exceeded by one cuts report
   assert.deepEqual(decodeEnvelope(withHugeExtra.report), 'kept report');
   assert.equal('extra' in withHugeExtra, false);
   assert.equal(withHugeExtra.payloadHash, PAYLOAD_HASH);
+});
+
+test('the longest report accepted by the client goes out whole with matching payloadHash through both tools and both forms, and a report over the limit is cut and marked', async () => {
+  const [{ listingId, version, seller: sellerClaim }] = world.requests;
+  const maxReport = (title, text) => ({
+    ...REPORT,
+    listing: { listingId: 'l'.repeat(128), version: Number.MAX_SAFE_INTEGER, contentHash: '4'.repeat(64) },
+    title,
+    content: { mediaType: 'text/plain; charset=utf-8', text },
+  });
+  const cases = [
+    ['plain ASCII', maxReport('T'.repeat(512), 'r'.repeat(16384))],
+    ['all escaped control chars', maxReport('\u0000'.repeat(512), '\u0000'.repeat(16384))],
+    ['astral plane chars', maxReport('\u{1F600}'.repeat(256), '\u{1F600}'.repeat(8192))],
+    ['all escaped astral chars', maxReport('\u{E0041}'.repeat(256), '\u{E0041}'.repeat(8192))],
+  ];
+  // Run with a fresh server (wallet closed on first cold status read).
+  const server = await world.server();
+  for (const [name, report] of cases) {
+    assert.equal(report.title.length, 512, name);
+    assert.equal(report.content.text.length, 16384, name);
+    const hash = contentHash(report);
+    writeProtocol({
+      stage: 'delivered',
+      delivery: savedDelivery({
+        deliverableRef: { anchor: { kind: 'storage-program', locator: CANONICAL_LOCATOR }, contentHash: hash },
+        payloadHash: hash,
+        report,
+      }),
+    });
+    const answers = [
+      ['dacs_purchase_status', await server.call('dacs_purchase_status', { purchaseId: id })],
+      ['dacs_buy (listing)', await server.call('dacs_buy', { listingId, version, seller: sellerClaim })],
+      ['dacs_buy (purchaseId)', await server.call('dacs_buy', { purchaseId: id })],
+    ];
+    for (const [label, res] of answers) {
+      assert.equal(res.isError ?? false, false, `${name} ${label}`);
+      const { delivery } = res.structuredContent;
+      assert.ok(isEnvelope(delivery?.report), `${name} ${label} envelope`);
+      assert.equal(delivery.report.truncated, false, `${name} ${label} must not be truncated`);
+      assert.doesNotMatch(delivery.report.text.split('\n')[1], /[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u, `${name} ${label} escaping`);
+      const decoded = decodeEnvelope(delivery.report);
+      assert.deepEqual(decoded, report, `${name} ${label} decoded report`);
+      assert.equal(contentHash(decoded), delivery.payloadHash, `${name} ${label} payloadHash`);
+      assert.ok(countCodePoints(JSON.stringify(delivery)) <= MAX_DELIVERY_CODE_POINTS, `${name} ${label} size`);
+    }
+  }
+  // Over the report limit: cut and marked.
+  const oversize = maxReport('T'.repeat(512), '\u0000'.repeat(18000));
+  writeProtocol({ stage: 'delivered', delivery: savedDelivery({ payloadHash: contentHash(oversize), report: oversize }) });
+  const overRes = await server.call('dacs_purchase_status', { purchaseId: id });
+  assert.equal(overRes.isError ?? false, false);
+  assert.equal(overRes.structuredContent.delivery.report.truncated, true);
+  assert.ok(countCodePoints(JSON.stringify(overRes.structuredContent.delivery)) <= MAX_DELIVERY_CODE_POINTS);
+  await server.close();
 });
