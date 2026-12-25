@@ -93,6 +93,19 @@ function errorStatus(error) {
   return 500;
 }
 
+const AGREEMENT_CONTEXT_DISP = /^the operator Agreement context is (absent|rejected|indeterminate) \([\s\S]*\); no Agreement was planned or signed$/;
+const AGREEMENT_CONTEXT_VET_REFS = 'the derived Agreement does not carry the bound context Vet refs; no Agreement was planned or signed';
+function planContextHeldError(error) {
+  if (!(error instanceof OperationError) || error.code !== 'agreement_context_held') return error;
+  const match = AGREEMENT_CONTEXT_DISP.exec(error.message ?? '');
+  const message = match
+    ? `The Agreement context is ${match[1]}; no Agreement was planned or signed.`
+    : error.message === AGREEMENT_CONTEXT_VET_REFS
+      ? AGREEMENT_CONTEXT_VET_REFS
+      : 'The Agreement context could not be used; no Agreement was planned or signed.';
+  return new OperationError('agreement_context_held', message);
+}
+
 // The error body's code, message and cause. Seller errors carry no seller text: only the plugin's message and the cause code.
 function errorBody(error, status) {
   if (error instanceof SellerRefusedError) return { error: 'seller_refused', message: 'the seller refused this request', ...(sellerRefusalCode(error) ? { cause: error.code } : {}) };
@@ -688,7 +701,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
   router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/plan');
-    const r = await purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) });
+    let r;
+    try {
+      r = await purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) });
+    } catch (error) {
+      throw planContextHeldError(error);
+    }
     resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
