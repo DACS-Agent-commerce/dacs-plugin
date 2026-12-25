@@ -9,7 +9,7 @@ import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
 import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
-import { createDemosChainReader } from './chain-reader.mjs';
+import { createDemosChainReader, readNode } from './chain-reader.mjs';
 import { createRecoveryRows, rowMissing } from './purchase-recovery.mjs';
 import { createRestartPaymentCancel, PAYMENT_CANCEL_REASON, paymentIsOut } from './restart-payment-cancel.mjs';
 
@@ -95,11 +95,9 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       : passiveTransfer;
     const tx = once('transaction', async (hash) => {
       const opened = await getSource();
-      if (typeof opened.readRpc !== 'function') return chain.getTransaction(hash, { signal });
-      const answer = await opened.readRpc('/', { method: 'nodeCall', params: [{ message: 'getTxByHash', data: { hash } }] }, { signal });
-      if (answer?.result !== 200 || !Object.hasOwn(answer, 'response')) throw new Error('getTxByHash returned a non-200 result');
-      return answer.response;
+      return typeof opened.readRpc === 'function' ? readNode(opened, 'getTxByHash', { hash }, signal) : chain.getTransaction(hash, { signal });
     });
+    const transactionStatus = once('status', async (hash) => readNode(await getSource(), 'getTransactionStatus', { hash }, signal));
     const chainReads = { ...chain, get evidenceMode() { return chain.evidenceMode; }, networkIdentity: once('identity', () => chain.networkIdentity({ signal })),
       getTransaction: tx, observeTransfer: passiveTransfer, observePurchaseTransfer: purchaseTransfer };
     const confirmedCopy = createConfirmedCopyReader({ db, operationId, wallet });
@@ -108,6 +106,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       network: chain.network,
       chainReads,
       confirmedCopy,
+      transactionStatus,
       assertCurrent: () => { signal?.throwIfAborted?.(); },
     });
     return Object.freeze({ ...reader, get evidenceMode() { return reader.evidenceMode; }, getIdentities: chain.getIdentities });

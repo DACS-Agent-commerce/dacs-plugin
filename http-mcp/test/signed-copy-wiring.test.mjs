@@ -14,6 +14,7 @@ const { buildPurchaseReceipt, exportPurchaseEvidence } = await import('../src/po
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { paidPurchase, paymentNode, includedAnswers, signedPayment, until } = await import('./helpers/paid-readback-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
+const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 
 const digest = (value) => sha256Hex(canonicalize(value));
@@ -97,6 +98,50 @@ test('a payment confirmed without broadcast settles once after a restart from th
       assertNoCopy(checkedEvidence, seeded, 'evidence export');
     });
   }
+});
+
+test('a payment in a block whose result is not recorded yet stays held after a restart, and settles once it is recorded', async (t) => {
+  const p = await paidPurchase(t, { retained: false });
+  seedConfirmedCopy(p);
+  const { blockNumber } = p.node.status;
+  p.node.status = { state: 'included', blockNumber, checkedThroughBlock: blockNumber, resultCommittedInBlock: null };
+  assert.equal(await p.restart(), 'awaiting_inclusion');
+  assert.deepEqual([await p.state(), p.deliveries], [{ status: 'broadcast_reported', hash: p.signed.hash, verified: false, chainMode: null, lane: null, blocked: true }, []]);
+  p.node.status = { state: 'included', blockNumber, checkedThroughBlock: blockNumber + 1, resultCommittedInBlock: blockNumber + 1 };
+  assert.equal(await p.restart(), 'verified');
+  const { status, verified, blocked } = await p.state();
+  assert.deepEqual([status, verified, blocked, p.node.sent], ['settled_verified', true, false, []]);
+});
+
+test('while the payment records cannot be read, the page says that the purchase stays held and must not be paid a second time', async (t) => {
+  for (const restarted of [false, true]) await t.test(restarted ? 'after a restart' : 'in the running server', async (t) => {
+    const p = await paidPurchase(t, { retained: false }), { status } = p.node;
+    seedConfirmedCopy(p);
+    if (restarted) {
+      // The node gives no answer meanwhile, so the readback at startup decides nothing.
+      p.node.status = null;
+      assert.notEqual(await p.restart(), 'verified');
+      p.node.status = status;
+    }
+    p.w.h.app.db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants');
+    const token = p.services().ops.handoffTokenFor(p.operationId);
+    const post = async (route, body = {}) => {
+      const answer = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${route}`, { token, ...body });
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      return answer.body;
+    };
+    const answered = restarted ? await post('protocol/recheck') : await post('report', { txHash: p.signed.hash });
+    assert.equal(answered.paymentStatus, 'Payment status: unknown. Do not pay again.');
+    for (const view of [answered, await post('view')]) {
+      const page = portalHarness(view, null, { auto: false });
+      await page.start();
+      const flow = page.document.getElementById('flow');
+      assert.ok(flow.text.includes(`The purchase stays held. Do not start or pay it a second time. Keep your order number: ${p.operationId}.`), flow.text);
+      assert.deepEqual(flow.querySelectorAll('button').map(({ text }) => text), ['Re-check DACS steps']);
+    }
+    const state = await p.state();
+    assert.deepEqual([state.status, state.verified, state.blocked, p.deliveries, p.node.sent], ['broadcast_reported', false, true, [], []]);
+  });
 });
 
 test('a restart without a copy, with a damaged copy, with a second copy, or with another wallet copy stays held without asking the node', async (t) => {

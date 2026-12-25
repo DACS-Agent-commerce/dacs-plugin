@@ -209,7 +209,10 @@ wallet. A hash reported before the restart that differs from the confirmed hash 
 copy and reads or settles nothing from it. The session's chain reader (`sessionChainReader` in
 `src/sdk/switch-on.mjs`) also passes `createConfirmedCopyReader({ db, wallet })` to
 `createDemosChainReader`; when the source names its own `sourceDisposition`, the saved copy is
-not consulted. On restart readback, `observeTransfer` always passes `allowUnretained: false`;
+not consulted. That reader gives no copy while another purchase with the same payer, nonce, payee
+and amount names the same hash, so both stay held; a restart reads the paid one by its own number.
+A saved copy settles a payment only once the node has recorded the result of the block that
+includes it. On restart readback, `observeTransfer` always passes `allowUnretained: false`;
 only `observePurchaseTransfer` (which compares the observation and full confirmed transaction
 body against the saved copy) passes `allowUnretained: true` when settling from the saved copy.
 

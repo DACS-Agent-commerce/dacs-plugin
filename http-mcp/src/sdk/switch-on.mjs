@@ -71,7 +71,7 @@ import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_BEGIN_ACTIONS, SESSION_RENEWALS, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
-import { SIMULATED, SIMULATION_HEADER, createDemosChainReader } from './chain-reader.mjs';
+import { SIMULATED, SIMULATION_HEADER, createDemosChainReader, readNode } from './chain-reader.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
@@ -279,7 +279,8 @@ function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs, db
   const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
   const chainReads = { ...chain, observeTransfer, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } };
   const confirmedCopy = createConfirmedCopyReader({ db, wallet });
-  return createDemosChainReader({ rpcUrl: endpoint, network, timeoutMs, fetchImpl: owner.fetchImpl, chainReads, confirmedCopy, assertCurrent() { if (!key.current()) throw notFound(); } });
+  const transactionStatus = (hash, options) => readNode(sourceCapability, 'getTransactionStatus', { hash }, options?.signal);
+  return createDemosChainReader({ rpcUrl: endpoint, network, timeoutMs, fetchImpl: owner.fetchImpl, chainReads, confirmedCopy, transactionStatus, assertCurrent() { if (!key.current()) throw notFound(); } });
 }
 
 /** Resolves what `work()` resolves, rejecting OperationError tp1_authority_timeout after the deadline; the first result wins. */

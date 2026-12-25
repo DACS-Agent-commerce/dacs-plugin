@@ -175,6 +175,10 @@ test('the failed hash of an earlier payment frees nothing for a later payment wi
   await t.test('signed and confirmed: it stays held and settles from its kept copy once it is on the chain', async (t) => {
     const paid = await laterPaid(t, { last: 'confirmTx' }), { w, a, p, failed, hash } = paid;
     await assertHeld(paid);
+    // Its own hash, reported while it is not on the chain, settles nothing.
+    await w.reportHash(p, hash);
+    assert.deepEqual([w.status(p) === 'settled_verified', w.coordinates(p).verifiedAt ?? null], [false, null]);
+    await assert.rejects(w.prepare('next'), unresolved(p));
     // This payment was not broadcast here. The settlement compares the chain's answer with the copy kept at the confirmation.
     await land(paid);
     assert.deepEqual([w.status(p), w.status(a), w.seen().broadcasts], ['settled_verified', 'cancelled', [failed]]);

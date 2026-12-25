@@ -75,6 +75,37 @@ test('a second read that fails while the session is current and nothing was abor
   assert.equal(calls.body, 1);
 });
 
+test('a payment settles from its copy only once the result of its block is recorded, and an answer in another form is unverified', async (t) => {
+  const { s, hash } = await landed(t), PENDING = { status: 'pending', reason: 'the result of the block that includes this payment is not recorded yet' };
+  const included = (extra = {}) => ({ state: 'included', blockNumber: 1, ...extra }), open = { checkedThroughBlock: 1, resultCommittedInBlock: null }, done = { checkedThroughBlock: 2, resultCommittedInBlock: 2 };
+  const ask = async (answer, reads) => (await buildChainReader(s, { transactionStatus: async () => answer, ...(reads && { reads }) })).reader.observePurchaseTransfer(hash);
+  const { calls, reads } = watched();
+  assert.deepEqual([await ask(included(open), reads), calls.body], [PENDING, 0]);
+  for (const extra of [{}, { checkedThroughBlock: 1 }, done, { ...done, checkedThroughBlock: 9 }]) assert.equal((await ask(included(extra))).sourceDisposition, 'included', JSON.stringify(extra));
+  for (const answer of [null, 'included', [], {}, { state: 'unknown' }, { ...included(done), state: 'pending' }, { ...included(done), blockNumber: 2 }, { ...included(), blockNumber: '1' }, included({ checkedThroughBlock: 0 }),
+    included({ resultCommittedInBlock: 2 }), included({ ...open, checkedThroughBlock: 2 }), included({ ...done, checkedThroughBlock: 1 }), included({ ...done, resultCommittedInBlock: 1 }),
+    included({ ...done, resultCommittedInBlock: 3, checkedThroughBlock: 3 }), included({ ...done, resultCommittedInBlock: undefined }), included({ ...done, note: 'TEST' })]) {
+    assert.deepEqual(await ask(answer), UNVERIFIED, JSON.stringify(answer));
+  }
+  const { reader } = await buildChainReader(s, { transactionStatus: async () => { throw new Error('the node did not answer'); } });
+  assert.deepEqual(await reader.observePurchaseTransfer(hash), UNVERIFIED);
+  await assert.rejects(buildChainReader(s, { transactionStatus: null }), TypeError);
+});
+
+test('a session that ends or an abort during the status read throws its own error, and the transaction is not read', async (t) => {
+  const { s, hash } = await landed(t), ended = new Error('not found');
+  for (const fails of [false, true]) {
+    let current = true;
+    const stop = new AbortController(), gone = watched(), aborted = watched();
+    const answer = (act) => async () => { act(); if (fails) throw new Error('the connection has closed'); return { state: 'included', blockNumber: 1 }; };
+    const one = await buildChainReader(s, { reads: gone.reads, assertCurrent: () => { if (!current) throw ended; }, transactionStatus: answer(() => { current = false; }) });
+    await assert.rejects(one.reader.observePurchaseTransfer(hash), (error) => error === ended);
+    const two = await buildChainReader(s, { reads: aborted.reads, transactionStatus: answer(() => stop.abort(ended)) });
+    await assert.rejects(two.reader.observePurchaseTransfer(hash, { signal: stop.signal }), (error) => error === ended);
+    assert.deepEqual([gone.calls.body, aborted.calls.body], [0, 0]);
+  }
+});
+
 test('a copy reader of the database and the wallet finds each confirmed payment of that wallet by its hash, and none for another wallet or hash', async (t) => {
   const { s, p } = await landed(t), second = secondPurchase(s), { db } = s.w;
   const own = createConfirmedCopyReader({ db, wallet: s.wallet.address }), other = createConfirmedCopyReader({ db, wallet: OTHER_WALLET });
@@ -128,6 +159,12 @@ test('a hash that another purchase with the same payer, nonce, payee and amount 
   set({ reported_tx_hash: hash });
   assert.deepEqual([copy(hash), await reader.observePurchaseTransfer(hash)], [null, NO_COPY]);
   assert.deepEqual(own(hash), p.tx);
+  // The same two addresses in another form are still the same payer and payee.
+  for (const form of [(value) => value.replace(/^0x/, ''), (value) => `0x${value.replace(/^0x/, '').toUpperCase()}`]) {
+    set({ from_address: form(facts.from_address), target: form(facts.target) });
+    assert.equal(copy(hash), null);
+  }
+  set({ ...facts, reported_tx_hash: hash });
   // One different fact tells the two apart, and the settlement then compares it with the purchase that asked.
   for (const [column, value] of Object.entries({ from_address: OTHER_WALLET, expected_nonce: facts.expected_nonce + 1, target: wallet, amount_os: `${facts.amount_os}0`, reported_tx_hash: 'e'.repeat(64) })) {
     set({ [column]: value });

@@ -128,6 +128,24 @@ export function samePaymentFacts(seen, copy, hash) {
     && sameWallet(seen.payer, expectedPayer) && sameWallet(seen.payee, content.to);
 }
 
+const isBlock = (value) => Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0);
+
+/**
+ * Whether the node has recorded the result of the block that includes a transaction, read from its `getTransactionStatus`
+ * answer: true, or false while the record is still to come. Null for an answer that names another block than `blockNumber`
+ * or has any other form. A node that does not report `resultCommittedInBlock` is taken at its inclusion.
+ */
+export function resultRecorded(answer, blockNumber) {
+  if (!isObject(answer) || answer.state !== 'included' || !isBlock(answer.blockNumber) || answer.blockNumber !== blockNumber) return null;
+  const members = Object.keys(answer).length, { checkedThroughBlock: checked, resultCommittedInBlock: recorded } = answer;
+  if (members === 2) return true;
+  if (!isBlock(checked) || checked < blockNumber) return null;
+  if (members === 3) return true;
+  if (members !== 4 || !Object.hasOwn(answer, 'resultCommittedInBlock') || blockNumber === 0) return null;
+  if (recorded === null) return checked === blockNumber ? false : null;
+  return recorded === blockNumber + 1 && checked >= recorded ? true : null;
+}
+
 /** Checks that an observation and its fetched confirmed transaction body both match the saved signed copy. */
 export function confirmedCopyMatchesChain({ seen, body, copy, hash }) {
   if (!samePaymentFacts(seen, copy, hash)) return false;
