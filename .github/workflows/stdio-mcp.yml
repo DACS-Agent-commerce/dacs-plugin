@@ -51,7 +51,7 @@ jobs:
         with:
           node-version: "22.22.2"
       # The SDK packages are not on the public registry, so they are packed from their own commit on the Node release that
-      # packs it, and shared with stdio-buyer.yml. The key covers the pin and both locks, so another pin never reuses these files.
+      # packs it, and shared with stdio-buyer.yml. The key covers the pin, required commits, and all three locks, so another pin never reuses these files.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/stdio-sdk-candidate
