@@ -972,3 +972,47 @@ test('large bodies on DEVNET_NATIVE_RPC_PATH get 64 KiB limit without a live Agr
   assert.equal(simRes.status, 413, 'WALLET_RPC_PATH must stay at 64 KiB limit');
   assert.ok(content);
 });
+
+test('DEVNET_NATIVE_RPC_PATH keeps the 64 KiB limit when only the grant hash differs or while writes are stopped', async (t) => {
+  const s = await signedWorld(t);
+  const { request } = createRequest(s);
+  s.w.db.prepare("UPDATE operations SET terms=?, job_id=? WHERE id='purchase'").run(JSON.stringify({ ...s.w.load().terms, network: NETWORK }), request.jobId);
+  await s.w.send(request);
+  const start = s.w.start();
+  assert.ok(s.w.delivery.bindStart({ operationId: 'purchase', start }));
+  const claimed = s.w.delivery.claim({ operationId: 'purchase', start, consume() {}, mintRelay() { return issue(s.w, 'create', start.expiresAt); } });
+  const createRelay = claimed.relayAccess;
+  const largePad = { method: 'execute', params: [{ extra: 'confirmTx', data: { pad: 'x'.repeat(70_000) } }] };
+  assert.ok(Buffer.byteLength(JSON.stringify(largePad)) > 65_536);
+
+  // Control: with the live Agreement CREATE grant intact and writes open, the body passes the 64 KiB parser limit.
+  const openLarge = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: createRelay.capability });
+  assert.equal(openLarge.status, 403, 'intact live grant passes the 64 KiB limit before admission checks');
+
+  // While writes are stopped, a large body gets 413 without reading the account, and a small body gets 409 writes_stopped.
+  let accountReads = 0;
+  let currentAccount = 'acct-relay';
+  Object.defineProperty(s.state, 'account', {
+    configurable: true,
+    get() { accountReads += 1; return currentAccount; },
+    set(value) { currentAccount = value; },
+  });
+  s.state.stopped = true;
+  const stoppedLarge = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: createRelay.capability });
+  assert.deepEqual([stoppedLarge.status, accountReads], [413, 0], 'stopped large body gets 413 without reading the account');
+  const stoppedSmall = await s.post(DEVNET_NATIVE_RPC_PATH, { method: 'execute', params: [{ extra: 'confirmTx', data: {} }] }, { capability: createRelay.capability });
+  assert.deepEqual([stoppedSmall.status, stoppedSmall.body.error], [409, 'writes_stopped']);
+  assert.equal(accountReads, 0, 'stopped signed request reads no account');
+  s.state.stopped = false;
+
+  // With only the grant's approved_hash changed, a large body returns 413 (64 KiB limit).
+  const originalHash = s.w.db.prepare('SELECT approved_hash FROM signed_relay_grants WHERE capability_hash=?').get(createRelay.capabilityHash).approved_hash;
+  s.w.db.prepare('UPDATE signed_relay_grants SET approved_hash=? WHERE capability_hash=?').run('f'.repeat(64), createRelay.capabilityHash);
+  const hashMismatch = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: createRelay.capability });
+  assert.equal(hashMismatch.status, 413, 'grant with differing approved_hash must stay at 64 KiB limit');
+  // Restoring only approved_hash passes the 64 KiB parser limit again.
+  s.w.db.prepare('UPDATE signed_relay_grants SET approved_hash=? WHERE capability_hash=?').run(originalHash, createRelay.capabilityHash);
+  const restoredLarge = await s.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: createRelay.capability });
+  assert.equal(restoredLarge.status, 403, 'restoring approved_hash passes the 64 KiB limit again');
+  assert.equal(s.w.db.prepare('SELECT count(*) AS n FROM signed_relay_auth').get().n, 0, 'no authentication recorded');
+});

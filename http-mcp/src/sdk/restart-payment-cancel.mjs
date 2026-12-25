@@ -88,7 +88,7 @@ export function createRestartPaymentCancel({ db, ops, closePayment, payerNonce }
         try { given = closePayment()({ step, ...input }); } catch (error) { if (error?.code !== 'payment_close_refused') throw error; }
         if (given !== answer) refuse('nothing shows that this payment was never released for signing');
       };
-      // The stop, the pause, the buyer and the recovery row are read again in the same turn as the close, and again with the free.
+      // The stop, the buyer and the recovery row are read again in the same turn as the close, and again with the free.
       read();
       ask('close', 'closed');
       done(transaction(db, () => {

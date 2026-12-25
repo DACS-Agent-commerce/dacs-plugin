@@ -7,6 +7,7 @@ import * as client from '@kynesyslabs/dacs-client';
 import * as recorderNamespace from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { createApp } from '../../src/app.mjs';
 import { loadConfig } from '../../src/config.mjs';
+import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createEnabledApp } from '../../src/sdk/enabled-bin-startup.mjs';
@@ -36,7 +37,7 @@ export async function enabledApp(t, { relay, node = tp1Node(), dataDir } = {}) {
     captured.portal = options;
     return createPortalRouter({ ...options, requestAccount: async () => 'acct-relay', nativeTransportFor: (lane, request) => { passive.push(request.phase); return options.nativeTransportFor(lane, request); } });
   }
-  const routerFactories = { portal, agreementCreate: options => createAgreementCreateRouter(captured.agreementCreate = options) };
+  const routerFactories = { portal, agreementCreate: options => createAgreementCreateRouter(captured.agreementCreate = options), evidence: createAgreementCreateEvidenceRouter };
   const app = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, logger, fetchImpl: routedFetch(node),
     createApp: options => createApp({ ...options, purchaseClientNamespace, routerFactories }) });
   let closed;

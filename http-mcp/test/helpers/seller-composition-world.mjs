@@ -5,6 +5,7 @@
 // holds stay as shipped: the test facade enters the gate behind them.
 // The hooks below must be in place before any module they change loads, so this file imports the rest with `await import`.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 
@@ -18,7 +19,8 @@ const CONNECTOR = `export const createSellerHttpsConnector = () => ({ send: (req
 const SEAMS = [
   ['protocol-purchases', 'seller-https-connector', CONNECTOR],
   ['endpoint-proof', 'seller-https-connector', CONNECTOR],
-  ['protocol-purchases', 'buyer-chain-readback', `export const createBuyerChainReadback = () => ({ readCommitment: (request) => ${state}.readCommitment(request) });`],
+  ['protocol-purchases', 'buyer-chain-readback', `export const createBuyerChainReadback = () => Object.fromEntries(
+    ['readCommitment', 'readDeliverable', 'readDeliveryEvidence'].map((name) => [name, (request) => ${state}[name](request)]));`],
   ['protocol-purchases', 'purchase-protocol', `export const exchangeAgreement = (request) => ${state}.exchangeAgreement(request);`],
   ['protocol-purchases', 'native-payment-evidence-consumer', `export const nativePaymentEvidenceConfig = (value) => {
     const found = actual.nativePaymentEvidenceConfig(value);
@@ -56,6 +58,7 @@ const { endpointProofFor } = await import('../../src/sdk/seller-transport-inputs
 const { withWithdrawalGuard } = await import('../../src/sdk/approval-withdrawal.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
 const { purchaseStore } = await import('../../src/store/database.mjs');
 const { createRelayAccess } = await import('../../src/wallet/relay-access.mjs');
@@ -136,7 +139,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   }
 
   const facade = {};
-  const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter,
+  const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter,
     portal: (inputs) => createPortalRouter(world.portalInputs = { ...inputs, now, purchases: facade, ...(relayed && { relayAccess: grantingRelay(inputs.db) }) }) } } });
   t.after(async () => {
     const errors = [];
@@ -182,10 +185,11 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   const config = { ...h.config, demAmountEncoding: 'os-string', purchaseLimits: { maxUnpaidPerAccount: 99, maxUnpaidPerWallet: 99, maxStartsPerHour: 99 } };
   Object.assign(world, { gate, sessions, build, buildProtocolForBuyer, bound: [] });
 
-  const journals = new Map();
+  // An enabled app that a test runs over the same files keeps one journal there, which the sessions here then share.
+  const journals = new Map(), shared = join(h.dataDir, 'wallet-journal.sqlite');
   function journalOf(wallet) {
     if (!journals.has(wallet)) {
-      const journal = openDurableWalletJournal({ path: join(h.dataDir, `seller-composition-${journals.size}.sqlite`), mode: 'create' });
+      const journal = openDurableWalletJournal(existsSync(shared) ? { path: shared, mode: 'open' } : { path: join(h.dataDir, `seller-composition-${journals.size}.sqlite`), mode: 'create' });
       journals.set(wallet, journal);
       closers.push(() => journal.close());
     }
@@ -237,7 +241,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
 
   /** The slot's input for one buyer session, each member built here and none by the slot. */
   async function slotInputs(accountId, wallet, isCurrent = () => true) {
-    const claim = claimForAddress(wallet);
+    const claim = claimForAddress(wallet), { owner } = world;
     const binding = await wire.bindTp1Profile({ record: RECORD, local: owner.currentLocal(), readAuthority: client.createAuthorityReader({
       authority: createNodeAuthorityCapability({ owner, claim: () => claim }), identityRecord: RECORD, claim: () => claim, listings: { isRegistered: (asked) => asked === seller.claim },
       purchases: { findByJobId: (jobId) => ops.findByJobId(jobId) },

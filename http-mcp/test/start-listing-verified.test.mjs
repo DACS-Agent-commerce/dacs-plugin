@@ -10,6 +10,7 @@ import './helpers/lift-purchase-hold.mjs';
 
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
@@ -120,7 +121,7 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   const token = 'fixture-token', unused = () => assert.fail('a Start of an ended begin calls no client step');
   const started = { portalOperation(id, presented) { assert.deepEqual([id, presented], [operation.id, token]); return operation; },
     ...Object.fromEntries(['agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit'].map(name => [name, unused])) };
-  const routerFactories = { agreementCreate: createAgreementCreateRouter, portal: options => createPortalRouter({
+  const routerFactories = { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter, portal: options => createPortalRouter({
     // The purchase below is not in the store, where the shown status is looked up.
     ...options, shownPurchase: undefined, startIntents: createStartIntents({ ...options, purchases: started, readPurchase: started.portalOperation, admittedBindingFor: unused, paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS }), purchases: started,
   }) };
