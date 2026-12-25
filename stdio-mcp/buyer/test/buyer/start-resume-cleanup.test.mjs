@@ -256,13 +256,17 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       }
       await assertNoEndCalls(w, seedId);
     }
-    for (const status of ['terms_changed', 'payment_failed']) {
+    // A finished purchase is only read: its answer is the saved purchase, and nothing that is saved changes.
+    for (const status of ['terms_changed', 'payment_failed', 'superseded', 'payment_mismatch', 'settled_verified']) {
       const w = await createStartWorld(t, { home: copyDir(t, seed), startAt: seedDeadline + 1000, realReconciliation: true, realHistoryPort: true });
       w.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, seedId);
-      const rs = createStartResume(lastStartResumeParts());
+      const before = durableState(w), rs = createStartResume(lastStartResumeParts());
       for (const args of [{ purchaseId: seedId, operationId: seedId, stage: 'cleanup' }, { purchaseId: seedId, operationId: seedId, stage: 'agreementSubmit', approval: 1 }]) {
-        assert.equal((await rs(args)).status, status);
+        const res = await settle(rs(args));
+        assert.deepEqual([res.code, res.value?.status, res.value?.diagnostics], [null, status, undefined], `${status}, ${args.stage}`);
       }
+      const { sellerRequests, messages } = w.effects();
+      assert.deepEqual([durableState(w), sellerRequests, messages], [before, 0, 0], status);
       await assertNoEndCalls(w, seedId);
     }
     // Already released pair before deadline reports released without a call
