@@ -527,6 +527,19 @@ export function createPayDriver({
       return mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: error });
     }
   }
+  /**
+   * Finish the closing of a recorded order that has ended with no sign of a payment. Only the read frees an amount, on its own proof. The entry
+   * of its payment stays as it is, because nothing here proves that the wallet signed no other order write. What fails is repeated next time.
+   */
+  async function finishEnding(purchaseId) {
+    await journal.withLock(async owner => {
+      const { isOut, operation } = savedState(owner, purchaseId);
+      if (isOut || !PROVEN_ENDINGS.includes(operation.status)) return;
+      await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
+      try { await reconciliation.run(owner, { purchaseId }); } catch { /* It stays reserved. */ }
+    });
+    return mapPurchaseView(readers.operation(purchaseId));
+  }
   /** Whether the seller confirmed the reservation and recorded the order, and both saved records of the purchase agree that its payment is open. */
   async function isReadyToPay(owner, operation, entry) {
     const { sellerReceipt, commitment } = operation.state.protocol;
@@ -542,10 +555,11 @@ export function createPayDriver({
     requireRunning();
     const operation = readers.operation(purchaseId) ?? refuse('purchase_not_found');
     gates.agreement(operation);
-    const { isAnchored, isOut, isFinished } = await journal.withLock(async owner => savedState(owner, purchaseId));
+    const { isAnchored, isOut, isFinished, operation: { status } } = await journal.withLock(async owner => savedState(owner, purchaseId));
     if (isFinished) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
-    return isAnchored ? goOnUnpaid(purchaseId) : endUnfinishedStart(purchaseId);
+    if (!isAnchored) return endUnfinishedStart(purchaseId);
+    return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);
   }
   return Object.freeze({ pay, endUnclaimed, resume });
 }
