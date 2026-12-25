@@ -95,7 +95,8 @@ The seller is asked while no final delivery is saved, with a new request as long
 pending, and only within the time of the purchase's approval and over the node connection that the approval was given on.
 A restart opens a new connection. From then on, with or without a new link, a check asks the seller nothing: an answer saved
 before the restart is read back from the chain and the delivery saved, and without one the purchase stays paid with no
-delivery saved. Once the delivery is saved, a check reads the chain and asks the seller for nothing.
+delivery saved. Once the delivery and the signed records it was read from are saved, a check reads the chain and asks the
+seller for nothing. While one of those records is missing, a check may ask for it, a limited number of times.
 
 ## Cancel after a restart
 
