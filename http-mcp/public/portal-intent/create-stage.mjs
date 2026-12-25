@@ -107,18 +107,19 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
       await descriptors.commit({ operationId: id, deliveryId, requestHash, request, kind: claimed.delivery.kind, agreementHash, approvalRevision: await approvalRevision(intent),
         journalCapability, relayCapabilities: [relayAccess], confirmation: null });
     } catch { return finish('readback_only', 'descriptor_commit_failed'); }
-    let binding, result = null;
+    let binding, result = null, asked = false;
     try { binding = session.bindCreateJournal(makeJournal({ purchaseId: id, token, journalCapability, boundedJson }), id); } catch (error) { return finish('readback_only', publicCode(error) ?? 'unsupported'); }
     try {
       try { session.setRelayAccess(relayAccess.capability); } catch (error) { result = { outcome: 'readback_only', code: publicCode(error) ?? 'unsupported' }; }
       if (result === null) {
         const transaction = JSON.parse(request);
         gate.expectAgreementCreate();
-        result = outcomeOf(await gate.coverCreate(session).request({ method: 'sendTransaction', params: [transaction], effect: { operationId: id } }, { feeCeilingOs }), transaction.transaction?.content?.nonce);
+        const tracked = { request: (args, options) => { asked = true; return session.request(args, options); } };
+        result = outcomeOf(await gate.coverCreate(tracked).request({ method: 'sendTransaction', params: [transaction], effect: { operationId: id } }, { feeCeilingOs }), transaction.transaction?.content?.nonce);
       }
     } catch (error) {
-      // The gate refuses before it hands the request on; any other failure says nothing about the wallet.
-      result = error instanceof IntentMismatch ? { outcome: 'refused', code: error.code } : { outcome: 'unknown', code: 'outcome_unknown' };
+      // Before the wallet is asked, IntentMismatch is a refusal; after, the outcome is unknown.
+      result = !asked && error instanceof IntentMismatch ? { outcome: 'refused', code: error.code } : { outcome: 'unknown', code: 'outcome_unknown' };
     } finally { binding.unbind(); }
     if (result.report) {
       await post('result', { token, ...result.report }, SMALL_REPLY_MAX_BYTES, (json, { status }) => status === 200 && exactly(json, ['recorded', 'count']) && json.recorded === true && Number.isSafeInteger(json.count),
