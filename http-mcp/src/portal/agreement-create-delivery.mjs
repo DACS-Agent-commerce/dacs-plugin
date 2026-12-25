@@ -514,10 +514,14 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     const [, , wallet] = JSON.parse(lane);
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
-  /** Whether an earlier call of this purchase is still running within `askWaitMs` on the store's clock. */
+  /** Whether the oldest running call of this purchase is still within `askWaitMs` on the store's clock. */
   const isAsking = operationId => {
-    const at = now();
-    return [...asking].some(call => call.operationId === operationId && at - call.startedAt < askWaitMs);
+    for (const call of asking) {
+      if (call.operationId !== operationId) continue;
+      const elapsed = now() - call.startedAt;
+      return elapsed >= 0 && elapsed < askWaitMs;
+    }
+    return false;
   };
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
     forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, isAsking, provenUnfetched, hasReadbackHash, unsignedRequest, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,

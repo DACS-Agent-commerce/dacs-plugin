@@ -181,6 +181,48 @@ test('a call that never ends stops holding intent/start after askWaitMs on the s
   await stuck;
 });
 
+test('hold counts only from the oldest running call, and a backward clock jump holds nothing longer than one wait', async (t) => {
+  const askWaitMs = 30_000;
+  const w = await makeWorld(t, { askWaitMs }), firstStarted = later(), releaseFirst = later(), releaseSecond = later(), otherStarted = later(), releaseOther = later();
+  t.after(() => { releaseFirst.resolve(); releaseSecond.resolve(); releaseOther.resolve(); });
+  const firstCall = w.delivery.askClient({
+    operationId: w.first.id, journal: null,
+    ask: async () => { firstStarted.resolve(); await releaseFirst.promise; return 'first'; },
+    readBack: async () => 'readback',
+  });
+  await firstStarted.promise;
+
+  // A second call at 29 s waits behind the first and must not lengthen the hold past 30 s.
+  w.clock.at += askWaitMs - 1_000;
+  assert.equal(w.delivery.isAsking(w.first.id), true);
+  const secondCall = w.delivery.askClient({
+    operationId: w.first.id, journal: null,
+    ask: async () => { await releaseSecond.promise; return 'second'; },
+    readBack: async () => 'readback',
+  });
+  w.clock.at += 1_000;
+  assert.equal(w.delivery.isAsking(w.first.id), false);
+  assert.equal((await w.postStart(w.first)).status, 200);
+
+  releaseFirst.resolve();
+  releaseSecond.resolve();
+  await Promise.all([firstCall, secondCall.catch(() => {})]);
+
+  // A clock jumping backwards must not extend the hold beyond one wait.
+  const otherCall = w.delivery.askClient({
+    operationId: w.second.id, journal: null,
+    ask: async () => { otherStarted.resolve(); await releaseOther.promise; return 'other'; },
+    readBack: async () => 'readback',
+  });
+  await otherStarted.promise;
+  assert.equal(w.delivery.isAsking(w.second.id), true);
+  w.clock.at -= 50_000;
+  assert.equal(w.delivery.isAsking(w.second.id), false);
+
+  releaseOther.resolve();
+  await otherCall;
+});
+
 test('composed app with real switch-on wiring refuses intent/start while protocol/recheck hangs', async (t) => {
   const entered = later(), release = later();
   const baseClient = {
