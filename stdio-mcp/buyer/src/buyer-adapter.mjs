@@ -178,7 +178,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const isUnmatched = answered.class === 'held' && answered.code === 'purchase_held_unmatched' && answered.transportInvoked === null;
     const ending = isUnmatched || (clientResult && answered.code === 'writes_stopped') ? null : endingOf(operation, history);
     const meant = isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
-    // Continuing is offered only where it is built, and a new purchase only once this one has ended for good. Of an open one the rest can only be continued.
+    // Continuing is offered only while `CAN_CONTINUE` says so, and a new purchase only once this one has ended for good. Of an open one the rest can only be continued.
     const canBuyAgain = isEnding || [...ENDED, 'terms_changed'].includes(status), retry = meant.retry === 'explicit-new' && !canBuyAgain ? isEnded ? 'none' : 'resume' : meant.retry;
     const outcome = Object.freeze({ ...meant, retry: retry === 'resume' && !CAN_CONTINUE ? 'none' : retry });
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);

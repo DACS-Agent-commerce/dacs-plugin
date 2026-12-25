@@ -54,6 +54,8 @@ for (const [name, answer, status, code] of [
     for (const turn of ['first', 'second']) {
       const from = world.events.length, { code: refused, value } = await resume(world, { purchaseId: id });
       assert.deepEqual([refused, value, value?.status, value?.outcome.class], [null, shown, status, code], turn);
+      // The call does nothing for it, so its view does not offer one.
+      assert.deepEqual([value.next, value.outcome.retry], ['none', 'none'], turn);
       assert.deepEqual(callsOf(world, from).filter(each => ACTIVE.test(each) || each === 'reconciliation.run'), [], turn);
       assert.deepEqual(await standing(world, id), before, turn);
     }

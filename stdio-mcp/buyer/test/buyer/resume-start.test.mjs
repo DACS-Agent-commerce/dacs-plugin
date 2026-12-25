@@ -55,6 +55,8 @@ test('a restarted Start is not continued and not ended before its time', async t
   for (const turn of [1, 2]) {
     const { code, value } = await resume(world, id);
     assert.deepEqual([code, value.status, value.outcome.class, counts(world)], [null, 'agreement_pending', 'progress', [0, 0, 0, 0, 0, 0]], turn);
+    // The call does nothing for it, so its view does not offer one.
+    assert.deepEqual([value.next, value.outcome.retry], ['none', 'none'], turn);
     assert.deepEqual(await standing(world, id), before, turn);
   }
 });
