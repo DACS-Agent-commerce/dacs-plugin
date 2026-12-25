@@ -169,10 +169,16 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function requireLink(operationId) {
     if (gates.linkCurrent && gates.linkCurrent(operationId) !== true) fail('recovery_generation_changed');
   }
-  // Asked before a claim challenge is issued, for a request that is claimed too: a held purchase, then a changed link.
+  // The client's own suspension is lifted by its own button only. Until then no wallet gets a challenge, the request or a pass.
+  function requireUnsuspended(operation) {
+    if (operation && JSON.parse(operation.state).protocol?.sellerSuspension) fail('seller_suspended');
+  }
+  // Asked before a claim challenge is issued and a pause is lifted, for a request that is claimed too: a held purchase, then a
+  // changed link, then a suspension.
   function checkChallenge(operationId) {
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
     requireLink(operationId);
+    requireUnsuspended(purchase.get(operationId));
   }
   // The switch, the write stop, any binding cause and the purchase hold refuse, in that order; the stop is reported before
   // a binding cause so it is never hidden.
@@ -281,6 +287,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       requireLink(operationId);
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
+      requireUnsuspended(operation);
       if (!row) fail('delivery_missing');
       const state = closed(operation) ? 'closed' : row.state === 'claimed' ? 'claimed'
         : !live(operation, start) || row.start_record_id !== start.id || row.claim_expires_at <= now() ? 'expired' : null;
@@ -472,6 +479,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       requireLink(operationId);
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
+      requireUnsuspended(operation);
       // A lane that signed through the relay is read back only: no pass, no capability.
       if (signedLane({ operationId, kind: 'create' }) === 'signed') fail('signed_relay_recovery_unavailable');
       if (row?.state !== 'claimed') fail('not_claimed');

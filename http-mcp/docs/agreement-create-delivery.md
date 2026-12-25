@@ -25,7 +25,9 @@ purchase refuses the challenge with `recovery_held` (409), and the claim before 
 and so does a purchase that the purchase client works on, with `claim_conflict` (409).
 A purchase whose wallet was linked again since it was prepared, or that has no recovery row,
 refuses `challenge`, `claim` and `pass` with `recovery_generation_changed` (409) before
-anything is issued or used up. Reading it stays possible.
+anything is issued or used up. Reading it stays possible. While the purchase client keeps a
+suspension of the purchase, the three refuse with `seller_suspended` (409), use nothing up
+and leave a pause of the server as it is.
 Otherwise one app transaction consumes that challenge, changes `issued` to `claimed`,
 stores the capability hashes, and (with signed admission) records the CREATE relay
 grant; a grant refusal rolls the whole claim back (409

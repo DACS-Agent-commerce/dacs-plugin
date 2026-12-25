@@ -25,7 +25,8 @@ async function stopInReadback(w) {
   await assert.rejects(w.purchase.recheck(), { code: 'writes_stopped' });
   w.stopFile.remove();
 }
-function saveByHand(w) {
+/** Writes the client's suspension of the purchase as the client saves it. */
+export function saveByHand(w) {
   const { state } = w.purchase.read(), sellerSuspension = { id: '5d1f0f5e-0000-4000-8000-000000000002', cause: 'writes_stopped', path: null, at: new Date(w.clock.now()).toISOString() };
   w.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...state, protocol: { ...state.protocol, sellerSuspension } }), w.purchase.id);
 }
