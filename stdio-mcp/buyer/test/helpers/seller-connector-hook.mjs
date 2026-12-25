@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { registerHooks } from 'node:module';
 import { Readable } from 'node:stream';
+import { SELLER_ADDRESS } from '../../../../http-mcp/test/helpers/seller-connection.mjs';
 
 if (process.env.NODE_ENV !== 'test') throw new Error('test process required');
 
@@ -16,7 +17,7 @@ export const requests = [];
 /** What a test did not script: a host that it did not name, or a seller that failed while it answered. A test ends with none. */
 export const faults = [];
 
-const connector = new URL('./dacs/seller-https-connector.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href, ADDRESS = '93.184.216.34', PAUSE_MS = 10;
+const connector = new URL('./dacs/seller-https-connector.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href, ADDRESS = SELLER_ADDRESS, PAUSE_MS = 10;
 registerHooks({ resolve(specifier, context, next) {
   const resolved = next(specifier, context);
   return resolved.url === connector ? { ...resolved, url: import.meta.url } : resolved;

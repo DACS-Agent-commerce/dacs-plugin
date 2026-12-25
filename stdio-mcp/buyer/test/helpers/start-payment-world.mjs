@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { SELLER_ADDRESS } from '../../../../http-mcp/test/helpers/seller-connection.mjs';
+import { BLOCK_ONE_HASH } from './block-one.mjs';
 import { doubles } from './purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
@@ -24,7 +26,6 @@ const { entropyToMnemonic } = await import('@scure/bip39');
 const { wordlist } = await import('@scure/bip39/wordlists/english.js');
 const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
 const { SpendLedger } = await import('../../dist/spend.js');
-const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
 const { createPurchaseFactory, createPurchaseRuntime } = await import('../../src/runtime.mjs');
 const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
@@ -142,7 +143,7 @@ export async function createPaymentWorld(t) {
     if (number === 0 && Object.keys(headers ?? {})[0] === 'content-type') return { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false };
     if (Number(number) === 0) return accepted({ number: 0, status: 'confirmed', hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity });
     if (number === 1 || number === 2) {
-      const hashes = [TP1_APPROVED_IDENTITY_RECORD.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+      const hashes = [TP1_APPROVED_IDENTITY_RECORD.chainIdentity, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
       return accepted({ id: number + 1, number, hash: hashes[number], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
         content: { previousHash: hashes[number - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [],
           l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {} } });
@@ -255,7 +256,7 @@ export async function createPaymentWorld(t) {
     }, 1000);
     next(0);
   }
-  const connector = createSellerHttpsConnector({ resolveHost: async () => ['93.184.215.14'], request(_options, onResponse) {
+  const connector = createSellerHttpsConnector({ resolveHost: async () => [SELLER_ADDRESS], request(_options, onResponse) {
     const request = stream(), socket = stream();
     request.end = sent => {
       seller.sent.push(JSON.parse(Buffer.from(sent).toString()).body);
