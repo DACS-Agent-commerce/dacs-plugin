@@ -29,10 +29,13 @@ const { AGREEMENT_MODE } = await import('../src/sdk/purchase-hold.mjs');
 const { WritesStopped } = await import('../src/stop-guard.mjs');
 const { createChallengeService } = await import('../src/wallet/challenges.mjs');
 const { RelayAccessError } = await import('../src/wallet/relay-access.mjs');
-const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
+const { createConfirmedCopyReader, createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
+const { saveConfirmedPaymentCopy } = await import('../src/wallet/confirmed-payment-copy.mjs');
+const { RELAY_ACCESS_HEADER } = await import('../src/wallet/relay-access.mjs');
+const { transaction } = await import('../src/store/database.mjs');
 const { sellerValue } = await import('./helpers/model-report.mjs');
-const { PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
-const { signedWorld } = await import('./helpers/signed-relay-world.mjs');
+const { BINDING_PATH, PUBLIC_ORIGIN, RPC_PATH } = await import('./helpers/relay-world.mjs');
+const { confirm: confirmRpc, payable, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { COPY_EVENT, buildChainReader, completeTerms, confirmWithoutBroadcast, copyEvents, digest, makePurchaseService } = await import('./helpers/confirmed-copy-world.mjs');
 
 const READ_ONLY = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ], extra: { issuer: 'wallet', subject: 'acct-relay' } } } };
@@ -420,4 +423,202 @@ test('the ops health report and the purchase timeline command keep the confirmed
   assert.ok(timelineRun.stdout.includes(purchaseId));
   assertNoCopy(timelineRun.stdout, p, 'purchase-timeline stdout');
   assertNoCopy(timelineRun.stderr, p, 'purchase-timeline stderr');
+});
+
+test('error texts from failed copy saves, damaged or doubled copies, unparseable events and wrong tokens keep the copy out', async (t) => {
+  // Confirm save failures: second copy, mismatch, full database, locked database.
+  for (const kind of ['second-copy', 'mismatch', 'full', 'locked']) {
+    const s = await signedWorld(t);
+    const p = await payable(s, await sendCreate(s));
+    p.leaseId = await p.steps.lease(p.transfer);
+    const { db, clock } = s.w;
+    let locker = null;
+    if (kind === 'second-copy') {
+      transaction(db, () => saveConfirmedPaymentCopy({ db, operationId: 'purchase', capabilityHash: p.relay.capabilityHash,
+        wallet: s.wallet.address, hash: p.tx.hash, canonicalHash: digest(p.tx), transaction: p.tx, now: clock.now }));
+      assert.throws(() => transaction(db, () => saveConfirmedPaymentCopy({ db, operationId: 'purchase', capabilityHash: p.relay.capabilityHash,
+        wallet: s.wallet.address, hash: p.tx.hash, canonicalHash: digest(p.tx), transaction: p.tx, now: clock.now })),
+      (err) => { assertNoCopy(err.message, p, 'second-copy direct throw'); return /confirmed_payment_copy_exists/.test(err.message); });
+    } else if (kind === 'mismatch') {
+      const badTx = { ...p.tx, signature: { ...p.tx.signature, data: '00'.repeat(64) } };
+      assert.throws(() => transaction(db, () => saveConfirmedPaymentCopy({ db, operationId: 'purchase', capabilityHash: p.relay.capabilityHash,
+        wallet: s.wallet.address, hash: p.tx.hash, canonicalHash: digest(p.tx), transaction: badTx, now: clock.now })),
+      (err) => { assertNoCopy(err.message, p, 'mismatch direct throw'); return /confirmed_payment_copy_mismatch/.test(err.message); });
+    } else if (kind === 'full') {
+      db.exec(`CREATE TEMP TRIGGER fail_full BEFORE INSERT ON operation_events
+        WHEN NEW.type = '${COPY_EVENT}' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+    } else if (kind === 'locked') {
+      db.exec('PRAGMA busy_timeout = 50');
+      locker = new DatabaseSync(join(s.dir, 'app.sqlite'));
+      t.after(() => { try { locker.exec('ROLLBACK'); } catch {} locker.close(); });
+      locker.exec('BEGIN IMMEDIATE');
+    }
+    const txToSend = kind === 'mismatch' ? { ...p.tx, signature: { ...p.tx.signature, data: '00'.repeat(64) } } : p.tx;
+    const response = await fetch(`${s.w.origin}${RPC_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: PUBLIC_ORIGIN, [RELAY_ACCESS_HEADER]: p.relay.capability, ...s.header() },
+      body: JSON.stringify(confirmRpc(txToSend)),
+    });
+    assert.notEqual(response.status, 200, `${kind}: confirm fails`);
+    await readChecked(response, p, `confirm failure (${kind})`);
+    assertNoCopy([...s.logger.lines, ...s.w.logger.lines].join('\n'), p, `confirm failure log (${kind})`);
+    if (locker) { try { locker.exec('ROLLBACK'); } catch {} db.exec('PRAGMA busy_timeout = 5000'); }
+  }
+
+  // Reader on damaged or doubled copy, and unparseable events across chat, page and ops health.
+  const s = await signedWorld(t);
+  const { p } = await confirmWithoutBroadcast(s);
+  completeTerms(s.w.db, { seller: { claim: 'did:demos:agent:' + 'c2'.repeat(32), payee: p.tx.content.to }, price: { amount: '25', amountOs: p.tx.content.amount },
+    approvalExpiresAt: new Date(s.clock.now() + 3600_000).toISOString() });
+  const [original] = copyEvents(s.w.db);
+  s.node.applied.set(p.tx.hash, p.tx);
+  const copyReader = createConfirmedCopyReader({ db: s.w.db, wallet: s.wallet.address });
+  const { reader, close } = await buildChainReader(s);
+  t.after(close);
+  const restore = () => {
+    s.w.db.prepare('DELETE FROM operation_events WHERE operation_id=? AND type=?').run('purchase', COPY_EVENT);
+    s.w.db.prepare('INSERT INTO operation_events (operation_id, seq, at, type, data) VALUES (?,?,?,?,?)')
+      .run('purchase', original.seq, new Date(s.clock.now()).toISOString(), COPY_EVENT, original.data);
+  };
+
+  // Doubled copy row.
+  const nextSeq = s.w.db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM operation_events WHERE operation_id='purchase'").get().seq;
+  s.w.db.prepare('INSERT INTO operation_events (operation_id, seq, at, type, data) VALUES (?,?,?,?,?)')
+    .run('purchase', nextSeq, new Date(s.clock.now()).toISOString(), COPY_EVENT, original.data);
+  assert.equal(copyReader(p.tx.hash), null, 'doubled copy reader returns null');
+  assertNoCopy(await reader.observePurchaseTransfer(p.tx.hash), p, 'doubled copy chain reader');
+  assertNoCopy(s.w.ops.history('purchase'), p, 'doubled copy ops.history');
+  restore();
+
+  // Unparseable JSON embedding the raw copy bytes.
+  const broken = `{broken${original.data}`;
+  s.w.db.prepare('UPDATE operation_events SET data=? WHERE operation_id=? AND type=?').run(broken, 'purchase', COPY_EVENT);
+  assert.equal(copyReader(p.tx.hash), null, 'damaged copy reader returns null');
+  assertNoCopy(await reader.observePurchaseTransfer(p.tx.hash), p, 'damaged copy chain reader');
+  assert.throws(() => s.w.ops.history('purchase'), (err) => { assertNoCopy(err.message, p, 'unparseable ops.history'); return true; });
+  const brokenSurfaces = await allSurfaces(t, s);
+  for (const name of ['get_purchase_status', 'get_account_status']) {
+    const res = await brokenSurfaces.chat({ showcaseLedger: true }, name, name === 'get_account_status' ? {} : { operationId: 'purchase' }, READ_ONLY, { allowError: true });
+    assertNoCopy(res, p, `unparseable chat ${name}`);
+  }
+  const brokenView = await brokenSurfaces.post('view', { token: brokenSurfaces.token });
+  assert.equal(brokenView.status, 500, 'unparseable view returns 500');
+  await readChecked(brokenView, p, 'unparseable page view');
+  const { opsDir, databasePath } = opsSnapshot(t, s.w.db, s.clock.now());
+  const cwd = resolve(dirname(new URL(import.meta.url).pathname), '..');
+  for (const [label, args] of [['text', []], ['json', ['--json']]]) {
+    const run = spawnSync(process.execPath, ['bin/dacs-ops-health.mjs', '--database', databasePath, '--operator-state', opsDir, ...args],
+      { cwd, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(run.status, 2, `unparseable ops health ${label} exit 2`);
+    assertNoCopy(run.stdout, p, `unparseable ops health ${label} stdout`);
+    assertNoCopy(run.stderr, p, `unparseable ops health ${label} stderr`);
+  }
+  restore();
+
+  // Wrong token refusals on page routes and unauthenticated/foreign chat calls.
+  const surf = await allSurfaces(t, s);
+  const wrongToken = 'wrong-token-0000000000000000';
+  for (const [route, body] of [
+    ['view', { token: wrongToken }],
+    ['auto/recheck', { token: wrongToken }],
+    ['report', { token: wrongToken, walletError: 'x' }],
+    ['protocol/recheck', { token: wrongToken }],
+    ['handoff', { token: wrongToken }],
+    ['decline', { token: wrongToken, page: 'start' }],
+    ['withdraw-approval', { token: wrongToken }],
+    ['challenge', { token: wrongToken, address: s.wallet.address }],
+    ['approve', { token: wrongToken, challengeId: 'c', signature: 's' }],
+    ['agreement-create/challenge', { token: wrongToken, start: 's' }],
+    ['agreement-create/journal', { token: wrongToken, op: 'get', lane: 'lane' }],
+  ]) {
+    const res = await surf.post(route, body);
+    assert.ok(res.status >= 400, `wrong token ${route} refused`);
+    await readChecked(res, p, `wrong token ${route}`);
+  }
+  const foreignAuth = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ, SCOPES.PURCHASES_WRITE], extra: { issuer: 'wallet', subject: 'other-account' } } } };
+  for (const [name, args] of [['get_purchase_status', { operationId: 'purchase' }], ['get_account_status', {}], ['verify_deal', { operationId: 'purchase' }]]) {
+    const res = await surf.chat({}, name, args, foreignAuth, { allowError: true });
+    if (name === 'get_account_status') assert.deepEqual(res.structuredContent.purchases, [], 'foreign account sees no purchases');
+    else assert.equal(res.isError, true, `foreign account ${name} refused`);
+    assertNoCopy(res, p, `foreign account ${name}`);
+    const unauth = await surf.chat({}, name, args, {}, { allowError: true });
+    assert.equal(unauth.isError, true, `unauthenticated ${name} refused`);
+    assertNoCopy(unauth, p, `unauthenticated ${name}`);
+  }
+  assertNoCopy([...s.logger.lines, ...s.w.logger.lines].join('\n'), p, 'error paths log');
+});
+
+test('relay route answers keep the copy out of headers, log and every non-echo body', async (t) => {
+  const s = await signedWorld(t);
+  const p = await payable(s, await sendCreate(s));
+  const rawPost = (path, body, { capability = p.relay.capability, origin = PUBLIC_ORIGIN, headers = s.header() } = {}) => fetch(`${s.w.origin}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(origin && { origin }), ...(capability && { [RELAY_ACCESS_HEADER]: capability }), ...headers },
+    body: JSON.stringify(body),
+  });
+
+  const bound = await rawPost(BINDING_PATH, { phase: 'bind', address: s.wallet.address });
+  assert.equal(bound.status, 200);
+  const boundBody = await readChecked(bound, p, 'relay bind');
+
+  const leased = await rawPost(BINDING_PATH, { phase: 'signature', address: s.wallet.address, binding: boundBody.binding, transfer: p.transfer });
+  assert.equal(leased.status, 200);
+  const leasedBody = await readChecked(leased, p, 'relay signature');
+  p.leaseId = leasedBody.leaseId;
+
+  // Successful confirmTx echoes the caller's own submitted tx from the node; check headers, log and absence of relay secrets.
+  const confirmed = await rawPost(RPC_PATH, confirmRpc(p.tx));
+  assert.equal(confirmed.status, 200);
+  assertNoCopy(Object.fromEntries(confirmed.headers.entries()), p, 'relay confirmTx 200 headers');
+  const confirmRaw = await confirmed.text();
+  for (const [name, value] of Object.entries({ capability: p.relay.capability, capabilityHash: p.relay.capabilityHash, canonicalHash: digest(p.tx) })) {
+    assert.ok(!confirmRaw.includes(value), `relay confirmTx 200 body: ${name}`);
+  }
+
+  // Repeated confirmTx, bad capability, bad origin, bad auth signature, stopped state and readback all omit the copy.
+  const repeat = await rawPost(RPC_PATH, confirmRpc(p.tx));
+  assert.equal(repeat.status, 403);
+  await readChecked(repeat, p, 'relay confirmTx repeat');
+
+  const badCap = await rawPost(RPC_PATH, confirmRpc(p.tx), { capability: 'A'.repeat(43) });
+  assert.equal(badCap.status, 403);
+  await readChecked(badCap, p, 'relay confirmTx wrong capability');
+
+  const badOrigin = await rawPost(RPC_PATH, confirmRpc(p.tx), { origin: 'https://other.invalid' });
+  assert.equal(badOrigin.status, 403);
+  await readChecked(badOrigin, p, 'relay confirmTx wrong origin');
+
+  const badSig = await rawPost(RPC_PATH, confirmRpc(p.tx), { headers: { ...s.header(), signature: '00'.repeat(64) } });
+  assert.equal(badSig.status, 403);
+  await readChecked(badSig, p, 'relay confirmTx bad signature');
+
+  s.state.stopped = true;
+  const stoppedRes = await rawPost(RPC_PATH, confirmRpc(p.tx));
+  assert.equal(stoppedRes.status, 409);
+  await readChecked(stoppedRes, p, 'relay confirmTx stopped');
+  s.state.stopped = false;
+
+  const released = await rawPost(BINDING_PATH, { phase: 'release', address: s.wallet.address, leaseId: p.leaseId });
+  assert.equal(released.status, 403);
+  await readChecked(released, p, 'relay release (route refusal)');
+  assertNoCopy(await s.w.nativeTransport.walletBinding({ phase: 'release', address: s.wallet.address, leaseId: p.leaseId }, s.header()), p, 'relay release (transport)');
+
+  const readback = await rawPost(BINDING_PATH, { phase: 'readback', address: s.wallet.address, hash: p.tx.hash });
+  await readChecked(readback, p, 'relay readback');
+
+  // Dropped node confirmation answer after commit also keeps body, headers and log free of the copy.
+  const s2 = await signedWorld(t);
+  const p2 = await payable(s2, await sendCreate(s2));
+  p2.leaseId = await p2.steps.lease(p2.transfer);
+  s2.node.mode = 'drop-confirm';
+  const dropped = await fetch(`${s2.w.origin}${RPC_PATH}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: PUBLIC_ORIGIN, [RELAY_ACCESS_HEADER]: p2.relay.capability, ...s2.header() },
+    body: JSON.stringify(confirmRpc(p2.tx)),
+  });
+  assert.equal(dropped.status, 500);
+  await readChecked(dropped, p2, 'relay confirmTx dropped');
+
+  assertNoCopy([...s.logger.lines, ...s.w.logger.lines].join('\n'), p, 'relay log');
+  assertNoCopy([...s2.logger.lines, ...s2.w.logger.lines].join('\n'), p2, 'relay dropped log');
 });
