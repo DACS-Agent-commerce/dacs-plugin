@@ -215,7 +215,7 @@ for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a pur
     assert.notEqual(today(w), day);
     assert.equal(countedToday(w), 0n, 'nothing counts for the next day');
     setLimit(w, need);
-    walletLedger(w).checkPurchase(need, 'purchase');
+    assert.doesNotThrow(() => walletLedger(w).checkPurchase(need, 'purchase'));
     assert.throws(() => walletLedger(w).checkPurchase(need + 1n, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
   });
   await t.test('a limit that is one unit lower', async t => {
