@@ -165,6 +165,8 @@ call does. The server that started the purchase asks for the payment of a record
 if it has not asked yet, once, and pays it only after your approval. A payment that may
 be out is only read back. A Start that did not finish is not taken up again; once its 30
 minutes are over, the call ends it if the records prove that nothing was sent. A purchase
+that never got its first approval is not ended by its `purchaseId`: once its 30 minutes
+are over, an order for the same Listing ends it, and nothing is reserved for it. A purchase
 that has ended or is paid gets no new payment. After a restart, a recorded order that is
 not paid is held. A held purchase is not continued before the time that its message names.
 This version does not end it after that time either, so it stays held and its amount
@@ -320,6 +322,7 @@ Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the c
 - The other server holds it from before a signature until the result of the send is known. That can take about a minute, and the purchase server cannot start in that time.
 - The purchase server holds it while it starts and during each change of its records.
 - Nobody waits for the lock. A server that finds it taken refuses, names the file and says what to do. An approval that was refused for this reason still works until it expires.
+- Never remove the lock file of a running server: a payment that was about to be signed can then stay held.
 - A server gives back only the lock it made. If that fails, the answer says so in `lock_warning`, beside the result of the payment.
 
 If a server, or the command `npm run resolve:purchase`, stopped and left a lock behind:
