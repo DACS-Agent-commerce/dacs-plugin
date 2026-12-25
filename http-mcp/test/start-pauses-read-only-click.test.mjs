@@ -19,7 +19,7 @@ import { BUYER, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
 
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
 
-async function setup(t, { protocolRecheck, askClient } = {}) {
+async function setup(t, { protocolRecheck, askClient, beforeRead } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'dacs-readonly-click-'));
   const db = openDatabase(':memory:');
   const accounts = createAccountService({ db, builtinIssuer: 'https://auth.example' });
@@ -53,10 +53,10 @@ async function setup(t, { protocolRecheck, askClient } = {}) {
     },
     portalEvidence: () => ({}),
     status: (acctId, opId) => ({ operation: ops.get(acctId, opId), history: [] }),
-    protocolRecheck: protocolRecheck ?? (async ({ operationId, token: tok }) => ({
-      operation: ops.getByHandoff(operationId, tok),
-      verification: { outcome: 'readback_only' },
-    })),
+    protocolRecheck: protocolRecheck ?? (async ({ operationId, token: tok }) => {
+      await beforeRead?.();
+      return { operation: ops.getByHandoff(operationId, tok), verification: { outcome: 'readback_only' } };
+    }),
     agreementSubmit: async ({ operationId, token: tok }) => ({ operation: ops.getByHandoff(operationId, tok) }),
   };
   const app = express();
@@ -113,6 +113,25 @@ test('an agreement/sign click that only reads back leaves the pause row without 
   waiting.taken();
   assert.deepEqual(s.rows(), []);
 });
+
+for (const [name, options] of [
+  ['through the client', (read) => ({ beforeRead: () => read })],
+  ['from the saved purchase', (read) => ({ askClient: async ({ check, readBack }) => { check(); await read; return readBack(); } })],
+]) {
+  test(`a clicked protocol/recheck that is answered as pending and then only reads ${name} leaves the purchase paused`, async (t) => {
+    const { promise, resolve } = Promise.withResolvers(), s = await setup(t, options(promise));
+    s.stopGuard.commitObservation({ operationId: s.id, route: 'handoff', cause: 'stopped' });
+
+    const pending = await s.post('protocol/recheck', { resume: true });
+    assert.deepEqual([pending.status, pending.body.poll.pending], [200, true]);
+    resolve();
+    const collected = await s.post('protocol/recheck');
+    assert.deepEqual([collected.status, collected.body.poll.pending], [200, false], 'the next poll gets the answer of the click');
+    assert.equal(s.rows().length, 1);
+    const automatic = await s.post('protocol/recheck');
+    assert.deepEqual([automatic.status, automatic.body.error], [409, 'writes_suspended'], 'no automatic check starts work of its own');
+  });
+}
 
 test('a clicked protocol/recheck that fails keeps the pause row and marks the pause observed', async (t) => {
   const s = await setup(t, {
