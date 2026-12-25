@@ -137,11 +137,13 @@ export function createStartSeller({ party, listings, binding, currentLocal, cloc
     return { status, body: Buffer.from(body), headers: { ...JSON_TYPE, [DACS_SELLER_HTTP_HEADER]: peer, 'x-dacs-derived-request': Buffer.from(canonicalize({ envelope, request })).toString('base64url') } };
   }
 
+  // What the next discovery document says: whether the seller is ready, and how long that holds.
+  const discovery = { ready: true, lifeMs: 600_000 };
   const routes = {
     async [DISCOVERY]() {
       const issuedAt = clock.now();
       return { status: 200, headers: JSON_TYPE, body: await signDiscoveryDocument({ format: DACS_SELLER_DISCOVERY_FORMAT, profile: { ...binding.profile }, seller: party.claim, publicEndpoint: origin,
-        transport: [DACS_SELLER_HTTP_V1], listings: [...listings.values()].map(pinOf), capabilities: TP1_CAPABILITIES, ready: true, issuedAt, expiresAt: issuedAt + 600_000 }, own, binding, currentLocal()) };
+        transport: [DACS_SELLER_HTTP_V1], listings: [...listings.values()].map(pinOf), capabilities: TP1_CAPABILITIES, ready: discovery.ready, issuedAt, expiresAt: issuedAt + discovery.lifeMs }, own, binding, currentLocal()) };
     },
     [`POST ${DACS_SELLER_SESSION_PATHS.begin}`]: sessionRoute('begin', begin),
     [`POST ${DACS_SELLER_SESSION_PATHS.bootstrap}`]: sessionRoute('bootstrap', bootstrap),
@@ -152,5 +154,5 @@ export function createStartSeller({ party, listings, binding, currentLocal, cloc
     const { privateKey, capability } = sessions.get(jobId);
     return { capability, seed: privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32), publicKey: createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(-32) };
   }
-  return { party, routes, calls: {}, requests, sessionSecrets, before: (name, fn) => hooks.set(name, fn), refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
+  return { party, routes, discovery, calls: {}, requests, sessionSecrets, before: (name, fn) => hooks.set(name, fn), refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
 }

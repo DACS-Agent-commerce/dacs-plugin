@@ -891,6 +891,42 @@ test('a lock file that is replaced during the last node read before a signature 
   });
 });
 
+/** A purchase whose seller says that it is not ready, from the first request on. */
+async function buyFromSellerThatStops(t) {
+  const w = await createFactoryWorld(t);
+  w.seller.discovery.lifeMs = 1_000;
+  w.seller.before('begin', () => { w.seller.discovery.ready = false; w.advance(2_000); });
+  const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+  return { w, answer };
+}
+const stagesOf = w => w.budgetLedger().keyedAll().map(({ stage, released }) => [stage, !!released]).sort();
+const BOTH_KEPT = [['anchor', false], ['payment', false]];
+
+test('a seller that is not ready any more after the first request frees nothing, and the answer names the reserved amount', async t => {
+  const { w, answer } = await buyFromSellerThatStops(t), { outcome, status, message, next } = answer.value ?? assert.fail(inspect(answer));
+  assert.deepEqual([outcome.class, outcome.code, status, next, message], ['unknown', 'seller_not_ready', 'agreement_pending', 'none', KEPT], inspect(answer));
+  assert.deepEqual([w.seller.requests, w.sigs, w.node.confirms, w.node.broadcasts], [['begin'], { messages: 1, transactions: 0 }, 0, 0]);
+  assert.deepEqual(stagesOf(w), BOTH_KEPT);
+});
+
+test('after a restart both amounts of a seller that is not ready any more stay reserved until the end that the signed request names', async t => {
+  const { w, answer } = await buyFromSellerThatStops(t), { purchaseId } = answer.value ?? assert.fail(inspect(answer)), signed = { ...w.sigs };
+  const { readers } = await w.factory.get(), { expiresAt, state } = readers.operation(purchaseId), end = Date.parse(expiresAt);
+  assert.equal(state.protocol.sessionBegin.body.scope.expiresAt, end, 'the signed request names the end of the purchase');
+  const again = async () => { const { adapter } = await w.reopen(), repeated = await settle(adapter.buy(w.request)); await Promise.allSettled(w.visits); return repeated; };
+  for (const isReady of [false, true]) {
+    w.seller.discovery.ready = isReady;
+    const { value: view } = await again();
+    assert.deepEqual([view?.purchaseId, view?.status, view?.message, view?.next], [purchaseId, 'agreement_pending', KEPT, 'none'], inspect(view));
+    assert.deepEqual([stagesOf(w), w.seller.requests, w.sigs], [BOTH_KEPT, ['begin'], signed], 'nothing is freed, signed or sent');
+  }
+  w.advance(end - w.clock.now() + 1);
+  await again();
+  const rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === purchaseId);
+  assert.deepEqual(rows.map(({ stage, released }) => [stage, !!released]).sort(), [['anchor', true], ['payment', true]], 'the end of the purchase frees both once');
+});
+
 test('dacs_buy says in a fixed text that the keystore has a second name or that the wallet is in use, and goes on once that is over', async t => {
   const w = await createFactoryWorld(t, { answer: () => 'deny' }), lock = `${w.keystorePath}.purchase-lock`, second = join(w.stateDir, 'second-name');
   const cases = [
