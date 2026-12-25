@@ -309,8 +309,9 @@ function isStopped(ask) {
 }
 /** The approval page with one more check: `stopped` is asked before the check of each request. A page without prepareReapproval stays without it. */
 function withFactoryStop(page, stopped) {
-  const asking = name => request => page[name]({ ...request, stopped: () => isStopped(stopped) || isStopped(() => request.stopped()) });
-  return { close: () => page.close(), prepare: asking('prepare'), ...(page.prepareReapproval && { prepareReapproval: asking('prepareReapproval') }) };
+  const asking = step => request => step({ ...request, stopped: () => isStopped(stopped) || isStopped(() => request.stopped()) });
+  return { close: () => page.close(), prepare: asking(request => page.prepare(request)),
+    ...(page.prepareReapproval && { prepareReapproval: asking(request => page.prepareReapproval(request)) }) };
 }
 
 /**
