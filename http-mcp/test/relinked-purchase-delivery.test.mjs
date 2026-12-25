@@ -1,0 +1,176 @@
+// The delivery that a seller answers with once the wallet of a paid purchase was linked to the same account again. The seller, the
+// buyer and the purchase up to its verified payment are those of helpers/seller-composition-world.mjs. The enabled app runs over
+// the same files, clock and node connection, so each check goes through its own routes, recovery gate, buyer session and seller
+// transport. The node is a double that lists every message it gets, and what the chain shows of the seller's records is set here.
+//
+// Both helpers below change modules as they load. As static imports each sets its hooks before either loads the client.
+import './helpers/lift-purchase-hold.mjs';
+import { MINUTE, SELLER_ORIGIN, START, digest, sellerComposition } from './helpers/seller-composition-world.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const { ARTIFACT_SEPARATORS, canonicalize, contentHash, demosSignedTransactionProofHash, logicalToStorageProgramName, paymentEvidenceAddress, sha256Hex, signComponentArtifact } = await import('@kynesyslabs/dacs');
+const { DACS_SELLER_HTTP_PATHS, DACS_SELLER_SESSION_PATHS, TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD, TP1_BASE_REVISION, TP1_PROFILE_ID, TP1_PROFILE_REVISION } = await import('@kynesyslabs/dacs/wire');
+const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { until } = await import('./helpers/paid-readback-world.mjs');
+const { newLink } = await import('./helpers/relinked-purchase-world.mjs');
+const { postJson, saveRow } = await import('./helpers/switch-on-world.mjs');
+// The client exports no subpath for the report its delivery reader takes, so its producer is loaded by file next to the package entry.
+const { createDevnetPurchasedReportProducer } = await import(new URL('./devnet-demo/deliverable.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+
+const NODE_READS = new Set(['getBlockByNumber', 'getTransactionStatus', 'getTxByHash']);
+const COMMAND = [SELLER_ORIGIN, DACS_SELLER_SESSION_PATHS.commands, DACS_SELLER_HTTP_PATHS.payments];
+// What a check may write on the purchase: its own attempts and requests, the seller's answer, and what the chain shows of it.
+const RECORD = ['attempts', 'chainReadback', 'delegatedCommandHandoffs', 'delivery', 'nativeEvidence', 'paymentEvidence', 'progressGeneration', 'revision', 'sellerAnswer', 'sellerRequests', 'sellerSessionFinalAt', 'sessionBegin', 'stage'];
+const ONE_CONNECTION = 'an approval lets the seller be asked over the node connection it was given on';
+/** The stage, the delivery and the last attempt of a purchase, and what they are after a check that did not ask the seller. */
+const unasked = ({ stage, delivery = null, attempts }) => [stage, delivery, attempts.at(-1).step, attempts.at(-1).outcome], UNASKED = ['payment-observed', null, 'native-evidence', 'held'];
+const NOT_SHOWN = async () => ({ status: 'indeterminate', reason: 'TEST-not-shown-yet' });
+
+/** Starts the enabled app over the files of the seller's world, whose buyer sessions share its node connection from then on. */
+async function enabledApp(t, world) {
+  const { dataDir, databasePath } = world.h.config, { chainIdentity, pinVersion } = TP1_APPROVED_IDENTITY_RECORD;
+  const profile = { id: TP1_PROFILE_ID, revision: TP1_PROFILE_REVISION, base: TP1_BASE_REVISION, chainIdentity, pinVersion };
+  writeFileSync(join(dataDir, 'participant-enrollment.json'), JSON.stringify({ format: 'dacs-participant-enrollment/v1',
+    entries: [{ claim: world.seller.claim, profile, modules: TESTNET_PROFILE_TP1.tuple, evidence: 'TEST-enrollment', revoked: false }] }));
+  const w = await admittedSessionWorld(t, { settings: { dataDir, databasePath }, appOptions: { now: () => world.clock, listingVerifierFactory: () => ({ verify: async () => world.saleOf() }) } });
+  const { fetch: answer } = w.node, asked = [];
+  w.node.fetch = async (input, init) => {
+    const [call] = JSON.parse(init.body).params;
+    asked.push(call.message);
+    return world.nodeAnswer(call) ?? answer(input, init);
+  };
+  world.owner = w.h.app.services.switchOn.owner;
+  return Object.assign(w, { asked });
+}
+
+/** What the seller published for `order` as the chain shows it, and the seller's answer while the delivery is pending and once it is ready. */
+async function deliveryOf(world, order) {
+  const { seller, listing } = world, { terms, state } = world.row(order), { jobId } = terms.protocol, settlementId = `TEST-settlement-${jobId}`;
+  const published = (logicalAddress, artifactKind, artifact, nonce) => {
+    const nativeAddress = `stor-${digest(logicalAddress).slice(0, 40)}`, hash = contentHash(artifact);
+    const content = { type: 'storageProgram', from: seller.address, to: nativeAddress, nonce, timestamp: START, data: ['storageProgram', { metadata: { logicalAddress, artifactKind } }] };
+    const txHash = sha256Hex(JSON.stringify(content)), signedProjection = { hash: txHash, content, signature: { type: 'ed25519', data: seller.signHex(txHash) } };
+    const proof = { proofVersion: '1', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, writer: seller.address, operation: 'create', signedTransactionHash: demosSignedTransactionProofHash(signedProjection),
+      finalityProofHash: digest(txHash), nativeRead: { programName: logicalToStorageProgramName(logicalAddress), valueHash: hash, observedAt: START } };
+    return { status: 'present', artifact, signedProjection, ref: { anchor: { kind: 'storage-program', locator: logicalAddress }, contentHash: hash },
+      receipt: { receiptVersion: '1', substrate: 'demos', finalityProfile: 'demos-bft-confirmed-native-read', logicalAddress, nativeAddress, contentHash: hash, transactionRef: { kind: 'demos-storage-program', value: txHash },
+        writer: seller.claim, nonce: String(nonce), state: 'finalized', observationDisposition: 'established', observedAt: START, blockRef: { id: digest(txHash), height: '1', timestamp: START },
+        evidence: { kind: 'demos-bft-write-proof-v1', value: Buffer.from(canonicalize(proof)).toString('base64url') } } };
+  };
+  const [payment, deliverable, delivery] = [paymentEvidenceAddress(jobId, 'demos-native:DEM', 2), `dacs4:deliverable:${jobId}`, `dacs4:evidence:${jobId}`];
+  const paid = published(payment, 'SettlementEvidence', { TEST: 'payment evidence' }, 2);
+  const report = published(deliverable, 'Deliverable', createDevnetPurchasedReportProducer({ producer: seller.claim, produce: () => 'TEST report' })({ agreement: state.protocol.agreement.artifact, listing, settlementId }), 3);
+  const evidence = published(delivery, 'SettlementEvidence', await signComponentArtifact({ evidenceVersion: '1', jobId, phase: 'deliver-storage-program', outcome: 'success', dacsSdkAuditSourceHash: 'd'.repeat(64),
+    deliverableContentHash: contentHash(report.artifact), deliverableAnchor: { kind: 'storage-program', locator: deliverable }, observedAt: START }, ARTIFACT_SEPARATORS.SettlementEvidence,
+  { algorithm: 'ed25519', signer: seller.claim, sign: (bytes) => seller.signBytes(bytes) }), 4);
+  // The seller sends each signed CREATE as its JSON text.
+  const pending = { status: 'payment-evidenced', settlementId, evidenceAddress: payment, evidenceHash: paid.ref.contentHash, signedProjection: JSON.stringify(paid.signedProjection), delivery: { status: 'pending' } };
+  return { paid, report, evidence, pending, ready: { ...pending, publicSignedCreates: { [deliverable]: JSON.stringify(report.signedProjection), [delivery]: JSON.stringify(evidence.signedProjection) },
+    delivery: { status: 'delivery-ready', fulfilmentId: `TEST-fulfilment-${jobId}`, logicalAddress: deliverable, contentHash: report.ref.contentHash, evidenceHash: evidence.ref.contentHash, anchorReceipt: report.receipt } } };
+}
+
+/** A purchase whose payment is verified and whose seller was not asked for the delivery, with the recovery row that `prepare` saves. */
+async function paidWorld(t) {
+  const world = await sellerComposition(t), w = await enabledApp(t, world), order = await world.order(await world.buyer()), { accountId, wallet } = order.buyer;
+  await world.handedOff(order);
+  const txHash = await world.pay(order, 'included');
+  world.resolve = () => undefined;
+  await world.facade.reportWalletResult({ ...order.args, txHash });
+  world.resolve = null;
+  saveRow(w.h, { operationId: order.id, accountId, wallet: wallet.address });
+  assert.equal(world.row(order).status, 'settled_verified');
+  const seller = await deliveryOf(world, order);
+  // The chain shows the evidence of the payment, and the delivery once `shows` is called.
+  world.readEvidence = async () => ({ disposition: 'present', ref: seller.paid.ref, receipt: seller.paid.receipt, signedProjection: seller.paid.signedProjection });
+  const shows = () => Object.assign(world, { readDeliverable: async () => seller.report, readDeliveryEvidence: async () => seller.evidence });
+  Object.assign(world, { readDeliverable: NOT_SHOWN, readDeliveryEvidence: NOT_SHOWN });
+  const links = { restartApp: () => w.restart(), relinkBuyer() {
+    world.unlink(order.buyer);
+    world.accounts.linkWallet({ accountId, address: wallet.address, challengeId: 'TEST-relink' });
+  } };
+  return { world, w, order, seller, shows, link: (restart) => newLink(links, restart), restart: () => w.restart() };
+}
+
+const changed = (before = {}, after = {}) => Object.keys({ ...before, ...after }).filter((name) => canonicalize(before[name] ?? null) !== canonicalize(after[name] ?? null)).sort();
+const tables = (w) => Object.fromEntries(JSON.parse(databaseRows(w.h.app.db)));
+
+/**
+ * One plain check through the page's route while the seller answers `answer`. Asserts that it asks the wallet for nothing, sends the
+ * node reads only and changes nothing but the record of the delivery on the purchase, beside new events of that purchase. Resolves
+ * the seller requests with the saved protocol state after it.
+ */
+async function check({ world, w, order }, answer) {
+  const before = tables(w), row = world.row(order), wallet = () => [w.captured.walletRequests.length, w.captured.bridges.reduce((n, { requestWallets }) => n + requestWallets, 0)], asked = wallet();
+  world.answer = () => ({ status: 200, answer });
+  world.forget();
+  w.asked.length = 0;
+  const { status, body } = await postJson(w.h, `/portal/api/purchase/${order.id}/protocol/recheck`, { token: order.args.token });
+  assert.deepEqual([status, body.status, body.poll?.pending ?? false], [200, 'settled_verified', false], JSON.stringify(body));
+  assert.deepEqual([wallet(), world.forbidden], [asked, []], 'the wallet is asked for no signature');
+  assert.ok(w.asked.length > 0);
+  assert.deepEqual([w.asked.filter((message) => !NODE_READS.has(message)), w.node.writes], [[], []], 'the node gets reads only');
+  const now = tables(w), after = world.row(order), { state: { protocol: was } } = row, { state: { protocol } } = after, saved = before.operation_events.length;
+  assert.deepEqual([changed(before, now), changed(row, after).filter((name) => name !== 'updatedAt'), changed(row.state, after.state)], [['operation_events', 'operations'], ['state'], ['protocol']]);
+  assert.deepEqual(changed(was, protocol).filter((name) => !RECORD.includes(name)), [], 'only the record of the delivery changes');
+  assert.ok(changed(was.sessionBegin, protocol.sessionBegin).every((name) => name === 'approvalSnapshot'), 'the approved session stays');
+  assert.deepEqual([now.operation_events.slice(0, saved), [...new Set(now.operation_events.slice(saved).map((event) => event.operation_id))]], [before.operation_events, [order.id]]);
+  const sent = world.sends.map(({ origin, path, parsed }) => [origin, path, parsed.body.route]), [{ parsed } = {}] = world.sends;
+  // The command carries the capability and the delegation saved when the session began, and no signature made for it.
+  if (parsed) assert.deepEqual([Object.keys(parsed).sort(), parsed.delegation, parsed.capability], [['body', 'bodyHash', 'capability', 'delegation', 'requestId', 'scope'], was.sessionDelegation, was.sessionCommandCapability.token]);
+  return { sent, protocol };
+}
+
+test('after the same wallet is linked again a plain check asks the seller for the delivery and saves it, with no signature and no write', async (t) => {
+  await t.test('without a restart', async (t) => {
+    const paid = await paidWorld(t), { seller, world } = paid;
+    await paid.link();
+    world.clock += 31 * MINUTE;
+    const late = await check(paid, seller.pending);
+    assert.deepEqual([late.sent, ...unasked(late.protocol)], [[], ...UNASKED], 'the seller is asked within the time of the approval only');
+    world.clock = START;
+    const pending = await check(paid, seller.pending);
+    assert.deepEqual([pending.sent, pending.protocol.stage, pending.protocol.delivery ?? null], [[COMMAND], 'payment-evidenced', null]);
+    paid.shows();
+    const saved = await check(paid, seller.ready);
+    assert.deepEqual([saved.sent, saved.protocol.stage, saved.protocol.delivery.report], [[COMMAND], 'delivered', seller.report.artifact]);
+    const again = await check(paid, seller.ready);
+    assert.deepEqual([again.sent, again.protocol.stage, again.protocol.delivery], [[], 'delivered', saved.protocol.delivery], 'the seller is not asked for what is saved');
+  });
+  await t.test('and a restart after its answer', async (t) => {
+    const paid = await paidWorld(t), { seller } = paid;
+    await paid.link();
+    const answered = await check(paid, seller.ready);
+    assert.deepEqual([answered.sent, answered.protocol.delivery ?? null], [[COMMAND], null], 'the chain does not show the delivery yet');
+    await paid.restart();
+    paid.shows();
+    const saved = await check(paid, seller.ready);
+    assert.deepEqual([saved.sent, saved.protocol.stage, saved.protocol.delivery.report], [[], 'delivered', seller.report.artifact], 'the saved answer is read back from the chain');
+    const again = await check(paid, seller.ready);
+    assert.deepEqual([again.sent, again.protocol.stage, again.protocol.delivery], [[], 'delivered', saved.protocol.delivery]);
+  });
+  await t.test('and a restart before the seller was asked', async (t) => {
+    const paid = await paidWorld(t), { seller } = paid;
+    await paid.link('after');
+    paid.shows();
+    for (const time of ['first', 'second']) {
+      const { sent, protocol } = await check(paid, seller.ready);
+      assert.deepEqual([sent, ...unasked(protocol)], [[], ...UNASKED], `${time} check: ${ONE_CONNECTION}`);
+    }
+  });
+});
+
+test('a restart before the seller was asked has the same outcome on an unchanged wallet link', async (t) => {
+  const paid = await paidWorld(t), { seller, world, w } = paid, read = () => w.h.logs.map((line) => JSON.parse(line)).filter(({ event }) => event === 'purchase_restart_readback');
+  world.answer = () => ({ status: 200, answer: seller.ready });
+  world.forget();
+  await paid.restart();
+  paid.shows();
+  await until(() => read().length > 0);
+  assert.deepEqual(world.sends, []);
+  const { sent, protocol } = await check(paid, seller.ready);
+  assert.deepEqual([sent, ...unasked(protocol)], [[], ...UNASKED], ONE_CONNECTION);
+});

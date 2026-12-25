@@ -40,8 +40,9 @@ the withdrawal. From the chat (`cancel_wallet_handoff`), behind the purchase hol
 a buyer can cancel a held purchase whose saved state is exactly what `prepare`
 leaves, or whose handed-out payment stopped before signing (see the section on the cancel after a restart).
 And after a new link of the same wallet two actions pass, as without a hold
-(see the section on a new wallet link). None of these signs or sends anything. There is no operator
-release.
+(see the section on a new wallet link). None of these signs anything with a wallet or sends anything
+to the chain. The check of a paid purchase may ask the seller for the delivery (same section).
+There is no operator release.
 While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
 actions after `prepare`, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
 refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
@@ -86,6 +87,15 @@ no pause. When the readback after a restart ends the hold of a purchase whose wa
 delivery to the plain check of the page and logs the refusal once, at level info.
 
 Neither changes the recovery row or a hold. A purchase whose payment was handed out stays as it is and is only read.
+
+The plain check signs nothing with the wallet and sends nothing to the chain. It reads the node, and it may ask the seller
+for the delivery: one HTTPS request with the hash of the payment, the capability that the seller issued for the session and
+the delegation that the wallet signed when the session began. This server adds no signature; the seller signs its answer.
+The seller is asked while no final delivery is saved, with a new request as long as its answer is that the delivery is
+pending, and only within the time of the purchase's approval and over the node connection that the approval was given on.
+A restart opens a new connection. From then on, with or without a new link, a check asks the seller nothing: an answer saved
+before the restart is read back from the chain and the delivery saved, and without one the purchase stays paid with no
+delivery saved. Once the delivery is saved, a check reads the chain and asks the seller for nothing.
 
 ## Cancel after a restart
 
