@@ -165,3 +165,37 @@ test('portal shows a busy-before-sign sentence only for embedded testnet-tp1 bus
   assert.ok(locked.log.includes('This payment may have been sent.'), locked.log);
   assert.ok(!locked.text.includes('Your wallet was locked.'), locked.text);
 });
+
+test('get_purchase_status omits the open-payment hold sentence only when cancelled with no saved coordinates', async (t) => {
+  const h = await startHarness();
+  t.after(() => h.close());
+  const user = await linkedUser(h);
+  const { services: { ops, accounts } } = h.app;
+  const accountId = accounts.walletOwner(user.wallet.address);
+  const mk = (key, status) => {
+    const { operation } = ops.createIdempotent(purchaseArgs(h, user, { key, jobId: `job-${key}` }));
+    if (status !== operation.status) ops.transition(operation.id, operation.status, status, { data: {} });
+    return ops.get(accountId, operation.id);
+  };
+  const cancelledNoCoords = mk('n19-cancel-none', 'cancelled');
+  const cancelledWithCoords = mk('n19-cancel-coords', 'cancelled');
+  const openNoCoords = mk('n19-open-none', 'agreement_pending');
+  const coordsById = new Map([[cancelledWithCoords.id, { expectedNonce: 1, reportedTxHash: null, verifiedAt: null, observation: null }]]);
+  const server = createMcpServerFactory({
+    config: { publicOrigin: h.origin },
+    services: {
+      accounts: { resolveFromToken: () => ({ id: accountId }) }, ops,
+      purchases: {
+        status: (_acc, id) => ({ operation: ops.get(accountId, id), approval: null, approvalUrl: null, coordinates: coordsById.get(id) ?? null, history: ops.history(id), recoveryHeld: true }),
+        portalEvidence: () => ({ protocol: { stage: 'agreement-signing', layers: LAYERS } }),
+      },
+    },
+    logger: { info() {}, error() {} },
+  })();
+  t.after(() => server.close());
+  const SENTENCE = 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.';
+  const get = async (id) => (await server._registeredTools.get_purchase_status.handler({ operationId: id }, makeAuth())).structuredContent.next;
+  assert.ok(!(await get(cancelledNoCoords.id)).includes(SENTENCE), 'cancelled with no coordinates omits the sentence');
+  assert.ok((await get(cancelledWithCoords.id)).includes(SENTENCE), 'cancelled with saved coordinates keeps the sentence');
+  assert.ok((await get(openNoCoords.id)).includes(SENTENCE), 'non-cancelled with no coordinates keeps the sentence');
+});

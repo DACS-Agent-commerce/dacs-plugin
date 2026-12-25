@@ -546,7 +546,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       };
       out.next += lockedText(r.operation);
       // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
-      if (out.recoveryHeld) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
+      if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
     }));
 
