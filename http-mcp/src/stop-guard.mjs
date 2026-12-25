@@ -23,6 +23,8 @@ const CLOSED = [...CLOSED_PURCHASE_STATUSES].filter((status) => status !== 'sett
 const MAY_HAVE_RUN_OUT = new Set(['expired', 'agreement_pending', 'awaiting_approval']);
 // How many purchases that may have run out one status asks about, the longest paused first. /health has no sign-in, so its reads are bounded.
 const MOST_ASKED = 50;
+// How many purchases found finished via `shownAs` are remembered in memory, so later status reads move on to the next ones.
+const MOST_REMEMBERED = 1000;
 
 export class WritesStopped extends OperationError {
   constructor(code = 'writes_stopped', details) {
@@ -52,7 +54,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   if (typeof stopped !== 'function') throw new TypeError('stop guard requires a synchronous stopped callback');
   const markerPath = join(dataDir, MARKER_NAME);
   let unrecorded = false, stopsSeen = 0;
-  const observed = new Map();
+  const observed = new Map(), finished = new Map();
   const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
   const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
@@ -65,7 +67,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
   // The saved pauses without those of purchases that are finished: closed, or paid with every protocol step done and the buyer's copy
   // read back. A purchase whose saved text cannot be read is not finished.
-  const pauses = db.prepare(`SELECT s.operation_id, s.observed_at, o.account_id, o.status
+  const pauses = db.prepare(`SELECT s.operation_id, s.observed_at, o.account_id, o.status, o.updated_at
     FROM stop_suspensions s LEFT JOIN operations o ON o.id = s.operation_id
     WHERE CASE WHEN o.status IN (${CLOSED}) THEN 0
       WHEN o.status IS NOT 'settled_verified' OR NOT json_valid(o.terms) OR NOT json_valid(o.state) THEN 1
@@ -105,7 +107,10 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     } catch (error) { return failCommit(error); }
   }
   function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}) {
-    if (operationId) observed.set(operationId, (observed.get(operationId) ?? 0) + 1);
+    if (operationId) {
+      observed.set(operationId, (observed.get(operationId) ?? 0) + 1);
+      finished.delete(operationId);
+    }
     const at = isoNow();
     let exists, existingIds = null;
     try {
@@ -210,17 +215,35 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   function status({ shownAs = null } = {}) {
     const stoppedFlag = stoppedNow(), marker = markerPresent();
     let asked = 0;
-    const counts = ({ operation_id: operationId, account_id: accountId, status: saved }) => {
+    const cacheKey = ({ observed_at: at, status: saved, updated_at: updated }) => `${at}\0${saved}\0${updated ?? ''}`;
+    const counts = (row) => {
+      const { operation_id: operationId, account_id: accountId, status: saved } = row;
       if (operationId === '*') return stoppedFlag || marker;
-      if (!MAY_HAVE_RUN_OUT.has(saved) || !shownAs || asked >= MOST_ASKED) return true;
+      if (!MAY_HAVE_RUN_OUT.has(saved) || !shownAs) return true;
+      const key = cacheKey(row);
+      if (finished.get(operationId) === key) return false;
+      if (asked >= MOST_ASKED) return true;
       asked++;
       try {
         const shown = shownAs({ accountId, operationId, status: saved });
-        return !shown || !hasEnded(shown) || Boolean(shown.outcomeUnknown);
-      } catch { return true; }
+        if (!shown || !hasEnded(shown) || Boolean(shown.outcomeUnknown)) {
+          finished.delete(operationId);
+          return true;
+        }
+        finished.delete(operationId);
+        finished.set(operationId, key);
+        while (finished.size > MOST_REMEMBERED) finished.delete(finished.keys().next().value);
+        return false;
+      } catch {
+        finished.delete(operationId);
+        return true;
+      }
     };
     try {
-      const rows = pauses.all().filter(counts);
+      const allRows = pauses.all();
+      const liveIds = new Set(allRows.map((row) => row.operation_id));
+      for (const id of finished.keys()) if (!liveIds.has(id)) finished.delete(id);
+      const rows = allRows.filter(counts);
       return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded && !marker, since: rows[0]?.observed_at ?? null, purchases: rows.filter((row) => row.operation_id !== '*').length } };
     } catch {
       return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };

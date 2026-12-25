@@ -106,6 +106,77 @@ test('one status looks at no more than 50 purchases that may have run out, the l
   assert.deepEqual(asked, Array.from({ length: 50 }, (_, i) => `p${i}`));
 });
 
+test('purchases found finished are not asked about again, so 120 abandoned purchases leave an open one visible at any place until it ends', (t) => {
+  for (const place of [0, 60, 120]) {
+    const { db, guard } = world(t).server(), at = (i) => new Date(Date.parse(AT) + i * 1000).toISOString();
+    const insert = db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')");
+    let open = true;
+    for (let i = 0; i <= 120; i++) {
+      const id = i === place ? 'open' : `abandoned-${i < place ? i : i - 1}`;
+      seed(db, id, { status: i === place ? 'agreement_pending' : ['expired', 'agreement_pending', 'awaiting_approval'][i % 3] });
+      insert.run(id, at(i));
+    }
+    const calls = [];
+    const shownAs = ({ operationId }) => {
+      calls.push(operationId);
+      return { status: operationId === 'open' && open ? 'agreement_pending' : 'expired' };
+    };
+    const askedEver = new Set();
+    let last;
+    for (let round = 0; round < 5; round++) {
+      calls.length = 0;
+      last = guard.status({ shownAs });
+      assert.ok(calls.length <= 50, `place ${place} round ${round}: asked ${calls.length}`);
+      for (const id of calls) {
+        if (id !== 'open') {
+          assert.equal(askedEver.has(id), false, `place ${place} round ${round}: re-asked finished ${id}`);
+          askedEver.add(id);
+        }
+      }
+      assert.ok(last.suspension.since !== null, `place ${place} round ${round}: since must stay set while open`);
+      assert.ok(last.suspension.purchases >= 1, `place ${place} round ${round}`);
+    }
+    assert.deepEqual(last, { writes: 'open', suspension: { acknowledged: true, since: at(place), purchases: 1 } }, `place ${place}`);
+    assert.equal(askedEver.size, 120, `place ${place}`);
+
+    // Once the open purchase ends, since becomes null and finished purchases stay skipped.
+    open = false;
+    calls.length = 0;
+    assert.deepEqual(guard.status({ shownAs }), { writes: 'open', suspension: { acknowledged: true, since: null, purchases: 0 } }, `place ${place} ended`);
+    assert.deepEqual(calls, ['open'], `place ${place} ended`);
+
+    calls.length = 0;
+    assert.deepEqual(guard.status({ shownAs }), { writes: 'open', suspension: { acknowledged: true, since: null, purchases: 0 } }, `place ${place} settled`);
+    assert.deepEqual(calls, [], `place ${place} settled`);
+  }
+});
+
+test('a finished purchase is checked again when its pause is renewed or its saved row changes', (t) => {
+  const { db, guard } = world(t).server();
+  seed(db, 'p', { status: 'agreement_pending' });
+  guard.commitObservation({ operationId: 'p' });
+  const asked = [];
+  let ended = true;
+  const shownAs = ({ operationId }) => { asked.push(operationId); return { status: ended ? 'expired' : 'agreement_pending' }; };
+  assert.deepEqual(guard.status({ shownAs }).suspension, { acknowledged: true, since: null, purchases: 0 });
+  assert.deepEqual(asked, ['p']);
+  assert.deepEqual(guard.status({ shownAs }).suspension, { acknowledged: true, since: null, purchases: 0 });
+  assert.deepEqual(asked, ['p']);
+
+  // Renewed pause row invalidates the remembered entry.
+  ended = false;
+  db.prepare('UPDATE stop_suspensions SET observed_at = ? WHERE operation_id = ?').run(LATER, 'p');
+  assert.deepEqual(guard.status({ shownAs }).suspension, { acknowledged: true, since: LATER, purchases: 1 });
+  assert.deepEqual(asked, ['p', 'p']);
+
+  // Ending it again caches it, then updating operations.updated_at invalidates it.
+  ended = true;
+  assert.deepEqual(guard.status({ shownAs }).suspension, { acknowledged: true, since: null, purchases: 0 });
+  db.prepare('UPDATE operations SET updated_at = ? WHERE id = ?').run(LATER, 'p');
+  assert.deepEqual(guard.status({ shownAs }).suspension, { acknowledged: true, since: null, purchases: 0 });
+  assert.equal(asked.length, 4);
+});
+
 test('a paid purchase without protocol steps counts as finished, and one whose saved text cannot be read does not', (t) => {
   const { db, guard } = world(t).server();
   seed(db, 'plain', { status: 'settled_verified', terms: {} });
