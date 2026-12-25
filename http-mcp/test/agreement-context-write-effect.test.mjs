@@ -68,7 +68,7 @@ test('devnet Agreement context: any provider failure, before or after its first 
     assert.deepEqual([o.status, o.state.protocol.stage, o.state.protocol.planned], ['agreement_pending', 'identity', undefined]);
     assert.deepEqual([last.step, last.outcome], ['agreement-context', 'indeterminate']);
     assert.match(last.reason, reason);
-    assert.equal(out.message, `the operator Agreement context is indeterminate (${last.reason}); no Agreement was planned or signed`);
+    assert.equal(out.message, 'The Agreement context is indeterminate; no Agreement was planned or signed.');
     return last.reason;
   };
 
@@ -143,7 +143,7 @@ test('a provider cannot mark its own Agreement-context failure as not written, w
     assert.deepEqual([out.status, out.error], [409, 'agreement_context_held'], `${label}: ${JSON.stringify(out)}`);
     const o = h.app.services.ops.get(account, p.operationId), last = o.state.protocol.attempts.at(-1);
     assert.deepEqual([o.status, o.state.protocol.stage, o.state.protocol.planned, last.step], ['agreement_pending', 'identity', undefined, 'agreement-context'], label);
-    assert.equal(out.message, `the operator Agreement context is ${last.outcome} (${last.reason}); no Agreement was planned or signed`, label);
+    assert.equal(out.message, `The Agreement context is ${last.outcome}; no Agreement was planned or signed.`, label);
     assert.equal(Object.hasOwn(last, 'written'), false, label);
     ids.push(p.operationId);
   }
@@ -221,7 +221,7 @@ async function expectUnreadableHeld(t, h, setProvider, listingId, cases = UNREAD
     assert.deepEqual([calls, out.status, out.error], [1, 409, 'agreement_context_held'], `${label}: ${JSON.stringify(out)}`);
     const o = h.app.services.ops.get(account, p.operationId), last = o.state.protocol.attempts.at(-1);
     assert.deepEqual([o.status, o.state.protocol.stage, o.state.protocol.planned, last?.step], ['agreement_pending', 'identity', undefined, 'agreement-context'], label);
-    assert.equal(out.message, `the operator Agreement context is ${last.outcome} (${last.reason}); no Agreement was planned or signed`, label);
+    assert.equal(out.message, `The Agreement context is ${last.outcome}; no Agreement was planned or signed.`, label);
     assert.equal(Object.hasOwn(last, 'written'), false, label);
     if (provider.outcome) assert.equal(last.outcome, provider.outcome, label);
     ids.push(p.operationId);

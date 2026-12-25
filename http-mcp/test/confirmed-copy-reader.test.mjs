@@ -75,6 +75,37 @@ test('a second read that fails while the session is current and nothing was abor
   assert.equal(calls.body, 1);
 });
 
+test('a payment settles from its copy only once the result of its block is recorded, and an answer in another form is unverified', async (t) => {
+  const { s, hash } = await landed(t), PENDING = { status: 'pending', reason: 'the result of the block that includes this payment is not recorded yet' };
+  const included = (extra = {}) => ({ state: 'included', blockNumber: 1, ...extra }), open = { checkedThroughBlock: 1, resultCommittedInBlock: null }, done = { checkedThroughBlock: 2, resultCommittedInBlock: 2 };
+  const ask = async (answer, reads) => (await buildChainReader(s, { transactionStatus: async () => answer, ...(reads && { reads }) })).reader.observePurchaseTransfer(hash);
+  const { calls, reads } = watched();
+  assert.deepEqual([await ask(included(open), reads), calls.body], [PENDING, 0]);
+  for (const extra of [{}, { checkedThroughBlock: 1 }, done, { ...done, checkedThroughBlock: 9 }]) assert.equal((await ask(included(extra))).sourceDisposition, 'included', JSON.stringify(extra));
+  for (const answer of [null, 'included', [], {}, { state: 'unknown' }, { ...included(done), state: 'pending' }, { ...included(done), blockNumber: 2 }, { ...included(), blockNumber: '1' }, included({ checkedThroughBlock: 0 }),
+    included({ resultCommittedInBlock: 2 }), included({ ...open, checkedThroughBlock: 2 }), included({ ...done, checkedThroughBlock: 1 }), included({ ...done, resultCommittedInBlock: 1 }),
+    included({ ...done, resultCommittedInBlock: 3, checkedThroughBlock: 3 }), included({ ...done, resultCommittedInBlock: undefined }), included({ ...done, note: 'TEST' })]) {
+    assert.deepEqual(await ask(answer), UNVERIFIED, JSON.stringify(answer));
+  }
+  const { reader } = await buildChainReader(s, { transactionStatus: async () => { throw new Error('the node did not answer'); } });
+  assert.deepEqual(await reader.observePurchaseTransfer(hash), UNVERIFIED);
+  await assert.rejects(buildChainReader(s, { transactionStatus: null }), TypeError);
+});
+
+test('a session that ends or an abort during the status read throws its own error, and the transaction is not read', async (t) => {
+  const { s, hash } = await landed(t), ended = new Error('not found');
+  for (const fails of [false, true]) {
+    let current = true;
+    const stop = new AbortController(), gone = watched(), aborted = watched();
+    const answer = (act) => async () => { act(); if (fails) throw new Error('the connection has closed'); return { state: 'included', blockNumber: 1 }; };
+    const one = await buildChainReader(s, { reads: gone.reads, assertCurrent: () => { if (!current) throw ended; }, transactionStatus: answer(() => { current = false; }) });
+    await assert.rejects(one.reader.observePurchaseTransfer(hash), (error) => error === ended);
+    const two = await buildChainReader(s, { reads: aborted.reads, transactionStatus: answer(() => stop.abort(ended)) });
+    await assert.rejects(two.reader.observePurchaseTransfer(hash, { signal: stop.signal }), (error) => error === ended);
+    assert.deepEqual([gone.calls.body, aborted.calls.body], [0, 0]);
+  }
+});
+
 test('a copy reader of the database and the wallet finds each confirmed payment of that wallet by its hash, and none for another wallet or hash', async (t) => {
   const { s, p } = await landed(t), second = secondPurchase(s), { db } = s.w;
   const own = createConfirmedCopyReader({ db, wallet: s.wallet.address }), other = createConfirmedCopyReader({ db, wallet: OTHER_WALLET });
@@ -115,6 +146,31 @@ test('saved coordinates with another payer, nonce, payee or amount each give no 
     assert.equal(copy(hash), null, column);
     set.run(saved[column]);
     assert.deepEqual(copy(hash), p.tx, column);
+  }
+});
+
+test('a hash that another purchase with the same payer, nonce, payee and amount names gives no copy, except to the reader of its own purchase', async (t) => {
+  const { s, p, hash } = await landed(t), second = secondPurchase(s), { db } = s.w, wallet = s.wallet.address;
+  const copy = createConfirmedCopyReader({ db, wallet }), own = createConfirmedCopyReader({ db, wallet, operationId: 'purchase' }), { reader } = await buildChainReader(s);
+  const facts = db.prepare('SELECT from_address, expected_nonce, target, amount_os FROM write_coordinates WHERE operation_id=?').get('purchase');
+  const set = (values) => { for (const [column, value] of Object.entries(values)) assert.equal(db.prepare(`UPDATE write_coordinates SET ${column}=? WHERE operation_id=?`).run(value, second.id).changes, 1); };
+  set({ ...facts, reported_tx_hash: null });
+  assert.deepEqual(copy(hash), p.tx, 'the other purchase names no hash');
+  set({ reported_tx_hash: hash });
+  assert.deepEqual([copy(hash), await reader.observePurchaseTransfer(hash)], [null, NO_COPY]);
+  assert.deepEqual(own(hash), p.tx);
+  // The same two addresses in another form are still the same payer and payee.
+  for (const form of [(value) => value.replace(/^0x/, ''), (value) => `0x${value.replace(/^0x/, '').toUpperCase()}`]) {
+    set({ from_address: form(facts.from_address), target: form(facts.target) });
+    assert.equal(copy(hash), null);
+  }
+  set({ ...facts, reported_tx_hash: hash });
+  // One different fact tells the two apart, and the settlement then compares it with the purchase that asked.
+  for (const [column, value] of Object.entries({ from_address: OTHER_WALLET, expected_nonce: facts.expected_nonce + 1, target: wallet, amount_os: `${facts.amount_os}0`, reported_tx_hash: 'e'.repeat(64) })) {
+    set({ [column]: value });
+    assert.deepEqual(copy(hash), p.tx, column);
+    set({ ...facts, reported_tx_hash: hash });
+    assert.equal(copy(hash), null, column);
   }
 });
 
@@ -212,4 +268,19 @@ test('a negative zero is neither an amount nor a projected zero', () => {
   assert.deepEqual([osString(0), osString(-0), osString('0'), osString('-0'), osString(2), osString(-1), osString(0.5)], ['0', null, '0', null, '2000000000', null, null]);
   assert.equal(executedPaymentMatches({ amount: 0 }, { amount: '0' }, 'e'.repeat(64)), true);
   assert.equal(executedPaymentMatches({ amount: -0 }, { amount: '0' }, 'e'.repeat(64)), false);
+});
+
+test('a list does not match an object, and an own __proto__ member is compared as a key on each side', () => {
+  const hash = 'e'.repeat(64), withProto = (value) => JSON.parse(`{"__proto__":${JSON.stringify(value)}}`);
+  assert.equal(Object.hasOwn(withProto(1), '__proto__'), true);
+  assert.equal(executedPaymentMatches(['a'], { 0: 'a' }, hash), false);
+  assert.equal(executedPaymentMatches({ 0: 'a' }, ['a'], hash), false);
+  assert.equal(executedPaymentMatches([], {}, hash), false);
+  assert.equal(executedPaymentMatches({}, [], hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), {}, hash), false);
+  assert.equal(executedPaymentMatches({}, withProto(1), hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), { a: 1 }, hash), false);
+  assert.equal(executedPaymentMatches({ a: 1 }, withProto(1), hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), withProto(2), hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), withProto(1), hash), true);
 });

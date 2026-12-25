@@ -284,6 +284,28 @@ test('/report records passively for a suspended purchase after KILL removal and 
   assert.equal(world.calls[0][1].attachOnly, true);
 });
 
+test('a hash that was reported with a wallet error is not taken for this payment by the click after a stop', async (t) => {
+  const world = reportWorld(t), server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
+  t.after(() => server.close());
+  const post = (p, route, body) => postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body });
+  const withError = { txHash: HASH_2, walletError: 'TEST unknown', walletErrorCode: 'outcome_unknown' };
+  for (const [key, reports, expected] of [
+    ['error-only', [withError], ['protocolRecheck', undefined]],
+    ['alone-first', [{ txHash: HASH_1 }, withError], ['verifyDeal', HASH_1]],
+    ['alone-last', [withError, { txHash: HASH_1 }], ['verifyDeal', HASH_1]],
+    ['same-hash-again-alone', [withError, { txHash: HASH_2 }], ['verifyDeal', HASH_2]],
+  ]) {
+    const p = world.seed(key);
+    writeFileSync(kill, '');
+    for (const report of reports) assert.equal((await post(p, 'report', report)).status, 200, key);
+    assert.equal((await post(p, 'protocol/recheck', {})).body.error, 'writes_stopped', key);
+    rmSync(kill);
+    world.calls.length = 0;
+    assert.equal((await post(p, 'protocol/recheck', { resume: true })).status, 200, key);
+    assert.deepEqual(world.calls.map(([name, args]) => [name, args.txHash]), [expected], key);
+  }
+});
+
 const CHAIN = 'b'.repeat(64);
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'demos-testnet', chainIdentity: CHAIN, methods: ['sendTransaction'] };
 const LAYERS = { transfer: 'not-observed', dacsPurchase: 'not-evidenced', service: 'not-delivered', completedCopies: 'not-exchanged', humanAcceptance: 'not-recorded' };
@@ -493,13 +515,15 @@ test('the suspended row goes only when the client took the resumed call: a refus
     await savesReport(p, 'refused');
   });
 
-  await t.test('a refusal after a pending answer brings the row back, and the waiting page gets that refusal', async () => {
-    const p = await suspended('late'), held = gate();
+  await t.test('a refusal after a pending answer leaves the row as it was, and the waiting page gets that refusal', async () => {
+    const p = await suspended('late'), row = rowOf(p), held = gate();
     recheck = async () => { await held.opened; throw new OperationError('listing_not_transactable', 'TEST refused later'); };
-    assert.equal((await click(p)).body.poll.pending, true);
-    assert.equal(rowOf(p), undefined);
+    const pending = await click(p);
+    assert.deepEqual([pending.body.poll.pending, pending.body.writesSuspended, rowOf(p)], [true, false, row], 'the row stays saved while the client works, and the page can follow the work');
+    // A server that starts on the same database while the client works, or after a stop of this one, still finds the pause.
+    assert.equal(createStopGuard({ stopped: () => false, db: world.db, dataDir: world.dataDir }).isSuspended(p.id), true);
     held.open(); await settled();
-    assert.equal(rowOf(p)?.cause, 'resume_refused');
+    assert.deepEqual(rowOf(p), row, 'the same time, cause and route');
     assert.equal((await poll(p)).body.error, 'listing_not_transactable');
     assert.equal((await poll(p)).body.error, 'writes_suspended', 'no automatic check starts work of its own');
     await savesReport(p, 'late');
@@ -524,19 +548,42 @@ test('the suspended row goes only when the client took the resumed call: a refus
     await savesReport(p, 'held');
     world.held.add(p.id);
     verify = async (args) => { await held.opened; return { operation: world.purchases.portalOperation(args.operationId, p.token), verification: { outcome: 'readback_only' } }; };
-    assert.deepEqual([(await click(p)).body.poll.pending, rowOf(p)], [true, row]);
+    const pending = await click(p);
+    assert.deepEqual([pending.body.poll.pending, pending.body.writesSuspended, rowOf(p)], [true, true, row]);
     held.open(); await settled();
     assert.deepEqual([(await click(p)).body.verification, rowOf(p)], [{ outcome: 'readback_only' }, row]);
     await savesReport(p, 'held');
+  });
+
+  await t.test('a success after a pending answer removes the row once the client is done', async () => {
+    const p = await suspended('late-success'), row = rowOf(p), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.deepEqual([(await click(p)).body.poll.pending, rowOf(p)], [true, row]);
+    held.open(); await settled();
+    assert.equal(rowOf(p), undefined);
+    assert.deepEqual([(await poll(p)).body.poll.pending, world.stopGuard.isSuspended(p.id)], [false, false]);
   });
 
   await t.test('a stop recorded while the client works stays recorded after its success', async () => {
     const p = await suspended('again'), held = gate();
     recheck = async (args) => { await held.opened; return done(args); };
     assert.equal((await click(p)).body.poll.pending, true);
+    assert.equal(world.stopGuard.isSuspended(p.id), false);
     await stopAt(p);
+    assert.equal(world.stopGuard.isSuspended(p.id), true, 'the new stop counts at once');
     held.open(); await settled();
     assert.equal(rowOf(p)?.cause, 'stopped');
+  });
+
+  await t.test('a seller suspension noted while the client works counts at once, and the row stays as it was', async () => {
+    const p = await suspended('noted'), row = rowOf(p), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.equal((await click(p)).body.poll.pending, true);
+    assert.equal(world.stopGuard.isSuspended(p.id), false);
+    world.stopGuard.noteObserved({ operationId: p.id, cause: 'seller_stopped', route: 'protocol/recheck' });
+    assert.deepEqual([world.stopGuard.isSuspended(p.id), rowOf(p)], [true, row]);
+    held.open(); await settled();
+    assert.deepEqual([world.stopGuard.isSuspended(p.id), rowOf(p)], [true, row]);
   });
 
   await t.test('a stop that no other check saw keeps the row when the client succeeds', async () => {

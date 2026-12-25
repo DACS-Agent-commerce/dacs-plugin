@@ -153,8 +153,8 @@ its Start to the signed Agreement: `start`, `begin`, `delegation`,
 that is still open; the others need the current Start record with that step open,
 take at most one wallet signature and answer from the saved purchase. One request
 runs per purchase at a time, and the server sends none again by itself. While a
-`begin`, `delegation` or `sign` request of the purchase still runs, a new `start`
-is refused with the advice to try again shortly: the wallet is asked for nothing,
+`begin`, `delegation`, `presentation` or `sign` request of the purchase still
+runs, also after its page got the 202 below, a new `start` is refused with the advice to try again shortly: the wallet is asked for nothing,
 the older Start and a pause stay, and the next `start` after that request goes on.
 A purchase that is over, because it ended or a wallet fetched its CREATE request,
 is not refused this way: `start` answers how it ended or its recovery. A signed

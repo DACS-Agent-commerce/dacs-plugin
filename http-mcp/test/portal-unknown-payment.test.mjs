@@ -39,11 +39,11 @@ const UNCERTAIN = reportView('payment_uncertain', { verification: null, paymentS
 const AUTO_NOT_BROADCAST = autoView('payment_handoff', { outcome: 'not_broadcast', detail: 'buyer nonce unchanged since handoff' });
 const AUTO_HASH_REQUIRED = autoView('payment_uncertain', { outcome: 'hash_required' });
 
-// `status` is what the server answers from the report on, and `wallet` answers each request the page makes.
-function open({ status = 'payment_handoff', initial = 'approved', initialView = {}, handoffView = {}, evidence = NATIVE, wallet, report, recheck, profile = PINNED, ...options }) {
+// `status` is what the server answers from the report on, and `wallet` answers each request the page makes. `nonce` is the payment's.
+function open({ status = 'payment_handoff', initial = 'approved', initialView = {}, handoffView = {}, evidence = NATIVE, wallet, report, recheck, profile = PINNED, nonce = 7, ...options }) {
   const view = { evidence: { ...evidence.evidence, next: 'TEST-next' } };
   const h = portalHarness({ status: initial, ...view, ...initialView }, async (path, _body, enrich) => {
-    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...view, ...handoffView }), payload: enrich.payment({ nonce: 7 }) } };
+    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...view, ...handoffView }), payload: enrich.payment({ nonce }) } };
     if (path.endsWith('/report') && report) return report(_body, enrich);
     if ((path.endsWith('/auto/recheck') || path.endsWith('/protocol/recheck')) && recheck) return recheck(_body, enrich);
     return { ok: true, data: enrich({ status, ...view }) };
@@ -165,13 +165,14 @@ for (const auto of [false, true]) {
       arrange(w);
       // The page's requests are answered by the running wallet, not by a written answer.
       const wallet = ({ method }) => { methods.push(method); return w.send(); };
-      const h = open({ auto, shared, wallet });
+      // The page hands out the payment that this wallet sends, so both have one nonce.
+      const { nonce } = w.request.content, h = open({ auto, shared, wallet, nonce });
       await h.start();
       const [pay] = h.document.getElementById('flow').querySelectorAll('button').filter((button) => button.text === 'Send payment from wallet');
       await pay.fire('click');
       const { hash } = w.signed, posts = w.posts.length;
       checkWarning(h, true, hash);
-      assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: hash }, name);
+      assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce, txHash: hash }, name);
       await pay.fire('click');
       const later = open({ auto, shared, initial: 'payment_handoff', wallet });
       await later.start();

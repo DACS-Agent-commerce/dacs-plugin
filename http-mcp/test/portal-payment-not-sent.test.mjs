@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { portalHarness, tabStorage } from './helpers/portal-auto-harness.mjs';
 
 const PAGES = ['plain', 'hooked', 'auto-advance'];
-const TEXT = 'Nothing was paid. The payment was refused before it was sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: TEST.';
+const TEXT = 'Nothing was paid. The payment was not sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: TEST.';
 const OWN = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.';
 const STATUS = 'Payment status: unknown. Do not pay again.';
 const LINE = 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.';
