@@ -29,7 +29,8 @@ anything is issued or used up. Reading it stays possible. While the purchase cli
 suspension of the purchase, the three refuse with `seller_suspended` (409), use nothing up
 and leave a pause of the server as it is. While the server's signed relay couldn't be built,
 `prepare_purchase`, the challenge and the claim answer `not_configured` (503 on the two routes)
-before anything is saved or used up. The server's log names the code of the error only.
+before anything is saved or used up. The two routes do so too without an admission over that
+relay, since the claim could record no grant. The server's log names the code of the error only.
 Otherwise one app transaction consumes that challenge, changes `issued` to `claimed`,
 stores the capability hashes, and (with signed admission) records the CREATE relay
 grant; a grant refusal rolls the whole claim back (409

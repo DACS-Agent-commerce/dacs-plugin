@@ -164,9 +164,9 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (held()) fail('purchase_path_held');
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
   }
-  // Without the signed relay a wallet could fetch the request and never send it. Asked before anything is issued or used up.
+  // Without a relay grant a wallet could fetch the request and never send it. Asked before anything is issued or used up.
   function requireRelay() {
-    if (gates.relayMissing?.()) fail('not_configured');
+    if (gates.grantMissing?.()) fail('not_configured');
   }
   // The purchase keeps the wallet link it was prepared under, so a wallet linked again gets no request, capability or pass
   // for it. Asked first inside each transaction below. A delivery built without this gate does not ask.

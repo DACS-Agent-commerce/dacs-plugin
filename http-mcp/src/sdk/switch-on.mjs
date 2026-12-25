@@ -1254,7 +1254,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
-    recoveryHeld, relayMissing: () => relayMissing, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
+    recoveryHeld, grantMissing: () => grantMissing, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
     endRetired: purchase => endRetired({ ...purchase, ops, signedLane, now }), readRequestProof: id => fetchedRequest.readRequestProof(id),
     deliveryIdFor(id) {
       const row = rows.get(id);
@@ -1277,8 +1277,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const local = binding && owner.currentLocal();
   const admission = binding && { binding, currentLocal: owner.currentLocal };
   const closeViews = new Set();
-  // `relayMissing` is true once the signed relay couldn't be built. The app builds it, and the admission over it, before it listens.
-  let signedTransport, closing = false, relayMissing = false;
+  // `relayMissing` is true once the signed relay couldn't be built, and `grantMissing` also when the admission over it refused: a claim
+  // gets no grant then. The app builds both before it listens.
+  let signedTransport, closing = false, relayMissing = false, grantMissing = false;
   function currentBinding() {
     try {
       if (!closing && local && owner.currentLocal() === local) return { current: true, binding };
@@ -1300,15 +1301,18 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
 
   // Admission for the signed phases over `tp1Relay`'s registered transport and binding verdict. A missing or malformed
-  // relay, or an admission that refuses its inputs, gives null (logged by its code), so the signed phases stay refused. Without
-  // the relay a new purchase, a claim challenge and a claim are refused too.
+  // relay, or an admission that refuses its inputs, gives null (logged by its code), so the signed phases stay refused, and
+  // with them a claim challenge and a claim. Without the relay a new purchase is refused too.
   function createSignedAdmission({ tp1Relay }) {
     relayMissing = tp1Relay === null || typeof tp1Relay !== 'object' || !Object.isFrozen(tp1Relay) || typeof tp1Relay.nativeTransport !== 'object'
       || tp1Relay.nativeTransport === null || typeof tp1Relay.currentBinding !== 'function';
+    grantMissing = true;
     try {
       if (relayMissing) throw new TypeError('signed_relay_input_invalid');
-      return createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
+      const made = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
         currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, now });
+      grantMissing = false;
+      return made;
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       logger.warn('signed_relay_admission_unavailable', { code: error.message });

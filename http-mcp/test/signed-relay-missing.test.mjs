@@ -46,19 +46,22 @@ test('a relay without its transport prepares no purchase either', async t => {
   assert.equal(await w.saved(), before);
 });
 
-test('without the signed relay a challenge and a claim are refused and use nothing up, and the same challenge is good with it', async t => {
+test('without the signed relay or an admission over it a challenge and a claim are refused and use nothing up, and the same challenge is good with both', async t => {
   const { w } = await world(t), sdk = () => w.h.app.services.switchOn, buyer = await w.linkBuyer(), purchase = await strandedAgreement(w, buyer, { read: null }), start = bindStart(w, buyer, purchase);
   const challenge = await post(w, purchase, 'agreement-create/challenge', { start: start.id });
   assert.equal(challenge.http, 200, JSON.stringify(challenge));
   const claim = { challengeId: challenge.challengeId, signature: buyer.user.wallet.signHex(challenge.message), feeCeilingOs: challenge.delivery.feeCeilingOs };
-  assert.equal(sdk().createSignedAdmission({ tp1Relay: null }), null);
-  const before = await w.saved();
-  for (const [route, body] of [['challenge', { start: start.id }], ['claim', claim]]) {
-    const answer = await post(w, purchase, `agreement-create/${route}`, body);
-    assert.deepEqual([answer.http, answer.error, answer.request], [...REFUSED, undefined], route);
-    assert.equal(await w.saved(), before, `${route} saved nothing`);
+  const before = await w.saved(), { tp1Relay } = sdk();
+  // The admission takes no list as its transport.
+  for (const [name, given] of [['no relay', null], ['no admission', Object.freeze({ ...tp1Relay, nativeTransport: [] })]]) {
+    assert.equal(sdk().createSignedAdmission({ tp1Relay: given }), null);
+    for (const [route, body] of [['challenge', { start: start.id }], ['claim', claim]]) {
+      const answer = await post(w, purchase, `agreement-create/${route}`, body);
+      assert.deepEqual([answer.http, answer.error, answer.request], [...REFUSED, undefined], `${name}: ${route}`);
+      assert.equal(await w.saved(), before, `${name}: ${route} saved nothing`);
+    }
   }
-  assert.ok(sdk().createSignedAdmission({ tp1Relay: sdk().tp1Relay }));
+  assert.ok(sdk().createSignedAdmission({ tp1Relay }));
   const answer = await post(w, purchase, 'agreement-create/claim', claim);
   assert.deepEqual([answer.http, answer.delivery.state], [200, 'claimed']);
 });
