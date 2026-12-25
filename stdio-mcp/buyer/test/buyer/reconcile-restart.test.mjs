@@ -273,7 +273,7 @@ const worker = fileURLToPath(new URL('./unsent-worker.mjs', import.meta.url));
 /** A purchase that ended before its anchor was tried, with `bindAnchor` after the anchor was bound. `release` asks the real lane to free both stages. */
 async function unsent(t, {bindAnchor = false} = {}) {
   const w = await world(t), id = await w.buy('ended', {committed: false, bindAnchor});
-  if (bindAnchor) await w.edit(document => { document.entries[id].agreementAnchor = 'approved'; });
+  await w.edit(document => { document.entries[id].agreementAnchor = 'approved'; });
   assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
   const {revision} = w.saved();
   w.unsent = asked => ({operation: w.readers.operation(asked), history: w.readers.history(asked), approval1: {purchaseId: asked, operationId: asked, closed: true, revision}});
@@ -378,18 +378,23 @@ test('a stage that may have been sent stays held, also with the open rows of an 
   for (const [name, cut, change, answer, step] of [
     ['the wallet has records of a send', 'intents', sent, undefined, ANCHOR_OPEN],
     ['the same, and the ledger released the stage', 'anchor', sent, undefined, ANCHOR_OPEN],
-    ['the journal calls the payment issued', 'intents', (w, id) => w.setPayment(id, 'issued'), 'pending', PAYMENT_OPEN],
+    ['the journal calls the payment issued', 'intents', (w, id) => w.setPayment(id, 'issued'), 'pending', UNMATCHED],
   ]) {
-    const {w, id, killedAt, release} = await unsent(t, {bindAnchor: true});
-    await change(w, id);
+    const {w, id, killedAt, release} = await unsent(t, {bindAnchor: true}), isIssued = answer === 'pending';
+    // No release begins once the journal calls the payment issued, so that is saved after the kill.
+    if (!isIssued) await change(w, id);
     killedAt(cut);
     await w.start();
+    if (isIssued) await change(w, id);
     await w.run();
     const before = w.bytes();
     assert.deepEqual([await w.run({purchaseId: id}), w.gate(id), w.bytes()], [answer, UNMATCHED, before], name);
-    // The repeat ends the mismatch. What the full run found about the stage still holds the purchase.
-    await release();
+    // The repeat ends the mismatch, and what the full run found about the stage still holds the purchase. With a payment that the journal
+    // calls issued the repeat is refused, so the open rows hold it.
+    if (isIssued) await assert.rejects(release(), {code: 'purchase_release_unproven'}, name);
+    else await release();
     assert.deepEqual([await w.run({purchaseId: id}), w.gate(id)], [answer, step], name);
+    if (isIssued) assert.deepEqual(w.bytes(), before, name);
   }
 });
 

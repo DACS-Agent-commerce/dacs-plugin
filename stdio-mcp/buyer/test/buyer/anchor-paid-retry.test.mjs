@@ -56,6 +56,35 @@ test('a new block while the anchor page is open asks the buyer again with a fres
       assertUnsent(run, 'approval_card_invalid');
       assert.deepEqual(stepsOf(run.world), { ...ONCE, claims: 0, requests: 0 });
     },
+    async 'the fresh preview has another receiver or other storage content'(t) {
+      for (const [name, field] of [['another receiver', 'storageAddress'], ['other storage content', 'exactStorageBytes']]) await t.test(name, async t => {
+        const run = await runStart(t, { onAnchor: onFirst(newBlock), before(world) {
+          let previews = 0;
+          world.on('bridgeWallet.preparePaidWrite', async run => {
+            const made = await run(), content = structuredClone(made.content), was = content.content[field];
+            if (previews++ === 0) return made;
+            // One character differs, and everything else of the preview is the client's own.
+            content.content[field] = was.slice(0, -1) + (was.endsWith('0') ? '1' : '0');
+            return { ...made, content };
+          });
+        } });
+        assert.equal(run.world.count('bridgeWallet.preparePaidWrite'), 2);
+        assertUnsent(run, 'approval_card_invalid');
+        assert.deepEqual(stepsOf(run.world), { ...ONCE, claims: 0, requests: 0 });
+      });
+    },
+    async 'the approval reads as issued'(t) {
+      // From the first refused permit on, the journal says that this CREATE was given out.
+      const run = await runStart(t, { onAnchor: onFirst(newBlock), before(world) {
+        world.on('journal.approvalView', run => {
+          const view = structuredClone(run()), slot = view.useIntents[world.newest().id]?.['1:anchor-create'];
+          if (slot && world.count(PERMIT)) slot.writeState = 'issued';
+          return view;
+        });
+      } });
+      assertHeld(run, { code: 'paid_approval_stale', writeState: 'approved' });
+      assert.deepEqual([stepsOf(run.world), run.world.count('bridgeWallet.preparePaidWrite'), sentOf(run.effects)], [{ ...ONCE, claims: 0, requests: 0 }, 1, NOTHING]);
+    },
     async 'the saved request cannot be read back'(t) {
       const run = await runStart(t, { onAnchor: onFirst(newBlock), before(world) { world.on('guard.retained', () => { throw coded('approval_write_unknown'); }); } });
       assertHeld(run, { code: 'paid_approval_stale', writeState: 'approved' });

@@ -1795,6 +1795,14 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/reservation-lane.mjs",
       "kind": "computed-member-read",
+      "detail": "entries[purchaseId]?.[write]",
+      "count": 1,
+      "reason": "state of one of the two paid writes, 'agreementAnchor' or 'payment', in the saved row of one purchase; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
       "detail": "ids[n]",
       "count": 3,
       "reason": "id or key of one of the two paid stages, by its position"
@@ -1846,6 +1854,14 @@
       "detail": "stages[stage]",
       "count": 4,
       "reason": "saved row or amounts of one of the two paid stages"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[purchaseId]",
+      "count": 1,
+      "reason": "saved approval, renewal or slot of one purchase, looked up by its id; the value is data read from the journal"
     },
     {
       "plugin": "stdio-mcp",
