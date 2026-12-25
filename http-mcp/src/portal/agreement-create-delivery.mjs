@@ -164,6 +164,10 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (held()) fail('purchase_path_held');
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
   }
+  // Without the signed relay a wallet could fetch the request and never send it. Asked before anything is issued or used up.
+  function requireRelay() {
+    if (gates.relayMissing?.()) fail('not_configured');
+  }
   // The purchase keeps the wallet link it was prepared under, so a wallet linked again gets no request, capability or pass
   // for it. Asked first inside each transaction below. A delivery built without this gate does not ask.
   function requireLink(operationId) {
@@ -173,9 +177,10 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function requireUnsuspended(operation) {
     if (operation && JSON.parse(operation.state).protocol?.sellerSuspension) fail('seller_suspended');
   }
-  // Asked before a claim challenge is issued and a pause is lifted, for a request that is claimed too: a held purchase, then a
-  // changed link, then a suspension.
+  // Asked before a claim challenge is issued and a pause is lifted, for a request that is claimed too: a missing signed relay, then
+  // a held purchase, a changed link and a suspension.
   function checkChallenge(operationId) {
+    requireRelay();
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
     requireLink(operationId);
     requireUnsuspended(purchase.get(operationId));
@@ -282,6 +287,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     });
   }
   function claim({ operationId, start, consume, mintRelay }) {
+    requireRelay();
     requireOpen(operationId);
     return transaction(db, () => {
       requireLink(operationId);

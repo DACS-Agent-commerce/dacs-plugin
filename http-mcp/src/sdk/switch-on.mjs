@@ -1099,6 +1099,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   function admitBuyer(name, args) {
     if (!startupResult.ok) throw refused();
     if (!closePayment) throw new OperationError('not_configured', 'this server cannot close a stopped payment, so no purchase can start', { part: 'closePayment' });
+    if (name === 'prepare' && relayMissing) throw new OperationError('not_configured', 'this server cannot take a signed request from a wallet, so no purchase can start', { part: 'signedRelay' });
     if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
       throw new OperationError('invalid_request', 'a purchase id is required');
     }
@@ -1253,7 +1254,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
-    recoveryHeld, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
+    recoveryHeld, relayMissing: () => relayMissing, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
     endRetired: purchase => endRetired({ ...purchase, ops, signedLane, now }), readRequestProof: id => fetchedRequest.readRequestProof(id),
     deliveryIdFor(id) {
       const row = rows.get(id);
@@ -1276,7 +1277,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const local = binding && owner.currentLocal();
   const admission = binding && { binding, currentLocal: owner.currentLocal };
   const closeViews = new Set();
-  let signedTransport, closing = false;
+  // `relayMissing` is true once the signed relay or its admission couldn't be built. The app builds both before it listens.
+  let signedTransport, closing = false, relayMissing = false;
   function currentBinding() {
     try {
       if (!closing && local && owner.currentLocal() === local) return { current: true, binding };
@@ -1290,19 +1292,27 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const relay = await purchaseClientNamespace.createKeylessSignedRelayTransport({ admission, owner, journal, stopped, feeCeilingOs });
       signedTransport = relay.nativeTransport;
       return Object.freeze({ nativeTransport: signedTransport, currentBinding });
-    } catch { return null; }
+    } catch (error) {
+      // The code alone: the text of an error can hold an address or a key, and so can a code that is long or no word.
+      logger.warn('signed_relay_unavailable', { cause: /^\w{1,40}$/.test(error?.code ?? '') ? error.code : 'unknown' });
+      return null;
+    }
   }
 
   // Admission for the signed phases over `tp1Relay`'s registered transport and binding verdict. A missing or malformed
-  // relay, or an admission that refuses its inputs, gives null (logged by its code), so the signed phases stay refused.
+  // relay, or an admission that refuses its inputs, gives null (logged by its code), so the signed phases stay refused, and with
+  // them a new purchase, a claim challenge and a claim.
   function createSignedAdmission({ tp1Relay }) {
     try {
       if (tp1Relay === null || typeof tp1Relay !== 'object' || !Object.isFrozen(tp1Relay) || typeof tp1Relay.nativeTransport !== 'object'
         || tp1Relay.nativeTransport === null || typeof tp1Relay.currentBinding !== 'function') throw new TypeError('signed_relay_input_invalid');
-      return createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
+      const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
         currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, now });
+      relayMissing = false;
+      return admission;
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
+      relayMissing = true;
       logger.warn('signed_relay_admission_unavailable', { code: error.message });
       return null;
     }
