@@ -96,7 +96,8 @@ function nodeAnswer({ method, url, body, headers }, state) {
   }
   if (message === 'getParticipantEnrollmentProof') {
     if (data?.version !== 1) return null;
-    const { version: _version, ...request } = data;
+    const request = { ...data };
+    delete request.version;
     state.proofs.push(request);
     return ['getParticipantEnrollmentProof', signEnrollmentAnswer({ request, block: state.enrollBlock })];
   }

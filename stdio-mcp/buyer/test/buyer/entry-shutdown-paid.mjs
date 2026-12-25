@@ -408,7 +408,7 @@ async function runApprovalLeg(scope, { decline = false } = {}) {
   await pageResponse.text();
 
   const before = readSavedRecords(keystoreRealPath);
-  let approveAfterCloseStatus = null, declineStatus = null, end = null;
+  let approveAfterCloseStatus = null, declineStatus = null, end;
   if (!decline) {
     child.endInput();
     end = await child.end();
