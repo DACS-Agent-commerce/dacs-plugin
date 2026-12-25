@@ -116,7 +116,11 @@ async function checkRenderedPage(view, label, expectedState, { expectWayOut = fa
   if (expectedState === 'pending-retirement') {
     assert.match(alert, /withdrawal check/i, `${label}: explains pending withdrawal check`);
   }
-  if (expectWayOut) {
+  if (expectedState === 'retired') {
+    assert.match(alert, /can no longer be included\./, `${label}: says that the request is over`);
+    assert.doesNotMatch(alert, WAY_OUT, `${label}: needs no other transaction`);
+    assert.doesNotMatch(alert, MAY_HAVE_SIGNED, `${label}: does not call it open`);
+  } else if (expectWayOut) {
     assert.match(alert, WAY_OUT, `${label}: explains nonce way out`);
   } else {
     assert.doesNotMatch(alert, WAY_OUT, `${label}: does not point to another transaction`);
@@ -231,6 +235,7 @@ test('purchase view reports canProveUnused as a boolean from unsignedRequest, an
   await checkRenderedPage(viewOf(null, true), 'canProveUnused true with another wallet', 'claimed', { expectWayOut: true, connectedAddress: '0x' + '9'.repeat(64) });
   await checkRenderedPage(viewOf(null, false), 'canProveUnused false', 'claimed', { expectWayOut: false, connectedAddress: '0x' + '9'.repeat(64) });
   await checkRenderedPage(viewOf(null), 'canProveUnused absent (older server)', 'claimed', { expectWayOut: false });
+  await checkRenderedPage(viewOf('retired', false), 'retired request', 'retired');
 
   const w = await releaseWorld(t, { settings: { intentApproval: 'on' } });
   const buyer = await w.linkBuyer(), fetched = await fetchedPurchase(w, buyer);

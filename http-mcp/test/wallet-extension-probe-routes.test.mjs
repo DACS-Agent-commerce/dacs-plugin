@@ -64,7 +64,7 @@ const legacy = {
   // A hash is reported in its bare form, and a full record of reports leaves it to be given again.
   // A click that meets a changed purchase draws it again once, and a wallet that was busy before it was asked to sign is named as the reason.
   // A fetched Agreement request hides the sign button and shows its server state and how to move on.
-  'portal.js': '4ad35e6ac00aac646c8b973dec894aa1c4e468a7049ee0c4fdcfdac37700e5ca',
+  'portal.js': 'f440573ef15786fce70263e9ffdb028b0712b64bc5d77db58de57a6896827107',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

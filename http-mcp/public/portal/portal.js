@@ -1151,7 +1151,7 @@ async function purchaseFlow(id) {
           : view.delivery.retirement === 'pending-retirement'
             ? ' A withdrawal check for that request is still waiting.'
             : '';
-        const nextStep = view.delivery.canProveUnused === true
+        const nextStep = view.delivery.retirement === 'retired' ? 'Check this page again.' : view.delivery.canProveUnused === true
           ? `Another transaction from ${buyerWallet} uses up the account number of that request; after it, check this page again.`
           : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
         nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet already fetched the Agreement request for this purchase.${retirementNote} Nothing new is offered to sign here. ${nextStep}`));
