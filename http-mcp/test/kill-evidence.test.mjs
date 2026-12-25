@@ -548,7 +548,8 @@ test('the suspended row goes only when the client took the resumed call: a refus
     await savesReport(p, 'held');
     world.held.add(p.id);
     verify = async (args) => { await held.opened; return { operation: world.purchases.portalOperation(args.operationId, p.token), verification: { outcome: 'readback_only' } }; };
-    assert.deepEqual([(await click(p)).body.poll.pending, rowOf(p)], [true, row]);
+    const pending = await click(p);
+    assert.deepEqual([pending.body.poll.pending, pending.body.writesSuspended, rowOf(p)], [true, true, row]);
     held.open(); await settled();
     assert.deepEqual([(await click(p)).body.verification, rowOf(p)], [{ outcome: 'readback_only' }, row]);
     await savesReport(p, 'held');
@@ -567,9 +568,22 @@ test('the suspended row goes only when the client took the resumed call: a refus
     const p = await suspended('again'), held = gate();
     recheck = async (args) => { await held.opened; return done(args); };
     assert.equal((await click(p)).body.poll.pending, true);
+    assert.equal(world.stopGuard.isSuspended(p.id), false);
     await stopAt(p);
+    assert.equal(world.stopGuard.isSuspended(p.id), true, 'the new stop counts at once');
     held.open(); await settled();
     assert.equal(rowOf(p)?.cause, 'stopped');
+  });
+
+  await t.test('a seller suspension noted while the client works counts at once, and the row stays as it was', async () => {
+    const p = await suspended('noted'), row = rowOf(p), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.equal((await click(p)).body.poll.pending, true);
+    assert.equal(world.stopGuard.isSuspended(p.id), false);
+    world.stopGuard.noteObserved({ operationId: p.id, cause: 'seller_stopped', route: 'protocol/recheck' });
+    assert.deepEqual([world.stopGuard.isSuspended(p.id), rowOf(p)], [true, row]);
+    held.open(); await settled();
+    assert.deepEqual([world.stopGuard.isSuspended(p.id), rowOf(p)], [true, row]);
   });
 
   await t.test('a stop that no other check saw keeps the row when the client succeeds', async () => {

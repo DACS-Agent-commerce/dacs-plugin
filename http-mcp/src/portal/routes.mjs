@@ -770,7 +770,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         onlyRead = result.verification?.outcome === 'readback_only' && !isEnded(result.operation);
         took = !onlyRead && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
-      } finally { if (took) resume?.taken(); else if (resuming && !onlyRead) resume?.kept(); resume?.ended(); resuming = false; }
+      } finally { resume?.ended(); if (took) resume?.taken(); else if (resuming && !onlyRead) resume?.kept(); resuming = false; }
     };
     // An automatic poll may collect what a click started. Only one that starts work of its own needs a purchase without a row.
     const work = () => {

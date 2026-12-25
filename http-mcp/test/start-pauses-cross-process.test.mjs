@@ -101,6 +101,31 @@ test('a stop that another server meets during a click renews the pause row, so t
   assert.equal(s.readRow('renewed'), null);
 });
 
+test('a click that is refused after another click removed the pause row saves a pause again', (t) => {
+  const s = setup(t);
+  s.seed('removed');
+  s.guardA.commitObservation({ operationId: 'removed', route: 'handoff', cause: 'stopped' });
+  const refused = s.guardA.beginResume({ operationId: 'removed', route: 'protocol/recheck' });
+  s.guardB.beginResume({ operationId: 'removed', route: 'agreement/sign' }).taken();
+  assert.equal(s.readRow('removed'), null);
+  refused.kept();
+  assert.deepEqual(s.readRow('removed'), { operation_id: 'removed', observed_at: '2026-12-01T10:00:00.000Z', cause: 'resume_refused', route: 'protocol/recheck' });
+});
+
+test('a click whose purchase met a stop since it began lets no poll pass', (t) => {
+  const s = setup(t);
+  s.seed('overtaken');
+  s.guardA.commitObservation({ operationId: 'overtaken', route: 'handoff', cause: 'stopped' });
+  const click = s.guardA.beginResume({ operationId: 'overtaken', route: 'protocol/recheck' });
+  click.started();
+  assert.equal(s.guardA.isSuspended('overtaken'), false);
+  click.ended();
+  assert.equal(s.guardA.isSuspended('overtaken'), true);
+  s.guardA.noteObserved({ operationId: 'overtaken', cause: 'seller_stopped', route: 'protocol/recheck' });
+  click.started();
+  assert.equal(s.guardA.isSuspended('overtaken'), true);
+});
+
 test('a seller suspension that is seen again renews no pause row, and saves one where none is', (t) => {
   const s = setup(t);
   s.seed('seen-again');
