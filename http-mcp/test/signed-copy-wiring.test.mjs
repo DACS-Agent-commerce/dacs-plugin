@@ -192,7 +192,7 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
   });
 });
 
-test('the restart read keeps the journal copy first when it matches, without asking the saved copy', async (t) => {
+test('the restart read keeps the journal copy first when it matches, without an unretained read', async (t) => {
   const p = await paidPurchase(t, { reported: false, retained: true });
   const seeded = seedConfirmedCopy(p);
   const { db, services } = p.w.h.app;
@@ -236,6 +236,74 @@ test('a restart with another account copy stays held without asking the node', a
   assert.equal(await p.restart(), 'no_signed_copy');
   assert.deepEqual(p.node.asked, []);
   assert.equal((await p.state()).blocked, true);
+});
+
+test('restart readback does not use the saved copy of another purchase of the same wallet when the lane names it without a known hash', async (t) => {
+  const p = await paidPurchase(t, { reported: false, retained: false });
+  const { db, services } = p.w.h.app;
+  const otherSigned = signedPayment({ wallet: p.buyer.user.wallet, payee: SELLER.address, amountOs: p.signed.content.amount, nonce: p.signed.content.nonce + 1 });
+  const otherOpId = 'pur_other-same-wallet-lane';
+  const baseOp = db.prepare('SELECT * FROM operations WHERE id = ?').get(p.operationId);
+  const baseCoords = db.prepare('SELECT * FROM write_coordinates WHERE operation_id = ?').get(p.operationId);
+  const insertRow = (table, row) => db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
+  insertRow('operations', { ...baseOp, id: otherOpId, idempotency_key: otherOpId, job_id: null, handoff_token_hash: sha256Hex(otherOpId), status: 'settled_verified' });
+  insertRow('write_coordinates', { ...baseCoords, operation_id: otherOpId, nonce_fence: otherSigned.content.nonce - 1, expected_nonce: otherSigned.content.nonce, verified_at: new Date().toISOString() });
+  seedConfirmedCopy(p, { tx: asConfirmed(otherSigned), operationId: otherOpId });
+  const binding = { network: services.switchOn.restartParts.chain.network, chainIdentity: services.switchOn.restartParts.chain.pinnedIdentity };
+  const otherLaneRow = { hash: otherSigned.hash, nonce: otherSigned.content.nonce, stage: 'observed', signedTransaction: structuredClone(otherSigned), networkBinding: binding };
+  await services.clientJournal.put(p.lane, otherLaneRow);
+  Object.assign(p.node, includedAnswers(otherSigned));
+
+  const baseParts = services.switchOn.restartParts;
+  const seenAllowUnretained = [];
+  let observed = null;
+  const holds = new Map([[p.operationId, 'recovery_readback_only']]);
+  const { check, due, close } = createRestartCheck({
+    parts: {
+      ...baseParts,
+      openSource: async () => {
+        const real = await baseParts.openSource();
+        const realReader = real.chainReader();
+        return {
+          ...real,
+          chainReader: () => ({
+            ...realReader,
+            observePassiveTransfer: async (hash, opts) => {
+              seenAllowUnretained.push({ hash, allowUnretained: opts?.allowUnretained });
+              return {
+                status: 'included',
+                execution: 'executed',
+                txHash: hash,
+                blockNumber: p.node.block.number,
+                includedAt: Date.now(),
+                nonce: otherSigned.content.nonce,
+                amountOs: otherSigned.content.amount,
+                payer: otherSigned.content.from,
+                payee: otherSigned.content.to,
+              };
+            },
+          }),
+        };
+      },
+      verifyDealOver: (stores) => async (request) => {
+        observed = await stores.chain.observePurchaseTransfer(request.txHash);
+        return baseParts.verifyDealOver(stores)(request);
+      },
+    },
+    db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: holds, deliver: async () => { p.deliveries.push(p.operationId); }, now: Date.now,
+  });
+  const outcome = await check(due()[0], new AbortController().signal);
+  await close();
+  assert.deepEqual(seenAllowUnretained, [{ hash: otherSigned.hash, allowUnretained: false }]);
+  assert.notEqual(observed?.status, 'included');
+  assert.notEqual(observed?.sourceDisposition, 'included');
+  assert.notEqual(outcome, 'verified');
+  const state = await p.state();
+  assert.equal(state.status, 'payment_handoff');
+  assert.equal(state.verified, false);
+  assert.equal(state.blocked, true);
+  assert.deepEqual(p.deliveries, []);
 });
 
 test('a restart with only the copy of another purchase of the same wallet stays held without asking the node', async (t) => {
