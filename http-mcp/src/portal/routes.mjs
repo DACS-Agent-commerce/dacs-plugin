@@ -434,7 +434,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const shown=purchases.portalEvidence(operation).protocol;
     return !shown?.notSaved&&(operation.status==='agreement_pending'?!operation.state?.protocol?.signatures:shown?.stage==='awaiting-countersignature'?!operation.state.protocol.bundle?.buyerSignature:['awaiting_approval','approved'].includes(operation.status));
   };
-  const deliveryView = operationId => { const retained = createDelivery?.forOperation(operationId); return retained ? savedStateView(retained, ['id', 'state', 'feeCeilingOs', 'retirement']) : null; };
+  const deliveryView = operationId => {
+    const retained = createDelivery?.forOperation(operationId);
+    if (!retained) return null;
+    const out = savedStateView(retained, ['id', 'state', 'feeCeilingOs', 'retirement']);
+    if (typeof createDelivery.unsignedRequest === 'function') {
+      try { out.canProveUnused = Boolean(createDelivery.unsignedRequest(operationId)); } catch { out.canProveUnused = false; }
+    }
+    return out;
+  };
   const shownAs = ({ accountId, id: operationId }, status) => shownPurchase?.({ accountId, operationId, status }) ?? { status };
   // Whether the purchase is over and nothing about it is open. One whose outcome is unknown keeps its pause.
   const isEnded = operation => hasEnded(operation) && !shownAs(operation, operation.status).outcomeUnknown;

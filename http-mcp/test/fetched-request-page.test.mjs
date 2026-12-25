@@ -21,13 +21,17 @@ const RELAY = { capability: 'R'.repeat(43), expiresAt: '2026-10-27T12:00:00.000Z
 const input = purchase(sameWireProfile), intent = await buildIntent(input);
 const PURCHASE = input.view.id, NONCE = 1;
 const WAY_OUT = /any other transaction from this wallet uses up the account number/i;
+const MAY_HAVE_SIGNED = /may have signed the request.*check this page again.*send no other transaction/i;
 const CHECK_AGAIN = /check this page again/i;
 
-const viewOf = (retirement = null) => ({
+const viewOf = (retirement = null, canProveUnused = undefined) => ({
   id: PURCHASE,
   status: 'agreement_pending',
   termsHash: input.view.termsHash,
-  delivery: { id: 'd'.repeat(22), state: 'claimed', feeCeilingOs: intent.fees.perWriteOs, retirement },
+  delivery: {
+    id: 'd'.repeat(22), state: 'claimed', feeCeilingOs: intent.fees.perWriteOs, retirement,
+    ...(canProveUnused !== undefined ? { canProveUnused } : {}),
+  },
   evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } },
   terms: structuredClone(input.view.terms),
 });
@@ -92,7 +96,7 @@ function stageWorld(over = {}) {
   return { posts, retireCalls, run, store, viewed };
 }
 
-async function checkRenderedPage(view, label, expectedState) {
+async function checkRenderedPage(view, label, expectedState, { expectWayOut = false } = {}) {
   const page = portalHarness(view, async () => ({ ok: true, data: {} }), { auto: false, fixture: { id: PURCHASE, terms: input.view.terms, termsHash: input.view.termsHash } });
   await page.start();
   const flow = page.document.getElementById('flow');
@@ -100,7 +104,12 @@ async function checkRenderedPage(view, label, expectedState) {
   assert.ok(flow.querySelector('button[id="dacs-recheck"]'), `${label}: re-check button present`);
   assert.ok(flow.text.includes(view.status), `${label}: shows server status`);
   assert.ok(flow.text.includes(expectedState), `${label}: shows ${expectedState}`);
-  assert.match(flow.text, WAY_OUT, `${label}: explains nonce way out`);
+  if (expectWayOut) {
+    assert.match(flow.text, WAY_OUT, `${label}: explains nonce way out`);
+  } else {
+    assert.doesNotMatch(flow.text, WAY_OUT, `${label}: does not point to another transaction`);
+    assert.match(flow.text, MAY_HAVE_SIGNED, `${label}: warns request may have been signed`);
+  }
   assert.match(flow.text, CHECK_AGAIN, `${label}: tells buyer to check again`);
   page.destroy();
 }
@@ -139,6 +148,30 @@ test('four ways a fetched request is not signed show the server state, the way o
   const rLostReport = await lostReport.run();
   assert.deepEqual([rLostReport.outcome, rLostReport.code, lostReport.retireCalls.length], ['refused', 'user_rejected', 1]);
   await checkRenderedPage(rLostReport.view, 'lost decline report', 'claimed');
+});
+
+test('purchase view reports canProveUnused as a boolean from unsignedRequest, and only true shows the nonce way out', async (t) => {
+  await checkRenderedPage(viewOf(null, true), 'canProveUnused true', 'claimed', { expectWayOut: true });
+  await checkRenderedPage(viewOf(null, false), 'canProveUnused false', 'claimed', { expectWayOut: false });
+  await checkRenderedPage(viewOf(null), 'canProveUnused absent (older server)', 'claimed', { expectWayOut: false });
+
+  const w = await releaseWorld(t, { settings: { intentApproval: 'on' } });
+  const buyer = await w.linkBuyer(), fetched = await fetchedPurchase(w, buyer);
+  const before = await post(w, fetched, 'view');
+  assert.equal(before.http, 200);
+  assert.equal(before.delivery.canProveUnused, true);
+  assert.equal(typeof before.delivery.canProveUnused, 'boolean');
+
+  // After a browser stage is recorded on the delivery, unsignedRequest returns null and the view says false.
+  const delivery = w.h.app.services.switchOn.delivery;
+  delivery.appendEvent({ deliveryId: fetched.claim.delivery.id, kind: 'browser-stage', body: { stage: 'broadcast-started', hash: 'ab'.repeat(32), nonce: fetched.planned } });
+  const afterStage = await post(w, fetched, 'view');
+  assert.equal(afterStage.http, 200);
+  assert.equal(afterStage.delivery.canProveUnused, false);
+  assert.equal(typeof afterStage.delivery.canProveUnused, 'boolean');
+  assert.equal(afterStage.delivery.requestHash, undefined);
+  assert.equal(afterStage.delivery.request, undefined);
+  assert.equal(afterStage.delivery.wallet, undefined);
 });
 
 async function retirePost(w, purchase, { token = purchase.token, capability = purchase.claim.journalCapability, body = { hash: null, history: [] } } = {}) {
