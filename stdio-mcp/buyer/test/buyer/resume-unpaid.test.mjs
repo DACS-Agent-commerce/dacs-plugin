@@ -54,7 +54,7 @@ test('a no to the continued payment ends the purchase like a no to the first cal
 });
 
 test('the question that was already asked is never asked again, and only this hold has its text', async t => {
-  assert.equal(APPROVAL_ASKED_HELD_TEXT, 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. This version cannot end the purchase yet, and its reserved amount stays reserved.');
+  assert.equal(APPROVAL_ASKED_HELD_TEXT, 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. This version cannot end the purchase yet.');
   const { world, id } = await open(t), driver = driverAs(world);
   world.on('service.issueApprovalChallenge', async () => { throw coded('rpc_unavailable'); });
   const asked = await resume(world, id, driver);

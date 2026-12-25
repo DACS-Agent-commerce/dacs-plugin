@@ -111,7 +111,7 @@ export const APPROVAL_TIME_HELD_TEXT = "This purchase is held because the progra
   + 'This version cannot end the purchase yet.';
 /** What a person reads when this process has asked for the payment and saved no answer. Only `resume` says it, and only for that hold. */
 export const APPROVAL_ASKED_HELD_TEXT = 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. '
-  + 'This version cannot end the purchase yet, and its reserved amount stays reserved.';
+  + 'This version cannot end the purchase yet.';
 
 /** Whether an approval is over by the clock. False also when one of its saved times is missing, in another form or after the clock. */
 function isApprovalOver(record, operation, now) {
