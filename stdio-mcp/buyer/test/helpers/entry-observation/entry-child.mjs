@@ -36,10 +36,10 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
   chmodSync(dir, 0o700);
   const preparedEnv = prepare ? await prepare(dir, baseEnv) : null;
   const env = { ...baseEnv, ...preparedEnv, ...extraEnv };
-  const sellerArgs = withSeller ? ['--import', sellerHook, '--import', purchaseDoubles] : [];
+  const preloads = ['--import', activationHook, '--import', clientHook, ...(withSeller ? ['--import', sellerHook, '--import', purchaseDoubles] : []),
+    '--import', observationHook, '--import', networkHook];
   const sellerEnv = withSeller && sellerDouble && sellerOrigin ? { DACS_TEST_SELLER_DOUBLE: sellerDouble, DACS_TEST_SELLER_ORIGIN: sellerOrigin } : {};
-  const child = spawn(process.execPath, ['--import', activationHook, '--import', clientHook, ...sellerArgs, '--import', observationHook, '--import', networkHook,
-    '--disable-warning=ExperimentalWarning', entry], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: 'test', ...env,
+  const child = spawn(process.execPath, [...preloads, '--disable-warning=ExperimentalWarning', entry], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: 'test', ...env,
     DACS_TEST_ENTRY_OBSERVATION: '1', DACS_TEST_ACTIVATION_FIXTURE: activation, DACS_TEST_NODE_DOUBLE: doubles.node, DACS_TEST_DIRECTORY_DOUBLE: doubles.directory,
     DACS_TEST_CLIENT_STATE_FILE: fileURLToPath(new URL('./dacs/purchase-admission-state.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))), ...sellerEnv, ...flags } });
   const seen = [], waiting = new Set(), client = new Client({ name: 'entry', version: '1' });
