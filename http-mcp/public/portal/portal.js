@@ -431,6 +431,7 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
       const empty = noted && await emptyHistory(checked, JSON.stringify(['pay', id, nonce]));
       proof.empty = !proof.blocked && empty && held && typeof code === 'string' && !NEVER_PROVES.test(code) && !findHash(res);
       proof.local = proof.empty && code !== 'busy';
+      proof.busyBeforeSign = proof.empty && walletSource === 'embedded' && checked?.isDacsEmbeddedWallet === true && res.data === null && code === 'busy';
       if (proof.local && proof.pending?.()) paymentNotes.clear(id);
     } else if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
     envelopeError(res);
@@ -1036,6 +1037,7 @@ async function purchaseFlow(id) {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
     const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
+      : unsent.walletBusy ? 'Your wallet was busy. It was not asked to sign this payment, and nothing was sent. You can try again on this page.'
       : `${fact}${terms} You can ask to cancel this purchase.`;
     return `${message} Keep your order number: ${id}.`;
   };
@@ -1304,7 +1306,7 @@ async function purchaseFlow(id) {
           if (server && !proof.local && proof.pending?.()) paymentNotes.clear(id);
           if ((proof.local || server) && !paymentNotes.read(id))
             // A report kept while writes are stopped or paused has no verification either, and says nothing about the terms.
-            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status };
+            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status, ...(proof.busyBeforeSign ? { walletBusy: true } : {}) };
         }
         render(reported);
         if (unsent && !unsent.ended) return;

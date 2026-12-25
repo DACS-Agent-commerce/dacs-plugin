@@ -132,3 +132,36 @@ test('get_account_status with SDK purchases off tells apart unknown-outcome and 
   assert.equal(byId.get(unknownOp.id), 'agreement_pending');
   assert.equal(byId.get(expiredOp.id), 'expired');
 });
+
+test('portal shows a busy-before-sign sentence only for embedded testnet-tp1 busy with null data, and keeps existing text otherwise', async () => {
+  const DOMAIN = { mode: 'public-chain-read', network: 'TEST', chainIdentity: 'b'.repeat(64) };
+  const PROFILE = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
+  const native = () => ({ evidence: { protocol: { stage: 'agreement-anchored', nativePayment: {} }, next: 'TEST-next' } });
+  const history = () => ({ success: true, data: { lane: '["pay","TEST",7]', hash: null, records: [] } });
+  const runCase = async ({ walletCode, data, walletSource = 'embedded' }) => {
+    const h = portalHarness({ status: 'approved', ...native() }, async (path, _body, enrich) => {
+      if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...native() }), payload: enrich.payment({ nonce: 7 }) } };
+      if (path.endsWith('/report')) return { ok: true, data: enrich({ status: 'payment_handoff', ...native(), verification: { outcome: 'no_transaction_reported' } }) };
+      return { ok: true, data: enrich({ status: 'approved', ...native() }) };
+    }, { page: 'plain', auto: false, pageSdk: true, domain: DOMAIN, profile: PROFILE });
+    h.context.fakeProvider.request = async ({ method }) => (method === 'readEffectHistory' ? history() : { success: false, data, error: { code: walletCode, message: `TEST ${walletCode}` } });
+    if (walletSource === 'extension') h.context.fakeProvider.isDacsEmbeddedWallet = false;
+    await h.start();
+    await h.document.getElementById('flow').querySelectorAll('button').find((b) => b.text === 'Send payment from wallet').fire('click');
+    return { text: h.document.getElementById('flow').text, log: h.document.getElementById('log').text };
+  };
+
+  const busyNull = await runCase({ walletCode: 'busy', data: null });
+  assert.ok(busyNull.text.includes('Your wallet was busy. It was not asked to sign this payment, and nothing was sent. You can try again on this page. Keep your order number: TEST.'), busyNull.text);
+
+  const busyWithData = await runCase({ walletCode: 'busy', data: { lane: '["pay","TEST",7]', state: 'held' } });
+  assert.ok(busyWithData.text.includes('Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), busyWithData.text);
+  assert.ok(!busyWithData.text.includes('Your wallet was busy.'), busyWithData.text);
+
+  const rejected = await runCase({ walletCode: 'user_rejected', data: null });
+  assert.ok(rejected.text.includes('Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), rejected.text);
+
+  const locked = await runCase({ walletCode: 'locked', data: null });
+  assert.ok(locked.log.includes('This payment may have been sent.'), locked.log);
+  assert.ok(!locked.text.includes('Your wallet was locked.'), locked.text);
+});
