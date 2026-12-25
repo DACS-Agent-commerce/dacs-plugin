@@ -227,6 +227,7 @@ export class ConfirmationGate {
       this.failures++;
       if (e.attempts >= MAX_ATTEMPTS) {
         this.entries.delete(preparedId);
+        this.revokePage(preparedId);
         throw new ConfirmError('wrong confirmation code; attempts exhausted, the action is void', true);
       }
       throw new ConfirmError(`wrong confirmation code (${MAX_ATTEMPTS - e.attempts} attempt(s) left)`, false);
