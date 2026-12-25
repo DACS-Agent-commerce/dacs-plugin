@@ -697,6 +697,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   /** What only continuing a saved purchase needs. `isCreator` says whether this process created the purchase; no other one is ever added. */
   const createdHere = new Set(), resuming = Object.freeze({
     reconciliation, isStopped, isCreator: purchaseId => createdHere.has(purchaseId),
+    async whilePaying(purchaseId, run) { paying.add(purchaseId); try { return await run(); } finally { paying.delete(purchaseId); } },
     requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
   });
   const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday, resuming });
