@@ -955,6 +955,21 @@ function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
     && anchorFeesMatch(c.transaction_fee, debit, postFork, Boolean(txHash)) && c.transaction_fee.rpc_address === null;
 }
 
+const signatureShape = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
+/** The form in which the SDK signs `plan`, with the widest value of each field that only the signature settles, to measure it before it is signed. */
+export function widestSignedAnchor(plan, debit, address, postFork) {
+  const amt = (os) => (postFork ? os.toString() : Number(os / OS_PER_DEM)), { content } = plan.transaction;
+  const gcr_edits = [
+    { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(plan.storageFeeOs) },
+    { type: 'storageProgram', target: plan.storageAddress, isRollback: false, txhash: '',
+      context: { operation: 'CREATE_STORAGE_PROGRAM', sender: address, data: { variables: JSON.parse(plan.exactCreate), metadata: content.data[1].metadata } } },
+    { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(SDK_GAS_OS) },
+    { type: 'nonce', operation: 'add', isRollback: false, account: address, txhash: '', amount: 1 },
+  ];
+  return { ...plan.transaction, hash: '0'.repeat(64), signature: signatureShape, content: { ...content, amount: amt(0n), from_ed25519_address: address, gcr_edits, reference_block: Number.MAX_SAFE_INTEGER,
+    transaction_fee: { network_fee: amt(debit.networkFeeOs), rpc_fee: amt(debit.rpcFeeOs), additional_fee: amt(0n), rpc_address: null } } };
+}
+
 // What a transaction signature covers follows the configured node's own
 // getNetworkInfo answer: the bare hash while its signatureDomain fork is
 // inactive or absent, "demos-tx:v1:<chainId>:<hash>" once it is active. An answer that
@@ -1435,7 +1450,6 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   const review = pin ? ' The external security review is on hold.' : '';
   const maxWriteOs = 50n * OS_PER_DEM;
   const maxSignedBytes = 1_048_576;
-  const signatureShape = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
   async function transactionConsent(operationId, plan, debit, address, transaction) {
     if (!pin) return null;
     const create = plan.kind === DEVNET_AGREEMENT_STORAGE_KIND;
@@ -1816,17 +1830,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       // Read before the wallet saves that signing starts, so a failed read leaves the purchase usable.
       if (pin) await checkNonceLane();
       if (usingBound) {
-        const amt = (v) => (postFork ? v.toString() : Number(v));
-        const gcr_edits = [
-          { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(plan.storageFeeOs) },
-          { type: 'storageProgram', target: plan.storageAddress, isRollback: false, txhash: '',
-            context: { operation: 'CREATE_STORAGE_PROGRAM', sender: address, data: { variables: JSON.parse(plan.exactCreate), metadata: plan.transaction.content.data[1].metadata } } },
-          { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(SDK_GAS_OS) },
-          { type: 'nonce', operation: 'add', isRollback: false, account: address, txhash: '', amount: 1 },
-        ];
-        const content = { ...plan.transaction.content, amount: amt(0n), from_ed25519_address: address, gcr_edits,
-          transaction_fee: { network_fee: amt(debit.networkFeeOs), rpc_fee: amt(debit.rpcFeeOs), additional_fee: amt(0n), rpc_address: null } };
-        const fit = checkEnvelope({ ...plan.transaction, content, hash: '0'.repeat(64), signature: signatureShape });
+        const fit = checkEnvelope(widestSignedAnchor(plan, debit, address, postFork));
         if (fit !== true) throw new EmbeddedWalletError(fit, fit === 'agreement_too_large'
           ? 'This Agreement is too large to send. Nothing was signed or sent.'
           : 'The wallet has no room to save this order. Nothing was signed or sent.');
