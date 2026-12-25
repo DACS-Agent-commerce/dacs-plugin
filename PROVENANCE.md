@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1221 (verbatim 366, edited 242, changed here 127, added 486).
+Files: 1222 (verbatim 366, edited 242, changed here 127, added 487).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -208,6 +208,7 @@ Files: 1221 (verbatim 366, edited 242, changed here 127, added 486).
 | `http-mcp/test/approval-withdrawal.test.mjs` | `d270007f16b8746928edc6b5d36600ba47dde058` | added: check the withdrawal against a restart, a begin, an approval and a payment |
 | `http-mcp/test/begin-admission.test.mjs` | `e6fa8fd17aafa2515a87ac1f23b946848f92b341` | added: check what the begin step of a Start reserves, sends and refuses, also over the mounted routes and after a restart; then changed here: check the stop directly before the reservation of a begin step |
 | `http-mcp/test/browser/mcp-ui-host.browser.test.mjs` | `25076f91e4d68d9d765a94a590f86f3a71b98d7b` | added: browser module-load smoke and initialization timeout/rejection checks for the MCP UI host fixture |
+| `http-mcp/test/browser/tp1-agreement-create.browser.test.mjs` | `5631025e3b1b07f509fa9c47e73b7b027ac1e735` | added: real-browser IndexedDB tests for committing, reading back, guarding and removing the Agreement CREATE delivery descriptor |
 | `http-mcp/test/browser/tp1-intent.test.mjs` | `7bcc02612a71b405cbc2670d14f5dadf86e538a7` | added: page tests of step-by-step signing and of the Start with a known and an unknown wallet profile; then changed here: boot profile read race and failed read cases; then changed here: with purchases off no signing step reaches the wallet |
 | `http-mcp/test/browser/wallet-before-lease.browser.test.mjs` | `f9627ad1456efa9389674698b001e4c676eb8953` | added: browser test that a payment's changed fee or nonce ends before its lease; then changed here: a fee or nonce that changes while the lease is asked for gets no signature; then changed here: check that approval-window fee or nonce changes stop before relay bind |
 | `http-mcp/test/browser/wallet-kept-signature.browser.test.mjs` | `f0940e57e29fa962f9969c3ba0f88ce661094869` | added: checks in a real browser that a kept signature goes out once more after a page load and from a second tab, and is made once |
