@@ -14,6 +14,7 @@ import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-
 import {addBinding, addIntent, keptRequest, replaceReapprovalRound} from '../../src/approval-records.mjs';
 import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journal.mjs';
 import {anchorCreateCard, consumeApprovedSelection, createPageApproval, paymentWriteCard, renewedApprovalCard} from '../../src/page.mjs';
+import {disableUsedStorages} from '../helpers/async-storages.mjs';
 import {approvalsOf, completed, filesOf, fillTo, finish, idOf} from './approval-archive-child.mjs';
 import {
   BUYER_ADDRESS, claimedAs, CREATE_COST, createWorld, DEM, everyPaid, makePurchase, MESSAGE_KINDS, MIDNIGHT, MINUTE, newPurchaseId, NOW, PAID_KINDS, paidStep,
@@ -2710,7 +2711,11 @@ async function printMarks(images) {
 }
 
 if (process.argv[2] === 'marks') await printMarks(JSON.parse(process.argv[3]));
-else if (process.argv[2] === 'rows') serveRows(rows[process.env.DACS_TEST_ACTIVATION_FIXTURE]);
+else if (process.argv[2] === 'rows') serveRows(rows[process.env.DACS_TEST_ACTIVATION_FIXTURE].map(({title, run}) => ({title, run(t) {
+  // The rows before this one are done.
+  disableUsedStorages();
+  return run(t);
+}})));
 else for (const [activation, list] of Object.entries(rows)) describe(`with the ${activation} activation`, () => {
   let child;
   before(async () => { child = await startRows(import.meta.url, activation); });

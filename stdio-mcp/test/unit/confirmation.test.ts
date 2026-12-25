@@ -146,6 +146,61 @@ test('a revocation failure does not break page approval or expiry', async (t) =>
   assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['page'], ['expiring']]);
 });
 
+test('exhausting confirmation code attempts closes the approval page', async (t) => {
+  const approval = new ApprovalServer();
+  t.mock.method(approval, 'register', async () => 'http://127.0.0.1/a/test-placeholder');
+  const revoke = t.mock.method(approval, 'revoke');
+  const gate = new ConfirmationGate([{ name: 'test', deliver: async () => true }], 60_000, new SecretGuard(), Date.now, approval);
+
+  await gate.issue('exhausted', 'digest', 'Confirm', []);
+  assert.throws(() => gate.verify('exhausted', '0000-0000', 'digest'), /2 attempt\(s\) left/);
+  assert.throws(() => gate.verify('exhausted', 'AAAA-AAAA', 'digest'), /1 attempt\(s\) left/);
+  assert.equal(revoke.mock.callCount(), 0);
+  assert.throws(() => gate.verify('exhausted', 'BBBB-BBBB', 'digest'), /attempts exhausted/);
+  assert.equal(gate.has('exhausted'), false);
+  assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['exhausted']]);
+});
+
+test('a revocation failure on exhausted attempts still removes the entry and keeps the error', async (t) => {
+  const approval = new RevokeThrowsApproval();
+  t.mock.method(approval, 'register', async () => 'http://127.0.0.1/a/test-placeholder');
+  const revoke = t.mock.method(approval, 'revoke');
+  const gate = new ConfirmationGate([{ name: 'test', deliver: async () => true }], 60_000, new SecretGuard(), Date.now, approval);
+
+  await gate.issue('exhausted-throw', 'digest', 'Confirm', []);
+  assert.throws(() => gate.verify('exhausted-throw', '0000-0000', 'digest'), /2 attempt\(s\) left/);
+  assert.throws(() => gate.verify('exhausted-throw', 'AAAA-AAAA', 'digest'), /1 attempt\(s\) left/);
+  assert.throws(() => gate.verify('exhausted-throw', 'BBBB-BBBB', 'digest'), /attempts exhausted/);
+  assert.equal(gate.has('exhausted-throw'), false);
+  assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['exhausted-throw']]);
+});
+
+for (const stage of ['approval registration', 'approval URL guard'] as const) {
+  test(`issueInteractive revokes the approval page on ${stage} failure and keeps the error`, async (t) => {
+    const failure = new Error(`interactive ${stage} failed`);
+    const approval = new RevokeThrowsApproval();
+    const guard = new SecretGuard();
+    const card = { headline: 'Confirm', rows: [] as Array<[string, string]>, digest: 'digest' };
+    t.mock.method(approval, 'register', async () => {
+      if (stage === 'approval registration') throw failure;
+      return 'http://127.0.0.1/a/interactive-placeholder';
+    });
+    const revoke = t.mock.method(approval, 'revoke');
+    t.mock.method(guard, 'register', (value) => {
+      if (value === 'interactive-placeholder') throw failure;
+    });
+    const channel = { name: 'test', deliver: t.mock.fn(async () => true) };
+    const gate = new ConfirmationGate([channel], 60_000, guard, Date.now, approval);
+
+    await assert.rejects(
+      gate.issueInteractive('interactive-fail', 'Confirm', [], card, { onApprove: async () => ({}) }),
+      (error: unknown) => error === failure,
+    );
+    assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['interactive-fail']]);
+    assert.equal(channel.deliver.mock.callCount(), 0);
+  });
+}
+
 test('approval during registration sees the pending entry', async (t) => {
   const approval = new ApprovalServer();
   const decision = t.mock.method(approval, 'setDecisionHandler');

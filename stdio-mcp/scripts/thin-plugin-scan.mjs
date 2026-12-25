@@ -101,10 +101,25 @@ export function createModuleScanner(context) {
   const computedCallableRead = n => ts.isElementAccessExpression(n) && computedKey(n) && !usedAsData(outerOf(n)) && !calledDirectly(outerOf(n));
   const exportTarget = x => { x = unparen(x); return (ts.isIdentifier(x) && ['exports', 'globalThis', 'global', 'self', 'window'].includes(x.text)) || (ts.isPropertyAccessExpression(x) && ts.isIdentifier(x.expression) && x.expression.text === 'module' && x.name.text === 'exports'); };
   const globalObject = x => { x = unparen(x); return ts.isIdentifier(x) && ['globalThis', 'global', 'self', 'window'].includes(x.text); };
+  const literalMemberName = x => {
+    if (ts.isPropertyAccessExpression(x)) return x.name.text;
+    if (ts.isElementAccessExpression(x) && ts.isStringLiteralLike(x.argumentExpression)) return x.argumentExpression.text;
+    return null;
+  };
+  const isProcess = x => {
+    x = unparen(x);
+    return (ts.isIdentifier(x) && x.text === 'process')
+      || ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && globalObject(x.expression) && literalMemberName(x) === 'process');
+  };
   // eval/Function count wherever they are read as a value (bare, aliased, comma, or as a
   // member of the global object), not only when called by their bare name. A key the scanner cannot
   // read (globalThis[key]) can name them too, so any read of the global object through one counts.
+  // Reading getBuiltinModule (or a non-literal key) off process without calling it directly counts too.
   const reflectiveRead = n => {
+    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && isProcess(n.expression) && !calledDirectly(outerOf(n))) {
+      if (literalMemberName(n) === 'getBuiltinModule') return true;
+      if (ts.isElementAccessExpression(n) && computedKey(n) && !usedAsData(outerOf(n), true)) return true;
+    }
     if (ts.isElementAccessExpression(n)) return globalObject(n.expression) && (ts.isStringLiteralLike(n.argumentExpression) ? ['eval', 'Function'].includes(n.argumentExpression.text) : computedKey(n) && !usedAsData(outerOf(n), true));
     if (!ts.isIdentifier(n) || !['eval', 'Function'].includes(n.text)) return false;
     const p = n.parent;
@@ -410,10 +425,21 @@ export function createModuleScanner(context) {
       if (resolution.kind === 'local') scan(resolution.file);
       return resolution;
     };
-    // createRequire under any imported name, or as a member (m.createRequire), makes a require.
+    // createRequire under any imported name, or as a member (m.createRequire, m['createRequire']), makes a require.
     const requireFactories = new Set(['createRequire']);
     for (const s of ast.statements) if (ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && ['module', 'node:module'].includes(s.moduleSpecifier.text) && ts.isNamedImports(s.importClause?.namedBindings ?? {})) for (const e of s.importClause.namedBindings.elements) if ((e.propertyName ?? e.name).text === 'createRequire') requireFactories.add(e.name.text);
-    const requireFactory = x => { x = unparen(x); return (ts.isIdentifier(x) && requireFactories.has(x.text)) || (ts.isPropertyAccessExpression(x) && x.name.text === 'createRequire'); };
+    const requireFactory = x => { x = unparen(x); return (ts.isIdentifier(x) && requireFactories.has(x.text)) || literalMemberName(x) === 'createRequire'; };
+    const destructuresBuiltinModule = n => {
+      if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && patternKey(n) === 'getBuiltinModule') {
+        const owner = n.parent.parent;
+        return (ts.isVariableDeclaration(owner) || ts.isParameter(owner)) && !!owner.initializer && isProcess(owner.initializer);
+      }
+      if (ts.isPropertyAssignment(n) && patternProperty(n) && patternKey(n) === 'getBuiltinModule') {
+        const assign = n.parent.parent;
+        return ts.isBinaryExpression(assign) && assign.operatorToken.kind === ts.SyntaxKind.EqualsToken && isProcess(assign.right);
+      }
+      return false;
+    };
     const walk = n => {
       if (refNames.size && refOf(n)) refNodes.push(n);
       if (namespaceOf.size && ts.isIdentifier(n) && !isDeclName(n) && !inType(n)) { const b = resolveBinding(n); if (b && namespaceOf.has(b) && !namespaceFollowed(n)) flagAt('unverifiable', 'namespace-escape', n); }
@@ -442,18 +468,22 @@ export function createModuleScanner(context) {
         // A call through a non-literal key (x[k](), x['a' + 'b']()) can reach a readback member unseen.
         const callee = unparen(n.expression);
         if (refNames.size && ts.isElementAccessExpression(callee) && computedKey(callee)) flagAt('unverifiable', 'computed-member-call', n);
-        if ((ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '') === 'getBuiltinModule') flagAt('unverifiable', 'reflective-loader', n);
+        if (literalMemberName(callee) === 'getBuiltinModule' || (ts.isIdentifier(callee) && callee.text === 'getBuiltinModule') || (ts.isElementAccessExpression(callee) && isProcess(callee.expression) && computedKey(callee))) flagAt('unverifiable', 'reflective-loader', n);
         if (ts.isCallExpression(callee) && requireFactory(callee.expression)) flagAt('unverifiable', 'aliased-require', n);
       }
-      if (reflectiveRead(n)) flagAt('unverifiable', 'reflective-loader', n);
+      if (reflectiveRead(n) || destructuresBuiltinModule(n)) flagAt('unverifiable', 'reflective-loader', n);
       else if (refNames.size && computedCallableRead(n)) flagAt('unverifiable', 'computed-member-read', n);
+      if (ts.isIdentifier(n) && n.text === 'require' && ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) {
+        const member = outerOf(n.parent), use = member.parent;
+        if ((ts.isPropertyAccessExpression(use) || ts.isElementAccessExpression(use)) && use.expression === member && ['call', 'apply', 'bind'].includes(memberName(use))) flagAt('unverifiable', 'aliased-require', n);
+      }
       if (ts.isIdentifier(n) && n.text === 'require' && !(ts.isCallExpression(n.parent) && n.parent.expression === n) && !(ts.isPropertyAccessExpression(n.parent) && (n.parent.name === n || (n.parent.expression === n && !['call', 'apply', 'bind'].includes(n.parent.name.text)))) && !(ts.isVariableDeclaration(n.parent) && n.parent.name === n) && !ts.isImportEqualsDeclaration(n.parent)) flagAt('unverifiable', 'aliased-require', n);
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isElementAccessExpression(n.left)) { if (ts.isStringLiteralLike(n.left.argumentExpression)) primitive(n, n.left.argumentExpression.text); else if (computedDefinitionRisk(n) || functionValued(n.right)) flagAt('unverifiable', 'computed-export', n); }
       // The key alone does not tell two members apart, so the finding shows the member with its value.
       if (ts.isComputedPropertyName(n) && !ts.isStringLiteralLike(unparen(n.expression))) flagAt('unverifiable', 'computed-member', n, codeText(n.parent, ast));
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(n.left)) primitive(n, n.left.name.text);
       if (ts.isBindingElement(n) && n.initializer && ts.isIdentifier(n.name)) primitive(n, n.name.text);
-      if (ts.isVariableDeclaration(n) && (n.initializer?.getText(ast) === 'require' || (ts.isCallExpression(unparen(n.initializer) ?? {}) && requireFactory(unparen(n.initializer).expression) && n.name.getText(ast) !== 'require'))) flagAt('unverifiable', 'aliased-require', n);
+      if (ts.isVariableDeclaration(n) && (n.initializer?.getText(ast) === 'require' || (n.initializer && literalMemberName(unparen(n.initializer)) === 'createRequire') || (ts.isCallExpression(unparen(n.initializer) ?? {}) && requireFactory(unparen(n.initializer).expression) && n.name.getText(ast) !== 'require'))) flagAt('unverifiable', 'aliased-require', n);
       if (ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isClassDeclaration(n) || ts.isVariableDeclaration(n) || (ts.isPropertyAssignment(n) && ts.isFunctionLike(unparen(n.initializer)))) primitive(n, n.name && (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) ? n.name.text : ts.isComputedPropertyName(n.name ?? {}) && ts.isStringLiteralLike(unparen(n.name.expression)) ? unparen(n.name.expression).text : null);
       ts.forEachChild(n, walk);
     }; walk(ast);

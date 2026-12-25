@@ -49,6 +49,23 @@ function refuse(res: ServerResponse, status: number): void {
   res.end(JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' }));
 }
 
+function logCloseError(err: unknown): void {
+  const name = err && typeof err === 'object' && 'name' in err ? (err as { name?: unknown }).name : undefined;
+  const kind = (err instanceof Error || Object.prototype.toString.call(err) === '[object Error]') && typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(name)
+    ? name
+    : typeof err;
+  process.stderr.write(`[demos-mcp:error] http transport close failed: ${kind}\n`);
+}
+
+function closeQuietly(resource: { close: () => Promise<void> } | undefined): void {
+  if (!resource) return;
+  try {
+    void Promise.resolve(resource.close()).catch(logCloseError);
+  } catch (err) {
+    logCloseError(err);
+  }
+}
+
 export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string; port: number; authPath: string; close: () => Promise<void> }> {
   if (deps.surface !== 'keyless') throw new Error('HTTP transport requires the keyless surface');
   const token = randomBytes(32).toString('hex');
@@ -83,8 +100,8 @@ export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string
     let mcp: ReturnType<typeof createServer> | undefined;
     let transport: StreamableHTTPServerTransport | undefined;
     res.on('close', () => {
-      void transport?.close();
-      void mcp?.close();
+      closeQuietly(transport);
+      closeQuietly(mcp);
     });
     try {
       mcp = createServer(deps);
@@ -95,6 +112,8 @@ export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string
       if (!res.headersSent) {
         res.writeHead(500, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'transport failed' }));
+      } else if (!res.writableEnded) {
+        res.destroy();
       }
     }
   });

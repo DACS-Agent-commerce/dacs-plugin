@@ -51,11 +51,11 @@ jobs:
         with:
           node-version: "22.22.2"
       # The SDK packages are not on the public registry, so they are packed from their own commit on the Node release that
-      # packs it, and shared with stdio-buyer.yml. The key covers the pin and both locks, so another pin never reuses these files.
+      # packs it, and shared with stdio-buyer.yml. The key covers the pin, required commits, and all three locks, so another pin never reuses these files.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/stdio-sdk-candidate
-          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
+          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'scripts/ci/sdk-required-commits.json', 'http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
       # Packs what is missing, then checks every archive's sha512 against the locks.
       - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

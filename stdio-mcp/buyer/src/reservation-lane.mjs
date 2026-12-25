@@ -82,8 +82,8 @@ export function noneGivenOut(history) {
   }) && open.length === 0;
 }
 
-/** Whether the journal's entry of a purchase says that its order record or its payment was given out. */
-export const isEntryIssued = ({entries}, purchaseId) => ['agreementAnchor', 'payment'].some(write => ['issued', 'done'].includes(entries[purchaseId]?.[write]));
+/** Whether the journal's entry of a purchase leaves open that its order record or its payment was given out: every state but `approved`. No entry says nothing. */
+export const isEntryIssued = ({entries}, purchaseId) => ['agreementAnchor', 'payment'].some(write => ![undefined, 'approved'].includes(entries[purchaseId]?.[write]));
 
 function refuse(code = INVALID, cause) {
   throw Object.assign(new Error(code, {cause}), {code});

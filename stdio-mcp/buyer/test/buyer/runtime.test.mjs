@@ -18,7 +18,7 @@ import { createCloser } from '../../src/composition-close.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from '../../src/directory.mjs';
 import { createKeystoreWalletActions } from '../../src/wallet-seam.mjs';
 import { BLOCK_ONE_HASH } from '../helpers/block-one.mjs';
-import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
+import { signEnrollmentAnswer, trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
 import { runEntry } from '../helpers/entry-child.mjs';
 import { createProductionOpenerWorld, entry as openerEntry, stepWallet } from '../helpers/production-opener-world.mjs';
 
@@ -2044,4 +2044,74 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
     await assert.rejects(noPassOpener(owner, w2.step()), { code: 'purchase_composition_invalid', details: { field: 'keystore.passphrase' } });
   });
   assert.deepEqual(w2.counts(), { opened: 0, signatures: 0, confirms: 0, broadcasts: 0 });
+});
+
+test('invalid enrollment or saved job evidence stops at its first failed check', async t => {
+  // The real service saves a purchase only where this package and the client both admit purchases. Each switch is read once in a process, so this
+  // runs in one of its own.
+  if (process.env.DACS_TEST_RUNTIME_SWITCHES !== 'open') {
+    const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href, { runInSecondProcess } = await import('../helpers/second-process.mjs');
+    const clientHook = new URL('../helpers/client-hold-hook.mjs', import.meta.url).href;
+    return runInSecondProcess(t, import.meta.url, { NODE_ENV: 'test', DACS_TEST_RUNTIME_SWITCHES: 'open', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1',
+      NODE_OPTIONS: `--import="${activationHook}" --import="${clientHook}"`,
+      DACS_TEST_CLIENT_STATE_FILE: fileURLToPath(new URL('./dacs/purchase-admission-state.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))) });
+  }
+  // The factory loads its parts when it is first asked, so this is in time to note them. Every real function runs.
+  const { construction } = await import('../helpers/construction-observer-hook.mjs');
+  const { createFactoryWorld, DEM, SELLER, settle } = await import('../helpers/factory-world.mjs'), { countRequests, effectsOf, filesUnder } = await import('../helpers/world-effects.mjs');
+  const { createPurchaseFactory: createWithoutReader } = await import('../helpers/enrollment-missing-hook.mjs'), { wire } = await import('./purchase-world.mjs'), { OFFLINE_AGREEMENT_MODE } = await import('@kynesyslabs/dacs-client');
+  const asked = countRequests(), PROOF = 'getParticipantEnrollmentProof';
+  let hasWrongKey = false;
+  const w = await createFactoryWorld(t, { ...asked, chain(message, data) {
+    asked.chain(message);
+    if (!hasWrongKey || message !== PROOF) return undefined;
+    const { version, ...request } = data;
+    assert.equal(version, 1);
+    return Response.json(signEnrollmentAnswer({ request, block: { height: 1200, blockHash: 'c'.repeat(64) }, wrongKey: true }));
+  } });
+  const effects = () => effectsOf(w, { entry: openerEntry, asked }), before = effects(), files = filesUnder(w.dir), spent = { ...before, nodeRequests: undefined, directoryRequests: undefined };
+
+  // Three settings, each wrong alone. The same factory refuses twice at the same check, before it reads the address or asks the node.
+  for (const [name, changes, create, code, field] of [
+    ['a client without the enrollment reader', {}, createWithoutReader, 'purchase_composition_invalid', 'enrollments'],
+    ['a damaged pin', { trustedNode: { ...trustedNode, publicKey: 'A'.repeat(43) } }, undefined, 'purchase_composition_invalid', 'trustedNode'],
+    ['an invalid daily limit', { dailyCapOs: String(1_000n * DEM) }, undefined, 'purchase_limit_invalid', undefined],
+  ]) {
+    construction.clear();
+    const { factory } = w.openFactory({ changes, create });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { code: refused, error } = await settle(factory.get());
+      assert.deepEqual([refused, error?.details?.field, factory.built()], [code, field, false], name);
+    }
+    await factory.close();
+    assert.deepEqual([construction.calls, effects(), filesUnder(w.dir)], [[], before, files], name);
+  }
+
+  // One purchase of this buyer, saved by the real service. Its job is what the seller's enrollment is read for.
+  const { readers } = await w.factory.get(), [{ value: { accountId, service } }] = construction.named('buildPurchaseService');
+  const { operation: { id } } = await service.prepare({ accountId, ...w.request, idempotencyKey: 'TEST-own-job', protocol: OFFLINE_AGREEMENT_MODE }), { jobId } = readers.operation(id).terms.protocol;
+  const { binding, owner } = await listingPortFor(w.config).ready(), [{ value: address }] = construction.named('readKeystoreAddress'), participants = [`did:demos:agent:${address.slice('0x'.length)}`, SELLER.claim];
+  /** Settles `work`, and counts the readers that opened and closed for it and the proofs that the node gave. */
+  async function count(work) {
+    const [opened, closed, proofs] = [construction.named('openEnrollmentReader').length, construction.named('closeEnrollmentReader').length, asked.node.filter(message => message === PROOF).length];
+    const { code, value } = await settle(work);
+    return [code ?? value, construction.named('openEnrollmentReader').length - opened, construction.named('closeEnrollmentReader').length - closed, asked.node.filter(message => message === PROOF).length - proofs];
+  }
+  /** Asks the factory's own authority for both parties of one job. */
+  const admit = sessionId => count(wire.assertTp1Authority(binding, owner.currentLocal(), participants, sessionId));
+  // The last character of a well-formed job ID is another one here, so the ID is well-formed too and names no saved purchase.
+  const NOBODY = ['tp1_participant_profile_mismatch', 0, 0, 0], unknownJob = `${jobId.slice(0, -1)}${jobId.endsWith('0') ? '1' : '0'}`;
+  assert.deepEqual([await admit(undefined), await admit(unknownJob)], [NOBODY, NOBODY], 'without the job of a saved purchase nobody is asked');
+  // The wire refuses a check without a job itself, so the factory's reader of enrollments is asked here as well, outside of any check.
+  const [{ args: [{ chain }] }] = construction.named('createStepSessionOpener');
+  assert.deepEqual(await count(chain.participantImplementations.entriesFor(SELLER.claim)), [[], 0, 0, 0], 'a read that belongs to no job names nobody');
+  hasWrongKey = true;
+  assert.deepEqual(await admit(jobId), ['enrollment_unverified', 1, 1, 1], 'the answer of another key is refused');
+  hasWrongKey = false;
+  assert.deepEqual(await admit(jobId), [undefined, 1, 1, 1], 'the answer of the pinned key is accepted');
+
+  assert.deepEqual({ ...effects(), nodeRequests: undefined, directoryRequests: undefined }, spent);
+  // The journal leaves `reservations` out while there is none.
+  assert.deepEqual([w.reserved(), JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).reservations ?? []], [[], []]);
+  await w.factory.close();
 });

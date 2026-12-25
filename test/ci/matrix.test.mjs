@@ -137,7 +137,7 @@ echo "DACS_IMPORT_CHECK_EXTERNAL_PREPARATION=$tree" >> "$GITHUB_ENV"
 echo "DACS_IMPORT_CHECK_METADATA_CHANGES=$DACS_IMPORT_CHECK_RUN_ROOT/metadata-changes.json" >> "$GITHUB_ENV"
 echo "DACS_IMPORT_CHECK_CANDIDATE_DIR=$RUNNER_TEMP/stdio-sdk-candidate" >> "$GITHUB_ENV"`, {}],
   [undefined, undefined, 'actions/setup-node', { 'node-version': '22.22.2' }],
-  [undefined, undefined, 'actions/cache', { path: '${{ runner.temp }}/stdio-sdk-candidate', key: "stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}" }],
+  [undefined, undefined, 'actions/cache', { path: '${{ runner.temp }}/stdio-sdk-candidate', key: "stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'scripts/ci/sdk-required-commits.json', 'http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}" }],
   ['sdk_archives', undefined, 'node scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"', {}],
   [undefined, READY, 'actions/setup-node', { 'node-version': '22.23.3' }],
   ['prepare_http', READY, PREPARE_HTTP, {}],

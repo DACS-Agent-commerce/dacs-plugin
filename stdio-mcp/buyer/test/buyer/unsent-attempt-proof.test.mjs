@@ -158,7 +158,7 @@ test('an ended Start keeps both stages reserved while anything saved leaves open
     }));
     return entered;
   };
-  for (const write of ['agreementAnchor', 'payment']) for (const state of ['issued', 'done']) await t.test(`a journal entry with ${write} ${state}`, async t => {
+  for (const write of ['agreementAnchor', 'payment']) for (const state of ['issued', 'done', 'failed']) await t.test(`a journal entry with ${write} ${state}`, async t => {
     const entered = await withEntry(t, {[write]: state}), bytes = entered.bytes();
     await assert.rejects(entered.release(), unproven);
     assert.deepEqual([entered.bytes(), entered.settles, entered.spent()], [bytes, 0, HELD]);

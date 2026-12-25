@@ -20,6 +20,22 @@ const allowed = {
     names: ['../../src/activation.mjs', '../fixtures/activation-*.mjs'], preloads: []},
   'test/helpers/client-hold-hook.mjs': {replaces: "the installed client's purchase switch",
     names: ['../fixtures/client-hold-open.mjs'], preloads: []},
+  // It runs alone in a process that listing-reader.test.mjs starts.
+  'test/helpers/listing-display-child.mjs': {replaces: "the installed client's purchase switch by a held one, when it is asked to; the registration of the Listing tools is noted and runs",
+    names: ['../../src/server.mjs', '../fixtures/client-held.mjs', '../fixtures/noted-discovery.mjs', './dacs/purchase-admission-state.mjs', './tools-discovery.mjs',
+      '@kynesyslabs/dacs-client'], preloads: []},
+  // Its loader functions are in listing-floor-loader.mjs, which this Node runs in a thread of its own.
+  'test/floor/listing-reader-floor.test.mjs': {replaces: 'nothing: three imports of the server are noted and run', names: [], preloads: []},
+  // It watches what the factory builds, and the factory as the server makes it. Every real function runs.
+  'test/helpers/construction-observer-hook.mjs': {replaces: 'nothing: it notes the calls of nine functions of the purchase factory and of the factory itself',
+    names: ['*?of=*', '../../*', '../fixtures/construction-observed.mjs', './', './buyer-adapter.mjs', './enrollment-source.mjs', './keystore-address.mjs',
+      './purchase-store.mjs', './reconcile.mjs', './runtime.mjs', './step-wallet.mjs', './wallet-for.mjs', 'buildPurchaseService', 'createAnchorPermitPort', 'createBuyerAdapter',
+      'createPurchaseFactory', 'createReconciliation', 'createStepSessionOpener', 'createWalletFor', 'openPurchaseStore', 'openStdioEnrollmentSource', 'readKeystoreAddress', 'src/runtime.mjs',
+      'src/server.mjs'], preloads: []},
+  // It loads the runtime a second time, for one refusal. The runtime of every other test keeps the installed client.
+  'test/helpers/enrollment-missing-hook.mjs': {replaces: "the client's enrollment module by one without its reader, for a second copy of the purchase runtime only",
+    names: ['*?without-enrollment-reader', '../../src/runtime.mjs', '../fixtures/no-enrollment-reader.mjs', '@kynesyslabs/dacs-client/host/verified-enrollment-reader'], preloads: []},
+  // It keeps the client's connector and scripts the network under it.
   'test/helpers/seller-connector-hook.mjs': {replaces: "the network under the client's seller connector, which runs itself",
     names: ['./dacs/seller-https-connector.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/helpers/fee-ceiling-hook.mjs': {replaces: 'the client package in the fee test',
@@ -33,9 +49,10 @@ const allowed = {
     names: [], preloads: ['../helpers/activation-hook.mjs']},
   // It loads server.mjs once more to note which port the real runtime.mjs hands out. The hooks of its children are strings, so `names` does not list them.
   // Another child on a PTY gets a temporary hook that observes runtime.mjs and cold-status.mjs below resolve-purchase.mjs.
-  'test/buyer/runtime.test.mjs': {replaces: 'in its children: the purchase factory, the fee limits, the display checker and the Listing reader as server.mjs imports them, observed or stood in for',
+  'test/buyer/runtime.test.mjs': {replaces: 'in its children: the client\'s purchase switch, the purchase factory, the fee limits, the display checker and the Listing reader as server.mjs imports them, observed or stood in for',
     names: ['../../src/runtime.mjs', './runtime.mjs', '/src/server.mjs?noting-ports', '?noting-ports', 'module'],
-    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', 'process']},
+    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', 'process',
+      '../helpers/activation-hook.mjs', '../helpers/client-hold-hook.mjs']},
   'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
     names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/keystore-lock.test.mjs': {replaces: 'nothing itself: it starts the purchase server with its worker loaded first, which answers the admission reads',

@@ -55,10 +55,15 @@ export function decryptKeystore(ks: KeystoreFile, passphrase: string): string {
   if (ks.version !== 1 || ks.kdf !== 'scrypt' || ks.cipher !== 'aes-256-gcm') throw new Error('unsupported keystore format');
   const { N, r, p, salt } = ks.kdfparams;
   if (!Number.isInteger(N) || N < 2 ** 14 || N > 2 ** 20 || r !== 8 || p !== 1) throw new Error('keystore KDF parameters out of range');
+  const iv = typeof ks.iv === 'string' ? Buffer.from(ks.iv, 'base64') : null;
+  const tag = typeof ks.tag === 'string' ? Buffer.from(ks.tag, 'base64') : null;
+  if (!iv || iv.length !== 12 || !tag || tag.length !== 16) {
+    throw new Error('keystore decryption failed (wrong passphrase or corrupted file)');
+  }
   const key = deriveKey(passphrase, Buffer.from(salt, 'base64'), N, r, p);
   try {
-    const d = createDecipheriv('aes-256-gcm', key, Buffer.from(ks.iv, 'base64'));
-    d.setAuthTag(Buffer.from(ks.tag, 'base64'));
+    const d = createDecipheriv('aes-256-gcm', key, iv);
+    d.setAuthTag(tag);
     return Buffer.concat([d.update(Buffer.from(ks.ciphertext, 'base64')), d.final()]).toString('utf8');
   } catch {
     // never echo the underlying error (it can include buffer fragments)

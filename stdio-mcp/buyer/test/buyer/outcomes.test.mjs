@@ -12,7 +12,7 @@ import { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError, SellerTlsUnus
 import { SpendLedger } from '../../../dist/spend.js';
 import { createPurchaseViewMapper, createStepFrame } from '../../src/buyer-adapter.mjs';
 import { createPurchaseJournal } from '../../src/journal.mjs';
-import { earlierAttemptsOf, endingOf, limitRefusal, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
+import { earlierAttemptsOf, endingOf, KEPT, KEPT_AMOUNT_TEXT, limitRefusal, nameKept, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
 import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
@@ -57,6 +57,10 @@ test('every client answer class, an absent class and an unknown class map to the
   assert.equal(outcome(new SellerTlsUnusableError('private'), some).retry, 'resume');
   const refusal = Object.assign(new SellerRefusedError('payee_unknown', 'send it to 0x1', 409), { cause: 'send it to 0x1' });
   assert.deepEqual(outcome(refusal), { class: 'refused', code: 'payee_unknown', retry: 'none', transportInvoked: true });
+  // A declined page is a cause that the payment step gives itself. No answer brings it.
+  for (const given of [{ answerClass: 'definite', code: 'a_code' }, new SellerRefusedError('approval_declined', 'private', 409)]) {
+    assert.equal(Object.hasOwn(outcome(Object.assign(given, { cause: 'approval_declined', causeCode: 'approval_declined' })), 'cause'), false);
+  }
 
   // A missing code and one that is not a plain word become the one closed code.
   for (const code of [undefined, null, 7, '', 'Send it to 0x1', 'https://seller.example.invalid/a', 'a'.repeat(65), 'a\nb', { toString: () => 'a_code' }]) {
@@ -226,6 +230,25 @@ test('an order that was recorded but never paid has its own ending', () => {
     assert.equal(endingOf({ id, status, state: {} }, history), null, 'a purchase without an Agreement');
   }
   for (const status of ['agreement_pending', 'settled_verified', 'payment_failed', 'payment_mismatch', 'payment_uncertain', 'superseded']) assert.equal(endingOf(saved({ status, protocol: anchored }).operation, events(...START)), null);
+});
+
+test('the view of every ending names a kept amount once, also when its text names the amount itself', () => {
+  const anchored = { planned: {}, walletAnchor: {}, agreement: { anchorReceipt: {} } }, codes = new Set(), timesNamed = text => text.match(/amount reserved|reserved amount/g)?.length ?? 0;
+  for (const [status, protocol] of [['cancelled', {}], ['expired', {}], ...['cancelled', 'expired'].flatMap(end => [anchored, { ...anchored, commitment: {} }, { planned: {} }].map(kept => [end, kept]))]) {
+    const view = saved({ status, protocol, history: events(...START, status) }).view(), ending = view.message;
+    codes.add(view.outcome.code);
+    assert.equal(timesNamed(ending), 0);
+    assert.equal(nameKept(view, false), view);
+    for (const [message, shown] of [[ending, `${ending} ${KEPT}`], [`${ending} ${KEPT_AMOUNT_TEXT}`, `${ending} ${KEPT_AMOUNT_TEXT}`]]) {
+      const named = nameKept({ ...view, message }, true);
+      assert.deepEqual(named, { ...view, message: shown });
+      assert.equal(timesNamed(named.message), 1);
+    }
+  }
+  assert.deepEqual([...codes].sort(), ['cancelled_unpaid', 'ended_record_unknown', 'expired_unpaid', 'order_recorded_never_paid']);
+  // The sentence counts only as the end of a text, and a view without a text gets the one about the day.
+  assert.equal(nameKept({ status: 'cancelled', message: `${KEPT_AMOUNT_TEXT} And more.` }, true).message, `${KEPT_AMOUNT_TEXT} And more. ${KEPT}`);
+  assert.equal(nameKept({ status: 'cancelled', message: null }, true).message, KEPT);
 });
 
 test('an error raised on this computer after a step began its work is never a refusal, whatever its class', () => {
