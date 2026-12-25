@@ -20,6 +20,7 @@ function settings(dir, mode) {
   if (mode === 'none') return { DEMOS_STATE_DIR: dir, DACS_DIRECTORY_ORIGIN: 'https://directory.invalid' };
   const keystore = join(dir, 'wallet.json');
   writeFileSync(keystore, JSON.stringify({ version: 1, address: '0x' + 'b'.repeat(64) }), { mode: 0o600 });
+  writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(100n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n', { mode: 0o600 });
   return { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: keystore, DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_WALLET_MODE: 'purchase-only',
     DEMOS_NETWORK: 'testnet', DEMOS_DAILY_CAP_DEM: '100', DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid' };
 }

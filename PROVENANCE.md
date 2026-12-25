@@ -372,7 +372,7 @@ Files: 1254 (verbatim 366, edited 242, changed here 127, added 519).
 | `stdio-mcp/buyer/test/helpers/entry-child.mjs` | `86698d52fc817500a07b6c21272a58250c08cd67` | added: a child that runs the real server with the test activation and notes the files, databases and requests of each call |
 | `stdio-mcp/buyer/test/helpers/entry-node-hook.mjs` | `b6280a4d488175a86af2ecbbec89465f34d452af` | added: answers and counts the node and Directory requests of a test process |
 | `stdio-mcp/buyer/test/helpers/entry-observation/doubles.mjs` | `77284c7a74f95f8bac65362982abd7127f918375` | added: a local node and Directory with fixed answers for the tests of the shipped entry; then changed here: added: a local node and Directory with fixed answers for the tests of the shipped entry |
-| `stdio-mcp/buyer/test/helpers/entry-observation/entry-child.mjs` | `caff1fc475ed93f51a1229da20905eb84567141c` | added: starts the shipped entry with the test preloads and asks it for snapshots |
+| `stdio-mcp/buyer/test/helpers/entry-observation/entry-child.mjs` | `19bef0987e09249f6e3df302c0500e04375c7079` | added: starts the shipped entry with the test preloads and asks it for snapshots |
 | `stdio-mcp/buyer/test/helpers/entry-observation/hook.mjs` | `52cfca8e23898c9f1ee3eace19702092e1864c32` | added: test preload that takes the commands of the test |
 | `stdio-mcp/buyer/test/helpers/entry-observation/loader.mjs` | `4541e30ec97c9f61126a082b5b48bb256775f605` | added: gives the shipped entry the observed modules in a test process |
 | `stdio-mcp/buyer/test/helpers/entry-observation/network.mjs` | `bd66581f836d060befbb30965f2671dd4edc8d99` | added: test preload that sends the two reserved addresses to the local doubles |
