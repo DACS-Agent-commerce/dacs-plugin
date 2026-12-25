@@ -22,6 +22,7 @@ const { createAgreementCreateRouter } = await import('../src/portal/agreement-cr
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createLogger } = await import('../src/util/log.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { deliveryWorld, SIGNED_HASH, signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { claimEvidence, evidenceApp, mountEvidence } = await import('./helpers/create-evidence-world.mjs');
 const { PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
@@ -651,4 +652,37 @@ test('a CREATE claim or challenge that finds the delivery closed or expired leav
     const asked = await c.post('challenge', { token: 'purchase', start: start.id });
     assert.deepEqual([asked.status, asked.body.delivery?.state, c.rows().length], [409, state, 1], `challenge, ${state}`);
   }
+});
+
+test('createAgreementCreateRouter answers not_configured without changing rows when open, and falls back to operations.getByHandoff under KILL', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dacs-kill-create-nc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const w = deliveryWorld({ path: join(dir, 'state.db') });
+  t.after(() => w.close());
+  await w.send();
+  const token = w.ops.handoffTokenFor('purchase');
+  const { createHash } = await import('node:crypto');
+  w.db.prepare("UPDATE operations SET handoff_token_hash = ?, handoff_expires_at = ? WHERE id = 'purchase'")
+    .run(createHash('sha256').update(`dacs-handoff-hash:${token}`).digest('hex'), new Date(Date.now() + 3_600_000).toISOString());
+  const start = w.start();
+  const purchases = { ...w.purchases, portalOperation() { throw new OperationError('not_configured', 'TEST'); } };
+  const c = await serveCreateWithStop(t, { world: { dir, w: { ...w, purchases, operations: w.ops } } });
+
+  // Without KILL: authenticate throws not_configured, answers 503, and changes no row.
+  const before = databaseRows(w.db);
+  const open = await c.post('challenge', { token, start: start.id });
+  assert.deepEqual([open.status, open.body.error], [503, 'not_configured']);
+  assert.equal(databaseRows(w.db), before, 'no database row changes when not_configured');
+
+  // Under KILL: stop middleware falls back to operations.getByHandoff, answers 409 writes_stopped,
+  // records a pause only for the open purchase token, and leaves non-suspension rows unchanged.
+  const nonSuspensionTables = ['operations', 'challenges', 'agreement_create_deliveries'];
+  const snapshotOther = () => nonSuspensionTables.map((name) => w.db.prepare(`SELECT * FROM ${name}`).all());
+  const otherBefore = snapshotOther();
+  writeFileSync(c.killPath, '');
+  const foreign = await c.post('challenge', { token: 'wrong-token-value', start: start.id });
+  assert.deepEqual([foreign.status, foreign.body.error, c.rows().length], [409, 'writes_stopped', 0]);
+  const owned = await c.post('challenge', { token, start: start.id });
+  assert.deepEqual([owned.status, owned.body.error, c.rows().map((r) => r.operation_id)], [409, 'writes_stopped', ['purchase']]);
+  assert.deepEqual(snapshotOther(), otherBefore);
 });
