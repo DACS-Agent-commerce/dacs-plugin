@@ -19,6 +19,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   if (sources[specifier]) return { url: `data:text/javascript,${encodeURIComponent(sources[specifier])}`, shortCircuit: true };
   if (specifier === '/portal/assets/seller-session-delegation.mjs') return next(new URL('../public/portal/seller-session-delegation.mjs', import.meta.url).href, context);
   if (specifier === '/portal/assets/seller-text.mjs') return next(new URL('../public/portal/seller-text.mjs', import.meta.url).href, context);
+  if (/^\/portal\/assets\/agreement-create-(descriptor|journal)\.mjs$/.test(specifier)) return next(new URL(`../public/portal/${specifier.split('/').at(-1)}`, import.meta.url).href, context);
   return next(specifier, context);
 } });
 globalThis.indexedDB = { open() {
@@ -51,7 +52,7 @@ async function open(options) {
     } };
   };
   await start.openEmbeddedWallet({}, options);
-  await page.options.sessionFactory({ approve: async (request) => { w.dialogs.push(request); return true; } });
+  await page.options.sessionFactory({ approve: async (request) => { w.dialogs.push(request); request.onShown?.(); return true; } });
   return w;
 }
 function stageStartAnswer(input, { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, delegationPayload = input.start.delegation?.payload } = {}) {
@@ -108,15 +109,17 @@ test('production start.mjs covers only a matching testnet purchase once SDK purc
 
 test('production start.mjs returns the answer of the Start sequence itself', async (t) => {
   t.mock.method(Date, 'now', () => now);
-  const w = await open({ sdk: true }), answer = Object.freeze({ status: 'awaiting_approval' }), json = stageStartAnswer(testnet);
+  const w = await open({ sdk: true }), json = stageStartAnswer(testnet);
+  let rechecked = 0;
   json.start = { ...json.start, delegation: null, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } };
   page.bounded = async (_url, opts) => {
     assert.equal(opts.accept(json, { status: 200 }), true);
     return { status: 200, json };
   };
-  const result = await start.run({ id: testnet.view.id, token: 'token', address: testnet.wallet, api: async () => ({}), recheck: async () => answer, log() {} });
-  assert.strictEqual(result, answer);
-  assert.deepEqual([w.dialogs, w.signed], [[], []]);
+  const result = await start.run({ id: testnet.view.id, token: 'token', address: testnet.wallet, api: async () => ({}), recheck: async () => { rechecked += 1; return {}; }, log() {} });
+  assert.deepEqual(result, { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
+  assert.ok(Object.isFrozen(result));
+  assert.deepEqual([w.dialogs.map(({ method, informationOnly }) => [method, informationOnly]), w.signed, rechecked], [[['showRecoveryReadback', true]], [], 0]);
 });
 
 test('a testnet Start checks its app-session authorization against the approved record before dialog or signing', async (t) => {

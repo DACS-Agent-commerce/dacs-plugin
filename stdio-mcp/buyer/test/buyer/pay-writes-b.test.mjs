@@ -1,6 +1,6 @@
 // Paid-write tests part B of engine-pay.mjs (33w-12..18, 33w-22, 33w-25..29, 33w-31, 33w-32).
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -417,26 +417,19 @@ test('33w-31: one Approval 2 question per purchase (repeated call, concurrent ca
 });
 
 test('33w-32: buying stays off without activation hook (STDIO_PURCHASE_ACTIVATION === held)', () => {
-  const activationUrl = fileURLToPath(new URL('../../src/activation.mjs', import.meta.url));
-  const adapterUrl = fileURLToPath(new URL('../../src/buyer-adapter.mjs', import.meta.url));
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
-    import { STDIO_PURCHASE_ACTIVATION } from ${JSON.stringify('file://' + activationUrl)};
-    import { createBuyerAdapter, unboundPurchasePorts } from ${JSON.stringify('file://' + adapterUrl)};
-    let touched = 0;
-    const ports = {
-      ...unboundPurchasePorts(),
-      getListing: async () => { touched++; },
-      page: { prepare: async () => { touched++; } },
-      terminal: { acquire: () => { touched++; } },
-      guards: { effectsStopped: () => false, effectsStoppedReason: () => 'plugin_held' },
-      mode: 'keystore',
-      clock: { now: () => 1000 },
-    };
-    const buyer = createBuyerAdapter(ports);
-    let code = null;
-    try { await buyer.buy({ listingId: 'fixture-report', version: 1, seller: 'did:demos:agent:' + '1'.repeat(64) }); }
-    catch (e) { code = e.code; }
-    console.log(JSON.stringify({ activation: STDIO_PURCHASE_ACTIVATION, code, touched }));
-  `], { encoding: 'utf8', env: { ...process.env, DACS_TEST_ACTIVATION_FIXTURE: '' } });
+  const child = fileURLToPath(new URL('../fixtures/held-buying-child.mjs', import.meta.url));
+  const out = execFileSync(process.execPath, [child], { encoding: 'utf8', env: { ...process.env, DACS_TEST_ACTIVATION_FIXTURE: '' } });
   assert.deepEqual(JSON.parse(out.trim()), { activation: 'held', code: 'funded_purchase_unavailable', touched: 0 });
+});
+
+test('the hook of the payment driver and its file load in a test process only', () => {
+  for (const file of ['../helpers/pay-driver-hook.mjs', '../fixtures/pay-driver.mjs']) {
+    const run = NODE_ENV => spawnSync(process.execPath, [fileURLToPath(new URL(file, import.meta.url))], { encoding: 'utf8', env: { ...process.env, NODE_ENV } });
+    for (const mode of ['', 'production']) {
+      const { status, stderr } = run(mode);
+      assert.notEqual(status, 0, file);
+      assert.match(stderr, /test process required/, file);
+    }
+    assert.equal(run('test').status, 0, file);
+  }
 });

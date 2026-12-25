@@ -57,7 +57,7 @@ const OUTCOME_CODES = new Set([...ENDINGS, ...STATUS_KEYS, ...words('not_found a
 // The wallet's own codes for a keystore that does not open. A seller can answer the same word, so they count only where no seller was reached.
 const WALLET_CODES = words('keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
 const isOwnCode = ({ code, transportInvoked }) => hasOutward(code) || OUTCOME_CODES.has(code) || (WALLET_CODES.has(code) && transportInvoked !== true);
-const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap');
+const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale');
 const POST_CREATE_STAGES = words('agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed');
 const STAGES = new Set([...words('identity agreement-signing agreement-rejected'), ...POST_CREATE_STAGES]);
 const VER_LABELS = new Set(['Saved record only. Not verified.', 'Saved record only. Not verified, because the node address is not HTTPS.']);

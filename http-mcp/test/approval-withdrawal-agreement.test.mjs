@@ -22,6 +22,7 @@ const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { endAgreement } = await import('../src/sdk/unsent-agreement.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { signedClaim, signedHistory, SIGNED_HASH } = await import('./helpers/create-delivery-world.mjs');
+const { openStopGuard } = await import('./helpers/create-evidence-world.mjs');
 const { createRequest, issuedCreate, issue, lane, routes, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { raceWorker } = await import('./helpers/two-conn-race.mjs');
@@ -130,7 +131,7 @@ test('withdrawal before request, bind, claim, pass and grant refuses with approv
       assert.equal(Array.isArray(w.ops.history('purchase')), true);
       // Evidence routes (journal get and retire) stay open for a delivery claimed before withdrawal.
       const evServer = http.createServer(express().use(createAgreementCreateEvidenceRouter({
-        delivery: w.delivery, journal: world.w.journal, readPurchase: evidencePurchase(w),
+        delivery: w.delivery, journal: world.w.journal, readPurchase: evidencePurchase(w), stopGuard: openStopGuard(),
         accounts: w.accounts, now: world.clock.now, recorder: createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal: w.journal }),
       })));
       await new Promise(resolve => evServer.listen(0, '127.0.0.1', resolve));
@@ -160,7 +161,7 @@ test('a grant refused for a withdrawal or a signed lane becomes a purchase refus
   assert.deepEqual([answer.code, answer.cause], ['approval_withdrawn', withdrawn]);
   const signed = signedGrantRefusal(refusedFor('signed_relay_recovery_unavailable'));
   assert.ok(signed instanceof OperationError);
-  assert.equal(signed.code, 'signed_relay_recovery_unavailable');
+  assert.deepEqual([signed.code, signed.message], ['signed_relay_recovery_unavailable', 'This purchase may already have signed, so it gets no new relay access. Do not pay again. Check its status.']);
   for (const other of [refusedFor('recovery_held'), new RelayAccessError(), Object.create({ causeCode: 'approval_withdrawn' }), new Error('approval_withdrawn'), null, undefined]) {
     assert.equal(signedGrantRefusal(other), other);
   }

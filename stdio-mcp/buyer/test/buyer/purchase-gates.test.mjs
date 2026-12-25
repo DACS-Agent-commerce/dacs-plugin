@@ -657,7 +657,7 @@ test('a purchase without an Agreement is refused and no caller can ask for one',
 
   const root = new URL('../../src/', import.meta.url), callers = readdirSync(root).filter(name => name.endsWith('.mjs')).sort().flatMap(name =>
     [...readFileSync(new URL(name, root), 'utf8').matchAll(/([\w)\]]+)\s*\??\.\s*prepare\s*\(/g)].map(([, on]) => `${name}: ${on}`).filter(call => !call.endsWith(': db')));
-  assert.deepEqual(callers, ['buyer-adapter.mjs: page', 'buyer-adapter.mjs: gates', 'composition-close.mjs: page', 'page.mjs: this', 'purchase-gates.mjs: service', 'server.mjs: page']);
+  assert.deepEqual(callers, ['buyer-adapter.mjs: page', 'buyer-adapter.mjs: gates', 'composition-close.mjs: page', 'page.mjs: this', 'purchase-gates.mjs: service', 'runtime.mjs: page', 'server.mjs: page']);
 });
 
 test('the address check gets the saved payee and its refusal is passed on unchanged', async t => {

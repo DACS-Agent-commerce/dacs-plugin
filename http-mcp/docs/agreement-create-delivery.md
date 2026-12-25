@@ -21,8 +21,11 @@ Start. While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, it
 earlier check refuses (see `SWITCHES.md`). Once the purchase
 path is open, the buyer signs an `agreement-create-claim` challenge binding the
 purchase, terms, Agreement, Start, delivery, request hash and expiry; a recovery-held
-purchase refuses the claim with `recovery_held` (409) before consuming the challenge,
+purchase refuses the challenge with `recovery_held` (409), and the claim before consuming it,
 and so does a purchase that the purchase client works on, with `claim_conflict` (409).
+A purchase whose wallet was linked again since it was prepared, or that has no recovery row,
+refuses `challenge`, `claim` and `pass` with `recovery_generation_changed` (409) before
+anything is issued or used up. Reading it stays possible.
 Otherwise one app transaction consumes that challenge, changes `issued` to `claimed`,
 stores the capability hashes, and (with signed admission) records the CREATE relay
 grant; a grant refusal rolls the whole claim back (409
@@ -77,12 +80,14 @@ requires its original `wallet-journal.sqlite` on startup.
 ## Upgrade
 
 Schema version 4 requires the two delivery tables with the delivery's fee limit,
-`purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, and the
-six triggers: four that keep a withdrawn purchase from an approval (`withdrawn_before_approval`),
+`purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, the
+triggers that keep a withdrawn purchase from an approval (`withdrawn_before_approval`),
 a payment handoff (`withdrawn_before_handoff`), a delivery insert (`withdrawn_before_delivery`), or
 a delivery claim (`withdrawn_before_claim`), one that forbids deleting a delivery row
-(`agreement_create_deliveries_no_delete`), and one that keeps the owner, wallet, binding and
-delivery of a recovery row fixed (`purchase_session_recovery_fixed`). There is no migration.
+(`agreement_create_deliveries_no_delete`), one that keeps the owner, wallet, binding and
+delivery of a recovery row fixed (`purchase_session_recovery_fixed`), and the triggers
+that keep a signed payment's grant, refuse a grant for a closed handout and prove a native
+cancellation. There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check

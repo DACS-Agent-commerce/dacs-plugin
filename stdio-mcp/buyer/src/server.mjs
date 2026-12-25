@@ -5,8 +5,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
+import { wireEntryShutdown } from './entry-events.mjs';
 import { isSellerAnswer, markRefusalProof, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
+
+/** How `main` closes the purchase parts of a server. A server without purchases has no entry. */
+const purchaseClose = new WeakMap();
 
 /** The complete set of tools offered by the buyer server. */
 export const TOOL_NAMES = Object.freeze(['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']);
@@ -165,8 +169,8 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   const { directory, verifier } = await verifiedInputs(runtime, clock);
   const { purchaseConfig, fetchImpl } = runtime, { getListing } = verifier, disconnect = new AbortController();
   const seams = { terminal, getListing, clock: { now: clock }, disconnect, stopWithClient, fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl };
-  let factory, display, coldStatus;
-  const checkClosed = () => { if (disconnect.signal.aborted) throw Error('purchase_composition_closed'); };
+  let factory, display, coldStatus, closing;
+  const checkClosed = () => { if (disconnect.signal.aborted) throw new OperationError('purchase_composition_closed', 'purchase_composition_closed'); };
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
   const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
   const heldStep = id => factory?.heldStep(id) ?? null;
@@ -181,7 +185,16 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     noteRefusal('dacs_buy', refusal, 'call');
     return view;
   };
+  /** Closes the purchase parts that are there, makes none, and gives the one promise of that close in every state. The factory's own promise passes unwrapped. */
+  const closeParts = () => {
+    if (closing) return closing;
+    closing = factory?.close() ?? display?.close() ?? Promise.resolve();
+    if (factory) closeBehind(display);
+    closing.catch(error => { noteRefusal('close', error); process.exitCode = 1; });
+    return closing;
+  };
   const runPurchase = async (call, asked) => {
+    checkClosed();
     const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit, isLimitRefusal }, { createGuards }] = await Promise.all([
       import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
     assertPurchaseRuntime();
@@ -191,8 +204,8 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
     if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
+    checkClosed();
     factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
-    if (disconnect.signal.aborted) closeBehind(factory);
     let adapter;
     // The factory checks the limit again before it opens anything, and the limit may have changed since the check above.
     try { ({ adapter } = await factory.get()); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
@@ -207,11 +220,13 @@ export async function createBuyerServerFromEnv(env, options = {}) {
       checkClosed(); const verdict = await ready.verifier.verify(asked); checkClosed(); return verdict;
     } } });
   };
-  disconnect.signal.addEventListener('abort', () => { closeBehind(factory); closeBehind(display); }, { once: true });
+  // The listener returns nothing: an event target throws the rejection of a returned promise.
+  disconnect.signal.addEventListener('abort', () => { closeParts(); }, { once: true });
   try {
     const registered = createBuyerServer({ buyer, directoryClient: directory, getListing, projectListing }), closeServer = registered.close.bind(registered);
     registered.close = async () => { disconnect.abort(); await Promise.all([closeServer(), factory?.close(), display?.close()]); };
     watchClientClose(registered, disconnect);
+    purchaseClose.set(registered, () => { disconnect.abort(); return closeParts(); });
     return registered;
   } catch (error) {
     disconnect.abort();
@@ -221,15 +236,9 @@ export async function createBuyerServerFromEnv(env, options = {}) {
 
 async function main() {
   const registered = await createBuyerServerFromEnv(process.env);
-  const transport = new StdioServerTransport();
-  const onEnd = () => void transport.close();
-  transport.onclose = () => process.stdin.removeListener('end', onEnd);
-  process.stdin.once('end', onEnd);
-  try { await registered.connect(transport); }
-  catch (error) {
-    process.stdin.removeListener('end', onEnd);
-    throw error;
-  }
+  const transport = new StdioServerTransport(), close = purchaseClose.get(registered) ?? (() => Promise.resolve());
+  await registered.connect(transport);
+  await new Promise(onDone => { wireEntryShutdown({ stdin: process.stdin, transport, proc: process, close, onDone }); });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

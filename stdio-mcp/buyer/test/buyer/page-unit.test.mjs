@@ -4,7 +4,9 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { canonicalize, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { keylessAgreementProfile } from '@kynesyslabs/dacs-client/node-wallet';
@@ -13,7 +15,7 @@ import {
   anchorCreateCard, APPROVAL_ARCHIVE_TEXT, approvalCard, assertShownText, consumeApprovedSelection, createPageApproval, EXPIRED, feeCeilingLine, pageAnswer,
   pageFailure, paidWriteLines, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows,
 } from '../../src/page.mjs';
-import { bindStdioTestnet } from '../../src/guards.mjs';
+import { bindStdioTestnet, createGuards } from '../../src/guards.mjs';
 import { createOfflineWallet } from '../helpers/simulated-wallet.mjs';
 
 const purchase = {purchaseId: 'test', terms: {listingId: 'report', version: 1, seller: 'seller', payee: 'payee', price: {amount: '1'}},
@@ -82,6 +84,32 @@ test('KILL during pending page revokes the code and returns exact stopped messag
     await refusal;
     await assert.rejects(h.prepare(), {message: stoppedMessage});
     h.clock.stopped = false;
+  }
+  await cancel(witness);
+});
+
+test("the page's pending approval is revoked by STOP and by the keystore directory's KILL, not only stateDir/KILL", async t => {
+  const h = renewals(t), dir = mkdtempSync(join(tmpdir(), 'page-stop-')), stateDir = join(dir, 'state'), keys = join(dir, 'keys'), keystorePath = join(keys, 'wallet');
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  for (const folder of [stateDir, keys]) mkdirSync(folder, {mode: 0o700});
+  writeFileSync(keystorePath, '');
+  const guards = createGuards({stateDir, keystorePath}), stopped = () => guards.stopCheck(), witness = await h.display(h.prepare(START + 60_000, () => false));
+  const pages = {
+    purchase: {open: () => h.prepare(START + 60_000, stopped), ended: {message: stoppedMessage}},
+    renewal: {open: () => h.renew({stopped}), ended: {code: 'buyer_operation_refused'}},
+  };
+  for (const marker of [join(stateDir, 'KILL'), join(stateDir, 'STOP'), join(keys, 'KILL'), join(keys, 'STOP')]) for (const [name, {open, ended}] of Object.entries(pages)) for (const poll of [false, true]) {
+    const link = await h.display(open()), what = `${name}, ${marker.slice(dir.length)}, ${poll}`;
+    assert.equal((await request(link.url)).status, 200, what);
+    writeFileSync(marker, '');
+    const refusal = assert.rejects(link.decision, ended, what);
+    if (poll) t.mock.timers.tick(25);
+    assert.equal((await request(link.url, 'approve')).status, 404, what);
+    await refusal;
+    if (name === 'renewal') assert.throws(() => link.takeSelection(), {code: 'approval_selection_invalid'}, what);
+    await assert.rejects(open(), ended, what);
+    rmSync(marker);
+    assert.equal((await request(link.url)).status, 404, `${what}: the link stays dead when the file is gone`);
   }
   await cancel(witness);
 });

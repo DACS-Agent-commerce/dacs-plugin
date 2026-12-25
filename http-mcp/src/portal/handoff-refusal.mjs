@@ -7,6 +7,8 @@ const REFUSALS = Object.freeze({
     message: 'The listing could not be checked again just now. Nothing was signed or sent, and your approval stays valid. Try again shortly.' },
   payment_terms_cancelled: { approvalValid: false, retryRead: false,
     message: 'This payment would repeat a cancelled purchase\'s payment terms, so it was not offered for signing and nothing was sent. Cancel this purchase and prepare it again.' },
+  native_payment_already_issued: { approvalValid: false, retryRead: false,
+    message: 'This payment was already given to a wallet. Do not pay again. Check the status.' },
   node_build_unreviewed: { approvalValid: null, retryRead: false,
     message: 'The node\'s software has not been reviewed for payments, so no transaction was offered and nothing was sent.' },
 });

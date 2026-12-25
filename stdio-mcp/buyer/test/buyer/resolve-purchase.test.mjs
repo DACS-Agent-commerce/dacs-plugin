@@ -17,11 +17,11 @@ const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
 const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
-const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
+const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {limitRefusal, outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
 const {createColdStatus} = isChild ? {} : await import('../../src/cold-status.mjs');
 const {stepFeeCeilings} = isChild ? {} : await import('../../src/fee-ceilings.mjs');
 const {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} = isChild ? {} : await import('../../src/runtime.mjs');
-const {DEC16_BLOCK_ONE_HASH, DEC16_TESTNET} = isChild ? {} : await import('../../src/admission.mjs');
+const {DEC16_TESTNET} = isChild ? {} : await import('../../src/admission.mjs'), {BLOCK_ONE_HASH} = await import('../helpers/block-one.mjs');
 const {trustedNode} = isChild ? {} : await import('../helpers/enrollment-proof-fixture.mjs');
 const rpMod = await import('../../src/resolve-purchase.mjs');
 const {readTerminalLine, resolvePurchase, discardTerminalInput} = rpMod;
@@ -108,12 +108,12 @@ async function runGuarded(args, {detached = false, input = '', env = {}} = {}) {
 }
 
 /** Builds a deterministic local testnet fetchImpl for real createPurchaseFactory runs without network access. */
-function localTestnetFetch(DEC16_TESTNET_IN, DEC16_BLOCK_ONE_HASH_IN) {
+function localTestnetFetch(DEC16_TESTNET_IN, BLOCK_ONE_HASH_IN) {
   const BLOCK_TWO = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
   const blockReply = number => {
     if (number === 0) return {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false};
     if (number === '0') return {result: 200, require_reply: false, extra: '', response: {number: 0, hash: DEC16_TESTNET_IN.chainIdentity}};
-    const hashes = [DEC16_TESTNET_IN.chainIdentity, DEC16_BLOCK_ONE_HASH_IN, BLOCK_TWO];
+    const hashes = [DEC16_TESTNET_IN.chainIdentity, BLOCK_ONE_HASH_IN, BLOCK_TWO];
     return {result: 200, require_reply: false, extra: '', response: {id: number + 1, number, hash: hashes[number], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
       content: {previousHash: hashes[number - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {}}}};
   };
@@ -127,7 +127,7 @@ function localTestnetFetch(DEC16_TESTNET_IN, DEC16_BLOCK_ONE_HASH_IN) {
 
 /** Child runner for real SIGKILL crash-cut recovery tests over the real purchase factory and disk files. */
 async function killRun({stateDir, keystorePath, id, cut, at, lines}) {
-  const {DEC16_BLOCK_ONE_HASH: B1, DEC16_TESTNET: TNET} = await import('../../src/admission.mjs');
+  const {DEC16_TESTNET: TNET} = await import('../../src/admission.mjs'), B1 = BLOCK_ONE_HASH;
   const {trustedNode: tn} = await import('../helpers/enrollment-proof-fixture.mjs');
   const {createColdStatus: coldStatus} = await import('../../src/cold-status.mjs');
   const {stepFeeCeilings: feeCeilings} = await import('../../src/fee-ceilings.mjs');
@@ -1010,7 +1010,7 @@ test('a real killed child process finishes the same repair once under the first 
     t.after(() => rmSync(dir, {recursive: true, force: true}));
     const address = '0x' + 'b'.repeat(64), payee = '0x' + 'a'.repeat(64), keystorePath = join(dir, 'buyer.keystore');
     writeFileSync(keystorePath, JSON.stringify({version: 1, address}), {mode: 0o600});
-    const fetchImpl = localTestnetFetch(DEC16_TESTNET, DEC16_BLOCK_ONE_HASH), nowMs = Date.parse(AT), clock = {now: () => nowMs};
+    const fetchImpl = localTestnetFetch(DEC16_TESTNET, BLOCK_ONE_HASH), nowMs = Date.parse(AT), clock = {now: () => nowMs};
     const {purchaseConfig} = await createPurchaseRuntime({
       DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
       DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath,
@@ -1179,7 +1179,7 @@ test('the command resolves mismatched purchases over the real purchase factory a
   const blockReply = number => {
     if (number === 0) return {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false};
     if (number === '0') return {result: 200, require_reply: false, extra: '', response: {number: 0, hash: DEC16_TESTNET.chainIdentity}};
-    const hashes = [DEC16_TESTNET.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO];
+    const hashes = [DEC16_TESTNET.chainIdentity, BLOCK_ONE_HASH, BLOCK_TWO];
     return {result: 200, require_reply: false, extra: '', response: {id: number + 1, number, hash: hashes[number], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
       content: {previousHash: hashes[number - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {}}}};
   };
@@ -1198,7 +1198,8 @@ test('the command resolves mismatched purchases over the real purchase factory a
   const seams = {fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl, clock, stepFeeCeilings, ...recordsOnlySeams(), exit: assert.fail};
 
   // Seed one wallet through the real factory using a separate config object so its listing port is distinct from later runs.
-  const seed = createPurchaseFactory({...purchaseConfig}, seams), seeded = await seed.get(), ports0 = resolutionPortsOf(seeded);
+  const seed = createPurchaseFactory({...purchaseConfig}, seams), seeded = await seed.get();
+  let ports0 = resolutionPortsOf(seeded);
   const {openPurchaseStore} = await import('../../src/purchase-store.mjs');
   const saveOp = async idempotencyKey => {
     const domain = {network: 'testnet', rail: 'demos-native:DEM', mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity};
@@ -1233,8 +1234,8 @@ test('the command resolves mismatched purchases over the real purchase factory a
   assert.deepEqual([shipped.code, shipped.shown.trimEnd().split(/\r?\n/), shipped.stdout, shipped.stderr], [1, [NOTICE, NOT_YET], '', '']);
   assert.deepEqual(files(), kept);
 
-  const runFactoryCommand = async id => {
-    const waiting = [NAME, id], shown = [], cfgForRun = Object.freeze({...purchaseConfig});
+  const runFactoryCommand = async (id, settings = {}) => {
+    const waiting = [NAME, id], shown = [], cfgForRun = Object.freeze({...purchaseConfig, ...settings});
     const answer = await resolvePurchase({
       args: [id], clock,
       terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), discardTerminalInput() {}, readTerminalLine: () => waiting.shift() ?? null},
@@ -1268,6 +1269,36 @@ test('the command resolves mismatched purchases over the real purchase factory a
   const finalAudit = await finalPorts.journal.withLock(() => finalPorts.journal.liveView().resolutionAudit);
   assert.deepEqual(finalAudit.map(({purchaseId: pid, kind, state, operatorId, assertedAt}) => [pid, kind, state, operatorId, assertedAt]),
     [[linkedId, 'link-ledger-only', 'done', NAME, AT], [abandonId, 'abandoned-no-write', 'done', NAME, AT]]);
+  await verify.close();
+
+  // The daily limit is for new amounts. The command reserves none, so it repairs saved records whatever the limit is.
+  const limitsFile = join(stateDir, 'limits.json'), limit = readFileSync(limitsFile, 'utf8'), lowered = JSON.stringify({...JSON.parse(limit), dailyCapOs: '1'});
+  for (const [how, code, change, settings = {}] of [
+    ['missing', 'purchase_limit_missing', () => rmSync(limitsFile)],
+    ['damaged', 'purchase_limit_damaged', () => writeFileSync(limitsFile, '{broken')],
+    ['below what the day has used', 'purchase_budget_cap_exceeded', () => writeFileSync(limitsFile, lowered)],
+    ['zero in the setting', 'purchase_budget_cap_exceeded', () => {}, {dailyCapOs: 0n}],
+  ]) await t.test(`the daily limit is ${how}: the command repairs the records, and nothing new is reserved`, async () => {
+    const open = createPurchaseFactory({...purchaseConfig}, seams), config = () => ({...purchaseConfig, ...settings});
+    ports0 = resolutionPortsOf(await open.get());
+    const id = await saveOp(`factory-limit-${how}`);
+    ports0.ledger.reserveKeyed(keyOf(id, 'payment'), parts(PRICE, ceiling, 0n), 'payment');
+    await open.close();
+    change();
+    try {
+      await assert.rejects(createPurchaseFactory(config(), {...seams, recordsOnly: undefined}).get(), {code});
+      const run = await runFactoryCommand(id, settings);
+      assert.equal(run.answer, 'resolved', run.shown);
+      assert.ok(run.shown.includes(repaired('Payment to the seller', id)), run.shown);
+      const look = createPurchaseFactory(config(), seams), {ledger} = resolutionPortsOf(await look.get());
+      try {
+        const saved = ledger.keyedAll();
+        assert.equal(look.heldStep(id), null);
+        assert.throws(() => ledger.reserveKeyed(keyOf(id, 'anchor'), parts(0n, ceiling, STORAGE), 'purchase'), error => limitRefusal(error) === code);
+        assert.deepEqual(ledger.keyedAll(), saved);
+      } finally { await look.close(); }
+    } finally { writeFileSync(limitsFile, limit); }
+  });
 });
 
 test('only what is typed after each question counts on a real terminal, and the terminal mode is restored', async t => {

@@ -9,7 +9,7 @@ import { adapterClient } from './start-client.mjs';
 // Hooks must be in place before loading the installed client or buyer modules.
 process.env.NODE_ENV = 'test';
 process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
-const { payDriverHook } = await import('./pay-driver-hook.mjs');
+await import('./pay-driver-hook.mjs');
 await import('./activation-hook.mjs');
 const {
   createDemDeliveryContextRouteCaller, createDevnetNativeCommitmentCapability, createNativePaymentEvidenceConsumer,
@@ -27,6 +27,7 @@ const { SpendLedger } = await import('../../dist/spend.js');
 const { createApprovalGuard } = await import('../../src/approval-guard.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const adapter = await import('../../src/buyer-adapter.mjs');
+const { payDriverHook } = await import('../fixtures/pay-driver.mjs');
 const { createPurchaseJournal } = await import('../../src/journal.mjs');
 const { consumeApprovedSelection, createPageApproval } = await import('../../src/page.mjs');
 const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = await import('../../src/purchase-store.mjs');

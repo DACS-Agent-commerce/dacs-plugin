@@ -321,16 +321,37 @@ export function resolutionPortsOf(published) {
   return resolutionPorts.get(published);
 }
 
+/** True unless `ask()` answers exactly `false`. A missing check, a throw, a promise and any other value count as stopped. */
+function isStopped(ask) {
+  try {
+    const answer = ask();
+    if (answer !== false) Promise.resolve(answer).catch(() => {});
+    return answer !== false;
+  } catch { return true; }
+}
+/** The approval page with one more check: `stopped` is asked before the check of each request. A page without prepareReapproval stays without it. */
+function withFactoryStop(page, stopped) {
+  const asking = step => request => step({ ...request, stopped: () => isStopped(stopped) || isStopped(() => request.stopped()) });
+  return { close: () => page.close(), prepare: asking(request => page.prepare(request)),
+    ...(page.prepareReapproval && { prepareReapproval: asking(request => page.prepareReapproval(request)) }) };
+}
+
 /**
  * Lazy purchase factory: builds no purchase authority until `get()`, shares pending construction, and closes every resource in order.
+ * - `stoppedCallback()` gives one function for the whole life of the factory. It answers `false` only while the factory is open and the
+ *   current attempt says `false`. It opens nothing.
  * - `seams.disconnect` and `seams.stopWithClient` are required: a client that leaves stops every later step and ends an open approval page.
  * - A closed factory also closes the Listing port of this settings object, for good. A second factory with the same object refuses with
  *   purchase_composition_closed, so give it a copy of the settings.
  * - `seams.recordsOnly` is true only for the repair of saved records. The factory then opens without the keystore's password, and every
- *   later step that needs the password still refuses.
+ *   later step that needs the password still refuses. A daily limit that is missing, damaged or used up does not stop it: opening reserves
+ *   nothing, and each new reservation asks the ledger for the limit itself. Without the setting there is no cap, so that still refuses.
  */
 export function createPurchaseFactory(config, seams = {}) {
   let published = null, pending = null, closed = false, closePromise = null, activeCloser = null, activeAbort = null, activePort = null, clearForwarding = null;
+  // The stop check of the current attempt, from the moment it exists until that attempt is unwound.
+  let attemptStopped = null;
+  const factoryStopped = () => closed || isStopped(attemptStopped);
   async function construct() {
     requireFactoryRuntime(seams?.nodeVersion);
     requireAll({ config: isObject(config), seams: isObject(seams) });
@@ -343,7 +364,7 @@ export function createPurchaseFactory(config, seams = {}) {
       disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), recordsOnly: [undefined, true].includes(seams.recordsOnly), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
-    assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
+    if (!seams.recordsOnly || typeof config.dailyCapOs !== 'bigint') assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
     const assertPayeeAllowed = createPayeeAllowlist(config.recipientAllowlist);
     requireAll({ stateDir: isText(config.stateDir) && isAbsolute(config.stateDir), keystorePath: isText(config.keystorePath) && isAbsolute(config.keystorePath),
       walletMode: config.walletMode === 'keystore', directoryOrigin: isOriginUrl(config.directoryOrigin),
@@ -420,6 +441,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const sdkAdmission = Object.freeze({ binding, currentLocal: owner.currentLocal }), authority = await nodeWallet.admitTp1Authority(sdkAdmission), feeCeilingOs = dacsClient.PAID_WRITE_FEE_CEILING_OS;
       if (!isText(feeCeilingOs) || !/^[1-9][0-9]*$/.test(feeCeilingOs) || BigInt(feeCeilingOs) !== OWNER_FEE_LIMIT_OS) throw invalid('feeCeilingOs');
       const stopped = () => closer.closing() || guards.effectsStopped(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
+      attemptStopped = stopped;
       const { nativeTransport } = await dacsClient.createKeylessSignedRelayTransport(sourceOptions);
       await ownResource(closer, 'nativeTransport', () => nativeTransport?.close?.());
       for (const m of ['binding', 'walletBinding', 'rpc', 'close']) if (!isFn(nativeTransport?.[m])) throw invalid(`nativeTransport.${m}`);
@@ -470,7 +492,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, isSimulated, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed, walletRows: createWalletRows({ durableJournal, walletIdentity }) });
       await ownResource(closer, 'guard', () => guard.close());
       const rawPage = createPageApproval({ now: () => clock.now() }); await ownResource(closer, 'page', () => rawPage.close());
-      const wrappedPage = trackPageApprovals(seams.stopWithClient(rawPage, seams.disconnect.signal), closer);
+      const wrappedPage = trackPageApprovals(seams.stopWithClient(withFactoryStop(rawPage, factoryStopped), seams.disconnect.signal), closer);
       const openStepSession = createStepSessionOpener({ owner, durableJournal, keystore: { path: keystoreRealPath, passphrase: () => passphraseOf(config), address },
         chain: { identityRecord: TP1_APPROVED_IDENTITY_RECORD, ...internal.portSources }, stopped, clock, closer: openerCloser, router, stepFeeCeilings: seams.stepFeeCeilings, readOperation: readers.operation });
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();
@@ -482,7 +504,7 @@ export function createPurchaseFactory(config, seams = {}) {
       published = Object.freeze({ adapter, reconciliation, readers });
       resolutionPorts.set(published, resolution);
       return published;
-    } catch (error) { unwinding = true; clearForwarding(); attemptAbort.abort(); await closer.unwind(error); }
+    } catch (error) { attemptStopped = null; unwinding = true; clearForwarding(); attemptAbort.abort(); await closer.unwind(error); }
   }
   return Object.freeze({
     get: () => (closed ? Promise.reject(closedNow()) : published ? Promise.resolve(published) : (pending ??= construct().finally(() => { if (!published) pending = null; }))),
@@ -500,6 +522,7 @@ export function createPurchaseFactory(config, seams = {}) {
       })();
     },
     built: () => published !== null && !closed,
+    stoppedCallback: () => factoryStopped,
     heldStep: purchaseId => (published && !closed ? published.reconciliation.heldStep(purchaseId) : null),
   });
 }

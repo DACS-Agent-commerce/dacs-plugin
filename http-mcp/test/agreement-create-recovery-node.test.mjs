@@ -404,7 +404,7 @@ test('malformed hand-off envelopes, bad stage5 arguments, forward refusal, and a
   const validStart = { intent: { id: 'rec_1', expiresAt: wireIso }, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } };
   const baseArgs = { id: 'pur_1', token: 'tok', address, gate, api: () => {}, origin: 'https://127.0.0.1:8443', view: {}, start: validStart };
 
-  // recovery: 'true' must fail as TypeError BEFORE the temporary forward refusal.
+  // recovery: 'true' must fail as TypeError before either path begins.
   for (const badRecovery of ['true', false, 1, null]) {
     await assert.rejects(stage5({ ...baseArgs, recovery: badRecovery }), { name: 'TypeError', message: 'stage5 recovery must be true or absent' });
   }
@@ -418,14 +418,11 @@ test('malformed hand-off envelopes, bad stage5 arguments, forward refusal, and a
   const badHttpStage = createStage5({ boundedJson: null, now: () => BASE_NOW });
   await assert.rejects(badHttpStage({ ...baseArgs, recovery: true }), { name: 'TypeError', message: /boundedJson/ });
 
-  // Temporary forward refusal (without recovery: true) throws plain Error with exact message, zero requests and zero dialogs.
+  // A forward start (without recovery: true) needs an approved Start: without one it makes zero requests and zero dialogs.
   let requests = 0;
   const counted = () => { requests += 1; };
-  const forwardStage = createStage5({ descriptors: {}, makeJournal: counted, boundedJson: counted, session: {}, now: () => BASE_NOW });
-  await assert.rejects(
-    forwardStage({ ...baseArgs, api: counted }),
-    (err) => err.constructor === Error && err.message === 'The Agreement creation stage is not available; nothing was requested.',
-  );
+  const forwardStage = createStage5({ descriptors: { read: counted }, makeJournal: counted, boundedJson: counted, session: {}, now: () => BASE_NOW });
+  await assert.rejects(forwardStage({ ...baseArgs, api: counted }), (err) => err instanceof IntentMismatch && err.message.startsWith('Nothing was signed: '));
   assert.equal(requests, 0);
   assert.equal(dom.dialogs().length, 0);
 

@@ -411,7 +411,7 @@ test('the session protocol is given the journal and the source capability and no
   const { prepared: { id: operationId } } = await world.openSession(await world.linkBuyer());
   const [options] = world.captured.protocols;
   const [{ sourceCapability, options: sourceOptions }] = world.captured.sources;
-  assert.deepEqual(Object.keys(options.dacsProtocol).sort(), [...NATIVE_INPUTS, 'signedLane', 'walletAgreement']);
+  assert.deepEqual(Object.keys(options.dacsProtocol).sort(), ['closePayment', ...NATIVE_INPUTS, 'signedLane', 'walletAgreement']);
   assert.equal(Object.hasOwn(options.dacsProtocol, 'sellerEndpoint'), false);
   // The lane reader answers from this server's own grants, about a payment only.
   const { signedLane } = options.dacsProtocol;
