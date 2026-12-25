@@ -4,12 +4,14 @@ import { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX,
 
 export { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX, sellerData };
 // Lowered from 33,554,432 to fit @modelcontextprotocol/sdk's 10 MiB stdio ReadBuffer even at 8 bytes/code-point.
-export const MAX_TOOL_RESULT_CODE_POINTS = 1_048_576, SELLER_OUTPUT_REFUSED = 'seller_output_refused';
+export const MAX_TOOL_RESULT_CODE_POINTS = 1_048_576, MAX_DELIVERY_CODE_POINTS = 65_536, SELLER_OUTPUT_REFUSED = 'seller_output_refused';
 
 const NOTHING = 'Nothing was signed or paid.', REFUSED = 'buyer_operation_refused';
 const LISTING_ID_RE = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/, CLAIM_RE = /^did:demos:agent:[0-9a-f]{64}$/;
 const HASH_RE = /^[0-9a-f]{64}$/, PID_RE = /^pur_[A-Za-z0-9_-]{16}$/, DEC_RE = /^(0|[1-9][0-9]{0,15})$/, NET_RE = /^genesis [0-9a-f]{64}$/;
+const DELIVERABLE_LOCATOR_RE = /^dacs4:deliverable:[0-7][0-9A-HJKMNP-TV-Z]{25}$/, ESCAPED_PART = /\\ud[89ab]..\\ud[c-f]..|\\u....|\\.|./gu;
 const words = text => new Set(text.split(' ')), nulled = text => Object.fromEntries(text.split(' ').map(c => [c, null]));
+const DELIVERY_STATUSES = words('delivery-ready delivered');
 
 /** The one fixed list of refusal codes a buyer may see, with their fixed local texts or null. */
 export const OUTWARD_REFUSALS = Object.freeze({
@@ -84,16 +86,17 @@ const SEARCH_KEYS = words('evidenceMode discoveryOnly verified listings rejected
 const ROW_KEYS = words('listingId version contentHash status anchor seller title description category tags rails publicEndpoint artifactProfile contractProblem pricingHint revocationBinding transactionReadiness catalogObservedAt');
 const LISTING_KEYS = words('evidenceMode verified reason purchaseReason purchasable purchaseProfileSupported fundedPurchaseAvailable coordinates anchor contentHash listing payee railResolution revocation catalog price checks directoryCause directoryStatus');
 const DISPLAY_KEYS = words('title description category tags deliverable seller pricing pipeline acceptedRails terms validity requiredCapabilities');
-const BUY_KEYS = words('purchaseId outcome status stage approvals labels next message blockingPurchaseId fundedPurchaseAvailable purchasable');
+const BUY_KEYS = words('purchaseId outcome status stage approvals labels next message blockingPurchaseId fundedPurchaseAvailable purchasable delivery');
 const STATUS_ROOT = new Set([...BUY_KEYS, 'verified']), FIELD_ORDER = ['listingId', 'version', 'seller', 'new_purchase', null];
 const SELLER_KEYS = words('primaryClaim displayName'), READY_KEYS = words('disposition reason'), CHECK_KEYS = words('check decision detail');
 const OUTCOME_KEYS = words('class code cause reason retry transportInvoked'), LABEL_KEYS = words('network status verification'), APPR_KEYS = words('1 2');
+const DELIVERY_FIELDS = ['delivery.status', 'delivery.fulfilmentId', 'delivery.deliverableRef.anchor.kind', 'delivery.deliverableRef.anchor.locator', 'delivery.deliverableRef.contentHash', 'delivery.deliverableRefOmitted', 'delivery.payloadHash', 'delivery.report'];
 
 export const OUTPUT_FIELDS = Object.freeze({
   dacs_search: Object.freeze(['evidenceMode', 'discoveryOnly', 'verified', 'rejected', 'total', 'cursor', 'listings[].listingId', 'listings[].version', 'listings[].contentHash', 'listings[].status', 'listings[].catalogObservedAt', 'listings[].contractProblem', 'listings[].seller.primaryClaim', 'listings[].transactionReadiness.disposition']),
   dacs_get_listing: Object.freeze(['reason', 'purchaseReason', 'purchasable', 'fundedPurchaseAvailable', 'checks[].check', 'checks[].decision', 'directoryCause', 'directoryStatus', 'listing.*']),
-  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable']),
-  dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable']),
+  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable', ...DELIVERY_FIELDS]),
+  dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable', ...DELIVERY_FIELDS]),
 });
 
 const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v), isNonNeg = v => Number.isSafeInteger(v) && v >= 0;
@@ -139,6 +142,145 @@ const projectListingResult = value => projectObj(value, LISTING_KEYS, (k, v, roo
   : k === 'checks' ? (Array.isArray(v) ? v.map(c => projectObj(c, CHECK_KEYS, (ck, cv) => ck === 'check' ? keep(cv, x => LISTING_CHECKS.has(x)) : ck === 'decision' ? keep(cv, x => CHECK_DECISIONS.has(x)) : sellerData(cv))) : sellerData(v))
   : k === 'listing' ? projectObj(v, DISPLAY_KEYS, (_, lv) => sellerData(lv)) : sellerData(v));
 
+const countCodePoints = text => { let count = 0; for (let i = 0; i < text.length; i++) { count++; if (text.codePointAt(i) > 0xffff) i++; } return count; };
+const isEnvelopeObj = v => isPlain(v) && Object.hasOwn(v, 'label') && Object.hasOwn(v, 'text') && Object.hasOwn(v, 'truncated') && v.label === SELLER_DATA_LABEL;
+const deliverySize = obj => countCodePoints(JSON.stringify(obj));
+
+// Cut one sellerData envelope so JSON.stringify(envelope) uses at most `limit` code points.
+// Preserves escape sequences and surrogate pairs and marks `truncated: true`.
+function cutEnvelope(envelope, limit) {
+  const head = `${SELLER_DATA_BEGIN}\n`, tail = `\n${SELLER_DATA_END}`;
+  const line = envelope.text.slice(head.length, envelope.text.length - tail.length);
+  const make = prefix => ({ label: SELLER_DATA_LABEL, text: `${head}${JSON.stringify(prefix)}${tail}`, truncated: true });
+  const empty = make('');
+  if (countCodePoints(JSON.stringify(empty)) > limit) return null;
+  const parts = [...line.matchAll(ESCAPED_PART)].map(m => m[0]);
+  const offsets = new Array(parts.length + 1);
+  offsets[0] = 0;
+  for (let i = 0; i < parts.length; i++) offsets[i + 1] = offsets[i] + parts[i].length;
+  let lo = 0, hi = parts.length, best = empty;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = make(line.slice(0, offsets[mid]));
+    if (countCodePoints(JSON.stringify(candidate)) <= limit) { best = candidate; lo = mid + 1; } else hi = mid - 1;
+  }
+  return best;
+}
+
+function shrinkDeliveryField(out, key) {
+  if (!Object.hasOwn(out, key) || !isEnvelopeObj(out[key])) return;
+  const current = deliverySize(out);
+  if (current <= MAX_DELIVERY_CODE_POINTS) return;
+  const target = countCodePoints(JSON.stringify(out[key])) - (current - MAX_DELIVERY_CODE_POINTS);
+  const shrunk = target > 0 ? cutEnvelope(out[key], target) : null;
+  if (!shrunk) { delete out[key]; return; }
+  out[key] = shrunk;
+  const left = deliverySize(out) - MAX_DELIVERY_CODE_POINTS;
+  if (left > 0) {
+    const fix = cutEnvelope(out[key], countCodePoints(JSON.stringify(out[key])) - left);
+    if (fix) out[key] = fix; else delete out[key];
+  }
+}
+
+function projectDeliveryRef(value) {
+  if (value === undefined || value === null) return { ref: value, omitted: false };
+  if (!isPlain(value)) {
+    const env = sellerData(value);
+    return env.truncated ? { ref: undefined, omitted: true } : { ref: env, omitted: false };
+  }
+  let omitted = false, hasExtra = false;
+  const out = {}, extra = {};
+  for (const k of Object.keys(value)) {
+    const v = value[k];
+    if (v === undefined) continue;
+    if (k === 'anchor') {
+      if (v === null) out.anchor = null;
+      else if (!isPlain(v)) {
+        const env = sellerData(v);
+        if (env.truncated) omitted = true; else out.anchor = env;
+      } else {
+        const anchorOut = {}, anchorExtra = {};
+        let hasAnchorExtra = false;
+        for (const ak of Object.keys(v)) {
+          const av = v[ak];
+          if (av === undefined) continue;
+          if (ak === 'kind') anchorOut.kind = keep(av, x => x === 'storage-program');
+          else if (ak === 'locator') {
+            if (av === null) anchorOut.locator = null;
+            else if (typeof av === 'string' && DELIVERABLE_LOCATOR_RE.test(av)) anchorOut.locator = av;
+            else {
+              const env = sellerData(av);
+              if (env.truncated) omitted = true; else anchorOut.locator = env;
+            }
+          } else { anchorExtra[ak] = av; hasAnchorExtra = true; }
+        }
+        if (hasAnchorExtra) anchorOut.extra = sellerData(anchorExtra);
+        out.anchor = anchorOut;
+      }
+    } else if (k === 'contentHash') {
+      if (v === null) out.contentHash = null;
+      else if (typeof v === 'string' && HASH_RE.test(v)) out.contentHash = v;
+      else {
+        const env = sellerData(v);
+        if (env.truncated) omitted = true; else out.contentHash = env;
+      }
+    } else { extra[k] = v; hasExtra = true; }
+  }
+  if (hasExtra) out.extra = sellerData(extra);
+  return { ref: out, omitted };
+}
+
+function projectDelivery(value) {
+  if (value === undefined || value === null) return value;
+  if (!isPlain(value)) {
+    const env = sellerData(value);
+    return countCodePoints(JSON.stringify(env)) <= MAX_DELIVERY_CODE_POINTS ? env : cutEnvelope(env, MAX_DELIVERY_CODE_POINTS);
+  }
+  let hasExtra = false, omitted = false;
+  const out = {}, extra = {};
+  for (const k of Object.keys(value)) {
+    const v = value[k];
+    if (v === undefined) continue;
+    if (k === 'status') out.status = keep(v, x => DELIVERY_STATUSES.has(x));
+    else if (k === 'fulfilmentId') out.fulfilmentId = keep(v, x => typeof x === 'string' && HASH_RE.test(x));
+    else if (k === 'payloadHash') out.payloadHash = keep(v, x => typeof x === 'string' && HASH_RE.test(x));
+    else if (k === 'deliverableRef') {
+      const { ref, omitted: refOmitted } = projectDeliveryRef(v);
+      if (ref !== undefined) out.deliverableRef = ref;
+      if (refOmitted) omitted = true;
+    } else if (k === 'report') out.report = sellerData(v);
+    else { extra[k] = v; hasExtra = true; }
+  }
+  if (hasExtra) out.extra = sellerData(extra);
+  if (omitted) out.deliverableRefOmitted = true;
+
+  // Enforce MAX_DELIVERY_CODE_POINTS without cutting the location or a valid hash.
+  for (const dropExtra of [
+    () => { delete out.extra; },
+    () => { if (isPlain(out.deliverableRef)) delete out.deliverableRef.extra; },
+    () => { if (isPlain(out.deliverableRef) && isPlain(out.deliverableRef.anchor)) delete out.deliverableRef.anchor.extra; },
+  ]) {
+    if (deliverySize(out) <= MAX_DELIVERY_CODE_POINTS) break;
+    dropExtra();
+  }
+  for (const key of ['report', 'fulfilmentId', 'status']) {
+    if (deliverySize(out) <= MAX_DELIVERY_CODE_POINTS) break;
+    shrinkDeliveryField(out, key);
+  }
+  if (deliverySize(out) > MAX_DELIVERY_CODE_POINTS && Object.hasOwn(out, 'deliverableRef')) {
+    if (isPlain(out.deliverableRef) && isPlain(out.deliverableRef.anchor) && Object.hasOwn(out.deliverableRef.anchor, 'locator')) {
+      delete out.deliverableRef.anchor.locator;
+      out.deliverableRefOmitted = true;
+    }
+    if (deliverySize(out) > MAX_DELIVERY_CODE_POINTS) {
+      delete out.deliverableRef;
+      out.deliverableRefOmitted = true;
+    }
+  }
+  if (deliverySize(out) > MAX_DELIVERY_CODE_POINTS) shrinkDeliveryField(out, 'payloadHash');
+  return out;
+}
+
 function projectView(toolName, value, ownTexts) {
   if (value === undefined || value === null) return value;
   if (!isPlain(value)) return sellerData(value);
@@ -163,6 +305,7 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
     else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? keep(ov, x => x === outCode) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
     else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? keep(lv, x => STATUS_HELP.has(x) || own.includes(x)) : keep(lv, x => VER_LABELS.has(x)));
+    else if (k === 'delivery') out.delivery = projectDelivery(v);
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;
       const allowedFixed = outCode === 'purchase_wallet_blocked' && blockingPurchaseId ? null : fixedRefusalText(outCode, value);

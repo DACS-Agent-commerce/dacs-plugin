@@ -139,6 +139,33 @@ export function createStepFrame({ readers, walletFor, guard, lane, reconciliatio
 
 const GO_ON = CAN_CONTINUE ? 'resume' : 'none';
 const REAPPROVE = 'session_gone_reapprove';
+/** Protocol stages whose saved `delivery` the installed client treats as current (`protocolView` in protocol-purchases.mjs). */
+const DELIVERY_STAGES = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed', 'bundle-rejected']);
+const pickDeliveryRef = ref => {
+  if (!isObject(ref) || Array.isArray(ref)) return ref;
+  const { anchor, contentHash } = ref;
+  return Object.freeze({
+    ...(anchor !== undefined && { anchor: isObject(anchor) && !Array.isArray(anchor)
+      ? Object.freeze({ ...(anchor.kind !== undefined && { kind: anchor.kind }), ...(anchor.locator !== undefined && { locator: anchor.locator }) })
+      : anchor }),
+    ...(contentHash !== undefined && { contentHash }),
+  });
+};
+/** The current saved delivery projection, or undefined when none is saved at a delivery stage. */
+function savedDeliveryOf(protocol) {
+  const raw = protocol?.delivery;
+  if (!DELIVERY_STAGES.has(protocol?.stage) || raw === undefined || raw === null) return undefined;
+  if (!isObject(raw) || Array.isArray(raw)) return raw;
+  const { status, fulfilmentId, deliverableRef, payloadHash, report } = raw;
+  const shownStatus = status === 'delivered' && protocol.stage === 'delivery-ready' ? 'delivery-ready' : status;
+  return Object.freeze({
+    ...(shownStatus !== undefined && { status: shownStatus }),
+    ...(fulfilmentId !== undefined && { fulfilmentId }),
+    ...(deliverableRef !== undefined && { deliverableRef: pickDeliveryRef(deliverableRef) }),
+    ...(payloadHash !== undefined && { payloadHash }),
+    ...(report !== undefined && { report }),
+  });
+}
 /**
  * Build `mapPurchaseView(operation, {historyMark, clientResult})`. With `clientResult`, a client's answer or error or a caller's
  * `{code, message}`, the view says what it means. `historyMark` is the history length right before that request. Without it the view says only
@@ -185,6 +212,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
     const approval1Approved = Boolean(protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned);
     const canCarry = outcome.class === 'refused' && isUntouched && !approval1Approved && outcome.transportInvoked === false;
+    const delivery = savedDeliveryOf(protocol);
     const view = Object.freeze({
       purchaseId, outcome, status: isUnpaidOrder ? ending.code : status, stage: protocol.stage ?? null,
       approvals: Object.freeze({ 1: approval1Approved ? 'approved' : isAgreeing ? 'open' : 'none',
@@ -192,6 +220,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
       labels: isUnpaidOrder ? Object.freeze({ ...labels, status: ending.text }) : labels,
       next: outcome.retry !== 'resume' ? 'none' : reapprovalClosed && outcome.class !== 'suspended' ? 're-approve' : 'resume',
       message: typeof given === 'string' ? given : isUnmatched ? plainRefusal('purchase_held_unmatched') : ending?.text ?? (canCarry ? toolRefusal(clientResult).message : null) ?? null,
+      ...(delivery !== undefined && { delivery }),
     });
     return canCarry && !ending && typeof given !== 'string' ? carryRefusalProof(view, clientResult) : view;
   };
