@@ -191,13 +191,17 @@ test('the failed hash of an earlier payment frees nothing for a later payment wi
 });
 
 test('a payment that was saved as failed stays held while the chain gives no fresh answer about it', async (t) => {
-  for (const [name, answer] of [['no answer', () => { throw new Error('TEST no answer'); }], ['an answer that does not know it', () => Response.json({ result: 400, response: 'error', require_reply: false, extra: null })]]) await t.test(name, async (t) => {
+  const reply = (response, result = 200) => Response.json({ result, response, require_reply: false, extra: null }), refused = () => reply('error', 400);
+  const rows = [['no answer', () => { throw new Error('TEST no answer'); }], ['a refusal', refused],
+    ['an answer that does not know it', (message) => message === 'getTransactionStatus' ? reply({ state: 'unknown' }) : refused()],
+    ['the answer for another failed transaction', async (message, own) => message === 'getTransactionStatus' ? own() : reply({ ...(await (await own()).json()).response, hash: 'c'.repeat(64) })]];
+  for (const [name, answer] of rows) await t.test(name, async (t) => {
     const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), failed = await payFailing(w, a), { fetch } = w.node, asked = [];
     w.node.fetch = async (input, init) => {
       const { message, data } = (init?.body && JSON.parse(init.body).params?.[0]) || {};
       if (!['getTxByHash', 'getTransactionStatus'].includes(message)) return fetch(input, init);
       asked.push(data.hash);
-      return answer();
+      return answer(message, () => fetch(input, init));
     };
     const seen = w.seen();
     for (const time of ['first', 'second']) {
@@ -211,6 +215,14 @@ test('a payment that was saved as failed stays held while the chain gives no fre
     w.node.fetch = fetch;
     assert.deepEqual(await w.cancel(a), FREED);
   });
+});
+
+test('a payment that was saved as failed and that the chain now shows as included is settled by the cancel, not ended', async (t) => {
+  const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), hash = await payFailing(w, a), seen = w.seen();
+  w.node.failed.delete(hash);
+  assert.deepEqual(await w.cancel(a), { cancelled: false, status: 'settled_verified' });
+  assert.deepEqual([w.status(a), w.events(a, 'cancelled').length, reportedOf(w, a).slice(0, 2)], ['settled_verified', 0, [hash, hash]]);
+  assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
 });
 
 test('a failed payment stays held once the wallet has used its number for another transaction', async (t) => {
