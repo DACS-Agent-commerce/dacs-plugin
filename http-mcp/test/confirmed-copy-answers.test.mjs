@@ -15,6 +15,7 @@ const { sellerContentForModel } = await import('../src/mcp/seller-content.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { createPurchaseReportRecorder } = await import('../src/portal/purchase-report-evidence.mjs');
+const { buildPurchaseReceipt, exportPurchaseEvidence } = await import('../src/portal/purchase-receipt.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { AGREEMENT_MODE } = await import('../src/sdk/purchase-hold.mjs');
 const { WritesStopped } = await import('../src/stop-guard.mjs');
@@ -290,4 +291,54 @@ test('every other chat tool and page route that can answer for a confirmed payme
   }
 
   assertNoCopy([...s.logger.lines, ...s.w.logger.lines].join('\n'), p, 'all surfaces log');
+});
+
+test('the purchase receipt and evidence export keep the confirmed copy out of their outputs', async (t) => {
+  const s = await signedWorld(t);
+  const { p } = await confirmWithoutBroadcast(s);
+  completeTerms(s.w.db, {
+    buyer: { accountId: s.state.account, wallet: s.wallet.address },
+    seller: { claim: 'did:demos:agent:' + 'c2'.repeat(32), payee: p.tx.content.to },
+    listing: { listingId: 'listing-1', version: 1, contentHash: 'a'.repeat(64), anchor: { kind: 'storage-program', locator: 'dacs4:listing:purchase-job' } },
+    price: { amount: '25', amountOs: p.tx.content.amount, currency: 'DEM' },
+    approvalExpiresAt: new Date(s.clock.now() + 3600_000).toISOString(),
+  });
+  const op = s.w.ops.get(s.state.account, 'purchase');
+  const withProfile = (candidate) => ({ ...candidate, terms: { ...candidate.terms, protocol: { profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', jobId: 'job-purchase' } } });
+  const exportOpts = { accountId: s.state.account, enabled: true, now: s.clock.now };
+  const [savedCopy] = copyEvents(s.w.db);
+  assert.ok(savedCopy);
+  const withCopyAside = { ...withProfile(op), state: { ...op.state, attempts: [JSON.parse(savedCopy.data)] }, history: s.w.ops.history('purchase') };
+
+  const checkEvidence = (evidence, label) => {
+    assert.equal(evidence.schema, 'dacs-chatgpt-plugin/purchase-evidence/v1');
+    // The evidence schema uses reference.transaction for null or { kind, value }; validate its shape and rename so assertNoCopy still checks every value.
+    const checked = {
+      ...evidence,
+      artifacts: evidence.artifacts.map((artifact) => {
+        const ref = artifact.reference?.transaction;
+        assert.ok(ref === null || (ref && typeof ref === 'object' && Object.keys(ref).sort().join(',') === 'kind,value'), `${label}: reference.transaction shape`);
+        return { ...artifact, reference: { storage: artifact.reference.storage, nativeStorage: artifact.reference.nativeStorage, txRef: ref } };
+      }),
+    };
+    assertNoCopy(checked, p, label);
+  };
+
+  for (const [label, candidate] of [['confirmed operation', withProfile(op)], ['operation with copy beside it', withCopyAside]]) {
+    const receipt = buildPurchaseReceipt(candidate, exportOpts);
+    assert.equal(receipt.schema, 'dacs-chatgpt-plugin/purchase-receipt/v1');
+    assertNoCopy(receipt, p, `${label}: buildPurchaseReceipt`);
+    checkEvidence(exportPurchaseEvidence(candidate, exportOpts), `${label}: exportPurchaseEvidence`);
+  }
+
+  // Also after settlement.
+  s.node.applied.set(p.tx.hash, p.tx);
+  const { reader, close } = await buildChainReader(s, { useRealSource: true });
+  t.after(close);
+  const { service } = makePurchaseService(s, reader);
+  const settled = await service.verifyDeal({ accountId: s.state.account, operationId: 'purchase', txHash: p.tx.hash });
+  assert.equal(settled.verification.outcome, 'verified');
+  const settledOp = withProfile(s.w.ops.get(s.state.account, 'purchase'));
+  assertNoCopy(buildPurchaseReceipt(settledOp, exportOpts), p, 'settled: buildPurchaseReceipt');
+  checkEvidence(exportPurchaseEvidence(settledOp, exportOpts), 'settled: exportPurchaseEvidence');
 });
