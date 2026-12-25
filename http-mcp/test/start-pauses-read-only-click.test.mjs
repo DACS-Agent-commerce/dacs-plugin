@@ -170,6 +170,21 @@ test('a protocol/recheck saves a pause for the client\'s own stop and none for a
   }
 });
 
+test('a suspension that a call saves renews the pause, and one that was saved before the call leaves it as it was', async (t) => {
+  let during = () => {};
+  const s = await setup(t, { protocolRecheck: async () => { during(); throw new OperationError('seller_unavailable', 'TEST failed'); } });
+  // The pause of another server's stop, saved while the call runs.
+  const pause = () => s.stopGuard.commitObservation({ operationId: s.id, route: 'handoff', cause: 'stopped' });
+  during = () => { pause(); s.suspend('seller_stopped'); };
+  assert.equal((await s.post('protocol/recheck')).status, 409);
+  assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: 'seller_stopped' }]);
+
+  s.clear();
+  during = pause;
+  assert.equal((await s.post('protocol/recheck')).status, 409);
+  assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: 'stopped' }]);
+});
+
 test('a clicked protocol/recheck that fails keeps the pause row and marks the pause observed', async (t) => {
   const s = await setup(t, {
     protocolRecheck: async () => { throw new OperationError('seller_unavailable', 'TEST failed'); },

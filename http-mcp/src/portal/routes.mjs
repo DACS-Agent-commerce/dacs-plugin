@@ -260,13 +260,16 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return resume;
   };
   async function observeSdkSuspension(operationId, tok, route, work) {
+    let earlier = null;
+    try { earlier = purchases.portalOperation(operationId, tok)?.state?.protocol?.sellerSuspension?.id ?? null; } catch { /* The call itself answers for it. */ }
     // A suspension that only names the stop code of the seller's refusal just met is no pause of this server.
+    // One that this call saved is a new stop and renews a pause; one that was saved before is only seen again.
     const inspect = (refusedCode = null) => {
       if (!stopGuard) return;
       try {
         const current = purchases.portalOperation(operationId, tok);
         const s = current?.state?.protocol?.sellerSuspension, cause = s?.cause ?? 'seller_stopped';
-        if (s && typeof s.id === 'string' && cause !== refusedCode) stopGuard.noteObserved({ operationId: current.id, cause, route });
+        if (s && typeof s.id === 'string' && cause !== refusedCode) stopGuard[s.id === earlier ? 'noteObserved' : 'commitObservation']({ operationId: current.id, cause, route });
       } catch (error) {
         if (error?.code !== 'not_configured' && error?.code !== 'not_found') stopGuard.commitObservation({ operationId, route, cause: 'observation_failed' });
       }
