@@ -78,7 +78,10 @@ test('the continued payment keeps the limits, times and proofs of the first call
     'the time of the purchase is over': world => { world.advance(31 * MINUTE); },
     'the seller has not confirmed the reservation': protocolWithout('sellerReceipt'),
     'the seller has not recorded the order': protocolWithout('commitment'),
-    'the order record is not confirmed': journalWith(entries => { for (const entry of Object.values(entries)) entry.agreementAnchor = 'issued'; }),
+    'the order record is not confirmed': world => {
+      world.on('savedPurchases.getPurchase', async run => ({ ...await run(), agreementAnchor: 'issued' }));
+      return journalWith(entries => { for (const entry of Object.values(entries)) entry.agreementAnchor = 'issued'; })(world);
+    },
     'the payment has ended': journalWith(entries => { for (const entry of Object.values(entries)) entry.payment = 'failed'; }),
     'there is no entry': journalWith(entries => { for (const id of Object.keys(entries)) delete entries[id]; }),
     'the saved record differs': world => { world.on('savedPurchases.getPurchase', async run => ({ ...await run(), amountOs: '1' })); },
