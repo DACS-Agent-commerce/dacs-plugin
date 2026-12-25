@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../../public/portal/tp1-identity-record.mjs';
+import { PURPOSES } from '../../src/wallet/challenges.mjs';
+import { portalAuthChallenge } from './portal-auth-challenges.mjs';
 import { approvalMessage, matchingPayment, saveApproval } from './approved-record.mjs';
 import { createCleanupStack, freshPassword, launchTestChrome, openRecordedPage, uiCreate } from './embedded-wallet-fixtures.mjs';
 import { tabStorage } from './portal-auto-harness.mjs';
@@ -286,7 +288,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
       address,
       expiresAt: new Date(8640000000000000).toISOString(),
       message: flow === 'authorize'
-        ? url.host + ' requests a DACS wallet signature\n\nLogin\n\norigin: ' + origin + '\npurpose: account-login\naddress: ' + address
+        ? portalAuthChallenge({ purpose: PURPOSES.LOGIN, origin, address })
         : approvalMessage({ id: 'example', terms, termsHash: view.termsHash, address }),
     }));
     if (name.endsWith('/complete')) return json({ redirectTo: '#done' });
