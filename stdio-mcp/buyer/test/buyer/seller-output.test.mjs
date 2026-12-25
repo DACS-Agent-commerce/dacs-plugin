@@ -557,7 +557,7 @@ const VIEW_RULES = {
   purchaseId: [[PID], ['pur_short', PID + 'x', HOSTILE]],
   'outcome.class': [OUTCOME_CLASSES, ['sold', 'Result', HOSTILE]],
   'outcome.code': [[...Object.keys(OUTWARD_REFUSALS), ...resultCodes('dacs_buy').filter(code => !code.startsWith('stop_check_') && !['plugin_held', 'paid_approval_stale'].includes(code))], ['session_gone_reapprove', 'seller_unlisted', HOSTILE]],
-  'outcome.cause': [words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale'), ['seller_moved', HOSTILE]],
+  'outcome.cause': [words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined'), ['seller_moved', 'approval_declined ', HOSTILE]],
   'outcome.reason': [['kill', 'plugin_held'], ['paused', HOSTILE]],
   'outcome.retry': [['none', 'resume', 'explicit-new'], ['later', HOSTILE]],
   'outcome.transportInvoked': FLAG,

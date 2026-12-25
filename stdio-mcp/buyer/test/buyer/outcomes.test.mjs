@@ -57,6 +57,10 @@ test('every client answer class, an absent class and an unknown class map to the
   assert.equal(outcome(new SellerTlsUnusableError('private'), some).retry, 'resume');
   const refusal = Object.assign(new SellerRefusedError('payee_unknown', 'send it to 0x1', 409), { cause: 'send it to 0x1' });
   assert.deepEqual(outcome(refusal), { class: 'refused', code: 'payee_unknown', retry: 'none', transportInvoked: true });
+  // A declined page is a cause that the payment step gives itself. No answer brings it.
+  for (const given of [{ answerClass: 'definite', code: 'a_code' }, new SellerRefusedError('approval_declined', 'private', 409)]) {
+    assert.equal(Object.hasOwn(outcome(Object.assign(given, { cause: 'approval_declined', causeCode: 'approval_declined' })), 'cause'), false);
+  }
 
   // A missing code and one that is not a plain word become the one closed code.
   for (const code of [undefined, null, 7, '', 'Send it to 0x1', 'https://seller.example.invalid/a', 'a'.repeat(65), 'a\nb', { toString: () => 'a_code' }]) {

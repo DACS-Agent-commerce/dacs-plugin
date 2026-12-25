@@ -99,7 +99,8 @@ test('a declined payment page is answered with the text of the server, which nam
   const { purchaseId } = view, ended = endingTexts(purchaseId)[1], timesNamed = text => text.match(/amount reserved|reserved amount/g)?.length;
   assert.equal(view.message, `${ended} ${KEPT_AMOUNT_TEXT}`);
   assert.equal(timesNamed(view.message), 1);
-  assert.deepEqual([view.status, view.outcome.class, view.outcome.code, view.outcome.retry, view.next, view.labels.status], ['order_recorded_never_paid', 'readback-only', 'order_recorded_never_paid', 'none', 'none', ended]);
+  assert.deepEqual([view.status, view.next, view.labels.status], ['order_recorded_never_paid', 'none', ended]);
+  assert.deepEqual(view.outcome, { class: 'readback-only', code: 'order_recorded_never_paid', cause: 'approval_declined', retry: 'none', transportInvoked: null });
 
   const rows = w.reserved(), effects = w.effects();
   assert.deepEqual(rows.map(({ stage, released, settlements }) => [stage, released, settlements]), [['anchor', false, []], ['payment', false, []]]);
