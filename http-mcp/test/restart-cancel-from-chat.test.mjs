@@ -229,7 +229,7 @@ test('cancel from the chat after a restart refuses and says why whenever any sig
     const paused = await CANCEL(c.w.h, c.buyer, c.id);
     assert.equal(paused.error, 'writes_suspended');
     assert.match(paused.message, /purchase page/);
-    assert.match(paused.message, /go on or end it/);
+    assert.match(paused.message, /No there ends it only while that button is shown and no wallet has fetched the Agreement request/);
     assert.equal(databaseRows(c.db()), pausedRows);
     assert.equal(c.services().ops.get(c.accountId, c.id).status, 'agreement_pending');
   });
@@ -262,7 +262,7 @@ test('a general pause saved at a start under the stop file does not block cancel
   const refused = await CANCEL(w.h, buyer, ownPaused.id);
   assert.equal(refused.error, 'writes_suspended');
   assert.match(refused.message, /purchase page/);
-  assert.match(refused.message, /go on or end it/);
+  assert.match(refused.message, /No there ends it only while that button is shown and no wallet has fetched the Agreement request/);
   assert.equal(databaseRows(w.h.app.db), before);
 
   // While a stop file is present every cancel is still refused and nothing changes.

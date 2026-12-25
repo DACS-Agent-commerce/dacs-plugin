@@ -308,7 +308,9 @@ export function startRestartReadback({ due, check, close, drain, logger, now, bo
 const PREPARED = Object.freeze({ status: 'agreement_pending', stage: 'identity' });
 const PREPARED_STATE = new Set(['preparedVerification', 'protocol', 'sellerDisplayName']);
 const PREPARED_PROTOCOL = new Set(['stage', 'listing', 'attempts', 'anchorWrite']);
-const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
+export const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
+// True in every state of a paused purchase. The page also shows No after a wallet fetched the request, and it ends nothing there.
+const PAUSED_TEXT = 'this purchase is paused, so it was not cancelled; the purchase page shows where it stands, and No there ends it only while that button is shown and no wallet has fetched the Agreement request';
 const BLOCKING_ROWS = [
   ['SELECT 1 FROM approvals WHERE operation_id = ?', 'an approval is already recorded'],
   ['SELECT 1 FROM challenges WHERE consumed_by = ?', 'an approval challenge was already claimed'],
@@ -333,7 +335,8 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
  * it, or not at all, since the submission then finds the purchase cancelled.
  *
  * With `closePayment` and `payerNonce`, a purchase whose payment was handed out is cancelled too when that payment stopped before
- * signing (restart-payment-cancel.mjs). Without them it refuses, as any purchase later than prepared.
+ * signing (restart-payment-cancel.mjs), also while the purchase carries its own pause, which stays saved. Without them it refuses,
+ * as any purchase later than prepared.
  */
 export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce }) {
   const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce }) : null;
@@ -357,9 +360,13 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
     // The purchase and its unchanged recovery row, as every cancel after a restart needs them.
     function read() {
       if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
-      if (pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
-      if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
+      // The purchase's own pause blocks signing and sending. The cancel of a handed-out payment does neither and rests on its own proof,
+      // and a purchase that is cancelled already has nothing left to pause.
+      // The general pause counts only once the wallet was linked again, as in the rule for a new link (switch-on.mjs).
+      const link = recoveryRow.get(operationId)?.binding_generation, relinked = link !== undefined && link !== accounts.walletLinkGeneration(wallet);
+      if (!paymentIsOut(row?.status) && row?.status !== 'cancelled' && (pausedRow.get(operationId) || (relinked && pausedRow.get('*')))) throw new OperationError('writes_suspended', PAUSED_TEXT);
+      if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       if (!row) throw new OperationError('not_found', 'operation not found');
       let terms, state;
       try { terms = JSON.parse(row.terms); state = JSON.parse(row.state); } catch { refuse('the saved purchase state is unreadable'); }

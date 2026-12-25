@@ -5,7 +5,7 @@ import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
 import { createHandoutMarks, handoutMarked, paymentHandedOut } from './payment-handout-mark.mjs';
-import { osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
+import { CONFIRMED_PAYMENT_COPY_EVENT, osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
@@ -207,6 +207,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
       checkBuyer(input, operation, wallet);
       checkPayment(input, operation, terms, wallet);
       const grant = heldGrant(input, wallet), key = grant.capability_hash, relay = capability(key);
+      need(!history(operationId).some(({ type }) => type === CONFIRMED_PAYMENT_COPY_EVENT), 'payment_evidence');
       if (grant.expires_at === 0) {
         need(relay === undefined, 'half_closed');
         return step === 'close' ? 'closed' : 'checked';
@@ -417,16 +418,18 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     requireRelay(db.prepare(`UPDATE signed_relay_grants SET confirmed_hash=?, confirmed_canonical_hash=?
       WHERE capability_hash=? AND confirmed_hash IS NULL`).run(hash, canonical, grant.capability_hash).changes === 1);
     if (grant.kind === 'pay') {
-      saveConfirmedPaymentCopy({
-        db,
-        operationId: grant.operation_id,
-        capabilityHash: grant.capability_hash,
-        wallet: grant.wallet,
-        hash,
-        canonicalHash: canonical,
-        transaction,
-        now,
-      });
+      try {
+        saveConfirmedPaymentCopy({
+          db,
+          operationId: grant.operation_id,
+          capabilityHash: grant.capability_hash,
+          wallet: grant.wallet,
+          hash,
+          canonicalHash: canonical,
+          transaction,
+          now,
+        });
+      } catch { throw refusal('signed_relay_copy_unsaved'); }
     }
   }
 

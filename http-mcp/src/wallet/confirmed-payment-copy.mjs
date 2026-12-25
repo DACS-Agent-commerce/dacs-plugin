@@ -5,7 +5,8 @@
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { sameWallet } from './signed-relay-request.mjs';
 
-export const CONFIRMED_PAYMENT_COPY_EVENT = 'payment_confirmed_copy';
+/** The event that holds the copy. Its name says that a signed copy is saved, not that the payment was sent or is on the chain. */
+export const CONFIRMED_PAYMENT_COPY_EVENT = 'payment_signed_copy_saved';
 
 const HASH = /^[a-f0-9]{64}$/;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
@@ -109,8 +110,9 @@ export function executedPaymentMatches(actual, expected, hash, path = []) {
     && key === 'txhash' && expected === '' && actual === hash) return true;
   if (actual === expected) return true;
   if (!actual || !expected || typeof actual !== 'object' || typeof expected !== 'object' || Array.isArray(actual) !== Array.isArray(expected)) return false;
-  const a = Object.keys(actual).sort(), b = Object.keys(expected).sort();
-  return JSON.stringify(a) === JSON.stringify(b) && b.every((member) => executedPaymentMatches(actual[member], expected[member], hash, [...path, member]));
+  const members = Object.entries(actual), wanted = new Map(Object.entries(expected));
+  return members.length === wanted.size
+    && members.every(([member, value]) => wanted.has(member) && executedPaymentMatches(value, wanted.get(member), hash, [...path, member]));
 }
 
 /** Verifies an included observation's operational facts and finality against a confirmed payment copy. */

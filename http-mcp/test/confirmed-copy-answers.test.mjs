@@ -128,7 +128,7 @@ async function readAll(s, p, { chat, page }, label) {
   assert.deepEqual([more.length, JSON.parse(saved.data).transaction], [0, p.tx], `${label}: the stored record is whole`);
 }
 
-test('the chat, the purchase list, the page and the log name a confirmed payment by its hash only, also after a restart and after it is settled', async (t) => {
+test('the chat, the purchase list, the page and the log hold no part of the signed copy, and the chat\'s history names its hash, also after a restart and after the payment is settled', async (t) => {
   const s = await signedWorld(t);
   const { p } = await confirmWithoutBroadcast(s);
   completeTerms(s.w.db, { seller: { claim: 'did:demos:agent:' + 'c2'.repeat(32), payee: p.tx.content.to }, price: { amount: '25', amountOs: p.tx.content.amount },

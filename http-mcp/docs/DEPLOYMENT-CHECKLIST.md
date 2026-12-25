@@ -31,7 +31,7 @@ Tick each item on the target host before connecting ChatGPT. Nothing here has be
 - [ ] A single replica is recommended. SQLite in WAL mode is multi-process safe on one host, and the rate limiter is per-process, so also rate-limit at the proxy.
 - [ ] Logs show method, path, status and duration only. Confirm that no `Authorization` headers, query strings or bodies are logged by the proxy.
 - [ ] Monitor `/health`, 5xx rates and `mcp_protocol_error` / `tool_error` log events.
-- [ ] Backups of `DACS_DATA_DIR`. Losing the database orphans OAuth links and pending operation coordinates.
+- [ ] Backups of `DACS_DATA_DIR`. Losing the database orphans OAuth links and pending operation coordinates. A copy of the database can hold a signed payment, which whoever reads it can send once to its approved seller until its nonce is used, so keep every copy as private as the directory itself.
 
 ## Stop file and suspension recovery
 

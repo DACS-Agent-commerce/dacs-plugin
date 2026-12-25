@@ -37,10 +37,20 @@ export async function committedOrder(w, key, status) {
   w.saveCommitment(order, status);
   return order;
 }
+/** The answer of the route that `ask` posts to. While it says that the work goes on, `again` asks for its outcome, as the page does. */
+export async function finished(ask, again = ask) {
+  let answer = await ask();
+  for (let left = 60; answer.body.poll?.pending; left -= 1) {
+    assert.ok(left > 0, 'the work did not end');
+    answer = await again();
+  }
+  return answer;
+}
 /** A purchase that the page's wallet `p` paid and whose payment is verified, with the seller's commitment saved: `{ p, order, hash }`. */
 export async function paidOrder(w) {
   const order = await w.handedOut('first'), p = await pageWallet(w), answer = await p.pay(order);
-  assert.equal((await p.report(order, answer)).status, 'settled_verified');
+  const { body } = await finished(async () => ({ body: await p.report(order, answer) }), () => w.route(order, 'protocol/recheck'));
+  assert.equal(body.status, 'settled_verified');
   w.saveCommitment(order, 'settled_verified', { nativePaymentLaneIssued: true });
   return { p, order, hash: answer.data.hash };
 }

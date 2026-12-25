@@ -26,7 +26,7 @@ const connectionError = (port) => new Promise((resolve) => {
   socket.once('error', ({ code }) => resolve(code));
 });
 
-test('an unapproved purchase is never paid by an automatic check, a repeated request or a restart, and pays once after approval', async (t) => {
+test('an unapproved purchase is never paid by an automatic check, a repeated request or a session opened again, and pays once after approval', async (t) => {
   const world = await sellerComposition(t, { automaticRecheck: true }), { facade } = world, buyer = await world.buyer(), { accountId, wallet } = buyer;
   const first = await world.order(buyer, { key: 'first' }), other = await world.order(buyer, { key: 'other' });
   for (const order of [first, other]) await world.committed(order);

@@ -87,7 +87,7 @@ test('a chain reader built over the reopened stores matches a confirmed payment 
   assert.equal(s.node.broadcasts.filter((tx) => tx.content.type === 'native').length, 0);
 });
 
-test('a save that fails leaves neither a confirmation nor a copy, and a lost answer of the node leaves both, also after a restart', async (t) => {
+test('a save that fails leaves neither a confirmation nor a copy and is named in the log, and a lost answer of the node leaves both, also after a restart', async (t) => {
   const s = await signedWorld(t);
   const create = await sendCreate(s);
   const p = await payable(s, create);
@@ -98,6 +98,8 @@ test('a save that fails leaves neither a confirmation nor a copy, and a lost ans
     WHEN NEW.type = '${COPY_EVENT}' BEGIN SELECT RAISE(ABORT, 'simulated cut before copy save'); END`);
   const failed = await p.steps.confirm(p.tx);
   assert.notEqual(failed.status, 200);
+  assert.deepEqual(s.logger.lines.map((line) => JSON.parse(line)).filter(({ event }) => event === 'native_wallet_signed_refused').map(({ fields }) => fields),
+    [{ phase: 'confirmTx', cause: 'signed_relay_copy_unsaved' }], 'the log names the failed save');
   assert.equal(grantRow(s.w.db).confirmed_hash, null);
   assert.equal(grantRow(s.w.db).confirmed_canonical_hash, null);
   assert.equal(copyEvents(s.w.db).length, 0);

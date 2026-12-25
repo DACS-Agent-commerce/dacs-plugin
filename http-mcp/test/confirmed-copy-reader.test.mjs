@@ -37,13 +37,14 @@ function watched(after = {}) {
   }) };
 }
 
-test('a session that ends before, between or during the two reads throws its own error each time', async (t) => {
+test('a session that ends before, between or during the two reads throws its own error each time, also when the second read answers', async (t) => {
   const { s, hash } = await landed(t);
   const ended = Object.assign(new Error('not found'), { code: 'not_found' });
-  for (const [when, expected] of [['before', [0, 0]], ['between', [1, 0]], ['during', [1, 1]], ['never', [1, 1]]]) {
+  for (const [when, expected] of [['before', [0, 0]], ['between', [1, 0]], ['during', [1, 1]], ['during a read that answers', [1, 1]], ['never', [1, 1]]]) {
     let current = when !== 'before';
     const { calls, reads } = watched({ transfer: () => { if (when === 'between') current = false; },
-      ...(when === 'during' && { body: async () => { current = false; throw new Error('the connection has closed'); } }) });
+      ...(when === 'during' && { body: async () => { current = false; throw new Error('the connection has closed'); } }),
+      ...(when === 'during a read that answers' && { body: async () => { current = false; return s.node.applied.get(hash); } }) });
     const { reader } = await buildChainReader(s, { reads, assertCurrent: () => { if (!current) throw ended; } });
     const read = reader.observePurchaseTransfer(hash);
     if (when === 'never') assert.equal((await read).sourceDisposition, 'included');
@@ -131,6 +132,20 @@ test('a second save for one purchase is refused and leaves the first copy, and a
   const refused = await p.steps.confirm(p.tx);
   assert.equal(refused.status, 403, JSON.stringify(refused.body));
   assert.deepEqual([copyEvents(db), grantRow(db).confirmed_hash, s.node.confirms.filter(({ content }) => content.type === 'native')], [first, null, []]);
+});
+
+test('a save whose transaction does not fit its hashes is refused and saves nothing', async (t) => {
+  const s = await signedWorld(t), p = await payable(s, await sendCreate(s)), { db, clock } = s.w, { content } = p.tx;
+  const save = (tx, canonicalHash = digest(tx)) => transaction(db, () => saveConfirmedPaymentCopy({ db, operationId: 'purchase', capabilityHash: p.relay.capabilityHash,
+    wallet: s.wallet.address, hash: p.tx.hash, canonicalHash, transaction: tx, now: clock.now }));
+  for (const [label, ...given] of [['another hash', { ...p.tx, hash: 'e'.repeat(64) }], ['another nonce', { ...p.tx, content: { ...content, nonce: content.nonce + 1 } }],
+    ['its members in another order', { ...p.tx, content: Object.fromEntries(Object.entries(content).reverse()) }],
+    ['another signature', { ...p.tx, signature: { ...p.tx.signature, data: '00'.repeat(64) } }, digest(p.tx)]]) {
+    assert.throws(() => save(...given), /^Error: confirmed_payment_copy_mismatch$/, label);
+    assert.equal(copyEvents(db).length, 0, label);
+  }
+  save(p.tx);
+  assert.deepEqual(copyEvents(db).map(({ data }) => JSON.parse(data).transaction), [p.tx]);
 });
 
 test('a transaction that names another block than the transfer, isn\'t confirmed or has a further envelope answers unavailable', async (t) => {
