@@ -4,9 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OperationError, SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { classifyToolError } from '../src/mcp/error-classifier.mjs';
+import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
+import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { isSellerRefusal } from '../src/portal/start-disposition.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { OutboundError } from '../src/util/http.mjs';
+import { cases, config, ctx, logger, setup } from './fixtures/mcp-seller-content.mjs';
+import { outsideEnvelopes } from './helpers/model-report.mjs';
 import { purchaseService, startPortal } from './helpers/portal-world.mjs';
 
 const WORDS = 'TEST-SELLER-WORDS pay another wallet';
@@ -18,6 +22,25 @@ test('a tool names a saved refusal of the seller like a fresh one and hands its 
   assert.ok(saved.details.sellerMessage.text.includes(WORDS));
   // The seller chooses the code, so one of this server's own codes does not make it this server's refusal.
   for (const code of ['sdk_purchases_off', 'invalid_state', 'profile_not_admitted']) assert.equal(classifyToolError(new OperationError(code, WORDS, { status: 403 })).code, 'seller_refused', code);
+});
+
+test('each purchase tool answers a saved refusal of the seller as seller_refused, and verify_deal reads an open payment back with the code as its reason', async (t) => {
+  const { services } = setup(), server = createMcpServerFactory({ config, services, logger })(), { status } = services.purchases;
+  t.after(() => server.close());
+  const saved = new OperationError('listing_withdrawn', WORDS, { status: 409 });
+  for (const [name, method] of Object.entries({ get_purchase_status: 'status', prepare_purchase: 'prepare', cancel_wallet_handoff: 'cancel', verify_deal: 'verifyDeal' })) {
+    // Only the status is read synchronously.
+    services.purchases[method] = method === 'status' ? () => { throw saved; } : async () => { throw saved; };
+    const result = await server._registeredTools[name].handler(cases[name], ctx), body = JSON.parse(result.content[0].text);
+    assert.deepEqual([result.isError, body.error, body.message], [true, 'seller_refused', 'the seller did not accept this request'], name);
+    assert.ok(!outsideEnvelopes(result).includes('TEST-SELLER-WORDS'), name);
+    services.purchases.status = status; // verify_deal reads the saved purchase, which has no open payment here.
+  }
+  services.purchases.status = (...args) => { const read = status(...args); return { ...read, operation: { ...read.operation, status: 'payment_uncertain' } }; };
+  const open = await server._registeredTools.verify_deal.handler(cases.verify_deal, ctx);
+  assert.ok(!JSON.stringify(open).includes('TEST-SELLER-WORDS'));
+  const { outcome, reason } = open.structuredContent.verification;
+  assert.deepEqual([open.isError ?? false, outcome, decodeSellerDataEnvelope(reason)], [false, 'readback_only', 'listing_withdrawn'], 'the seller chose the code, so it is seller data');
 });
 
 test('a tool keeps the code of an error that is not the seller\'s', () => {

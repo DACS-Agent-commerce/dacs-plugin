@@ -24,12 +24,12 @@ const stillHeld = (_body, enrich) => ({ ok: true, data: enrich({ status: 'paymen
 const history = (...kinds) => ({ success: true, data: { lane: '["pay","TEST",7]', hash: kinds.length ? HASH : null, records: kinds.map((kind) => ({ kind })) } });
 
 /** Opens `page` on the purchase `status`. `note` is this browser's note, `connected` the wallet at the start, `report` answers the reports in turn. */
-async function open(page, { status = 'payment_handoff', view = native(), note = { nonce: 7, txHash: HASH }, noted = 'TEST', shared = tabStorage(), connected = BUYER, profile = PROFILE, wallet = () => assert.fail('no wallet request'), report = [], recheck, token } = {}) {
+async function open(page, { status = 'payment_handoff', view = native(), note = { nonce: 7, txHash: HASH }, noted = 'TEST', shared = tabStorage(), connected = BUYER, profile = PROFILE, wallet = () => assert.fail('no wallet request'), handoff = native(), report = [], recheck, token } = {}) {
   if (note) shared.setItem(`dacs:payment:${noted}`, JSON.stringify(note));
   const answers = [...report], saved = { status, ...view };
   const h = portalHarness(saved, async (path, body, enrich) => {
     if (path.endsWith('/handoff')) saved.status = 'payment_handoff';
-    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...native() }), payload: enrich.payment({ nonce: 7 }) } };
+    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...handoff }), payload: enrich.payment({ nonce: 7 }) } };
     if (path.endsWith('/report')) return (answers.shift() ?? (() => ({ ok: true, data: enrich({ status: 'broadcast_reported', ...native({ reportedTxHash: body.txHash }) }) })))(body, enrich);
     if (recheck && path.endsWith('recheck')) return recheck(body, enrich);
     return { ok: true, data: enrich(saved) };
@@ -208,6 +208,16 @@ for (const page of PAGES) {
     await h.clock.advance(2000); // The page that advances by itself reads the purchase first.
     await h.click(CHECK);
     assert.deepEqual([h.reports().slice(1), h.asked()], [REPORT, ['sendTransaction', 'readEffectHistory']]);
+  });
+
+  test(`${page} page: a wallet error that is reported after its hash leaves the hash as given`, async () => {
+    // Without a native payment the hash goes out first and alone, and the error text follows.
+    const answered = (_body, enrich) => ({ ok: true, data: enrich({ status: 'payment_handoff', evidence: {} }) });
+    const h = await open(page, { status: 'approved', view: { evidence: {} }, note: null, wallet: () => unknownOutcome({ hash: HASH, nonce: 7 }), handoff: { evidence: {} }, report: [answered, answered], recheck: answered });
+    await h.click('Send payment from wallet');
+    assert.deepEqual(h.reports().map(({ walletError, txHash }) => [typeof walletError, txHash]), [['undefined', HASH], ['string', undefined]]);
+    await h.connect();
+    assert.equal(h.reports().length, 2);
   });
 
   test(`${page} page: only the purchase's wallet on its network is asked for its record of the payment`, async () => {

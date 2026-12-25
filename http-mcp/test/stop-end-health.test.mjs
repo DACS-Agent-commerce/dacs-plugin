@@ -111,15 +111,17 @@ test('a paid purchase without protocol steps counts as finished, and one whose s
   seed(db, 'plain', { status: 'settled_verified', terms: {} });
   guard.commitObservation({ operationId: 'plain' });
   assert.equal(guard.status().suspension.purchases, 0);
-  seed(db, 'unreadable', { status: 'settled_verified', state: DONE });
-  db.prepare("UPDATE operations SET state = '{' WHERE id = 'unreadable'").run();
-  guard.commitObservation({ operationId: 'unreadable' });
-  assert.deepEqual(guard.status().suspension, { acknowledged: true, since: AT, purchases: 1 });
+  for (const [i, column] of ['state', 'terms'].entries()) {
+    seed(db, column, { status: 'settled_verified', state: DONE });
+    db.prepare(`UPDATE operations SET ${column} = '{' WHERE id = ?`).run(column);
+    guard.commitObservation({ operationId: column });
+    assert.deepEqual(guard.status().suspension, { acknowledged: true, since: AT, purchases: i + 1 }, column);
+  }
 });
 
 test('a purchase that ran out counts by how the page shows it: ended is finished, an unknown outcome or a failed read is not', (t) => {
   const { db, guard } = world(t).server();
-  for (const [id, status] of [['over', 'expired'], ['late', 'agreement_pending'], ['unknown', 'expired'], ['unclear', 'expired'], ['failing', 'expired']]) {
+  for (const [id, status] of [['over', 'expired'], ['late', 'agreement_pending'], ['unapproved', 'awaiting_approval'], ['unknown', 'expired'], ['unclear', 'expired'], ['failing', 'expired']]) {
     seed(db, id, { status });
     guard.commitObservation({ operationId: id });
   }
@@ -131,7 +133,7 @@ test('a purchase that ran out counts by how the page shows it: ended is finished
     return operationId === 'unknown' ? { status: 'agreement_pending', outcomeUnknown: true } : { status: 'expired' };
   };
   assert.equal(guard.status({ shownAs }).suspension.purchases, 3);
-  assert.deepEqual(asked.sort(), [['acct-failing', 'failing', 'expired'], ['acct-late', 'late', 'agreement_pending'], ['acct-over', 'over', 'expired'], ['acct-unclear', 'unclear', 'expired'], ['acct-unknown', 'unknown', 'expired']]);
+  assert.deepEqual(asked.sort(), [['acct-failing', 'failing', 'expired'], ['acct-late', 'late', 'agreement_pending'], ['acct-over', 'over', 'expired'], ['acct-unapproved', 'unapproved', 'awaiting_approval'], ['acct-unclear', 'unclear', 'expired'], ['acct-unknown', 'unknown', 'expired']]);
 });
 
 test('a second server that starts without a stop keeps the general row of a server that still holds one', (t) => {
