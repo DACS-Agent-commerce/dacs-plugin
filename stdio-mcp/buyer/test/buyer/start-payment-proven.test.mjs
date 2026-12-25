@@ -1,0 +1,103 @@
+// What a start does with a sent payment that the chain confirms: what it asks the seller, the wallet and the node for, how long it waits, and
+// what the purchase shows afterwards. The whole server runs; the node, the seller and the Directory are doubles.
+import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, mock, test } from 'node:test';
+import { createPaymentWorld, PAYMENTS, settle } from '../helpers/start-payment-world.mjs';
+
+const world = await createPaymentWorld({ after, mock }), { node, seller } = world;
+const STATES = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
+const PAID = { mark: 'done', released: true, settlements: 1, isWhole: true };
+const savedStatus = id => world.edit(db => db.prepare('SELECT status FROM operations WHERE id = ?').get(id).status);
+
+/** One purchase whose payment is sent and in no block yet, kept once in each of its open states. */
+const id = await world.pay(0, { mode: 'hidden', leaves: true });
+world.keep('payment_handoff');
+world.edit(db => db.prepare("UPDATE operations SET status = 'payment_uncertain' WHERE id = ?").run(id));
+world.keep('payment_uncertain');
+world.restore('payment_handoff');
+// A start that finds no answer saves that the payment was sent.
+const unanswered = world.start();
+await unanswered.get();
+await unanswered.close();
+node.unseen = 0;
+world.keep('broadcast_reported');
+
+/** The world of `state` with its payment in a block now. With `isRegistered` the client can send the seller a payment request at a start. */
+function confirmed(state, { isRegistered = false } = {}) {
+  Object.assign(node, { silent: () => false, onRead: () => {}, lag: 0 });
+  seller.refuse(PAYMENTS, { status: 409, error: 'payment_pending', message: 'The delivery is not ready yet.' });
+  world.restore(state);
+  node.include();
+  assert.equal(savedStatus(id), state);
+  if (isRegistered) world.register([id]);
+}
+/** Put a stop file into `folder` at read `number` of those that begin with the first question about the payment. Answers what that read was. */
+function stopAtRead(folder, number) {
+  let reads = 0, message = null;
+  node.onRead = name => {
+    if ((reads || name === 'getTransactionStatus') && ++reads === number) { message = name; writeFileSync(join(folder, 'STOP'), ''); }
+  };
+  return () => message;
+}
+
+test('a stop file that appears while the chain is read: the payment is saved as paid and nothing is asked, signed or sent', async t => {
+  for (const [state, folder] of [...STATES.map(each => [each, 'stateDir']), ['broadcast_reported', 'keysDir']]) await t.test(`${state}, ${folder}`, async () => {
+    confirmed(state, { isRegistered: true });
+    const before = world.left(), stoppedAt = stopAtRead(world[folder], 1), start = world.start();
+    const { readers } = await start.get(), { status, state: { protocol } } = readers.operation(id);
+    assert.equal(stoppedAt(), 'getTransactionStatus');
+    // The client saves the payment, sees the file and ends there.
+    assert.deepEqual([status, protocol.stage, protocol.sellerSuspension.cause], ['settled_verified', 'seller-committed', 'writes_stopped']);
+    assert.deepEqual([seller.asked, world.left()], [[], before]);
+    await start.close();
+
+    rmSync(join(world[folder], 'STOP'));
+    node.onRead = () => {};
+    const next = world.start(), opened = await next.get();
+    assert.equal(opened.readers.operation(id).status, 'settled_verified');
+    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [], before]);
+    await next.close();
+  });
+});
+
+test('a stop file at the last read before the payment request still stops the request', async () => {
+  confirmed('broadcast_reported', { isRegistered: true });
+  let reads = 0, last = 0;
+  node.onRead = name => { if (reads || name === 'getTransactionStatus') { reads++; if (!seller.asked.length) last = reads; } };
+  const whole = world.start();
+  await whole.get();
+  await whole.close();
+  assert.deepEqual(seller.asked, [PAYMENTS]);
+  assert.ok(last > 2 && last < reads, `${last} of ${reads} reads`);
+  for (const [number, asked] of [[last, []], [last + 1, [PAYMENTS]]]) {
+    confirmed('broadcast_reported', { isRegistered: true });
+    const before = world.left(), stoppedAt = stopAtRead(world.stateDir, number), start = world.start();
+    const { readers } = await start.get();
+    assert.notEqual(stoppedAt(), null);
+    assert.equal(readers.operation(id).status, 'settled_verified');
+    assert.deepEqual([seller.asked, world.left()], [asked, before], `read ${number} of ${last}`);
+    await start.close();
+  }
+});
+
+test('a start with a stop file refuses before it reads anything, and the first start without it saves the payment as paid, once', async t => {
+  for (const [state, folder] of [...STATES.map(each => [each, 'stateDir']), ['broadcast_reported', 'keysDir']]) await t.test(`${state}, ${folder}`, async () => {
+    confirmed(state);
+    const before = world.left(), held = world.payment(id), reads = [];
+    node.onRead = name => reads.push(name);
+    writeFileSync(join(world[folder], 'STOP'), '');
+    const stopped = world.start();
+    assert.equal((await settle(stopped.get())).code, 'writes_stopped');
+    await stopped.close();
+    assert.deepEqual([reads, seller.asked, world.left()], [[], [], before]);
+    assert.deepEqual([savedStatus(id), world.payment(id), held.settlements], [state, held, 0]);
+
+    rmSync(join(world[folder], 'STOP'));
+    const start = world.start(), { readers } = await start.get();
+    assert.equal(readers.operation(id).status, 'settled_verified');
+    assert.deepEqual([world.payment(id), world.left()], [PAID, before]);
+    await start.close();
+  });
+});
