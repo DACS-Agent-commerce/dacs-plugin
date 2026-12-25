@@ -225,9 +225,52 @@ test('cancel from the chat after a restart refuses and says why whenever any sig
     assert.equal(databaseRows(c.db()), rows);
     unlinkSync(kill);
     c.db().prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')").run(c.id, new Date().toISOString());
-    assert.equal((await CANCEL(c.w.h, c.buyer, c.id)).error, 'writes_suspended');
+    const pausedRows = databaseRows(c.db());
+    const paused = await CANCEL(c.w.h, c.buyer, c.id);
+    assert.equal(paused.error, 'writes_suspended');
+    assert.match(paused.message, /purchase page/);
+    assert.match(paused.message, /No there ends it only while that button is shown and no wallet has fetched the Agreement request/);
+    assert.equal(databaseRows(c.db()), pausedRows);
     assert.equal(c.services().ops.get(c.accountId, c.id).status, 'agreement_pending');
   });
+});
+
+test('a general pause saved at a start under the stop file does not block cancelling a later prepared purchase after the file is removed', async (t) => {
+  const w = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
+  const buyer = await w.linkBuyer();
+  const kill = join(w.h.config.dataDir, 'KILL');
+  writeFileSync(kill, '');
+  await w.restart();
+  assert.ok(w.h.app.db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id = '*'").get(), 'start under stop file saves the general pause');
+
+  unlinkSync(kill);
+  await w.restart();
+  assert.ok(w.h.app.db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id = '*'").get(), 'general pause row remains present');
+
+  const { prepared } = await w.openSession(buyer);
+  await w.restart();
+
+  const cancelled = await cancelText(w.h, buyer, prepared.id);
+  assert.deepEqual(cancelled, { operationId: prepared.id, status: 'cancelled', cancelled: true, text: `Cancelled ${prepared.id}. Nothing was signed, claimed, issued or sent.` });
+  assert.equal(w.h.app.db.prepare('SELECT status FROM operations WHERE id = ?').get(prepared.id).status, 'cancelled');
+
+  // A purchase with its own pause is still refused, its message names the purchase page, and nothing changes.
+  const { operation: ownPaused } = await w.h.app.services.purchases.prepare({ ...w.prepareArgs(buyer), idempotencyKey: 'own-pause-after-general' });
+  await w.restart();
+  w.h.app.db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')").run(ownPaused.id, new Date().toISOString());
+  const before = databaseRows(w.h.app.db);
+  const refused = await CANCEL(w.h, buyer, ownPaused.id);
+  assert.equal(refused.error, 'writes_suspended');
+  assert.match(refused.message, /purchase page/);
+  assert.match(refused.message, /No there ends it only while that button is shown and no wallet has fetched the Agreement request/);
+  assert.equal(databaseRows(w.h.app.db), before);
+
+  // While a stop file is present every cancel is still refused and nothing changes.
+  writeFileSync(kill, '');
+  const stopped = await CANCEL(w.h, buyer, ownPaused.id);
+  assert.equal(stopped.error, 'writes_stopped');
+  assert.equal(databaseRows(w.h.app.db), before);
+  unlinkSync(kill);
 });
 
 // Writes the recovery row again with `changes`; the row itself allows no such update.
@@ -503,4 +546,21 @@ test('cancel from the chat succeeds after a claim attempt that was refused', asy
     method: 'POST', headers: { 'content-type': 'application/json' }, body: claimBody,
   });
   assert.equal(lateClaim.status, 409);
+});
+
+test('in the running server, a cancel after a restart cancel with a hash reported in between answers already cancelled and writes nothing', async (t) => {
+  const c = await preparedAndRestarted(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
+  assert.match((await cancelText(c.w.h, c.buyer, c.id)).text, NOTHING_SIGNED);
+  assert.equal(recoveryRow(c.w.h, c.id).state, 'terminal');
+  c.db().prepare('INSERT INTO purchase_wallet_reports (operation_id, seq, report_digest, tx_hash, recorded_at) VALUES (?, 1, ?, ?, ?)')
+    .run(c.id, 'd1'.repeat(32), 'e'.repeat(64), at());
+  const beforeRows = databaseRows(c.db());
+  const beforeJournal = JSON.stringify(await c.services().clientJournal.entries());
+  const sessionsBefore = c.w.captured.protocols.length;
+
+  const again = await cancelText(c.w.h, c.buyer, c.id);
+  assert.deepEqual(again, { operationId: c.id, status: 'cancelled', cancelled: true, text: `Already cancelled: ${c.id}.` });
+  assert.equal(databaseRows(c.db()), beforeRows);
+  assert.equal(JSON.stringify(await c.services().clientJournal.entries()), beforeJournal);
+  assert.equal(c.w.captured.protocols.length, sessionsBefore);
 });

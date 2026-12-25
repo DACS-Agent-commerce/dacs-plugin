@@ -332,8 +332,8 @@ test('each stage route refuses a replaced, expired, closed, relinked or re-terme
       const world = await stagedWorld(t), record = await world.openStage(stage), gate = world.hold(`${action}:end`), late = own(world, stage);
       await gate.reached;
       const made = world.calls.length;
-      // While a `begin`, `delegation` or `sign` request runs, a newer Start is refused and replaces nothing.
-      const newer = await change(world), next = { begin: 'delegation', delegation: 'presentation', sign: 'sign' }[stage], stays = name === 'a newer Start' && next !== undefined;
+      // While a `begin`, `delegation`, `presentation` or `sign` request runs, a newer Start is refused and replaces nothing.
+      const newer = await change(world), next = { begin: 'delegation', delegation: 'presentation', presentation: 'context', sign: 'sign' }[stage], stays = name === 'a newer Start' && next !== undefined;
       const current = world.record();
       assert.equal(current === record, stays || name !== 'a newer Start', `${action}: ${name}`);
       gate.release();

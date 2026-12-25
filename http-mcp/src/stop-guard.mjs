@@ -6,6 +6,8 @@
 import { closeSync, constants, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from './operations.mjs';
+import { CLOSED_PURCHASE_STATUSES } from './portal/agreement-create-delivery.mjs';
+import { hasEnded } from './sdk/unsent-agreement.mjs';
 import { transaction } from './store/database.mjs';
 import { handoffExpiry } from './wallet/relay-access.mjs';
 
@@ -15,6 +17,14 @@ const MESSAGES = Object.freeze({
   writes_stopped: 'writes are stopped while the stop file is present; readback stays available',
   writes_suspended: 'this purchase was paused while writes were stopped; open it and continue',
 });
+
+// Closed for good by its saved status alone. `settled_verified` can still wait for its delivery, and the page decides about `expired`.
+const CLOSED = [...CLOSED_PURCHASE_STATUSES].filter((status) => status !== 'settled_verified' && status !== 'expired').map((status) => `'${status}'`).join(', ');
+const MAY_HAVE_RUN_OUT = new Set(['expired', 'agreement_pending', 'awaiting_approval']);
+// How many purchases that may have run out one status asks about, the longest paused first. /health has no sign-in, so its reads are bounded.
+const MOST_ASKED = 50;
+// How many purchases found finished via `shownAs` are remembered in memory, so later status reads move on to the next ones.
+const MOST_REMEMBERED = 1000;
 
 export class WritesStopped extends OperationError {
   constructor(code = 'writes_stopped', details) {
@@ -44,15 +54,26 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   if (typeof stopped !== 'function') throw new TypeError('stop guard requires a synchronous stopped callback');
   const markerPath = join(dataDir, MARKER_NAME);
   let unrecorded = false, stopsSeen = 0;
-  const observed = new Map();
+  const observed = new Map(), finished = new Map();
   const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
   const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
+  const getRow = db.prepare('SELECT observed_at, cause FROM stop_suspensions WHERE operation_id = ?');
+  // A stop met while a row exists renews its time and cause, so that a click of another server process that began before it
+  // leaves it. The row keeps the route where the pause began. A refused click only puts its row back: it renews none.
   const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
-    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
-  const deleteRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ?');
-  const summary = db.prepare(`SELECT MIN(observed_at) AS since,
-    SUM(CASE WHEN operation_id = '*' THEN 0 ELSE 1 END) AS purchases FROM stop_suspensions`);
+    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO UPDATE SET observed_at = excluded.observed_at, cause = excluded.cause
+    WHERE excluded.cause <> 'resume_refused'`);
+  const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
+  // The saved pauses without those of purchases that are finished: closed, or paid with every protocol step done and the buyer's copy
+  // read back. A purchase whose saved text cannot be read is not finished.
+  const pauses = db.prepare(`SELECT s.operation_id, s.observed_at, o.account_id, o.status, o.updated_at
+    FROM stop_suspensions s LEFT JOIN operations o ON o.id = s.operation_id
+    WHERE CASE WHEN o.status IN (${CLOSED}) THEN 0
+      WHEN o.status IS NOT 'settled_verified' OR NOT json_valid(o.terms) OR NOT json_valid(o.state) THEN 1
+      WHEN json_type(o.terms, '$.protocol') IS NOT 'object' THEN 0
+      ELSE json_extract(o.state, '$.protocol.stage') IS NOT 'completed' OR json_type(o.state, '$.protocol.bundle.buyerCopyReadBack') IS NOT 'true' END
+    ORDER BY s.observed_at`);
   const isoNow = () => new Date(now()).toISOString();
 
   function rawStopped() {
@@ -86,7 +107,10 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     } catch (error) { return failCommit(error); }
   }
   function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}) {
-    if (operationId) observed.set(operationId, (observed.get(operationId) ?? 0) + 1);
+    if (operationId) {
+      observed.set(operationId, (observed.get(operationId) ?? 0) + 1);
+      finished.delete(operationId);
+    }
     const at = isoNow();
     let exists, existingIds = null;
     try {
@@ -108,15 +132,20 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       throw error;
     }
   }
-  // Refuses while stopped and leaves the row. `taken()` removes it, unless a stop was seen since; `kept()` has it there again
-  // after a refusal, a failure or a call that only read. Neither writes anything for a purchase that was not suspended.
-  // `still()`, for a click that waits, refuses once a pause of this purchase was saved since; an older one does not count.
+  // Refuses while stopped and leaves the row. `taken()` removes the row that this click read, unless a stop was seen since.
+  // `kept()`, after a refusal or a failure, puts the row back if it is gone and counts as a pause for the clicks that wait. A call
+  // that only read calls neither: its row stays as it is. Neither writes anything for a purchase that was not suspended.
+  // `still()`, for a click that waits, refuses once this server saved a pause of this purchase since; an older one does not count.
   function beginResume({ operationId, route }) {
     afterAuthorization({ operationId, route });
-    const count = () => observed.get(operationId) ?? 0, suspended = isSuspended(operationId), seen = stopsSeen, opSeen = count();
+    const count = () => observed.get(operationId) ?? 0, row = operationId ? getRow.get(operationId) ?? null : null, suspended = Boolean(row), seen = stopsSeen, opSeen = count();
     return Object.freeze({
       still() { if (count() !== opSeen) throw new WritesStopped('writes_suspended', { operationId, route }); },
-      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && count() === opSeen) deleteRow.run(operationId); },
+      taken() {
+        if (!row || stoppedNow() || stopsSeen !== seen || count() !== opSeen) return;
+        // Only the row that this click read: one that another server process renewed has another time or cause.
+        deleteExactRow.run(operationId, row.observed_at, row.cause);
+      },
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });
   }
@@ -176,11 +205,46 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     try { ids = allPurchases.all().map((r) => r.id); } catch (error) { failCommit(error); return; }
     if (commitRows([['*', at, cause, 'startup'], ...ids.map((id) => [id, at, cause, 'startup'])]) && hadMarker) clearMarker();
   }
-  function status() {
-    const stoppedFlag = stoppedNow();
+  /**
+   * The stop and what is still paused. Changes no row. The general row stays saved after a stop, because no saved row says whether another
+   * server process still holds one. It counts while this server sees a stop or the marker of an unsaved one. While that marker lies in the
+   * data folder the stop is not acknowledged: this server or another one with the same data folder could not save it.
+   * `shownAs({ accountId, operationId, status })` is how the page shows a purchase; one that ran out with an unknown outcome is not finished.
+   * Neither is one that nobody can say this of, nor one beyond the first MOST_ASKED.
+   */
+  function status({ shownAs = null } = {}) {
+    const stoppedFlag = stoppedNow(), marker = markerPresent();
+    let asked = 0;
+    const cacheKey = ({ observed_at: at, status: saved, updated_at: updated }) => `${at}\0${saved}\0${updated ?? ''}`;
+    const counts = (row) => {
+      const { operation_id: operationId, account_id: accountId, status: saved } = row;
+      if (operationId === '*') return stoppedFlag || marker;
+      if (!MAY_HAVE_RUN_OUT.has(saved) || !shownAs) return true;
+      const key = cacheKey(row);
+      if (finished.get(operationId) === key) return false;
+      if (asked >= MOST_ASKED) return true;
+      asked++;
+      try {
+        const shown = shownAs({ accountId, operationId, status: saved });
+        if (!shown || !hasEnded(shown) || Boolean(shown.outcomeUnknown)) {
+          finished.delete(operationId);
+          return true;
+        }
+        finished.delete(operationId);
+        finished.set(operationId, key);
+        while (finished.size > MOST_REMEMBERED) finished.delete(finished.keys().next().value);
+        return false;
+      } catch {
+        finished.delete(operationId);
+        return true;
+      }
+    };
     try {
-      const row = summary.get();
-      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded, since: row?.since ?? null, purchases: Number(row?.purchases ?? 0) } };
+      const allRows = pauses.all();
+      const liveIds = new Set(allRows.map((row) => row.operation_id));
+      for (const id of finished.keys()) if (!liveIds.has(id)) finished.delete(id);
+      const rows = allRows.filter(counts);
+      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded && !marker, since: rows[0]?.observed_at ?? null, purchases: rows.filter((row) => row.operation_id !== '*').length } };
     } catch {
       return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };
     }

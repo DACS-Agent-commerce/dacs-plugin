@@ -478,6 +478,7 @@ function sourceRefusal(code, fallback) {
   return Object.assign(new EmbeddedWalletError(code, code === 'wallet_auth_stale'
     ? 'the operator refused this wallet\'s request time: this device\'s clock is more than 2 minutes off. Correct the clock and try again; nothing was signed or sent.'
     : code === 'payment_cancelled' ? 'the operator refused this transfer: it has the terms of a cancelled payment. This attempt was refused and not sent. An earlier attempt may have been sent; the purchase\'s readback shows it.'
+    : code === 'relay_access_denied' ? 'Open this purchase in the browser where you signed in. This browser cannot use your wallet for it.'
     : fallback), { fromRelay: true });
 }
 
@@ -1355,7 +1356,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   }
 
   // A read through the SDK's public nodeCall. A failed read comes back from
-  // the SDK as an error envelope, never as a usable value.
+  // the SDK as an error envelope, never as a usable value. Under a testnet pin
+  // the envelope holds the transport's error: the relay's node route answers
+  // 403 only to a browser whose relay access it refuses.
   async function nodeRead(demos, started, message, data, accept) {
     let value;
     try {
@@ -1364,6 +1367,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       value = undefined;
     }
     stillCurrent(started);
+    if (pin && value?.result === 500 && value.response?.status === 403) throw sourceRefusal('relay_access_denied');
     if (!accept(value)) throw new EmbeddedWalletError('upstream_unavailable', `the configured Demos node did not answer ${message}; nothing was signed`);
     return value;
   }
