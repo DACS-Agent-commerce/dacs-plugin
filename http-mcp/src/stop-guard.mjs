@@ -112,9 +112,10 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       throw error;
     }
   }
-  // Refuses while stopped and leaves the row. `taken()` removes it, unless a stop was seen since; `kept()` has it there again
-  // after a refusal, a failure or a call that only read. Neither writes anything for a purchase that was not suspended.
-  // `still()`, for a click that waits, refuses once a pause of this purchase was saved since; an older one does not count.
+  // Refuses while stopped and leaves the row. `taken()` removes the row that this click read, unless a stop was seen since.
+  // `kept()`, after a refusal or a failure, puts the row back if it is gone and counts as a pause for the clicks that wait. A call
+  // that only read calls neither: its row stays as it is. Neither writes anything for a purchase that was not suspended.
+  // `still()`, for a click that waits, refuses once this server saved a pause of this purchase since; an older one does not count.
   function beginResume({ operationId, route }) {
     afterAuthorization({ operationId, route });
     const count = () => observed.get(operationId) ?? 0, row = operationId ? getRow.get(operationId) ?? null : null, suspended = Boolean(row), seen = stopsSeen, opSeen = count();
