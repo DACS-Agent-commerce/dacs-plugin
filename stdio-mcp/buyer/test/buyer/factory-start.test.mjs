@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import fs, { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, closeSync, constants, cpSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { inspect } from 'node:util';
 import { disableUsedStorages } from '../helpers/async-storages.mjs';
 import { runEntry } from '../helpers/entry-child.mjs';
@@ -59,6 +59,13 @@ const nativeFetch = globalThis.fetch;
 
 const accepted = response => ({ result: 200, response, require_reply: false, extra: '' });
 const reply = (url, body, status = 200) => Object.defineProperty(Response.json(body, { status }), 'url', { value: String(url) });
+/** Copy a folder. A copied folder takes its mode from the umask, and the private stores refuse one that others can read. */
+function copyPrivate(from, to) {
+  cpSync(from, to, { recursive: true, preserveTimestamps: true });
+  for (const folder of [to, ...readdirSync(to, { recursive: true, withFileTypes: true }).filter(each => each.isDirectory()).map(each => join(each.parentPath, each.name))]) chmodSync(folder, 0o700);
+}
+const savedFiles = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-saved-')));
+after(() => rmSync(savedFiles, { recursive: true, force: true }));
 const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => ({ code: error?.code ?? error?.name, message: error?.message, error }));
 
 /** Derive a deterministic buyer keystore through the client's own wallet loader (never preloading demosdk). */
@@ -116,7 +123,8 @@ async function countWalletSignatures(t, onMessageSigned) {
  * Stand up a real purchase factory with a scripted node, Directory and seller.
  * Every member of `dacsProtocol` is built by `createPurchaseFactory` itself.
  * `password({dir, stateDir})` returns the settings that say where the keystore's password is. With `isDefaultKeystore` the keystore lies where
- * the server looks for it when `DEMOS_KEYSTORE` is unset. `settings` replaces single settings of the environment.
+ * the server looks for it when `DEMOS_KEYSTORE` is unset. `settings` replaces single settings of the environment. `saved` is what `keep()` of
+ * another world gave: this one goes on from there, over its own copy of the files, the node and the counts, and with another seller connection.
  */
 async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
@@ -128,26 +136,29 @@ async function createFactoryWorld(t, {
   onMessageSigned = null,
   wrapStopWithClient = null,
   nodeMode = 'answer',
+  saved = null,
 } = {}) {
   // The world before this one is done.
   disableUsedStorages();
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-')));
+  // The saved files name their own paths, so a copy lies where they were. The tests of this file run one after another.
+  const dir = saved?.dir ?? realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-')));
+  if (saved) copyPrivate(saved.files, dir);
   chmodSync(dir, 0o700);
   const stateDir = join(dir, 'state');
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const began = performance.now();
-  let offset = 0;
+  let offset = saved?.offset ?? 0;
   // Clock moves at real pace with performance.now() so the approval guard's two-clock check stays aligned.
   const clock = { now: () => Math.floor(START + (performance.now() - began) + offset) };
   t.mock.method(Date, 'now', clock.now);
-  new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
+  if (!saved) new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
 
   const listings = new Map([LISTING_ID, OTHER_LISTING_ID].map(listingId => [listingId, signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START })]));
   const locatorOf = listingId => `stor-${sha256Hex(`${SELLER.claim} ${listingId} factory`).slice(0, 40)}`;
   const listingAt = address => listings.get([...listings.keys()].find(id => locatorOf(id) === address));
-  const blocks = [];
+  const blocks = structuredClone(saved?.blocks ?? []);
   const node = {
     nonce: 7,
     height: FIRST_BLOCK,
@@ -158,6 +169,7 @@ async function createFactoryWorld(t, {
     broadcasts: 0,
     applied: [],
     proofs: [],
+    ...structuredClone(saved?.node),
     /** Puts the last transaction that the node took and did not show into a block, as `change` leaves it. */
     include(change = signed => signed) {
       const number = Math.max(node.height + 1, FIRST_BLOCK);
@@ -171,7 +183,7 @@ async function createFactoryWorld(t, {
     const { data, metadata, programName, storageAddress } = content.data[1];
     return { success: true, storageAddress, programName, owner: content.from, data, metadata, createdByTx: hash, interactionTxs: [hash] };
   };
-  let statusReads = 0;
+  let statusReads = saved?.statusReads ?? 0;
 
   async function nodeFetch(input, init) {
     const url = new URL(input?.url ?? input);
@@ -297,10 +309,10 @@ async function createFactoryWorld(t, {
     return nativeFetch(input, init);
   });
 
-  const { keystorePath, address } = await createBuyerKeystore(dir, nodeFetch, clock, isDefaultKeystore ? join(stateDir, 'wallet.keystore.json') : join(dir, 'buyer.keystore'));
-  const sigs = await countWalletSignatures(t, onMessageSigned);
+  const { keystorePath, address } = saved ?? await createBuyerKeystore(dir, nodeFetch, clock, isDefaultKeystore ? join(stateDir, 'wallet.keystore.json') : join(dir, 'buyer.keystore'));
+  const sigs = Object.assign(await countWalletSignatures(t, onMessageSigned), saved?.sigs);
   const disconnect = new AbortController();
-  const links = [], visits = [];
+  const links = [...saved?.links ?? []], visits = [];
   const terminal = createApprovalTerminal({
     openSync: () => 9,
     writeSync(_fd, link) {
@@ -425,14 +437,21 @@ async function createFactoryWorld(t, {
     return opened;
   }
   const seller = await openSeller(port);
+  for (const [address, agreement] of structuredClone(saved?.agreements ?? [])) doubles.agreements.set(address, agreement);
   t.after(() => {
     doubles.sellers.delete(SELLER_ORIGIN);
     doubles.agreements.clear();
   });
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
+  /** Everything that another world needs to go on from here. Call it once the factory is closed. */
+  function keep() {
+    const files = join(savedFiles, basename(dir)), state = Object.fromEntries(Object.entries(node).filter(([, value]) => typeof value !== 'function'));
+    copyPrivate(dir, files);
+    return structuredClone({ dir, files, keystorePath, address, offset: Math.ceil(clock.now() - START) + 1, blocks, node: state, statusReads, sigs, links, agreements: [...doubles.agreements] });
+  }
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  const world = { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild, anotherFactory, asked: () => asked, advance(ms) { offset += ms; } };
+  const world = { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild, anotherFactory, asked: () => asked, keep, advance(ms) { offset += ms; } };
   return world;
 }
 
@@ -440,6 +459,29 @@ async function createFactoryWorld(t, {
 async function buyUpToPayment(w) {
   w.node.onMessage = message => { if (message === 'getNetworkParameters' && w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.commitments)) throw new TypeError('fetch failed'); };
   try { return await (await w.factory.get()).adapter.buy(w.request); } finally { w.node.onMessage = null; }
+}
+/** A purchase whose order is recorded, and whose payment nobody was asked for. */
+async function recordOrder(t) {
+  const w = await createFactoryWorld(t), view = await buyUpToPayment(w);
+  await Promise.allSettled(w.visits);
+  return { w, view };
+}
+const prepared = new Map();
+/**
+ * What `prepare` resolves, with its factory closed and `w` a world of this test alone. `prepare` runs once for all the tests that name it: each of them
+ * goes on over its own copy of the files, the node, the seller's Agreements and the counts. The rest of the answer is plain data.
+ */
+async function preparedWorld(t, prepare) {
+  if (!prepared.has(prepare)) prepared.set(prepare, (async () => {
+    const { w, ...facts } = await prepare(t);
+    await w.factory.close();
+    const saved = w.keep();
+    rmSync(w.dir, { recursive: true, force: true });
+    t.mock.restoreAll();
+    return { saved, facts: structuredClone(facts) };
+  })());
+  const { saved, facts } = await prepared.get(prepare);
+  return { ...structuredClone(facts), w: await createFactoryWorld(t, { saved }) };
 }
 const NO_PASSWORD = {
   code: 'keystore_passphrase_unavailable',
@@ -564,6 +606,11 @@ async function buyUnconfirmed(t, { change = node => { node.mode = 'hidden'; }, o
   assert.deepEqual([w.sigs.transactions, w.node.broadcasts, paymentMarkOf(w, purchaseId)], [2, 2, 'issued']);
   return { w, adapter, purchaseId, sent: leftWallet(w) };
 }
+/** A payment that was sent once and that the node took and never showed, for a server that starts after it. */
+async function sendUnconfirmed(t) {
+  const { w, purchaseId, sent } = await buyUnconfirmed(t);
+  return { w, purchaseId, sent };
+}
 /** The purchase is shown as paid, its amount counts once and its wallet is free, with nothing signed or sent for it since `sent`. */
 async function assertPaidOnce({ w, purchaseId, sent }, adapter) {
   const view = await adapter.status(purchaseId), rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === purchaseId && row.stage === 'payment');
@@ -592,13 +639,13 @@ async function assertNextIsPaid({ w, sent }, adapter) {
   assert.deepEqual(leftWallet(w).slice(1), sent.slice(1).map(count => count + 2), 'one order record and one payment more');
 }
 
-for (const [name, setup] of Object.entries({
-  'the node shows late': {},
-  'was sent without an answer of the node': { change: node => { node.mode = 'lost'; } },
-  'was sent right before the client left': { onSent: w => w.disconnect.abort() },
+for (const [name, buy] of Object.entries({
+  'the node shows late': t => preparedWorld(t, sendUnconfirmed),
+  'was sent without an answer of the node': t => buyUnconfirmed(t, { change: node => { node.mode = 'lost'; } }),
+  'was sent right before the client left': t => buyUnconfirmed(t, { onSent: w => w.disconnect.abort() }),
 })) {
   test(`a payment that ${name} is confirmed at the next start, and the next purchase goes through`, async t => {
-    const bought = await buyUnconfirmed(t, setup), { w } = bought;
+    const bought = await buy(t), { w } = bought;
     await w.factory.close();
     w.node.include();
     const { adapter } = await (await w.anotherFactory()).get();
@@ -609,8 +656,7 @@ for (const [name, setup] of Object.entries({
 }
 
 test('a payment that the node shows after the approved time is still confirmed at the next start, and the seller is sent nothing', async t => {
-  const bought = await buyUnconfirmed(t), { w } = bought;
-  await w.factory.close();
+  const bought = await preparedWorld(t, sendUnconfirmed), { w } = bought;
   w.advance(25 * 3_600_000);
   w.node.include();
   const { adapter } = await (await w.anotherFactory()).get();
@@ -648,8 +694,7 @@ for (const [name, setup] of Object.entries({
 }
 
 test('a payment that is still not in a block, or cannot be read, stays held at a start, and a later start confirms it', async t => {
-  const bought = await buyUnconfirmed(t), { w } = bought;
-  await w.factory.close();
+  const bought = await preparedWorld(t, sendUnconfirmed), { w } = bought;
   const early = await w.anotherFactory();
   await assertStaysHeld(bought, (await early.get()).adapter);
   await early.close();
@@ -676,8 +721,7 @@ test('another transaction at the nonce of an unconfirmed payment proves nothing:
 });
 
 test('two processes that start at once confirm a late payment once', async t => {
-  const bought = await buyUnconfirmed(t), { w } = bought;
-  await w.factory.close();
+  const bought = await preparedWorld(t, sendUnconfirmed), { w } = bought;
   w.node.include();
   const start = () => w.inChild({ jobs: [{ direct: true }] }), answers = (await Promise.all([start(), start()])).map(([[{ answer }]]) => answer.code);
   assert.ok(answers.includes(null) && answers.every(code => [null, 'journal_locked'].includes(code)), inspect(answers));
@@ -1066,9 +1110,7 @@ test('through the real server a limit of 4000 DEM lets a purchase reach its firs
 });
 
 test('while the daily limit refuses, a repeated dacs_buy answers the saved view of a started purchase and changes nothing', async t => {
-  const w = await createFactoryWorld(t), { purchaseId } = await buyUpToPayment(w), limitsFile = join(w.stateDir, 'limits.json');
-  await Promise.allSettled(w.visits);
-  await w.factory.close();
+  const { w, view: { purchaseId } } = await preparedWorld(t, recordOrder), limitsFile = join(w.stateDir, 'limits.json');
   assert.ok(w.budgetLedger().spentToday() > 10n * DEM, 'the Start is debited');
   const saved = readFileSync(limitsFile, 'utf8'), limitOf = dailyCapOs => JSON.stringify({ ...JSON.parse(saved), dailyCapOs: String(dailyCapOs) }) + '\n';
   const missing = 'purchase_limit_missing', damaged = 'purchase_limit_damaged', used = 'purchase_budget_cap_exceeded', invalid = 'purchase_limit_invalid';
@@ -1205,9 +1247,7 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
 });
 
 test('while the daily limit refuses, a repeated dacs_buy shows the hold of the running factory', async t => {
-  const w = await createFactoryWorld(t), { purchaseId } = await buyUpToPayment(w), limitsFile = join(w.stateDir, 'limits.json');
-  await Promise.allSettled(w.visits);
-  await w.factory.close();
+  const { w, view: { purchaseId } } = await preparedWorld(t, recordOrder), limitsFile = join(w.stateDir, 'limits.json');
   // The ledger gets an event that the purchase journal does not know. It frees nothing, and the next factory holds the purchase.
   const ledger = w.budgetLedger(), [record] = ledger.keyedAll(), spent = ledger.spentToday();
   ledger.settle(record.key, 'not-in-the-journal', record.remaining, { release: false });
@@ -1246,9 +1286,7 @@ test('with a count of zero purchases a day nobody is asked, and a count that bec
 });
 
 test('under a Node version below the floor buy and status open no journal, database, spend file or keystore, and under the running one they do', async t => {
-  const w = await createFactoryWorld(t), saved = await buyUpToPayment(w);
-  await Promise.allSettled(w.visits);
-  await w.factory.close();
+  const { w, view: saved } = await preparedWorld(t, recordOrder);
   assert.equal(saved.status, 'awaiting_approval');
   const status = ['dacs_purchase_status', { purchaseId: saved.purchaseId }];
   const before = filesOf(w.dir), [refused] = await w.inChild({ jobs: [{ calls: [status, ['dacs_buy', { ...w.request, new_purchase: true }], ['dacs_buy', { purchaseId: saved.purchaseId }]] }], reported: '23.3.0' });
