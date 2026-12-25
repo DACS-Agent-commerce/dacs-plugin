@@ -12,6 +12,7 @@ const { contentHash } = await import('@kynesyslabs/dacs-client');
 const {
   MAX_DELIVERY_CODE_POINTS,
   MAX_TOOL_RESULT_CODE_POINTS,
+  REPORT_DATA_MAX,
   SELLER_DATA_BEGIN,
   SELLER_DATA_END,
   SELLER_DATA_LABEL,
@@ -189,7 +190,7 @@ test('hostile report, nested/cyclic values, non-canonical IDs, and wrong types s
   const cyclic = { label: 'root' };
   cyclic.self = cyclic;
   let deep = { text: HOSTILE };
-  for (let i = 0; i < 6000; i++) deep = { next: deep };
+  for (let i = 0; i < 120_000; i++) deep = { next: deep };
 
   const base = { purchaseId: 'pur_' + 'a'.repeat(16), status: 'settled_verified', stage: 'delivered' };
 
@@ -205,7 +206,7 @@ test('hostile report, nested/cyclic values, non-canonical IDs, and wrong types s
   // Very long report is truncated and marked as cut.
   const longReport = projectSellerOutput('dacs_purchase_status', {
     ...base,
-    delivery: savedDelivery({ report: 'r'.repeat(SELLER_DATA_MAX + 50) }),
+    delivery: savedDelivery({ report: 'r'.repeat(REPORT_DATA_MAX + 1) }),
   });
   assert.ok(isEnvelope(longReport.delivery.report));
   assert.equal(longReport.delivery.report.truncated, true);
@@ -253,47 +254,51 @@ test('hostile report, nested/cyclic values, non-canonical IDs, and wrong types s
   assert.equal('deliverableRefOmitted' in wrongTypes.delivery, false);
 });
 
-test('delivery size limit is exact: met stays uncut, exceeded by one cuts report without cutting location or hash, and oversized location is omitted', () => {
+test('every delivery part at its maximum escaped size fits inside MAX_DELIVERY_CODE_POINTS and MAX_TOOL_RESULT_CODE_POINTS, and oversized locations or hashes are omitted whole', () => {
   const base = { purchaseId: 'pur_' + 'a'.repeat(16), status: 'settled_verified', stage: 'delivered' };
-  // Use a non-canonical locator and fulfilmentId that fit in SELLER_DATA_MAX with astral escapes so total can hit MAX_DELIVERY_CODE_POINTS exactly.
-  const bigLocator = '\u{E0041}'.repeat(4096);
-  const bigFulfilment = '\u{E0041}'.repeat(400);
-  const measure = text => projectSellerOutput('dacs_purchase_status', {
+  const maxAstral = '\u{E0041}'.repeat(SELLER_DATA_MAX);
+  const maxExtraAstral = '\u{E0041}'.repeat(SELLER_DATA_MAX - 9);
+  const maxReportBackslash = '\\'.repeat(Math.floor(REPORT_DATA_MAX / 2));
+
+  // Every field simultaneously at its maximum escaped envelope size stays uncut and inside MAX_DELIVERY_CODE_POINTS.
+  const maxed = projectSellerOutput('dacs_purchase_status', {
     ...base,
-    delivery: savedDelivery({
-      fulfilmentId: bigFulfilment,
-      deliverableRef: { anchor: { kind: 'storage-program', locator: bigLocator }, contentHash: PAYLOAD_HASH },
-      report: text,
-    }),
+    delivery: {
+      status: maxAstral,
+      fulfilmentId: maxAstral,
+      payloadHash: maxAstral,
+      deliverableRef: {
+        anchor: { kind: maxAstral, locator: maxAstral, a: maxExtraAstral },
+        contentHash: maxAstral,
+        a: maxExtraAstral,
+      },
+      report: maxReportBackslash,
+      a: maxExtraAstral,
+    },
   }).delivery;
-
-  // Binary search ASCII report length so an uncut delivery hits MAX_DELIVERY_CODE_POINTS exactly.
-  let lo = 0, hi = SELLER_DATA_MAX, exactLen = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const candidate = measure('a'.repeat(mid));
-    const size = countCodePoints(JSON.stringify(candidate));
-    if (candidate.report.truncated || size > MAX_DELIVERY_CODE_POINTS) hi = mid - 1;
-    else if (size === MAX_DELIVERY_CODE_POINTS) { exactLen = mid; break; }
-    else lo = mid + 1;
+  assert.ok(MAX_DELIVERY_CODE_POINTS < MAX_TOOL_RESULT_CODE_POINTS);
+  const maxedSize = countCodePoints(JSON.stringify(maxed));
+  assert.ok(maxedSize <= MAX_DELIVERY_CODE_POINTS, `${maxedSize} > ${MAX_DELIVERY_CODE_POINTS}`);
+  for (const env of [
+    maxed.status, maxed.fulfilmentId, maxed.payloadHash, maxed.extra, maxed.report,
+    maxed.deliverableRef.contentHash, maxed.deliverableRef.extra,
+    maxed.deliverableRef.anchor.kind, maxed.deliverableRef.anchor.locator, maxed.deliverableRef.anchor.extra,
+  ]) {
+    assert.ok(isEnvelope(env));
+    assert.equal(env.truncated, false);
   }
-  assert.ok(exactLen > 0 && exactLen < SELLER_DATA_MAX, `could not hit exact bound (exactLen=${exactLen})`);
+  assert.equal('deliverableRefOmitted' in maxed, false);
 
-  const atLimit = measure('a'.repeat(exactLen));
-  assert.equal(countCodePoints(JSON.stringify(atLimit)), MAX_DELIVERY_CODE_POINTS);
-  assert.equal(atLimit.report.truncated, false);
-  assert.equal(atLimit.payloadHash, PAYLOAD_HASH);
-  assert.deepEqual(decodeEnvelope(atLimit.deliverableRef.anchor.locator), bigLocator);
-  assert.equal(atLimit.deliverableRef.anchor.locator.truncated, false);
+  // An oversized report (astral unsafe) is capped to REPORT_DATA_MAX + 2 and stays inside MAX_DELIVERY_CODE_POINTS.
+  const hugeAstralReport = projectSellerOutput('dacs_purchase_status', {
+    ...base,
+    delivery: savedDelivery({ report: '\u{E0041}'.repeat(REPORT_DATA_MAX) }),
+  }).delivery;
+  assert.equal(hugeAstralReport.report.truncated, true);
+  assert.ok(hugeAstralReport.report.text.split('\n')[1].length <= REPORT_DATA_MAX + 2);
+  assert.ok(countCodePoints(JSON.stringify(hugeAstralReport)) <= MAX_DELIVERY_CODE_POINTS);
 
-  const overByOne = measure('a'.repeat(exactLen + 1));
-  assert.ok(countCodePoints(JSON.stringify(overByOne)) <= MAX_DELIVERY_CODE_POINTS);
-  assert.equal(overByOne.report.truncated, true);
-  assert.equal(overByOne.payloadHash, PAYLOAD_HASH);
-  assert.equal(overByOne.deliverableRef.anchor.locator.truncated, false);
-  assert.deepEqual(decodeEnvelope(overByOne.deliverableRef.anchor.locator), bigLocator);
-
-  // Oversized location (exceeds SELLER_DATA_MAX) is omitted, never cut, and flagged.
+  // Oversized location, contentHash, and payloadHash (exceeding SELLER_DATA_MAX) are omitted whole, never cut, and flagged.
   const tooLongLoc = projectSellerOutput('dacs_purchase_status', {
     ...base,
     delivery: savedDelivery({
@@ -304,21 +309,34 @@ test('delivery size limit is exact: met stays uncut, exceeded by one cuts report
   assert.equal('locator' in tooLongLoc.deliverableRef.anchor, false);
   assert.equal(tooLongLoc.deliverableRef.contentHash, PAYLOAD_HASH);
   assert.equal(tooLongLoc.payloadHash, PAYLOAD_HASH);
-  assert.ok(countCodePoints(JSON.stringify(tooLongLoc)) <= MAX_DELIVERY_CODE_POINTS);
 
-  // Huge unknown extra keys are dropped before the report is cut.
-  const withHugeExtra = projectSellerOutput('dacs_purchase_status', {
+  const tooLongRefHash = projectSellerOutput('dacs_purchase_status', {
     ...base,
     delivery: savedDelivery({
-      deliverableRef: { anchor: { kind: 'storage-program', locator: bigLocator }, contentHash: PAYLOAD_HASH },
-      report: 'kept report',
-      extraJunk: '\u{E0041}'.repeat(4000),
+      deliverableRef: { anchor: { kind: 'storage-program', locator: CANONICAL_LOCATOR }, contentHash: 'h'.repeat(SELLER_DATA_MAX + 1) },
     }),
+  }).delivery;
+  assert.equal(tooLongRefHash.deliverableRefOmitted, true);
+  assert.equal('contentHash' in tooLongRefHash.deliverableRef, false);
+  assert.equal(tooLongRefHash.deliverableRef.anchor.locator, CANONICAL_LOCATOR);
+
+  const tooLongPayloadHash = projectSellerOutput('dacs_purchase_status', {
+    ...base,
+    delivery: savedDelivery({ payloadHash: 'p'.repeat(SELLER_DATA_MAX + 1) }),
+  }).delivery;
+  assert.equal(tooLongPayloadHash.deliverableRefOmitted, true);
+  assert.equal('payloadHash' in tooLongPayloadHash, false);
+  assert.equal(tooLongPayloadHash.deliverableRef.anchor.locator, CANONICAL_LOCATOR);
+
+  // Unknown extra fields stay in extra as bounded envelopes without dropping or cutting report.
+  const withHugeExtra = projectSellerOutput('dacs_purchase_status', {
+    ...base,
+    delivery: savedDelivery({ report: 'kept report', extraJunk: '\u{E0041}'.repeat(5000) }),
   }).delivery;
   assert.ok(countCodePoints(JSON.stringify(withHugeExtra)) <= MAX_DELIVERY_CODE_POINTS);
   assert.equal(withHugeExtra.report.truncated, false);
   assert.deepEqual(decodeEnvelope(withHugeExtra.report), 'kept report');
-  assert.equal('extra' in withHugeExtra, false);
+  assert.equal(withHugeExtra.extra.truncated, true);
   assert.equal(withHugeExtra.payloadHash, PAYLOAD_HASH);
 });
 
@@ -367,9 +385,14 @@ test('the longest report accepted by the client goes out whole with matching pay
       assert.ok(countCodePoints(JSON.stringify(delivery)) <= MAX_DELIVERY_CODE_POINTS, `${name} ${label} size`);
     }
   }
-  // Over the report limit: cut and marked.
-  const oversize = maxReport('T'.repeat(512), '\u0000'.repeat(18000));
-  writeProtocol({ stage: 'delivered', delivery: savedDelivery({ payloadHash: contentHash(oversize), report: oversize }) });
+  // Over the report limit: one character more is cut and marked.
+  const exactReport = 'r'.repeat(REPORT_DATA_MAX);
+  writeProtocol({ stage: 'delivered', delivery: savedDelivery({ payloadHash: contentHash({ text: exactReport }), report: exactReport }) });
+  const exactRes = await server.call('dacs_purchase_status', { purchaseId: id });
+  assert.equal(exactRes.isError ?? false, false);
+  assert.equal(exactRes.structuredContent.delivery.report.truncated, false);
+  const oversize = 'r'.repeat(REPORT_DATA_MAX + 1);
+  writeProtocol({ stage: 'delivered', delivery: savedDelivery({ payloadHash: contentHash({ text: oversize }), report: oversize }) });
   const overRes = await server.call('dacs_purchase_status', { purchaseId: id });
   assert.equal(overRes.isError ?? false, false);
   assert.equal(overRes.structuredContent.delivery.report.truncated, true);

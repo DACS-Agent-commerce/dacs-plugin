@@ -4,14 +4,23 @@ import { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX,
 
 export { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX, sellerData };
 // Lowered from 33,554,432 to fit @modelcontextprotocol/sdk's 10 MiB stdio ReadBuffer even at 8 bytes/code-point.
-export const MAX_TOOL_RESULT_CODE_POINTS = 1_048_576, MAX_DELIVERY_CODE_POINTS = 65_536, SELLER_OUTPUT_REFUSED = 'seller_output_refused';
+export const MAX_TOOL_RESULT_CODE_POINTS = 1_048_576, SELLER_OUTPUT_REFUSED = 'seller_output_refused';
+// Report limit from @kynesyslabs/dacs-client isDevnetPurchasedReport: fixed fields (642) + title (512 * 6)
+// + content.text (16,384 * 6) + settlementId margin (4,408).
+export const REPORT_DATA_MAX = 106_496;
+const MAX_ENVELOPE_CODE_POINTS = 264 + 14 * SELLER_DATA_MAX;
+const MAX_REPORT_ENVELOPE_CODE_POINTS = 264 + 2 * (REPORT_DATA_MAX + 2);
+// Nine default envelopes (status, fulfilmentId, payloadHash, extra, deliverableRef.{contentHash,extra},
+// anchor.{kind,locator,extra}), the report envelope, and outer JSON syntax.
+export const MAX_DELIVERY_CODE_POINTS = 9 * MAX_ENVELOPE_CODE_POINTS + MAX_REPORT_ENVELOPE_CODE_POINTS + 256;
 
 const NOTHING = 'Nothing was signed or paid.', REFUSED = 'buyer_operation_refused';
 const LISTING_ID_RE = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/, CLAIM_RE = /^did:demos:agent:[0-9a-f]{64}$/;
 const HASH_RE = /^[0-9a-f]{64}$/, PID_RE = /^pur_[A-Za-z0-9_-]{16}$/, DEC_RE = /^(0|[1-9][0-9]{0,15})$/, NET_RE = /^genesis [0-9a-f]{64}$/;
-const DELIVERABLE_LOCATOR_RE = /^dacs4:deliverable:[0-7][0-9A-HJKMNP-TV-Z]{25}$/, ESCAPED_PART = /\\ud[89ab]..\\ud[c-f]..|\\u....|\\.|./gu;
+const DELIVERABLE_LOCATOR_RE = /^dacs4:deliverable:[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const words = text => new Set(text.split(' ')), nulled = text => Object.fromEntries(text.split(' ').map(c => [c, null]));
-const DELIVERY_STATUSES = words('delivery-ready delivered');
+const DELIVERY_STATUSES = words('delivery-ready delivered'), DELIVERY_KEYS = words('status fulfilmentId deliverableRef payloadHash report');
+const DELIVERY_REF_KEYS = words('anchor contentHash'), ANCHOR_KEYS = words('kind locator');
 
 /** The one fixed list of refusal codes a buyer may see, with their fixed local texts or null. */
 export const OUTWARD_REFUSALS = Object.freeze({
@@ -142,142 +151,29 @@ const projectListingResult = value => projectObj(value, LISTING_KEYS, (k, v, roo
   : k === 'checks' ? (Array.isArray(v) ? v.map(c => projectObj(c, CHECK_KEYS, (ck, cv) => ck === 'check' ? keep(cv, x => LISTING_CHECKS.has(x)) : ck === 'decision' ? keep(cv, x => CHECK_DECISIONS.has(x)) : sellerData(cv))) : sellerData(v))
   : k === 'listing' ? projectObj(v, DISPLAY_KEYS, (_, lv) => sellerData(lv)) : sellerData(v));
 
-const countCodePoints = text => { let count = 0; for (let i = 0; i < text.length; i++) { count++; if (text.codePointAt(i) > 0xffff) i++; } return count; };
-const isEnvelopeObj = v => isPlain(v) && Object.hasOwn(v, 'label') && Object.hasOwn(v, 'text') && Object.hasOwn(v, 'truncated') && v.label === SELLER_DATA_LABEL;
-const deliverySize = obj => countCodePoints(JSON.stringify(obj));
-
-// Cut one sellerData envelope so JSON.stringify(envelope) uses at most `limit` code points.
-// Preserves escape sequences and surrogate pairs and marks `truncated: true`.
-function cutEnvelope(envelope, limit) {
-  const head = `${SELLER_DATA_BEGIN}\n`, tail = `\n${SELLER_DATA_END}`;
-  const line = envelope.text.slice(head.length, envelope.text.length - tail.length);
-  const make = prefix => ({ label: SELLER_DATA_LABEL, text: `${head}${JSON.stringify(prefix)}${tail}`, truncated: true });
-  const empty = make('');
-  if (countCodePoints(JSON.stringify(empty)) > limit) return null;
-  const parts = [...line.matchAll(ESCAPED_PART)].map(m => m[0]);
-  const offsets = new Array(parts.length + 1);
-  offsets[0] = 0;
-  for (let i = 0; i < parts.length; i++) offsets[i + 1] = offsets[i] + parts[i].length;
-  let lo = 0, hi = parts.length, best = empty;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const candidate = make(line.slice(0, offsets[mid]));
-    if (countCodePoints(JSON.stringify(candidate)) <= limit) { best = candidate; lo = mid + 1; } else hi = mid - 1;
-  }
-  return best;
-}
-
-function shrinkDeliveryField(out, key) {
-  if (!Object.hasOwn(out, key) || !isEnvelopeObj(out[key])) return;
-  const current = deliverySize(out);
-  if (current <= MAX_DELIVERY_CODE_POINTS) return;
-  const target = countCodePoints(JSON.stringify(out[key])) - (current - MAX_DELIVERY_CODE_POINTS);
-  const shrunk = target > 0 ? cutEnvelope(out[key], target) : null;
-  if (!shrunk) { delete out[key]; return; }
-  out[key] = shrunk;
-  const left = deliverySize(out) - MAX_DELIVERY_CODE_POINTS;
-  if (left > 0) {
-    const fix = cutEnvelope(out[key], countCodePoints(JSON.stringify(out[key])) - left);
-    if (fix) out[key] = fix; else delete out[key];
-  }
-}
-
-function projectDeliveryRef(value) {
-  if (value === undefined || value === null) return { ref: value, omitted: false };
-  if (!isPlain(value)) {
-    const env = sellerData(value);
-    return env.truncated ? { ref: undefined, omitted: true } : { ref: env, omitted: false };
-  }
-  let omitted = false, hasExtra = false;
-  const out = {}, extra = {};
-  for (const k of Object.keys(value)) {
-    const v = value[k];
-    if (v === undefined) continue;
-    if (k === 'anchor') {
-      if (v === null) out.anchor = null;
-      else if (!isPlain(v)) {
-        const env = sellerData(v);
-        if (env.truncated) omitted = true; else out.anchor = env;
-      } else {
-        const anchorOut = {}, anchorExtra = {};
-        let hasAnchorExtra = false;
-        for (const ak of Object.keys(v)) {
-          const av = v[ak];
-          if (av === undefined) continue;
-          if (ak === 'kind') anchorOut.kind = keep(av, x => x === 'storage-program');
-          else if (ak === 'locator') {
-            if (av === null) anchorOut.locator = null;
-            else if (typeof av === 'string' && DELIVERABLE_LOCATOR_RE.test(av)) anchorOut.locator = av;
-            else {
-              const env = sellerData(av);
-              if (env.truncated) omitted = true; else anchorOut.locator = env;
-            }
-          } else { anchorExtra[ak] = av; hasAnchorExtra = true; }
-        }
-        if (hasAnchorExtra) anchorOut.extra = sellerData(anchorExtra);
-        out.anchor = anchorOut;
-      }
-    } else if (k === 'contentHash') {
-      if (v === null) out.contentHash = null;
-      else if (typeof v === 'string' && HASH_RE.test(v)) out.contentHash = v;
-      else {
-        const env = sellerData(v);
-        if (env.truncated) omitted = true; else out.contentHash = env;
-      }
-    } else { extra[k] = v; hasExtra = true; }
-  }
-  if (hasExtra) out.extra = sellerData(extra);
-  return { ref: out, omitted };
-}
+const keepUncut = (v, ok, onOmit) => {
+  if (v === undefined || v === null || ok(v)) return v;
+  const env = sellerData(v);
+  if (env.truncated) { onOmit(); return undefined; }
+  return env;
+};
 
 function projectDelivery(value) {
-  if (value === undefined || value === null) return value;
-  if (!isPlain(value)) {
-    const env = sellerData(value);
-    return countCodePoints(JSON.stringify(env)) <= MAX_DELIVERY_CODE_POINTS ? env : cutEnvelope(env, MAX_DELIVERY_CODE_POINTS);
-  }
-  let hasExtra = false, omitted = false;
-  const out = {}, extra = {};
-  for (const k of Object.keys(value)) {
-    const v = value[k];
-    if (v === undefined) continue;
-    if (k === 'status') out.status = keep(v, x => DELIVERY_STATUSES.has(x));
-    else if (k === 'fulfilmentId') out.fulfilmentId = keep(v, x => typeof x === 'string' && HASH_RE.test(x));
-    else if (k === 'payloadHash') out.payloadHash = keep(v, x => typeof x === 'string' && HASH_RE.test(x));
-    else if (k === 'deliverableRef') {
-      const { ref, omitted: refOmitted } = projectDeliveryRef(v);
-      if (ref !== undefined) out.deliverableRef = ref;
-      if (refOmitted) omitted = true;
-    } else if (k === 'report') out.report = sellerData(v);
-    else { extra[k] = v; hasExtra = true; }
-  }
-  if (hasExtra) out.extra = sellerData(extra);
+  let omitted = false;
+  const markOmitted = () => { omitted = true; };
+  const out = projectObj(value, DELIVERY_KEYS, (k, v) =>
+    k === 'status' ? keep(v, x => DELIVERY_STATUSES.has(x))
+    : k === 'fulfilmentId' ? keep(v, x => typeof x === 'string' && HASH_RE.test(x))
+    : k === 'payloadHash' ? keepUncut(v, x => typeof x === 'string' && HASH_RE.test(x), markOmitted)
+    : k === 'report' ? sellerData(v, REPORT_DATA_MAX, REPORT_DATA_MAX + 2)
+    : v === null || isPlain(v) ? projectObj(v, DELIVERY_REF_KEYS, (rk, rv) =>
+        rk === 'contentHash' ? keepUncut(rv, x => typeof x === 'string' && HASH_RE.test(x), markOmitted)
+        : rv === null || isPlain(rv) ? projectObj(rv, ANCHOR_KEYS, (ak, av) =>
+            ak === 'kind' ? keep(av, x => x === 'storage-program')
+            : keepUncut(av, x => typeof x === 'string' && DELIVERABLE_LOCATOR_RE.test(x), markOmitted))
+        : keepUncut(rv, () => false, markOmitted))
+    : keepUncut(v, () => false, markOmitted));
   if (omitted) out.deliverableRefOmitted = true;
-
-  // Enforce MAX_DELIVERY_CODE_POINTS without cutting the location or a valid hash.
-  for (const dropExtra of [
-    () => { delete out.extra; },
-    () => { if (isPlain(out.deliverableRef)) delete out.deliverableRef.extra; },
-    () => { if (isPlain(out.deliverableRef) && isPlain(out.deliverableRef.anchor)) delete out.deliverableRef.anchor.extra; },
-  ]) {
-    if (deliverySize(out) <= MAX_DELIVERY_CODE_POINTS) break;
-    dropExtra();
-  }
-  for (const key of ['report', 'fulfilmentId', 'status']) {
-    if (deliverySize(out) <= MAX_DELIVERY_CODE_POINTS) break;
-    shrinkDeliveryField(out, key);
-  }
-  if (deliverySize(out) > MAX_DELIVERY_CODE_POINTS && Object.hasOwn(out, 'deliverableRef')) {
-    if (isPlain(out.deliverableRef) && isPlain(out.deliverableRef.anchor) && Object.hasOwn(out.deliverableRef.anchor, 'locator')) {
-      delete out.deliverableRef.anchor.locator;
-      out.deliverableRefOmitted = true;
-    }
-    if (deliverySize(out) > MAX_DELIVERY_CODE_POINTS) {
-      delete out.deliverableRef;
-      out.deliverableRefOmitted = true;
-    }
-  }
-  if (deliverySize(out) > MAX_DELIVERY_CODE_POINTS) shrinkDeliveryField(out, 'payloadHash');
   return out;
 }
 
