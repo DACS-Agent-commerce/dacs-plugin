@@ -12,7 +12,7 @@ import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLi
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
 import { PAYMENT_OUT, PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
-import { noneGivenOut } from './reservation-lane.mjs';
+import { isEntryIssued, noneGivenOut } from './reservation-lane.mjs';
 import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 import { createStartResume } from './start-resume.mjs';
 
@@ -415,9 +415,9 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
 
   /** Throw unless everything saved proves that no CREATE of this purchase was issued and that nothing of its payment began. */
   function requireUnsent(owner, purchaseId) {
-    const { walletAnchor, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId);
-    demand(!walletAnchor && !agreement && (!slot || slot.writeState === 'approved') && !journal.approvalView(owner).approvals[purchaseId]?.[2]
-      && !journal.liveView().reservations.some(row => row.purchaseId === purchaseId && row.stage === 'payment' && row.binding), UNPROVEN);
+    const { walletAnchor, walletAnchorClaimed, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId), view = journal.liveView();
+    demand(!walletAnchor && walletAnchorClaimed !== true && !agreement && (!slot || slot.writeState === 'approved') && !journal.approvalView(owner).approvals[purchaseId]?.[2]
+      && !isEntryIssued(view, purchaseId) && !view.reservations.some(row => row.purchaseId === purchaseId && row.stage === 'payment' && row.binding), UNPROVEN);
     demand(noneGivenOut(historyOf(readers, purchaseId)), UNPROVEN);
   }
   /**

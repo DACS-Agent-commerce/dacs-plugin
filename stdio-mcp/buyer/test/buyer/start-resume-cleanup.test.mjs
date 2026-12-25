@@ -212,6 +212,9 @@ test('a restart ends an unsent Start only after its saved deadline and only when
     }
   });
 
+  /** Changes the saved journal of a world as another writer of the file would. */
+  const editJournal = change => async w => { const doc = JSON.parse(readFileSync(w.journalFile, 'utf8')); change(doc); writeFileSync(w.journalFile, JSON.stringify(doc)); await w.journal.open(); };
+
   await t.test('holds: endUnsentStart proof arms, gate run-incomplete, terminal statuses, journal behind readIssued, and no Approval 1', async t => {
     for (const [label, mutate] of [
       ['issued slot', async w => { const doc = JSON.parse(readFileSync(w.journalFile, 'utf8')); doc.useIntents[seedId]['1:anchor-create'].writeState = 'issued'; writeFileSync(w.journalFile, JSON.stringify(doc)); await w.journal.open(); }],
@@ -219,6 +222,11 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       ['unmatched anchor intent', async w => { w.ops.record(seedId, 'protocol_wallet_anchor_intent', { logicalAddress: 'addr', agreementHash: 'hash' }); }],
       ['unreadable history', async w => { w.on('readers.history', () => { throw coded('history_unreadable'); }); }],
       ['Approval 2 record', async w => { w.on('journal.approvalView', run => { const v = structuredClone(run()); v.approvals[seedId][2] = { binding: '{}', bindingHash: 'a'.repeat(64), closed: false }; return v; }); }],
+      ['order record marked as claimed by the client', async w => { w.changeSaved(p => { p.walletAnchorClaimed = true; }); }],
+      ...['agreementAnchor', 'payment'].flatMap(write => ['issued', 'done'].map(state => [`journal entry with ${write} ${state}`, editJournal(doc => {
+        doc.entries[seedId] = { agreementAnchor: 'approved', payment: 'approved', [write]: state };
+        if (state === 'issued') doc.active = seedId;
+      })])),
     ]) {
       const w = await createStartWorld(t, { home: copyDir(t, seed), startAt: seedDeadline + 1000, realReconciliation: true });
       await mutate(w);

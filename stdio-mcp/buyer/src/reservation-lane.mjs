@@ -82,6 +82,9 @@ export function noneGivenOut(history) {
   }) && open.length === 0;
 }
 
+/** Whether the journal's entry of a purchase says that its order record or its payment was given out. */
+export const isEntryIssued = ({entries}, purchaseId) => ['agreementAnchor', 'payment'].some(write => ['issued', 'done'].includes(entries[purchaseId]?.[write]));
+
 function refuse(code = INVALID, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
 }
@@ -747,6 +750,8 @@ export function createReservationLane(options) {
     const protocol = operation?.state?.protocol;
     if (second || slots['2:payment'] || (slot !== undefined && slot?.writeState !== 'approved') || !noneGivenOut(history) ||
         operation?.id !== operationId || !statuses.includes(operation.status) || !plain(protocol) ||
+        // The client marks its claim of the order record and keeps the mark. The journal's own entry names each write that was given out.
+        protocol.walletAnchorClaimed === true || isEntryIssued(journal.liveView(), purchaseId) ||
         // The client saves a cancel and an expiry each with an event of that name. A rejected Agreement has no event of its own.
         (operation.status !== 'agreement_rejected' && !history.some(e => e.type === operation.status)) ||
         // It saves an explicit null when it drops a request.
