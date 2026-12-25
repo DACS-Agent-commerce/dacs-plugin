@@ -35,17 +35,29 @@ function seedConfirmedCopy(p, { tx = asConfirmed(p.signed), wallet = p.wallet, a
   });
 }
 
-function assertNoCopy(text, signed, label) {
-  const body = typeof text === 'string' ? text : JSON.stringify(text);
-  assert.ok(!body.includes(signed.signature.data), `${label}: signature absent`);
-  assert.ok(!body.includes(JSON.stringify(signed.content)), `${label}: signed content absent`);
+// No answer about a purchase repeats this many characters of the signed content in a row; an address alone is shorter.
+const RUN = 90;
+
+/** Fails when `answer` holds the signature, a member of the saved record or a run of the signed content, escaped or not. */
+function assertNoCopy(answer, { tx, relay }, label) {
+  const text = (typeof answer === 'string' ? answer : JSON.stringify(answer)).replaceAll('\\', '');
+  const signature = tx.signature.data, content = JSON.stringify(tx.content);
+  for (let at = 0; at < signature.length; at += 16) assert.ok(!text.includes(signature.slice(at, at + 16)), `${label}: a part of the signature`);
+  for (const name of ['transaction', 'capabilityHash', 'canonicalHash', ...Object.keys(tx.content).filter((key) => /_/.test(key))]) {
+    assert.ok(!text.includes(`"${name}"`), `${label}: the member ${name}`);
+  }
+  for (const [name, value] of Object.entries({ capability: relay.capability, capabilityHash: relay.capabilityHash, canonicalHash: digest(tx) })) {
+    assert.ok(!text.includes(value), `${label}: the value of ${name}`);
+  }
+  for (let at = 0; at + RUN <= content.length; at += 1) assert.ok(!text.includes(content.slice(at, at + RUN)), `${label}: signed content`);
 }
 
 test('a payment confirmed without broadcast settles once after a restart from the saved copy, without leaking the copy', async (t) => {
   for (const reported of [true, false]) {
     await t.test(reported ? 'reported hash' : 'unreported hash', async (t) => {
       const p = await paidPurchase(t, { reported, retained: false });
-      const { tx } = seedConfirmedCopy(p);
+      const seeded = seedConfirmedCopy(p);
+      const { tx } = seeded;
       assert.equal(await p.restart(), 'verified');
       const state = await p.state();
       assert.deepEqual({ status: state.status, hash: state.hash, verified: state.verified, blocked: state.blocked },
@@ -57,22 +69,31 @@ test('a payment confirmed without broadcast settles once after a restart from th
       const asked = p.node.asked.length;
       assert.equal(await p.restart(), 'verified');
       assert.deepEqual([p.deliveries.length, p.node.asked.length], [1, asked], 'second restart reads nothing again');
-      assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
-      assertNoCopy(await p.services().purchases.status(p.accountId, p.operationId), p.signed, 'status');
-      assertNoCopy(p.services().ops.history(p.operationId), p.signed, 'history');
+      assertNoCopy(p.w.h.logs.join('\n'), seeded, 'logs');
+      assertNoCopy(await p.services().purchases.status(p.accountId, p.operationId), seeded, 'status');
+      assertNoCopy(p.services().ops.history(p.operationId), seeded, 'history');
       const token = p.services().ops.handoffTokenFor(p.operationId);
       const view = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/view`, { token });
       assert.equal(view.status, 200, 'page view status');
-      assertNoCopy(view.body, p.signed, 'page view');
+      assertNoCopy(view.body, seeded, 'page view');
       const op = p.services().ops.get(p.accountId, p.operationId);
       const exportOp = { ...op, terms: { ...op.terms, listing: { ...op.terms.listing, anchor: { kind: 'storage-program', locator: `dacs4:listing:${p.operationId}` } } } };
       const exportOpts = { accountId: p.accountId, enabled: true, now: () => Date.now() };
       const receipt = buildPurchaseReceipt(exportOp, exportOpts);
       assert.equal(receipt.schema, 'dacs-chatgpt-plugin/purchase-receipt/v1');
-      assertNoCopy(receipt, p.signed, 'receipt export');
+      assertNoCopy(receipt, seeded, 'receipt export');
       const evidence = exportPurchaseEvidence(exportOp, exportOpts);
       assert.equal(evidence.schema, 'dacs-chatgpt-plugin/purchase-evidence/v1');
-      assertNoCopy(evidence, p.signed, 'evidence export');
+      // The evidence schema uses reference.transaction for null or { kind, value }; validate its shape and rename so assertNoCopy still checks every value.
+      const checkedEvidence = {
+        ...evidence,
+        artifacts: evidence.artifacts.map((artifact) => {
+          const ref = artifact.reference?.transaction;
+          assert.ok(ref === null || (ref && typeof ref === 'object' && Object.keys(ref).sort().join(',') === 'kind,value'), 'evidence export: reference.transaction shape');
+          return { ...artifact, reference: { storage: artifact.reference.storage, nativeStorage: artifact.reference.nativeStorage, txRef: ref } };
+        }),
+      };
+      assertNoCopy(checkedEvidence, seeded, 'evidence export');
     });
   }
 });
@@ -137,7 +158,7 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
   for (const [label, mutate, after] of cases) {
     await t.test(label, async (t) => {
       const p = await paidPurchase(t, { reported: false, retained: false });
-      seedConfirmedCopy(p);
+      const seeded = seedConfirmedCopy(p);
       if (!after) mutate(p.node);
       assert.notEqual(await p.restart(after ? () => mutate(p.node) : undefined), 'verified', label);
       const state = await p.state();
@@ -145,7 +166,7 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
       assert.equal(state.verified, false, label);
       assert.equal(state.blocked, true, label);
       assert.deepEqual(p.deliveries, [], label);
-      assertNoCopy(p.w.h.logs.join('\n'), p.signed, label);
+      assertNoCopy(p.w.h.logs.join('\n'), seeded, label);
     });
   }
 
@@ -171,11 +192,40 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
   });
 });
 
-test('the restart read keeps the journal copy first when it matches, without needing a saved copy', async (t) => {
+test('the restart read keeps the journal copy first when it matches, without asking the saved copy', async (t) => {
   const p = await paidPurchase(t, { reported: false, retained: true });
-  assert.equal(await p.restart(), 'verified');
+  const seeded = seedConfirmedCopy(p);
+  const { db, services } = p.w.h.app;
+  const baseParts = services.switchOn.restartParts;
+  const seenAllowUnretained = [];
+  const holds = new Map([[p.operationId, 'recovery_readback_only']]);
+  const { check, due, close } = createRestartCheck({
+    parts: {
+      ...baseParts,
+      openSource: async () => {
+        const real = await baseParts.openSource();
+        const realReader = real.chainReader();
+        return {
+          ...real,
+          chainReader: () => ({
+            ...realReader,
+            observePassiveTransfer: async (hash, opts) => {
+              seenAllowUnretained.push(opts?.allowUnretained);
+              return realReader.observePassiveTransfer(hash, opts);
+            },
+          }),
+        };
+      },
+    },
+    db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: holds, deliver: async () => {}, now: Date.now,
+  });
+  assert.equal(await check(due()[0], new AbortController().signal), 'verified');
+  await close();
   assert.equal((await p.state()).status, 'settled_verified');
+  assert.deepEqual(seenAllowUnretained, [false]);
   assert.deepEqual(p.node.sent, []);
+  assertNoCopy(p.w.h.logs.join('\n'), seeded, 'logs');
 });
 
 test('a restart with another account copy stays held without asking the node', async (t) => {
@@ -224,7 +274,7 @@ test('a restart settles from the saved copy when the wallet journal holds anothe
       const earlierRow = { hash: earlier.hash, nonce: earlier.content.nonce, stage: 'observed', signedTransaction: structuredClone(earlier), networkBinding: binding };
       await journal.put(`devnet/native-transfer/${earlier.hash}`, earlierRow);
       await journal.put(p.lane, earlierRow);
-      seedConfirmedCopy(p);
+      const seeded = seedConfirmedCopy(p);
       assert.equal(await p.restart(), 'verified');
       const state = await p.state();
       assert.deepEqual({ status: state.status, hash: state.hash, verified: state.verified, blocked: state.blocked },
@@ -232,7 +282,7 @@ test('a restart settles from the saved copy when the wallet journal holds anothe
       await until(() => p.deliveries.length > 0);
       assert.equal(p.deliveries.length, 1);
       assert.deepEqual(p.node.sent, []);
-      assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
+      assertNoCopy(p.w.h.logs.join('\n'), seeded, 'logs');
     });
   }
 
@@ -243,7 +293,7 @@ test('a restart settles from the saved copy when the wallet journal holds anothe
     const earlier = signedPayment({ wallet: p.buyer.user.wallet, payee: SELLER.address, amountOs: p.signed.content.amount, nonce: p.signed.content.nonce + 10 });
     const earlierRow = { hash: earlier.hash, nonce: earlier.content.nonce, stage: 'observed', signedTransaction: structuredClone(earlier), networkBinding: own.networkBinding };
     await journal.put(p.lane, earlierRow);
-    seedConfirmedCopy(p);
+    const seeded = seedConfirmedCopy(p);
     assert.equal(await p.restart(), 'verified');
     const state = await p.state();
     assert.deepEqual({ status: state.status, hash: state.hash, verified: state.verified, blocked: state.blocked },
@@ -251,13 +301,13 @@ test('a restart settles from the saved copy when the wallet journal holds anothe
     await until(() => p.deliveries.length > 0);
     assert.equal(p.deliveries.length, 1);
     assert.deepEqual(p.node.sent, []);
-    assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
+    assertNoCopy(p.w.h.logs.join('\n'), seeded, 'logs');
   });
 
   for (const reported of [true, false]) {
     await t.test(`lane names payment without own record (${reported ? 'reported' : 'unreported'})`, async (t) => {
       const p = await paidPurchase(t, { reported, retained: 'lane' });
-      seedConfirmedCopy(p);
+      const seeded = seedConfirmedCopy(p);
       assert.equal(await p.restart(), 'verified');
       const state = await p.state();
       assert.deepEqual({ status: state.status, hash: state.hash, verified: state.verified, blocked: state.blocked },
@@ -265,7 +315,7 @@ test('a restart settles from the saved copy when the wallet journal holds anothe
       await until(() => p.deliveries.length > 0);
       assert.equal(p.deliveries.length, 1);
       assert.deepEqual(p.node.sent, []);
-      assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
+      assertNoCopy(p.w.h.logs.join('\n'), seeded, 'logs');
     });
   }
 });
