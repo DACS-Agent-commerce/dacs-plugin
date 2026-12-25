@@ -10,7 +10,7 @@ const valid = (event) => Number.isSafeInteger(event?.timestampMs) && typeof even
 
 function parsePurchaseLine(line) {
   const at = line.indexOf('{');
-  if (at < 0 || (at > 0 && /[,[{]/.test(line.slice(0, at).trimEnd().at(-1) ?? ''))) return null;
+  if (at < 0) return null;
   let entry;
   try { entry = JSON.parse(line.slice(at)); } catch { return null; /* mixed server logs */ }
   if (entry?.event === 'purchase_step' && valid(entry)) return entry;

@@ -102,7 +102,7 @@ test('when purchase lines exceed the limit, the first line says so and only cut 
   assert.equal(formatted.includes('pur_whole (cut off: earlier lines omitted)'), false);
 });
 
-test('a cut line, a single oversized line, and an empty file yield no wrong purchase', (t) => {
+test('collector-prefixed lines are shown, and empty, oversized or incomplete lines yield no wrong purchase', (t) => {
   const dir = tempDir(t);
   const emptyPath = join(dir, 'empty.log');
   writeFileSync(emptyPath, '');
@@ -118,14 +118,16 @@ test('a cut line, a single oversized line, and an empty file yield no wrong purc
   assert.deepEqual(singleTail, { text: '', truncated: true });
   assert.equal(timeline.formatTimeline(singleTail.text, singleTail), 'older purchase lines were not read');
 
-  const cutMidPath = join(dir, 'cut-mid.log');
-  const innerStep = JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_fragment', timestampMs: 1770000001000, step: 'sign', phase: 'complete' });
+  const prefixedPath = join(dir, 'prefixed.log');
+  const commaPrefixed = `2026-12-25T00:00:00Z,web-1,${stepLine('pur_comma', 1770000001000, { step: 'sign' })}`;
+  const bracketPrefixed = `2026-12-25T00:00:00Z [${stepLine('pur_bracket', 1770000001500, { step: 'sign' })}`;
   const wholeSummary = summaryLine('pur_good', 1770000002000, [{ timestampMs: 1770000002000, step: 'broadcast', phase: 'complete' }]);
   const halfEnd = stepLine('pur_half', 1770000003000).slice(0, 60);
-  writeFileSync(cutMidPath, `,"steps":[${innerStep}\n${wholeSummary}\n${halfEnd}`);
-  const midTail = timeline.readLogTail(cutMidPath, { maxBytes: 4096 });
+  writeFileSync(prefixedPath, `${commaPrefixed}\n${bracketPrefixed}\n${wholeSummary}\n${halfEnd}`);
+  const midTail = timeline.readLogTail(prefixedPath, { maxBytes: 4096 });
   const parsed = timeline.purchaseTimeline(midTail.text, midTail);
-  assert.equal(parsed.has('pur_fragment'), false);
+  assert.equal(parsed.has('pur_comma'), true);
+  assert.equal(parsed.has('pur_bracket'), true);
   assert.equal(parsed.has('pur_half'), false);
   assert.equal(parsed.has('pur_good'), true);
 });
