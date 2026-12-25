@@ -313,8 +313,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
             // The client throws a context answer that it saved as unknown with the seller's code, like a refusal.
             const open = isSignedUnknownSellerStatus(error) || (action === 'context' && isSellerRefusal(error) && contextUnknown(saved(current())));
             if (open && (action === 'presentation' || action === 'context')) {
-              let canContinue;
-              try { const { plan } = read(); canContinue = plan === null || plan.kind !== 'failed'; } catch { canContinue = false; }
+              let canContinue = false;
+              // The page asks for a presentation again without a signature, so the signed one must be saved: the client then sends the same request.
+              try { const { p } = read(); canContinue = action === 'context' || Boolean(p.buyerBundle); } catch { /* The saved purchase does not go on. */ }
               if (canContinue) throw unfinished('context_attempt_pending', error);
             }
             throw error;

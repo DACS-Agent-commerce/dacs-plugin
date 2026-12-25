@@ -1,5 +1,5 @@
 // A signed seller 408 or 5xx answer whose saved state allows a new Start to go on answers 202
-// context_attempt_pending ("not finished") on context and presentation rather than a refusal.
+// context_attempt_pending ("not finished") on context and, once the signed presentation is saved, on presentation.
 import { refused, stagedWorld } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,16 +46,33 @@ test('a context answer that the client saved as unknown and throws with the sell
   }
 });
 
-test('a signed seller 503 on presentation whose saved state allows a new Start answers 202 not finished', async (t) => {
-  const world = await stagedWorld(t);
-  await world.openStage('presentation');
-  world.points['agreementIdentityAccept:entry'] = () => {
-    throw new SellerUnavailableError('TEST seller 503', 'status-5xx', { answerClass: 'unknown', code: 'seller_unavailable' });
-  };
-  const answer = await world.stage('presentation', world.signed.presentation());
-  assert.deepEqual(refused(answer), [202, 'context_attempt_pending']);
-  assert.match(answer.body.message, /has not finished/);
-});
+for (const [causeCode, code] of [['status-5xx', 'seller_unavailable'], ['status-4xx', 'peer_expired']]) {
+  const unknown = () => new SellerUnavailableError(`TEST seller ${causeCode}`, causeCode, { answerClass: 'unknown', code });
+
+  test(`a signed unknown seller ${causeCode} on presentation answers 202 not finished once the signed presentation is saved, and the next request needs no signature`, async (t) => {
+    const world = await stagedWorld(t);
+    await world.openStage('presentation');
+    // The client saves the signed presentation before it sends it.
+    world.points['saved:bundle'] = () => { throw unknown(); };
+    const answer = await world.stage('presentation', world.signed.presentation());
+    assert.deepEqual(refused(answer), [202, 'context_attempt_pending']);
+    assert.match(answer.body.message, /has not finished/);
+    assert.ok(world.protocol().buyerBundle);
+
+    delete world.points['saved:bundle'];
+    assert.equal((await world.stage('presentation')).status, 200, 'the page asks again without a signature');
+    assert.deepEqual(world.sends, ['identity', 'challenge'], 'the saved presentation is sent once');
+  });
+
+  test(`a signed unknown seller ${causeCode} on presentation without a saved presentation answers seller_unavailable, which ends the page's polls`, async (t) => {
+    const world = await stagedWorld(t);
+    await world.openStage('presentation');
+    world.fail('agreementIdentityAccept:entry', unknown());
+    const answer = await world.stage('presentation', world.signed.presentation());
+    assert.deepEqual([...refused(answer), answer.body.cause], [503, 'seller_unavailable', causeCode]);
+    assert.equal(world.protocol().buyerBundle, undefined);
+  });
+}
 
 test('a signed seller 503 on context whose saved state is a definite refusal stays unavailable rather than 202', async (t) => {
   const world = await stagedWorld(t);
