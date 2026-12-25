@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1274 (verbatim 366, edited 242, changed here 127, added 539).
+Files: 1275 (verbatim 366, edited 242, changed here 127, added 540).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -340,6 +340,7 @@ Files: 1274 (verbatim 366, edited 242, changed here 127, added 539).
 | `stdio-mcp/buyer/test/buyer/pay-claim.test.mjs` | `e5f23c35ab4a269b9570249a3684832ca6fad56b` | added: tests for a payment claim that is taken back before the signature, and for every case in which it stays; then changed here: a fresh preview under other saved terms asks on a new page. |
 | `stdio-mcp/buyer/test/buyer/pay-core.test.mjs` | `32f300b742e6177be61f0b69f74778a4a3fa671c` | added: core Pay tests, end-to-end buy Start-to-Pay test, 33w-14 store lookup test, and Start/Pay Agreement deadline tests; then changed here: no view offers to continue a purchase; test the deadline that the step of a Start gets |
 | `stdio-mcp/buyer/test/buyer/pay-multiprocess.test.mjs` | `069c5e644b9d303dc54fb25489596bbbcad02a7d` | added: multi-process payment locking, claim fencing, and recovery tests |
+| `stdio-mcp/buyer/test/buyer/pay-output.test.mjs` | `2b615ff77046607a81f0864004850b7f2045c05e` | added: tests for the answers of a payment as the registered tools show them, also after a restart. |
 | `stdio-mcp/buyer/test/buyer/pay-writes-a.test.mjs` | `2c3b0e9f02d51d65916e0c3c6bcc1140f8fba7b5` | added: exact-content payment permit, refresh, claim, and readback tests; then changed here: no view offers to continue a purchase; then changed here: the record is read at the claim, and the closed one keeps its hashes.; then changed here: other saved terms than the question showed end the payment before the second approval.; then changed here: a replaced preview is named by a helper. |
 | `stdio-mcp/buyer/test/buyer/pay-writes-b.test.mjs` | `f98eec78df3090efaa430529571a1a7ec17df17a` | added: payment refusal, budget, blocked-wallet, fee limit, and activation hold tests; then changed here: no view offers to continue a purchase; then changed here: the process that shows that buying is off starts a file, and the hook of the payment driver loads in a test process only. |
 | `stdio-mcp/buyer/test/buyer/pin.test.mjs` | `7381a90469f1d5417d41d7cbc4603fe10e1c80a5` | added: tests of the approved network record, of a changed chain and of a closed connection |
