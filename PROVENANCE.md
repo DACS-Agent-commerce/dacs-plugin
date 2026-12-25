@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1274 (verbatim 366, edited 242, changed here 127, added 539).
+Files: 1276 (verbatim 366, edited 242, changed here 127, added 541).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -372,6 +372,7 @@ Files: 1274 (verbatim 366, edited 242, changed here 127, added 539).
 | `stdio-mcp/buyer/test/buyer/step-wallet.test.mjs` | `bab135648d113bd2e8fcf4776b587d7fa8864ea0` | added: tests of the wallet of a step over the real guard, lane, journals and client, with one payment to a scripted node; then changed here: pass `exit` to `createCloser` and cover close during fence wait, failed close renewal release and rejected `stepFeeCeilings`; then changed here: test that each wallet asks for the password again, after every other check; then changed here: test that the password is asked for once for each wallet and never for a refused step; then changed here: test two wallets of one opener; then changed here: test refusal and session close when an opened wallet lacks `request`; then changed here: the save before the first request, its place in a pass, and a pass where it fails; then changed here: the guard gets the mark of its connection. |
 | `stdio-mcp/buyer/test/buyer/stop-client.test.mjs` | `3b077dbcc82619ff9401d659160f46b922acdcde` | added: direct checks of the installed client host stop gate and awaited effect boundary stop check |
 | `stdio-mcp/buyer/test/buyer/stop.test.mjs` | `ac1095a03c120f37c12c7ed97664707ff050e605` | added: tests of the stop callback of the purchase factory and of the stop at each step of a purchase |
+| `stdio-mcp/buyer/test/buyer/tool-boundary.test.mjs` | `7dfbd700592616c5ee34bf5495133cf672613b87` | added: tool-boundary checks over the real buyer server for the four-form capability scan, single-payment buy, repeats, new_purchase, status views, seller receipt refusals, refusals that need no continuation, and cleanup on failure |
 | `stdio-mcp/buyer/test/buyer/wallet-for.test.mjs` | `6b67c5c0cb2e120dff3d6476d045b88f9f794606` | added: tests of the wallet opening of a step over the real frame, guard, lane and wallet session; then changed here: cover empty stages on approvals 1 and 2, non-void check returns, unknown phases, voided selections and synchronous checks on a paid write; then changed here: `startSending` is handed on |
 | `stdio-mcp/buyer/test/fixtures/held-buying-child.mjs` | `61660fa8a043340a02559c98b65188e37aa4d2b5` | added: asks the shipped buyer for one purchase in a process of its own and prints the refusal. |
 | `stdio-mcp/buyer/test/fixtures/pay-driver.mjs` | `5c9015a087f4fa9488b77604b3691ef55b7a4a3d` | added: the real payment driver, which notes each driver and its ports for the payment tests. |
@@ -431,6 +432,7 @@ Files: 1274 (verbatim 366, edited 242, changed here 127, added 539).
 | `stdio-mcp/buyer/test/helpers/simulated-wallet.mjs` | `3a48a6bc80f5e94a4854e35a6e022c61059c5d41` | added: the simulated wallet, moved here from the buyer's `src/adapters.mjs`; then changed here: defines its own `NETWORK` constant after `adapters.mjs` was removed |
 | `stdio-mcp/buyer/test/helpers/start-repeat.mjs` | `931ef86e9639d12dc60159530832d4d448fa541e` | added: shared steps of the tests for repeated and new calls |
 | `stdio-mcp/buyer/test/helpers/terminal-probe.mjs` | `ebbfb395d8b0a50f5572370581a04627273c5487` | added: a program that reports its settings, its open files and its parent, for the loader test |
+| `stdio-mcp/buyer/test/helpers/tool-boundary-world.mjs` | `e7593bdcb2e39a2fa9c89afa4d6c01b33a6a0416` | added: tool-boundary test harness over the buyer server, MCP client, output capture and four-form capability scanner, reusing `pay-world.mjs` without module hooks |
 | `stdio-mcp/buyer/test/helpers/terminal-relay.mjs` | `ee9f3ac6b1d3ebff473dd41e3063c906aaf180aa` | added: runs a program under the terminal launcher and passes its messages, output and end to the test |
 | `stdio-mcp/buyer/test/helpers/test-counts.mjs` | `843e91766647aa0012b789951cda976a597cf327` | added: the counts and the request list that the test hooks write and a test reads; then changed here: the event list says which kinds of events are recorded |
 | `http-mcp/public/portal/embedded-wallet/runtime-manifest.json` | `49e0e94a17d5db0bc0c7568983e46be70f1c1b5a` | changed here after a verbatim import: rebuilt by `http-mcp/wallet-build/build.mjs` from SDK 4.0.35 |
