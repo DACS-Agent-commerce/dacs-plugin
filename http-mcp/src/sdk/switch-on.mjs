@@ -266,7 +266,7 @@ function ownerFor(handle, config, fetchImpl) {
 }
 
 /**
- * Returns one buyer session's chain reader: the reads of the process reader `chain`, and for a transfer and its body those of
+ * Returns one buyer session's chain reader: the reads of the process reader `chain`, and for a transfer, its status and its body those of
  * the session's own `sourceCapability`, which compares an included payment with the signed copy in the wallet journal. When
  * the source omits `sourceDisposition`, it compares with the confirmed payment copy saved for the session's wallet. Only these
  * wait for the node connection, which any wallet's signature holds until its broadcast or for up to 30 seconds. Throws
