@@ -694,8 +694,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
   /** Whether the amount reserved for a payment counts on the current day. Without an answer of the ledger it does. */
   const countsToday = purchaseId => orElse(() => ledger.keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment').day >= new Date(clock.now()).toISOString().slice(0, 10), true);
-  /** What only continuing a saved purchase needs. */
-  const resuming = Object.freeze({
+  /** What only continuing a saved purchase needs. `isCreator` says whether this process created the purchase; no other one is ever added. */
+  const createdHere = new Set(), resuming = Object.freeze({
+    reconciliation, isStopped, isCreator: purchaseId => createdHere.has(purchaseId),
     requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
   });
   const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday, resuming });
@@ -865,6 +866,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const view = (isEnded && !hasDebit(id, () => true, unread) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
         return nameKept(view, isKept(id, unread));
       }
+      createdHere.add(id);
       let answer;
       try {
         answer = await askFirst(operation, request);

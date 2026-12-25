@@ -1,14 +1,11 @@
 // Every approval of a purchase is closed when Pay sees its end (33w-23 and the closing half of 33w-14).
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
-import { createAnchoredTemplate, createPayWorld, DAY, DEM, openFromTemplate, PRICE_OS, SELLER, START } from '../helpers/pay-world.mjs';
+import { createOpenTemplate, openOf } from '../helpers/open-approvals.mjs';
+import { createAnchoredTemplate, DAY, DEM, openFromTemplate, PRICE_OS, SELLER } from '../helpers/pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
-const { sha256Hex } = await import('@kynesyslabs/dacs');
-const { MAX_APPROVAL_SECTION_BYTES, movedApprovals, replaceReapprovalRound } = await import('../../src/approval-records.mjs');
+const { MAX_APPROVAL_SECTION_BYTES, movedApprovals } = await import('../../src/approval-records.mjs');
 const { PURCHASE_JOURNAL_MAX_BYTES } = await import('../../src/journal.mjs');
 const { closeOpenApprovals } = await import('../../src/engine-pay.mjs');
 const coded = code => new OperationError(code, code), bytes = value => Buffer.byteLength(JSON.stringify(value));
@@ -17,26 +14,8 @@ let closedTemplate = null, openTemplate = null;
 /** Start as it is: Approval 1 is closed and there is no renewal. */
 const getClosed = t => closedTemplate ??= createAnchoredTemplate(t);
 /** Start whose close of Approval 1 failed once, with one saved renewal: 1 and 'R' are open. */
-const getOpen = () => openTemplate ??= (async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pay-open-tpl-')));
-  chmodSync(dir, 0o700);
-  process.on('exit', () => { try { rmSync(dir, { recursive: true, force: true }); } catch {} });
-  const world = await createPayWorld({ after() {}, mock: { method(o, n, f) { o[n] = f; } } }, { home: dir });
-  try {
-    let failures = 0;
-    world.on('guard.closeBinding', run => { if (failures++ === 0) throw coded('purchase_journal_conflict'); return run(); });
-    const { startRes, id, operation, priceOs, deadlineAt } = await world.startAnchored();
-    assert.deepEqual([startRes.code, operation.status, failures], [null, 'awaiting_approval', 1]);
-    await world.journal.withLock(owner => world.journal.updateApprovals(owner, section => {
-      const { operationId, listingPin, seller, jobId, expiresAt } = JSON.parse(section.approvals[id][1].binding);
-      const { sessionPublicKey } = operation.state.protocol.sessionDelegation.payload;
-      return replaceReapprovalRound(section, { purchaseId: id, binding: { round: 1, operationId, sessionPublicKey, messageSha256: sha256Hex('renewal'), listingPin, seller, jobId, expiresAt } });
-    }));
-    return { dir, id, priceOs, deadlineAt, startAt: START };
-  } finally { await world.close(); }
-})();
+const getOpen = () => openTemplate ??= createOpenTemplate();
 
-const openOf = records => ['1', '2', 'R'].filter(name => records[name] && !records[name].closed);
 const recordedOf = (world, owner, id) => { const { approvals, useIntents } = world.journal.approvalView(owner); return structuredClone({ approvals: approvals[id] ?? {}, slots: useIntents[id] ?? {} }); };
 const viewOf = (world, id) => world.journal.withLock(owner => recordedOf(world, owner, id));
 /** Remember what was recorded at the first close and when the amounts are read back, and which approvals were closed. */
