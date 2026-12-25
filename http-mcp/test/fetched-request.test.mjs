@@ -117,6 +117,15 @@ test('an answer of the node that does not prove both parts keeps the purchase he
     'the signature is of another kind': spent({ getTxByHash: tx => ({ ...tx, signature: { ...tx.signature, type: 'falcon' } }) }),
     'the result of its block is not recorded yet': spent({ getTransactionStatus: answer => ({ ...answer, checkedThroughBlock: 15, resultCommittedInBlock: null }) }),
     'its status names another block': spent({ getTransactionStatus: answer => ({ ...answer, blockNumber: 14 }) }),
+    'its status and its body name two blocks, each whole by itself': spent({ getTransactionStatus: answer => ({ ...answer, blockNumber: 14, resultCommittedInBlock: 15 }) }),
+    'its status does not say in which block the result was committed': spent({ getTransactionStatus: ({ state, blockNumber, checkedThroughBlock }) => ({ state, blockNumber, checkedThroughBlock }) }),
+    'its status says only that it is included': spent({ getTransactionStatus: ({ state, blockNumber }) => ({ state, blockNumber }) }),
+    // Its status and its body are two reads; the node takes the failure in once it has answered the first of them.
+    'the transaction fails between the two reads': () => {
+      spent()();
+      const [row] = chain.rows, fails = answer => { row.status = 'failed'; return answer; };
+      chain.answers = { getTransactionStatus: fails, getTxByHash: fails };
+    },
     'the history has a row that cannot be read': () => { spent()(); chain.rows.unshift({ status: 'confirmed', hash: 'd'.repeat(64), content: { from: wallet.address } }); },
     'the address was read before that block': proof({ asOfBlock: 14 }),
     'the address was read without a block': proof({ asOfBlock: undefined }),
@@ -272,7 +281,7 @@ test('two servers end one purchase once, and a server that dies between the proo
   async function spentPurchase() {
     const buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer), used = { ...chain.include(signedTransfer(buyer.user.wallet, purchase.planned)), blockNumber: 15, status: 'confirmed' };
     const { network, transaction: { content: { chainIdentity } } } = purchase.request;
-    const reads = { pins: { network, chainIdentity }, found: { status: 'found', hash: used.hash }, getTxByHash: used, getTransactionStatus: { state: 'included', blockNumber: 15 },
+    const reads = { pins: { network, chainIdentity }, found: { status: 'found', hash: used.hash }, getTxByHash: used, getTransactionStatus: { state: 'included', blockNumber: 15, checkedThroughBlock: 20, resultCommittedInBlock: 16 },
       getNetworkInfo: NETWORK_INFO, getStorageProof: { asOfBlock: 20, proofs: [{ storageAddress: purchase.address, record: null }] } };
     return { buyer, purchase, used, reads };
   }

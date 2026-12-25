@@ -37,7 +37,10 @@ export function chainOver(w) {
   const served = {
     getTransactionHistory: ({ address }) => chain.rows.filter(({ content }) => content.from === address),
     getTxByHash: ({ hash }) => rowOf(hash),
-    getTransactionStatus: ({ hash }) => (rowOf(hash) ? { state: 'included', blockNumber: rowOf(hash).blockNumber } : { state: 'unknown' }),
+    getTransactionStatus({ hash }) {
+      const row = rowOf(hash), committedIn = row?.blockNumber + 1;
+      return row ? { state: 'included', blockNumber: row.blockNumber, checkedThroughBlock: Math.max(chain.height, committedIn), resultCommittedInBlock: committedIn } : { state: 'unknown' };
+    },
     getNetworkInfo: () => NETWORK_INFO,
     getStorageProof: ({ storageAddresses }) => ({ anchor: 'a'.repeat(64), anchorParent: 'b'.repeat(64), asOfBlock: chain.height,
       proofs: storageAddresses.map(storageAddress => ({ storageAddress, record: chain.records[storageAddress] ?? null, siblings: [], terminal: null })) }),
