@@ -64,6 +64,8 @@ async function keystoreCreate(args: string[]): Promise<void> {
     if (envPass !== undefined && envPass !== envPass.trim()) {
       throw new Error('DEMOS_KEYSTORE_PASSPHRASE must not start or end with whitespace');
     }
+    // The servers read such a value as an option that was never filled in.
+    if (envPass?.startsWith('${')) throw new Error('DEMOS_KEYSTORE_PASSPHRASE must not start with "${"');
     pass = readPassphrase({ keystorePassphrase: envPass });
   }
   const guard = processGuard;

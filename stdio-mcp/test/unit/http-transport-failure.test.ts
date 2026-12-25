@@ -14,7 +14,7 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-type Failure = 'server' | 'transport' | 'connect' | 'request' | 'request-after-headers' | undefined;
+type Failure = 'server' | 'transport' | 'connect' | 'request' | 'request-after-headers' | 'request-after-end' | undefined;
 type CloseFailure = 'transport-sync' | 'transport-async' | 'server-non-error' | 'server-bad-name' | undefined;
 
 class Response extends EventEmitter {
@@ -98,6 +98,7 @@ async function requestWithFailure(failure: Failure, closeFailure?: CloseFailure)
           fail('request');
           response.writeHead(200, { 'content-type': 'application/json' });
           response.end('{}');
+          fail('request-after-end');
         }
         close() {
           calls.transportClosed += 1;
@@ -176,6 +177,14 @@ test('keyless http destroys the response when a request fails after headers were
   assert.equal(calls.transportClosed, 1);
   assert.equal(calls.serverClosed, 1);
   assert.deepEqual(stderr, []);
+});
+
+test('keyless http leaves a complete answer alone when the request fails after it', async () => {
+  const { response, calls } = await requestWithFailure('request-after-end');
+  assert.equal(response.status, 200);
+  assert.equal(response.body, '{}');
+  assert.equal(calls.transportClosed, 1);
+  assert.equal(calls.serverClosed, 1);
 });
 
 for (const [closeFailure, expectedKind, secret] of [

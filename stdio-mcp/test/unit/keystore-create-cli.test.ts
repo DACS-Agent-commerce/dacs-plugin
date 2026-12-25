@@ -90,6 +90,20 @@ test('keystore create refuses DEMOS_KEYSTORE_PASSPHRASE with edge whitespace wit
   }
 });
 
+test('keystore create refuses an unfilled DEMOS_KEYSTORE_PASSPHRASE without writing a file', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ks-create-env-ref-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ksPath = join(dir, 'wallet.keystore.json');
+  const res = await runCli(['keystore', 'create', '--out', ksPath], MNEMONIC, {
+    PATH: process.env.PATH ?? '',
+    DEMOS_KEYSTORE_PASSPHRASE: '${user_config.passphrase}',
+  });
+  assert.notEqual(res.code, 0);
+  assert.match(res.stderr, /DEMOS_KEYSTORE_PASSPHRASE must not start with/);
+  assert.equal(res.stderr.includes('user_config'), false);
+  assert.equal(existsSync(ksPath), false);
+});
+
 test('keystore create names --passphrase-file when the file is missing, empty, or unreadable', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ks-create-pf-err-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
