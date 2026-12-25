@@ -10,6 +10,16 @@ on:
       - 'scripts/ci/**'
       - 'package.json'
       - 'package-lock.json'
+  push:
+    branches: [main, phase0-completion]
+    paths:
+      - 'stdio-mcp/**'
+      - '.github/workflows/stdio-buyer.yml'
+      - 'http-mcp/src/mcp/seller-content.mjs'
+      - 'http-mcp/src/mcp/bounded-json.mjs'
+      - 'scripts/ci/**'
+      - 'package.json'
+      - 'package-lock.json'
 
 permissions:
   contents: read

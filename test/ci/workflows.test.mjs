@@ -446,9 +446,14 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
   assert.throws(() => assertBuyerSetup(text.replace('        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true')), 'a tolerated failure');
   assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer:floor\n', '')), 'no floor tests');
   assert.throws(() => assertBuyerSetup(text.replace('node-version: "20.19.0"', 'node-version: "22.23.3"')), 'floor tests on another Node');
-  assert.deepEqual([...pathFilter(text, 'pull_request')].sort(), [
+  const expectedPaths = [
     '.github/workflows/stdio-buyer.yml', 'http-mcp/src/mcp/bounded-json.mjs', 'http-mcp/src/mcp/seller-content.mjs', 'stdio-mcp/**', ...SHARED_INPUT_PATHS,
-  ].sort());
+  ].sort();
+  for (const event of ['pull_request', 'push']) {
+    assert.deepEqual([...pathFilter(text, event)].sort(), expectedPaths, event);
+  }
+  assert.match(text, /^ {2}push:\n {4}branches: \[main, phase0-completion\]\n {4}paths:\n/m);
+  assert.match(text, /^concurrency:\n {2}#[^\n]*\n {2}group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: true\n/m);
 });
 
 test('sdk-archives.mjs names one full SDK commit, and refuses restored files that do not match the locks instead of using or rebuilding them', () => {
