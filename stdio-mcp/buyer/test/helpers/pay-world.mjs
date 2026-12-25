@@ -397,7 +397,7 @@ export async function createPayWorld(t, {
   const options = {
     accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
     getListing, walletFor: tracedWalletFor, guard, lane, reconciliation, journal: traced('journal', journal),
-    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf,
+    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, isSellerAdmitted: async () => true,
   };
   Object.assign(options, ports(options));
   adapterClient.onRead = () => { events.push({ name: 'client.readAnchorReservedWriteId', args: [] }); };
