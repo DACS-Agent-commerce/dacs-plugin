@@ -609,16 +609,22 @@ async function linkFlow() {
   if (known) return show(known);
   // The code goes only into this one request: never into the address, the tab's storage or a log.
   const code = el('input', { id: 'link-code', type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const submit = action('Continue', async () => {
+    const state = await viewLink({ proofCode: code.value.trim().toLowerCase() });
+    if (!state) throw new Error('This link and code do not match. Check the code, or ask ChatGPT for a new link.');
+    show(state);
+  });
+  code.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing || event.repeat || busy || submit.disabled) return;
+    event.preventDefault();
+    submit.click();
+  });
   flow(
     el('h2', {}, sim('Link a wallet to your account')),
     el('p', {}, 'Enter the link code that ChatGPT showed with this link.'),
     el('label', { for: 'link-code' }, 'Link code'),
     code,
-    action('Continue', async () => {
-      const state = await viewLink({ proofCode: code.value.trim().toLowerCase() });
-      if (!state) throw new Error('This link and code do not match. Check the code, or ask ChatGPT for a new link.');
-      show(state);
-    }),
+    submit,
   );
 }
 
