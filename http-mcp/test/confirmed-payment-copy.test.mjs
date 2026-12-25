@@ -1,101 +1,16 @@
-// A confirmed payment keeps its exact signed transaction copy alongside the grant's confirmation in the same
-// database transaction, so a payment confirmed and never broadcast through this server can still be compared
-// against the chain and settled over the real stores, including after a restart.
+// A confirmed payment keeps its exact signed transaction with the grant's confirmation, saved in the same database
+// transaction. These tests confirm a payment over the real stores and the signed relay, and build the chain reader over the
+// saved copy themselves: the readers of the running server and of a restart don't use the copy yet.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
 
-const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
-const clientNamespace = await import('@kynesyslabs/dacs-client');
-const { createDemosPublicChainReader } = await import('@kynesyslabs/dacs-client/substrate/demos');
-const { createKeylessPurchaseSource } = await import('@kynesyslabs/dacs-client/node-wallet');
-const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
-const { purchaseStore } = await import('../src/store/database.mjs');
-const { createChallengeService, PURPOSES } = await import('../src/wallet/challenges.mjs');
-const { createDemosChainReader } = await import('../src/sdk/chain-reader.mjs');
-const admissionModule = await import('../src/wallet/signed-relay-admission.mjs');
-const { createPaymentClose, createSignedLaneReader, transferDigest } = admissionModule;
-const { PUBLIC_ORIGIN, RPC_PATH, START } = await import('./helpers/relay-world.mjs');
+const { sha256Hex } = await import('@kynesyslabs/dacs');
+const { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, transferDigest } = await import('../src/wallet/signed-relay-admission.mjs');
+const { RPC_PATH, START } = await import('./helpers/relay-world.mjs');
 const { payable, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
-
-const CHAIN = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
-const NETWORK = TP1_APPROVED_IDENTITY_RECORD.network;
-const COPY_EVENT = 'payment_confirmed_copy';
-const digest = (value) => sha256Hex(canonicalize(value));
-
-const grantRow = (db, operationId = 'purchase') => db.prepare(
-  "SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND lane_stage='signed'",
-).get(operationId);
-
-const copyEvents = (db, operationId = 'purchase') => db.prepare(
-  'SELECT seq, type, data FROM operation_events WHERE operation_id=? AND type=? ORDER BY seq',
-).all(operationId, COPY_EVENT);
-
-// Mimics the session's native source chainReader() when the wallet journal has no intent row:
-// observeTransfer returns the core observation with no sourceDisposition.
-async function buildChainReader(s, { operationId = 'purchase', wallet = s.wallet.address, useRealSource = false, withConfirmedCopy = true } = {}) {
-  const confirmedCopy = withConfirmedCopy && typeof admissionModule.createConfirmedCopyReader === 'function'
-    ? admissionModule.createConfirmedCopyReader({ db: s.w.db, operationId, wallet })
-    : null;
-  if (useRealSource) {
-    const admission = { binding: s.w.binding, currentLocal: s.w.owner.currentLocal };
-    const { sourceCapability } = await createKeylessPurchaseSource({
-      admission, owner: s.w.owner, journal: s.w.journal, stopped: () => s.state.stopped, feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS,
-    });
-    const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
-    const publicReader = createDemosPublicChainReader({ rpcUrl: 'https://node.test/', network: 'testnet', pinnedIdentity: CHAIN, fetchImpl: s.node.fetch });
-    const reader = createDemosChainReader({
-      rpcUrl: 'https://node.test/',
-      network: NETWORK,
-      fetchImpl: s.node.fetch,
-      chainReads: { ...publicReader, observeTransfer, observePurchaseTransfer, getTransaction },
-      ...(confirmedCopy ? { confirmedCopy } : {}),
-    });
-    return { reader, close: () => sourceCapability.close() };
-  }
-  const publicReader = createDemosPublicChainReader({ rpcUrl: 'https://node.test/', network: 'testnet', pinnedIdentity: CHAIN, fetchImpl: s.node.fetch });
-  const reader = createDemosChainReader({
-    rpcUrl: 'https://node.test/',
-    network: NETWORK,
-    fetchImpl: s.node.fetch,
-    chainReads: { ...publicReader, observePurchaseTransfer: (hash, options) => publicReader.observeTransfer(hash, options) },
-    ...(confirmedCopy ? { confirmedCopy } : {}),
-  });
-  return { reader, close: async () => {} };
-}
-
-function makePurchaseService(s, chain) {
-  const coordinates = clientNamespace.createCoordinateStore({ db: s.w.db, now: s.clock.now });
-  return { coordinates, service: clientNamespace.createPurchaseService({
-    admission: { binding: s.w.binding, currentLocal: s.w.owner.currentLocal },
-    db: s.w.db,
-    store: purchaseStore,
-    ops: s.w.ops,
-    coordinates,
-    chain,
-    stopped: () => s.state.stopped,
-    feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS,
-    now: s.clock.now,
-    verifier: { verify: async () => { throw new Error('unused'); } },
-    protocol: null,
-    accounts: { walletOwner: s.w.accounts.walletOwner, listWallets: () => [{ address: s.wallet.address }] },
-    challenges: createChallengeService({ db: s.w.db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: s.clock.now }),
-    purposes: PURPOSES,
-    config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' },
-  }) };
-}
-
-async function confirmWithoutBroadcast(s) {
-  const create = await sendCreate(s);
-  const p = await payable(s, create);
-  p.leaseId = await p.steps.lease(p.transfer);
-  const confirmed = await p.steps.confirm(p.tx);
-  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
-  // Release the wallet's in-process signature lease without broadcasting, matching an abandoned confirmation.
-  await s.w.nativeTransport.walletBinding({ phase: 'release', address: s.wallet.address, leaseId: p.leaseId }, s.header());
-  assert.equal(s.node.broadcasts.filter((tx) => tx.content.type === 'native').length, 0);
-  return { create, p, confirmed };
-}
+const { CHAIN, COPY_EVENT, NETWORK, buildChainReader, completeTerms, confirmWithoutBroadcast, copyEvents, digest, grantRow, makePurchaseService, secondPurchase } =
+  await import('./helpers/confirmed-copy-world.mjs');
 
 function makeClosePayment(s) {
   const signedLane = createSignedLaneReader({ db: s.w.db });
@@ -112,7 +27,7 @@ function makeClosePayment(s) {
   });
 }
 
-test('a payment confirmed and never broadcast keeps its exact copy with the grant and settles once on the chain', async (t) => {
+test('a payment that is confirmed and not broadcast keeps its exact copy with the grant, and a chain reader over the copy answers included once it is on the chain', async (t) => {
   const s = await signedWorld(t);
   const { p } = await confirmWithoutBroadcast(s);
 
@@ -147,7 +62,7 @@ test('a payment confirmed and never broadcast keeps its exact copy with the gran
   assert.ok(!grantAuthDump.includes(JSON.stringify(p.tx)));
 });
 
-test('a confirmed and never-broadcast payment is found and matches its saved copy after a restart', async (t) => {
+test('a chain reader built over the reopened stores matches a confirmed payment with its saved copy, and a second confirm is refused', async (t) => {
   const s = await signedWorld(t);
   const { p } = await confirmWithoutBroadcast(s);
 
@@ -172,7 +87,7 @@ test('a confirmed and never-broadcast payment is found and matches its saved cop
   assert.equal(s.node.broadcasts.filter((tx) => tx.content.type === 'native').length, 0);
 });
 
-test('a cut before the copy save rolls back the confirmation, and a cut after the save keeps both', async (t) => {
+test('a save that fails leaves neither a confirmation nor a copy, and a lost answer of the node leaves both, also after a restart', async (t) => {
   const s = await signedWorld(t);
   const create = await sendCreate(s);
   const p = await payable(s, create);
@@ -208,7 +123,7 @@ test('a cut before the copy save rolls back the confirmation, and a cut after th
   assert.equal(seen.sourceDisposition, 'included');
 });
 
-test('a repeated confirmation changes nothing and a confirmation with other bytes refuses and saves nothing', async (t) => {
+test('a repeated confirmation of the same bytes leaves the saved copy as it is, and one with another signature or status is refused', async (t) => {
   const s = await signedWorld(t);
   const create = await sendCreate(s);
   const p = await payable(s, create);
@@ -242,28 +157,39 @@ test('a repeated confirmation changes nothing and a confirmation with other byte
   assert.deepEqual(copyEvents(s.w.db), before);
 });
 
-test('a copy belonging to another purchase is rejected as unavailable', async (t) => {
-  const s1 = await signedWorld(t);
-  const s2 = await signedWorld(t);
-  const { p: p1 } = await confirmWithoutBroadcast(s1);
-  const { p: p2 } = await confirmWithoutBroadcast(s2);
-
-  // Replace purchase 1's copy event with purchase 2's copy event.
-  const [otherRow] = copyEvents(s2.w.db);
-  assert.ok(otherRow);
-  s1.w.db.prepare('UPDATE operation_events SET data=? WHERE operation_id=? AND type=?').run(otherRow.data, 'purchase', COPY_EVENT);
-
-  s1.node.applied.set(p1.tx.hash, p1.tx);
-  const { reader, close } = await buildChainReader(s1);
+test('a copy of another purchase of the same wallet in the same database answers unavailable for both purchases', async (t) => {
+  const s = await signedWorld(t);
+  const { p } = await confirmWithoutBroadcast(s);
+  const second = secondPurchase(s), { db } = s.w, wallet = s.wallet.address;
+  for (const { tx } of [p, second]) s.node.applied.set(tx.hash, tx);
+  const { reader, close } = await buildChainReader(s);
   t.after(close);
-  assert.equal((await reader.observePurchaseTransfer(p1.tx.hash)).status, 'unavailable');
+  const save = (id, data) => assert.equal(db.prepare('UPDATE operation_events SET data=? WHERE operation_id=? AND type=?').run(data, id, COPY_EVENT).changes, 1);
+  const answers = async () => [(await reader.observePurchaseTransfer(p.tx.hash)).status, (await reader.observePurchaseTransfer(second.tx.hash)).status];
+  const [[own], [other]] = [copyEvents(db), copyEvents(db, second.id)];
+  assert.deepEqual(await answers(), ['included', 'included']);
+  save('purchase', other.data);
+  assert.deepEqual(await answers(), ['unavailable', 'included']);
+  save(second.id, own.data);
+  assert.deepEqual(await answers(), ['unavailable', 'unavailable']);
+  save('purchase', own.data);
+  save(second.id, other.data);
+  assert.deepEqual(await answers(), ['included', 'included']);
 
-  // Even when another purchase's transaction hash is looked up through purchase 1's scoped reader, it is unavailable.
-  s1.node.applied.set(p2.tx.hash, p2.tx);
-  assert.equal((await reader.observePurchaseTransfer(p2.tx.hash)).status, 'unavailable');
+  // A record with this purchase's own transaction that names the other purchase, its grant, another wallet or another hash.
+  const record = JSON.parse(own.data), { capabilityHash, confirmedHash, canonicalHash } = JSON.parse(other.data);
+  for (const change of [{ operationId: second.id }, { capabilityHash }, { wallet: p.tx.content.to }, { confirmedHash }, { canonicalHash }]) {
+    save('purchase', JSON.stringify({ ...record, ...change }));
+    assert.deepEqual(await answers(), ['unavailable', 'included'], Object.keys(change)[0]);
+  }
+  save('purchase', own.data);
+
+  // A copy reader that is made for one purchase gives no copy of the other one.
+  const scoped = createConfirmedCopyReader({ db, wallet, operationId: 'purchase' });
+  assert.deepEqual([scoped(p.tx.hash), scoped(second.tx.hash)], [p.tx, null]);
 });
 
-test('a damaged, missing or duplicate copy reads as unavailable and a non-final or mismatched chain body does not count', async (t) => {
+test('a damaged, missing or second copy event and a transaction with another timestamp or status each answer unavailable', async (t) => {
   const s = await signedWorld(t);
   const { p } = await confirmWithoutBroadcast(s);
   const [original] = copyEvents(s.w.db);
@@ -325,7 +251,7 @@ test('a damaged, missing or duplicate copy reads as unavailable and a non-final 
   assert.equal((await reader.observePurchaseTransfer(p.tx.hash)).sourceDisposition, 'included');
 });
 
-test('a failed hash of another transaction reported on a confirmed payment keeps cancel refused and settles when its own transfer lands', async (t) => {
+test('a confirmed payment with another reported hash refuses a cancel, and the purchase service settles it by its own transfer', async (t) => {
   const s = await signedWorld(t);
   const { p } = await confirmWithoutBroadcast(s);
 
@@ -370,16 +296,7 @@ test('a failed hash of another transaction reported on a confirmed payment keeps
   assert.equal(seen.status, 'included');
   assert.equal(seen.sourceDisposition, 'included');
 
-  const terms = JSON.parse(s.w.db.prepare("SELECT terms FROM operations WHERE id='purchase'").get().terms);
-  const withDomain = {
-    ...terms,
-    rail: 'demos-native:DEM',
-    listing: terms.listing ?? { listingId: 'listing-1', version: 1, contentHash: 'a'.repeat(64) },
-    domain: { network: NETWORK, rail: 'demos-native:DEM', mode: 'public-chain-read', chainIdentity: CHAIN },
-  };
-  const termsHash = sha256Hex(canonicalize(withDomain));
-  s.w.db.prepare("UPDATE operations SET terms=?, terms_hash=? WHERE id='purchase'").run(canonicalize(withDomain), termsHash);
-  s.w.db.prepare("UPDATE approvals SET terms_hash=? WHERE operation_id='purchase'").run(termsHash);
+  completeTerms(s.w.db);
 
   // Re-build purchase service with the real stores and verify the confirmed payment settles over the unplaced failed hash.
   const { coordinates, service } = makePurchaseService(s, reader);
