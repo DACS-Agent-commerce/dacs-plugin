@@ -222,6 +222,7 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       ['unmatched anchor intent', async w => { w.ops.record(seedId, 'protocol_wallet_anchor_intent', { logicalAddress: 'addr', agreementHash: 'hash' }); }],
       ['unreadable history', async w => { w.on('readers.history', () => { throw coded('history_unreadable'); }); }],
       ['Approval 2 record', async w => { w.on('journal.approvalView', run => { const v = structuredClone(run()); v.approvals[seedId][2] = { binding: '{}', bindingHash: 'a'.repeat(64), closed: false }; return v; }); }],
+      ['payment row bound to a transfer', editJournal(doc => { doc.reservations.find(r => r.purchaseId === seedId && r.stage === 'payment').binding = { operationId: seedId, reservedWriteId: 'dem-transfer:0x1:1' }; })],
       ['order record marked as claimed by the client', async w => { w.changeSaved(p => { p.walletAnchorClaimed = true; }); }],
       ...['agreementAnchor', 'payment'].flatMap(write => ['issued', 'done'].map(state => [`journal entry with ${write} ${state}`, editJournal(doc => {
         doc.entries[seedId] = { agreementAnchor: 'approved', payment: 'approved', [write]: state };
