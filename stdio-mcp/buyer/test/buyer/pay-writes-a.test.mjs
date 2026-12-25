@@ -92,9 +92,11 @@ test('33w-4: ordered payment flow, digest swap refusal, and lane/guard verificat
     assert.deepEqual([world.rig.counts().signatures, world.node.broadcasts], [0, 0]);
   });
 
-  await t.test('wrong retained CREATE guard refuses wallet_fenced with zero payment sends', async t => {
+  for (const [name, change] of Object.entries({
+    'another hash': () => ({ hash: '0'.repeat(64) }), 'another nonce': ({ nonce }) => ({ nonce: nonce + 1 }), 'a CREATE that is not accepted yet': () => ({ stage: 'broadcast-started' }),
+  })) await t.test(`a retained CREATE guard with ${name} refuses wallet_fenced with zero payment sends`, async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    world.on('service.nativePaymentLane', async run => ({ record: { ...(await run()).record, hash: '0'.repeat(64) } }));
+    world.on('service.nativePaymentLane', async run => { const { record } = await run(); return { record: { ...record, ...change(record) } }; });
     const res = await world.pay(anchored);
     assert.equal(res.value.outcome.cause, 'wallet_fenced');
     assert.equal(world.node.broadcasts, 0);
@@ -404,10 +406,28 @@ test('33w-8 & 33w-9: successful payment saves hash; lost reply recovers via one 
 
   await t.test('33w-9: seller continuation failure after verified settlement preserves settled_verified view', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+    // The report saves what the chain proves and then asks the seller. Nothing asks a second time.
+    world.on('service.reportWalletResult', async run => { await run(); throw coded('seller_unavailable'); });
     world.on('service.protocolRecheck', () => { throw coded('seller_unavailable'); });
     const res = await world.pay(anchored);
     assert.equal(res.value.status, 'settled_verified');
-    assert.equal(world.node.broadcasts, 1);
+    assert.deepEqual([world.node.broadcasts, world.count('service.protocolRecheck')], [1, 0]);
+  });
+
+  await t.test('a payment of a purchase that is suspended after the send is neither reported nor read again in that call, and stays claimed', async t => {
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+    let isSuspended = false;
+    world.on('wallet.request', async (run, request) => { const answer = await run(); isSuspended ||= request?.method === 'sendTransaction'; return answer; });
+    world.on('readers.operation', run => {
+      const operation = run();
+      return isSuspended && operation ? { ...operation, state: { ...operation.state, protocol: { ...operation.state.protocol, sellerSuspension: { id: 'TEST', cause: 'seller_stopped', path: '/', at: '' } } } } : operation;
+    });
+    const res = await world.pay(anchored);
+    assert.equal(res.code, null, res.message);
+    assert.deepEqual(['service.reportWalletResult', 'service.protocolRecheck'].map(name => world.count(name)), [0, 0]);
+    assert.deepEqual([res.value.status, res.value.outcome.class, world.node.broadcasts], ['payment_handoff', 'suspended', 1]);
+    const { entry, active } = await world.saved(anchored.id);
+    assert.deepEqual([entry.payment, active], ['issued', anchored.id]);
   });
 });
 

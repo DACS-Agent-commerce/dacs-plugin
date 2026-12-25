@@ -147,7 +147,8 @@ function embeddedProfileAnswer(config) {
 // registered transport still takes it. Bind, signature, broadcast claims and execute are refused 403 unless the router has
 // signed admission and the registered
 // transport. Then each one is admitted once at its turn in the purchase's queue and sent to that transport in the same tick;
-// the purchase hold refuses them first. Bodies are capped at 64 KiB;
+// the purchase hold refuses them first. Bodies are capped at 64 KiB, except a live Agreement CREATE grant on
+// DEVNET_NATIVE_RPC_PATH while writes are open (up to AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES);
 // failures are never 502/503/504, never retried, and never logged with a capability.
 // With a resolver, as the app mounts it, it also answers the embedded-wallet profile route; with a fixed transport, only
 // for the testnet pin (tp1ProfileAnswer).
@@ -234,9 +235,9 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       }
     });
   }
-  // A signed call: the hold, the exact Origin, the account proof and a live capability before the queue; the proof and the
-  // capability again, then admission once at the turn (it burns the authentication), then `send` in the same tick. Every refusal
-  // before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
+  // A signed call: the hold, the stop check, the exact Origin, the account proof and a live capability before the queue; the proof,
+  // the stop check and the capability again, then admission once at the turn (it burns the authentication), then `send` in the same tick.
+  // A stop throws RelayStopped; every other refusal before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
   async function signedRelayed(req, res, { wallet, phase }, admitSigned, send) {
     if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
     // Asked once before the queue, on the RPC path before the body is read, and again at the turn.

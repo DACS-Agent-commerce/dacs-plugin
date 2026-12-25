@@ -812,7 +812,7 @@
       "file": "src/sdk/switch-on.mjs",
       "kind": "computed-member-call",
       "detail": "service[action](args)",
-      "count": 3,
+      "count": 1,
       "reason": "passes a call on to the member of the SDK client service that the caller named, after the checks of that action"
     },
     {

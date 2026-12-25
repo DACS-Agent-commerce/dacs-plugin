@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { opsHealth, formatOpsHealth, STAGE_THRESHOLDS, OPEN_PUBLICATIONS } from '../src/ops/health.mjs';
+import { readLogTail } from '../src/ops/purchase-timeline.mjs';
 
 const MAX_REPLY_BYTES=64*1024,TIMEOUT_ERROR='DACS_CHAIN_TIMEOUT_MS must be an integer in [500, 60000]';
 // The deadline the server's configuration allows for this variable (src/config.mjs).
@@ -56,9 +57,11 @@ export async function main(args=process.argv.slice(2),env=process.env) {
     const options={databasePath:resolve(databasePath),operatorState:operatorState?resolve(operatorState):null,
       logPath:flags['--log']?resolve(flags['--log']):null,recentHours:Number(flags['--recent-hours']??24),limit:Number(flags['--limit']??100),thresholds};
     const timeoutMs=env.DACS_CHAIN_RPC_URL?chainTimeoutMs(env.DACS_CHAIN_TIMEOUT_MS):10000;
-    let report=opsHealth(options);
+    const logTail=options.logPath?readLogTail(options.logPath):null;
+    const reportOptions={...options,logPath:null,logTail};
+    let report=opsHealth(reportOptions);
     // The node is asked only when a retained failed transfer needs its answer.
-    if(report.signatureAuthorityUnavailable.length&&env.DACS_CHAIN_RPC_URL)report=opsHealth({...options,networkInfo:await readNetworkInfo(env,timeoutMs)});
+    if(report.signatureAuthorityUnavailable.length&&env.DACS_CHAIN_RPC_URL)report=opsHealth({...reportOptions,networkInfo:await readNetworkInfo(env,timeoutMs)});
     process.stdout.write(json?`${JSON.stringify(report)}\n`:formatOpsHealth(report));
     const attention=report.stuck.length||report.seller.unconfirmed.length||report.legacyPublications.some(row=>OPEN_PUBLICATIONS.has(row.status));
     return attention?1:report.signatureAuthorityUnavailable.length||report.signatureFormMismatch.length?3:report.healthy?0:1;

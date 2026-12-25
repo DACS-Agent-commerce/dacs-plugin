@@ -10,6 +10,7 @@ import './helpers/lift-purchase-hold.mjs';
 const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
 const client = await import('@kynesyslabs/dacs-client');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { linkedUser, tool, toolRaw } = await import('./helpers/flows.mjs');
@@ -324,7 +325,7 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
     const service = client.createPurchaseService(options);
     return { ...service, protocolRecheck(args) { rechecks++; return service.protocolRecheck(args); } };
   } };
-  const routerFactories = { portal: createPortalRouter, agreementCreate(options) {
+  const routerFactories = { portal: createPortalRouter, evidence: createAgreementCreateEvidenceRouter, agreementCreate(options) {
     const { delivery } = options;
     return createAgreementCreateRouter({ ...options, delivery: { ...delivery,
       admitJournal(args) { admissions++; return delivery.admitJournal(args); } } });

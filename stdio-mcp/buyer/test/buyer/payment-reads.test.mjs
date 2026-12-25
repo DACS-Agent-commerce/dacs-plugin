@@ -1,0 +1,68 @@
+// The time limit that all open payments share when they are read again, over the real reconciliation and a node that never answers.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
+import { createPaymentReads, endsWithPaymentRead, PAYMENT_READS_MS, PAYMENT_SELLER_ANSWER_MS } from '../../src/runtime.mjs';
+import { silentNode } from '../helpers/silent-servers.mjs';
+
+const IDS = ['one', 'two', 'three'], OWNER = {}, LATER_OWNER = {};
+const lasts = async work => { const start = performance.now(); await work(); return performance.now() - start; };
+
+/** The reconciliation of three payments that were claimed and have no result. `read` is what the client does for one of them. */
+function openPayments({ read, paymentReads }) {
+  const asked = [], none = () => {}, issued = { '2:payment': { writeState: 'issued' } };
+  const journal = { isLive: () => true, liveView: none, archivedApproval: none, releaseIssuedPayment: none, approvalView: () => ({ approvals: {}, useIntents: Object.fromEntries(IDS.map(id => [id, issued])) }) };
+  const ledger = { keyedAll: () => [], release: none }, lane = { settleStage: none, reconcileAtOpen: none, coverage: none };
+  const readers = { operation: id => ({ id, status: 'broadcast_reported' }), history: () => [], withEffectHistory: none, passiveVerification: none };
+  const service = { async protocolRecheck({ operationId }) { asked.push(operationId); await read(); } };
+  const reconciliation = createReconciliation({ journal, ledger, lane, readers, settlementEvidence: createSettlementEvidence({ readers, journal, ledger }), service, tokenOf: () => 'token', paymentReads });
+  return { asked, reconciliation };
+}
+
+test('all open payments together have one time limit, and no request goes on after it', async t => {
+  const node = await silentNode(t), fetchNode = endsWithPaymentRead(globalThis.fetch), closing = new AbortController();
+  const failures = [], read = () => fetchNode(`http://127.0.0.1:${node.port}/`, { method: 'POST', body: '{}' }).catch(error => { failures.push(error.name); throw error; });
+  const { asked, reconciliation } = openPayments({ read, paymentReads: createPaymentReads(closing.signal, 500) });
+  const took = await lasts(() => reconciliation.recheckPayments(OWNER));
+  assert.ok(took >= 450 && took < 1_500, `three payments took ${took} ms together`);
+  assert.deepEqual([asked, failures], [['one'], ['AbortError']], 'the first request was ended, and no other payment was begun');
+  await node.ended();
+  assert.equal(node.count(), 1);
+
+  await reconciliation.recheckPayments(LATER_OWNER);
+  assert.deepEqual(asked, ['one', 'one'], 'the next opening or repeat reads again, with a time limit of its own');
+});
+
+test('a close ends the request that is open and begins no other one', async t => {
+  const node = await silentNode(t), fetchNode = endsWithPaymentRead(globalThis.fetch), closing = new AbortController();
+  const { asked, reconciliation } = openPayments({ read: () => fetchNode(`http://127.0.0.1:${node.port}/`), paymentReads: createPaymentReads(closing.signal, 30_000) });
+  const reading = reconciliation.recheckPayments(OWNER);
+  await node.asked(1);
+  const took = await lasts(() => { closing.abort(); return reading; });
+  assert.ok(took < 1_000, `the close waited ${took} ms`);
+  await node.ended();
+  assert.deepEqual([asked, node.count()], [['one'], 1]);
+});
+
+test('a request outside such a read keeps its own time limit, and one inside keeps it too', async t => {
+  const node = await silentNode(t), fetchNode = endsWithPaymentRead(globalThis.fetch), closing = new AbortController(), paymentReads = createPaymentReads(closing.signal);
+  const ask = signal => fetchNode(`http://127.0.0.1:${node.port}/`, { signal }), own = new AbortController(), outside = ask(own.signal);
+  await node.asked(1);
+  closing.abort();
+  assert.equal(await Promise.race([outside.catch(() => 'ended'), new Promise(resolve => { setTimeout(resolve, 100, 'still open'); })]), 'still open');
+  own.abort(Error('its own limit'));
+  await assert.rejects(outside, /its own limit/);
+  await assert.rejects(paymentReads.read(() => assert.fail('nothing is read after a close')), { code: 'purchase_composition_closed' });
+  await assert.rejects(createPaymentReads(new AbortController().signal).read(() => ask(AbortSignal.abort(Error('its own limit')))), /its own limit/);
+});
+
+test('the reads of the node and one answer of a seller fit into a minute, and the seller\'s part into the time of a close', () => {
+  assert.ok(PAYMENT_READS_MS + PAYMENT_SELLER_ANSWER_MS <= 58_000);
+  assert.ok(PAYMENT_SELLER_ANSWER_MS >= 1_000 && PAYMENT_SELLER_ANSWER_MS <= 7_000);
+});
+
+test('the guide names the same time limits', () => {
+  const guide = readFileSync(new URL('../../../BUYER.md', import.meta.url), 'utf8');
+  for (const part of [`have ${PAYMENT_READS_MS / 1_000} seconds for the node together`, `The seller has ${PAYMENT_SELLER_ANSWER_MS / 1_000} seconds to answer`, `ends within its ${PAYMENT_SELLER_ANSWER_MS / 1_000} seconds`]) assert.ok(guide.includes(part), part);
+});
