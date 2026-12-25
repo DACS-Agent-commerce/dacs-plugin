@@ -103,7 +103,7 @@ export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {})
     return selection;
   }
   const payeeChecks = [];
-  const guard = createApprovalGuard({ journal, lane, guards, admission, clock, monotonic: () => elapsed, binding, currentLocal, readOperation, consumeApprovedSelection,
+  const guard = createApprovalGuard({ journal, lane, guards, admission, clock, monotonic: () => elapsed, binding, currentLocal, isSimulated: () => false, readOperation, consumeApprovedSelection,
     assertPayeeAllowed(asked) { payeeChecks.push(asked); if (asked !== payee) throw refusal('purchase_payee_not_allowed'); } });
   t.after(() => guard.close());
 

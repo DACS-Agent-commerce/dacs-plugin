@@ -1515,6 +1515,13 @@ test('the budget check inside a held lock refuses what the public one refuses an
   await bothRefuse(bare, wrong('state'));
   await save(w, C, payEntry(C));
   await pays(w, {termsHash: 'b' + hash.slice(1)}, wrong('termsHash'));
+  // The journal's entry is right and only the store's record differs.
+  for (const [field, value] of Object.entries({payment: 'failed', payee: '0x' + 'c'.repeat(64), termsHash: 'b' + hash.slice(1)})) {
+    await w.wallet.store.savePurchase(C, payEntry(C, {[field]: value}));
+    await pays(w, {}, wrong(field));
+  }
+  await w.wallet.store.savePurchase(C, payEntry(C));
+  await pays(w);
 
   // Neither file takes a purchase under a plain UUID, and both forms refuse one.
   const uuid = randomUUID(), {store} = w.wallet, kept = await store.listPurchases();

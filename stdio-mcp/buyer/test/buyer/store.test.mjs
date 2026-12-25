@@ -44,11 +44,11 @@ function exportedNames(url) {
 const READ = 'read', JOURNAL_LOCK = 'wallet lock', LEDGER_LOCK = 'ledger lock', IN_LOCK = 'its caller holds the ledger lock';
 const CONTRACTS = {
   'journal.mjs': {JOURNAL_RECORD_SCHEMA: READ, PURCHASE_JOURNAL_MAX_BYTES: READ, archivableStages: READ, checkPurchaseRecord: READ, createPurchaseJournal: JOURNAL_LOCK,
-    durableWrite: 'its caller holds the lock of that file', laneView: READ, purchaseRoom: READ, readWalletJournalIdentity: READ,
+    durableWrite: 'its caller holds the lock of that file', isReserved: READ, laneView: READ, purchaseRoom: READ, readWalletJournalIdentity: READ,
     recordWalletJournalIdentity: JOURNAL_LOCK, requireRoom: READ, validateJournal: READ},
   journal: {open: JOURNAL_LOCK, read: READ, update: JOURNAL_LOCK, withLock: JOURNAL_LOCK, updateUnderOwner: JOURNAL_LOCK, isLive: READ, isInOwnerCallback: READ,
-    liveView: READ, releaseIssuedPayment: JOURNAL_LOCK, approvalView: READ, updateApprovals: JOURNAL_LOCK, archiveApprovals: JOURNAL_LOCK, archivedApproval: READ},
-  'purchase-store.mjs': {APPROVAL_CHALLENGE_PURPOSE: READ, APPROVAL_CHALLENGE_TTL_MS: READ, PURCHASE_FINISHED_STATUSES: READ, PURCHASE_HANDOFF_TTL_MS: READ,
+    liveView: READ, releaseIssuedPayment: JOURNAL_LOCK, withdrawPaymentClaim: JOURNAL_LOCK, approvalView: READ, updateApprovals: JOURNAL_LOCK, archiveApprovals: JOURNAL_LOCK, archivedApproval: READ},
+  'purchase-store.mjs': {APPROVAL_CHALLENGE_PURPOSE: READ, APPROVAL_CHALLENGE_TTL_MS: READ, PAYMENT_OUT: READ, PURCHASE_FINISHED_STATUSES: READ, PURCHASE_HANDOFF_TTL_MS: READ,
     PURCHASE_ROW_TTL_MS: READ, PURCHASE_SERVICE_MEMBERS: READ, assertPurchaseRuntime: READ, buildPurchaseService: "the client's own transactions",
     openPurchaseStore: JOURNAL_LOCK, openSavedPurchases: READ, createAuthorityJobLookup: READ, paymentIssued: READ, readPaymentNetworkFeeOs: READ},
   savedPurchases: {savePurchase: JOURNAL_LOCK, getPurchase: READ, listPurchases: READ, saveCharge: JOURNAL_LOCK, getCharge: READ},

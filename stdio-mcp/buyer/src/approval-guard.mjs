@@ -120,9 +120,10 @@ const CHECKS = {
 };
 
 /**
- * Create the guard. Every port is required; a missing one throws TypeError. Two of them are checks that throw to refuse
+ * Create the guard. Every port but `walletRows` is required; a missing one throws TypeError. Two of them are checks that throw to refuse
  * and must return undefined: `consumeApprovedSelection(selection, approved)` uses up one page selection, and
- * `assertPayeeAllowed(payee)` applies the user's list. A refused method throws a coded error and grants nothing:
+ * `assertPayeeAllowed(payee)` applies the user's list. While `isSimulated()` is not false, which means that an answer of the node was marked
+ * as simulated, a step signs and sends nothing. A refused method throws a coded error and grants nothing:
  * - recordApproval1/2(owner, binding) resolve {revision} once the approval is durable and read back. The feeCeilingOs of Approval 2
  *   must be the limit that the SDK gives for what the signed CREATE of the saved purchase cost. The payment is recorded, refreshed and
  *   claimed only with exactly that limit, and the SDK's own write-fee-cap passes unchanged when nothing is left.
@@ -138,10 +139,14 @@ const CHECKS = {
  *   may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be the current one. The buyer approves
  *   each preview first.
  * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once a payment is marked `issued` or an order
- *   record `claimed`. A step tries it once, after the permit and right before the wallet request. Nothing claims it again, and later the write
- *   is only read back in this step, or on this connection.
+ *   record `claimed`. A step tries it once, after the permit and right before the wallet request. Later the write is only read back in this
+ *   step, or on this connection.
  * - startSending({phase}) must be awaited before each request of the wallet. Before the first one it saves a claimed order record as `issued`.
- * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
+ * - withdrawPreparedWrite(owner, {purchaseId, approval, kind, operationId, refusal}) takes back this step's claim of a payment that was
+ *   certainly not signed and resolves {revision}, also while stopped or past the deadline. `refusal` is the code the payment failed with. Without
+ *   the optional port `walletRows(work)` (wallet-journal.mjs), and in every doubt, it refuses and the claim stays.
+ * - finalCheck({phase, ahead}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise. Each pass
+ *   counts as a request that may have reached the key, except with `ahead: true`, a look before the wallet is asked.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
  *   requireOpenApproval({purchaseId, approval}, owner) reads under exactly that live owner, also before a step, and compares the approval
  *   with the saved purchase too.
@@ -157,10 +162,10 @@ const CHECKS = {
  * - lastRefusal(purchaseId) returns {code, at} or null. close() refuses every later use with wallet_closed.
  */
 export function createApprovalGuard(ports) {
-  const {journal, lane, guards, admission, clock, monotonic, binding, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed} = ports;
+  const {journal, lane, guards, admission, clock, monotonic, binding, currentLocal, isSimulated, readOperation, consumeApprovedSelection, assertPayeeAllowed} = ports;
   const functions = [journal?.withLock, journal?.isLive, journal?.liveView, journal?.approvalView, journal?.updateApprovals,
     journal?.updateUnderOwner, journal?.read, journal?.archiveApprovals, journal?.archivedApproval, lane?.coverage, lane?.egressAllowed,
-    lane?.releasedStages, guards?.effectsStoppedReason, admission?.bind, admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed];
+    lane?.releasedStages, guards?.effectsStoppedReason, admission?.bind, admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal, isSimulated, readOperation, consumeApprovedSelection, assertPayeeAllowed];
   if (!functions.every(port => typeof port === 'function') || typeof binding?.localDigest !== 'string') throw new TypeError('approval guard port missing');
   const refusals = new Map();
   let closed = false, current = null, lastOwner;
@@ -225,6 +230,7 @@ export function createApprovalGuard(ports) {
   }
   function checkStep(step) {
     checkOpen();
+    demand(isSimulated() === false, 'network_identity_mismatch');
     demand(step && step === current, 'approval_step_required');
     timeLeft(step);
     const open = openApproval(step.owner, step);
@@ -310,6 +316,21 @@ export function createApprovalGuard(ports) {
       throw error;
     }
   }
+  /** Whether a closed Approval 1 belongs to a finished Start of this exact purchase and operation. */
+  function finishedStart(owner, purchaseId, approved) {
+    try {
+      if (journal.archivedApproval(owner, purchaseId) !== null) return false;
+      const entry = journal.liveView().entries?.[purchaseId], op = approvedOperation(purchaseId, approved);
+      if (operationIsOver(op) || op.status !== 'awaiting_approval') return false;
+      const p = op.state?.protocol, receipt = p?.sellerReceipt, hash = p?.agreement?.hash;
+      const hasReceipt = Boolean(receipt && typeof receipt === 'object' && Object.keys(receipt).sort().join() === 'agreementHash,reservedMaximumOs' &&
+        /^[0-9a-f]{64}$/.test(hash) && receipt.agreementHash === hash && /^[1-9][0-9]*$/.test(receipt.reservedMaximumOs) &&
+        BigInt(receipt.reservedMaximumOs) >= BigInt(approved.priceOs) && p?.stage === 'seller-committed' && typeof p?.commitment?.verifiedAt === 'string' && p.commitment.verifiedAt.length > 0);
+      return hasReceipt && entry?.agreementAnchor === 'done' && entry?.payment === 'approved' &&
+        typeof op.termsHash === 'string' && op.termsHash.length > 0 && entry.termsHash === op.termsHash &&
+        entry.amountOs === approved.priceOs && entry.payee === approved.payee;
+    } catch { return false; }
+  }
   async function recordApproval(owner, approval, input) {
     checkOpen();
     const approved = approvalBinding({approval, binding: input}), {purchaseId} = approved, terms = approved.agreement ?? approved;
@@ -336,7 +357,11 @@ export function createApprovalGuard(ports) {
     // The save that starts a purchase also requires room for the largest whole one, so nothing is signed for one that cannot finish.
     // The first save of Approval 2 requires room for the rest, before the proof and the payment's slot are used up.
     const {revision} = await commit(owner, section => {
-      if (approval === 2) demand(section.approvals[purchaseId]?.[1]?.closed === false, 'approval_binding_closed');
+      if (approval === 2) {
+        const firstRecord = section.approvals[purchaseId]?.[1];
+        demand(firstRecord && (firstRecord.closed === false || finishedStart(owner, purchaseId, approved)), 'approval_binding_closed');
+        checkUnexpired(JSON.parse(firstRecord.binding).expiresAt);
+      }
       return addBinding(section, {purchaseId, approval, binding: approved});
     }, purchaseId, isNew || (approval === 2 && !record));
     checkOpen();
@@ -452,15 +477,17 @@ export function createApprovalGuard(ports) {
   }
 
   const paid = createPaidWrites({journal, binding, currentStep: () => current, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent, makeRoom,
-    approvedOperation, agreementMessage, challengeApproved, refuse, demand, same, matches});
+    approvedOperation, agreementMessage, challengeApproved, refuse, demand, same, matches, walletRows: ports.walletRows});
 
-  function finalCheck({phase}) {
+  function finalCheck({phase, ahead}) {
     const open = checkStep(current);
     demand(TRANSACTION_PHASES.includes(phase), UNKNOWN);
     // A renewal opens one message and no transaction. Without a registered stage it may only read.
     if (current.approval === 'R') checkCovered(current, STAGES);
     paid.checkClaimed(current, open, phase);
     checkClocks(current);
+    // The caller may act from here on.
+    if (ahead !== true) current.paid.passed.push(phase);
   }
   const requireOpenApproval = (scope, ...given) => {
     checkOpen();
@@ -521,6 +548,7 @@ export function createApprovalGuard(ports) {
     recordApproval1: noted((owner, input) => recordApproval(owner, 1, input)), recordApproval2: noted((owner, input) => recordApproval(owner, 2, input)),
     recordReapproval: noted(recordReapproval), beginStep: noted(beginStep), expect: noted(expect), closeBinding: noted(closeBinding),
     resumeFull: noted(resumeFull), recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
+    withdrawPreparedWrite: paid.withdraw,
     approve: noted(approve, inStep), startSending: noted(paid.startSending, inStep), finalCheck: noted(finalCheck, inStep),
     requireOpenApproval: noted(requireOpenApproval, ofInput), retained: noted(retained, ofInput), reapproval,
     lastRefusal: purchaseId => refusals.get(purchaseId) ?? null,

@@ -6,6 +6,8 @@ import {ceiling, classifyDispatchHistory, code, CONFIRM_REFUSED, createReconcili
   inScope, PRICE, purchaseId, SENT, SETTLEMENT_RETRY_LIMIT, STORAGE, withSettlementHistory, world} from './reconcile-fixture.mjs';
 
 const reconcileModule = await import('../../src/reconcile.mjs');
+const {addBinding, addIntent, keptRequest, markIssued} = await import('../../src/approval-records.mjs');
+const {approvalsOf, idOf, paidRequest} = await import('./approval-archive-child.mjs');
 const outOfScope = code('purchase_evidence_out_of_scope'), rejected = code('purchase_passive_result_rejected'), unproven = code('purchase_revocation_unproven');
 const ownerRequired = code('purchase_lane_owner_required'), withheld = code('purchase_budget_reconciliation_required'), held = code('purchase_journal_active_holder_invalid');
 const scopeRequired = code('purchase_reconciliation_scope_required'), conflict = code('purchase_journal_conflict'), payRefused = code('purchase_reservation_invalid');
@@ -872,17 +874,79 @@ test('two runs for one purchase while the answer is missing give one payment', a
   assert.equal(w.entry(other).payment, 'issued');
 });
 
+/** Both approvals of purchase `id` and its payment request, claimed or only approved, saved by the shipped transitions. */
+async function keepPayment(w, id, isClaimed = true) {
+  const slot = '2:payment', {approval1, approval2} = approvalsOf(id), change = transition => w.locked(owner => w.journal.updateApprovals(owner, transition));
+  await change(section => addIntent(addBinding(addBinding(section, {purchaseId: id, approval: 1, binding: approval1}), {purchaseId: id, approval: 2, binding: approval2}), {purchaseId: id, slot, kept: keptRequest(paidRequest(id, 'payment'))}));
+  if (isClaimed) await change(section => markIssued(section, {purchaseId: id, slot}));
+}
+const secondOf = (w, id) => w.saved().approvals[id][2];
+
+test('the second approval closes once: when the payment is settled here and the client saved it as verified', async t => {
+  const {w, id, hash} = await paid(t), verify = () => w.service.protocolRecheck({operationId: id, token: w.readers.token(id)});
+  await keepPayment(w, id);
+  await w.run();
+  assert.deepEqual([w.entry(id).payment, secondOf(w, id).closed], ['issued', false], 'no result');
+  await w.land(id, hash);
+  await w.run();
+  assert.deepEqual([w.entry(id).payment, secondOf(w, id).closed], ['done', false], 'the client has not saved it as verified yet');
+  await verify();
+  assert.equal(w.readers.operation(id).status, 'settled_verified');
+  // The next start closes what an earlier one could not.
+  await w.start();
+  const {revision} = w.saved(), {intents, charged} = w, amounts = () => [intents(id), charged(id, 'payment')], before = amounts();
+  await w.run();
+  assert.deepEqual([secondOf(w, id).closed, secondOf(w, id).closedRevision, w.saved().useIntents[id]['2:payment'].writeState], [true, revision + 1, 'issued']);
+  assert.deepEqual(amounts(), before, 'the close moves no amount');
+  assert.equal(w.saved().approvals[id][1].closed, false, 'the first approval is not touched');
+  const files = w.bytes();
+  await w.run();
+  await w.run({purchaseId: id});
+  assert.deepEqual(w.bytes(), files, 'a repeat saves nothing');
+});
+
+test('the second approval stays open while the wallet has no accepted proof, whatever the client saved', async t => {
+  const {w, id, hash} = await paid(t);
+  await keepPayment(w, id);
+  await w.land(id, hash);
+  await w.service.protocolRecheck({operationId: id, token: w.readers.token(id)});
+  assert.equal(w.readers.operation(id).status, 'settled_verified');
+  w.answer = () => w.unavailable(id);
+  await w.run();
+  assert.deepEqual([w.entry(id).payment, secondOf(w, id).closed], ['issued', false]);
+  w.answer = null;
+  await w.run({purchaseId: id});
+  assert.deepEqual([w.entry(id).payment, secondOf(w, id).closed], ['done', true], 'both follow from the same proof, in one run');
+});
+
+test('the client is asked again only about a claimed payment without a result, and its failure is no failure of the start', async t => {
+  const w = await world(t), {journal, ledger, lanes: lane, evidence: settlementEvidence} = w, asked = [], statusOf = new Map(), OUT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
+  const service = {async protocolRecheck(request) { asked.push(request); throw Error('no answer'); }}, readers = {...w.ports, operation: id => ({id, status: statusOf.get(id)})};
+  const {recheckPayments} = createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, tokenOf: id => `token of ${id}`});
+  // A payment that is only approved was not claimed, so it cannot be out.
+  for (const [n, [status, isClaimed]] of [...OUT, 'agreement_pending', 'awaiting_approval', 'settled_verified', 'payment_mismatch', 'cancelled', 'a_status_added_later'].map(name => [name, true]).concat([['payment_handoff', false]]).entries()) {
+    statusOf.set(idOf(n), status);
+    await keepPayment(w, idOf(n), isClaimed);
+  }
+  const requestOf = id => ({operationId: id, token: `token of ${id}`}), out = OUT.map((_, n) => idOf(n)), before = w.bytes();
+  assert.equal(await w.locked(owner => recheckPayments(owner)), undefined);
+  assert.deepEqual(asked.splice(0), out.map(requestOf));
+  for (const id of statusOf.keys()) await w.locked(owner => recheckPayments(owner, id));
+  assert.deepEqual(asked, out.map(requestOf), 'one named purchase is asked about by the same rule');
+  assert.deepEqual(w.bytes(), before, 'it saves nothing itself');
+});
+
 test('every write a run can cause is on the list, and only a run releases a payment', async () => {
   const READ = 'read', calls = {'lane.settleStage': 'settlement', 'lane.reconcileAtOpen': 'settlement', 'journal.releaseIssuedPayment': 'release after its settlement', 'lane.coverage': READ,
-    'journal.updateApprovals': 'the closing mark of an unsent order record, and its close', 'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
+    'journal.updateApprovals': 'the closing mark of an unsent order record, and its close; the close of the approval of a paid payment', 'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
   const text = source('reconcile.mjs');
   assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
   assert.deepEqual(text.match(/ledger\.release\([^)]*\)/g), ["ledger.release('')"]);
   assert.ok(text.indexOf('await lane.settleStage(') < text.indexOf('await journal.releaseIssuedPayment('));
   assert.deepEqual(Object.keys(reconcileModule).sort(), ['SETTLEMENT_RETRY_LIMIT', 'createReconciliation', 'createSettlementEvidence', 'withSettlementHistory']);
-  // Only the release of an unsent order record ends a purchase and lets the client give up its plan, each at one place.
-  assert.deepEqual(text.match(/\bservice\.\w+\(/g), ['service.cancel(', 'service.retireUnsentAgreementPlan(']);
-  assert.doesNotMatch(text.replace('service.cancel(', ''), /verifyDeal\b|\.prepare\(|\.approve\(|\.cancel\(|protocolRecheck|\bfetch\b/);
+  // Only the release of an unsent order record ends a purchase and lets the client give up its plan, each at one place. The recheck reads a payment again.
+  assert.deepEqual(text.match(/\bservice\.\w+\(/g), ['service.cancel(', 'service.retireUnsentAgreementPlan(', 'service.protocolRecheck(']);
+  assert.doesNotMatch(text.replace('service.cancel(', '').replace('service.protocolRecheck(', ''), /verifyDeal\b|\.prepare\(|\.approve\(|\.cancel\(|protocolRecheck|\bfetch\b/);
   const src = new URL('../../src/', import.meta.url);
   assert.deepEqual(readdirSync(src).filter(name => /releaseIssuedPayment/.test(readFileSync(new URL(name, src), 'utf8'))).sort(), ['journal.mjs', 'reconcile.mjs']);
 });

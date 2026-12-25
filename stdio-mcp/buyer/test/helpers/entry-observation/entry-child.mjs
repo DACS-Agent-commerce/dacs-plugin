@@ -11,6 +11,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const activationHook = path('../activation-hook.mjs');
 const clientHook = path('../client-hold-hook.mjs');
+const sellerHook = path('../seller-connector-hook.mjs');
+const purchaseDoubles = path('../purchase-doubles.mjs');
 const observationHook = path('./hook.mjs');
 const networkHook = path('./network.mjs');
 const entry = path('../../../src/server.mjs');
@@ -29,15 +31,17 @@ function settings(dir, mode) {
  * Start the entry over the doubles. `mode` is 'keystore' or 'none', `activation` what buying is set to in this child. `flags` are further
  * test variables. With `connects` false no client joins. Every wait ends with the child, after a time limit, or when the test ends.
  */
-export async function startEntry(t, doubles, { mode = 'keystore', activation = 'held', flags = {}, connects = true, env: extraEnv = {}, prepare = null } = {}) {
+export async function startEntry(t, doubles, { mode = 'keystore', activation = 'held', flags = {}, connects = true, env: extraEnv = {}, prepare = null, withSeller = false, sellerDouble = null, sellerOrigin = null } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'entry-'))), baseEnv = settings(dir, mode);
   chmodSync(dir, 0o700);
   const preparedEnv = prepare ? await prepare(dir, baseEnv) : null;
   const env = { ...baseEnv, ...preparedEnv, ...extraEnv };
-  const child = spawn(process.execPath, ['--import', activationHook, '--import', clientHook, '--import', observationHook, '--import', networkHook,
-    '--disable-warning=ExperimentalWarning', entry], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: 'test', ...env,
+  const preloads = ['--import', activationHook, '--import', clientHook, ...(withSeller ? ['--import', sellerHook, '--import', purchaseDoubles] : []),
+    '--import', observationHook, '--import', networkHook];
+  const sellerEnv = withSeller && sellerDouble && sellerOrigin ? { DACS_TEST_SELLER_DOUBLE: sellerDouble, DACS_TEST_SELLER_ORIGIN: sellerOrigin } : {};
+  const child = spawn(process.execPath, [...preloads, '--disable-warning=ExperimentalWarning', entry], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: 'test', ...env,
     DACS_TEST_ENTRY_OBSERVATION: '1', DACS_TEST_ACTIVATION_FIXTURE: activation, DACS_TEST_NODE_DOUBLE: doubles.node, DACS_TEST_DIRECTORY_DOUBLE: doubles.directory,
-    DACS_TEST_CLIENT_STATE_FILE: fileURLToPath(new URL('./dacs/purchase-admission-state.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))), ...flags } });
+    DACS_TEST_CLIENT_STATE_FILE: fileURLToPath(new URL('./dacs/purchase-admission-state.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))), ...sellerEnv, ...flags } });
   const seen = [], waiting = new Set(), client = new Client({ name: 'entry', version: '1' });
   let stderr = '', last = null, isOver = false, commandId = 0;
   child.stderr.on('data', chunk => { stderr += chunk; });
@@ -88,10 +92,11 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
   if (connects) await client.connect(new StdioServerTransport(child.stdout, child.stdin));
   return {
     keystore: env.DEMOS_KEYSTORE, waitFor, end,
-    call: (name, args) => client.callTool({ name, arguments: args }),
+    call: (name, args, options) => client.callTool({ name, arguments: args }, undefined, options),
     snapshot: async () => (await ask('snapshot')).snapshot,
     arm: options => ask('arm', options),
     release: command => ask(command),
+    agreement: record => ask('agreement', record),
     callHandler: async (name, args) => (await ask('callHandler', { name, args })).result,
     /** Same call, without waiting for its answer. */
     beginHandler(name, args) { const answer = ask('callHandler', { name, args }); answer.catch(() => {}); return answer; },
@@ -100,6 +105,7 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
     /** The reading end of the entry's output goes away, as when the app is gone. */
     closeOutput: () => { child.stdout.destroy(); },
     closeTransport: () => { child.send({ id: ++commandId, command: 'closeTransport' }); },
+    notifyClose: () => ask('notifyClose'),
     endInput: () => { child.stdin.end(); },
     signal: name => { assert.equal(child.kill(name), true); },
     linksWritten: () => seen.filter(message => message.kind === 'entry-observation-link-written').length,
