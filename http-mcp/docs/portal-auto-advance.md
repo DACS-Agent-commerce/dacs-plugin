@@ -66,8 +66,10 @@ the wallet was already asked for is still reported, whatever its error code.
 One known gap: with an opt-in loopback test broker, a response that returns
 after pagehide can still post the broker's one-time CREATE claim. The wallet
 is not asked, but that CREATE cannot then be approved again. A hashless uncertain
-payment can remain unresolved: use the wallet history and `verify_deal` to supply
-its hash. The broker's explicit one-time CREATE approval stays a buyer action.
+payment can remain unresolved. With the purchase's wallet connected, the page
+reports the hash that this browser noted or that the wallet's own record names:
+once per page, alone, and a refused report is not repeated. The `verify_deal` tool
+only reads the saved purchase and cannot save a new hash. The broker's explicit one-time CREATE approval stays a buyer action.
 
 Each wallet request (Agreement, purchase approval, bundle counter-signature,
 Agreement CREATE, payment) is journaled in the tab's `sessionStorage` under
