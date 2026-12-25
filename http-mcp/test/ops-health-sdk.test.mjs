@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +10,7 @@ import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durabl
 import * as store from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { formatOpsHealth, opsHealth } from '../src/ops/health.mjs';
+import { MAX_TIMELINE_LOG_BYTES } from '../src/ops/purchase-timeline.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { ACTIVE, INACTIVE, exitWith, health, sha, stateWith, withTransfer } from './helpers/health-signature-world.mjs';
 
@@ -134,4 +136,31 @@ test('ops health and diagnostics report a retired CREATE, a pending retirement a
       assert.match(shown.line, new RegExp(` create-retirement=${expected}$`), bodies.join(' | '));
     }
   }
+});
+
+test('ops health reports a truncated server log without changing healthy, stuck or exit code', (t) => {
+  const s = stateWith(t, createEphemeralWallet(), []);
+  const logPath = join(s.state, 'server.log');
+  const oldLine = `${JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_old', timestampMs: at - 2000, step: 'sign', phase: 'complete', pad: 'x'.repeat(2000) })}\n`;
+  const count = Math.ceil((MAX_TIMELINE_LOG_BYTES + 4096) / oldLine.length);
+  const recentLine = `${JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_AAAAAAAAAAAAAAAA', timestampMs: at - 1000, step: 'stage-change', phase: 'complete', stage: 'cancelled' })}\n`;
+  writeFileSync(logPath, oldLine.repeat(count) + recentLine);
+
+  const report = opsHealth({ databasePath: s.databasePath, operatorState: s.state, logPath, now: at });
+  assert.equal(report.healthy, true);
+  assert.deepEqual(report.stuck, []);
+  assert.equal(report.logTruncated, true);
+  assert.match(formatOpsHealth(report), /^server log: older purchase lines were not read$/m);
+
+  const bin = new URL('../bin/dacs-ops-health.mjs', import.meta.url).pathname;
+  const run = spawnSync(process.execPath, [bin, '--database', s.databasePath, '--operator-state', s.state, '--log', logPath, '--json'], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).logTruncated, true);
+  const plain = spawnSync(process.execPath, [bin, '--database', s.databasePath, '--operator-state', s.state, '--log', logPath], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /^server log: older purchase lines were not read$/m);
+
+  const withoutLog = opsHealth({ databasePath: s.databasePath, operatorState: s.state, now: at });
+  assert.equal(withoutLog.logTruncated, undefined);
+  assert.doesNotMatch(formatOpsHealth(withoutLog), /^server log:/m);
 });
