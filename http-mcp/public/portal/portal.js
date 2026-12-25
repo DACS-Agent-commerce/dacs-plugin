@@ -615,7 +615,8 @@ async function linkFlow() {
     show(state);
   });
   code.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.isComposing || event.repeat || busy || submit.disabled) return;
+    // Key code 229 is a key that an input method still composes with, also where isComposing is already false.
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat || submit.disabled) return;
     event.preventDefault();
     submit.click();
   });

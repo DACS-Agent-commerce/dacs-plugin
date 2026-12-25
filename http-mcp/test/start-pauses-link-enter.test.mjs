@@ -51,6 +51,9 @@ test('pressing Enter in the link code field submits once and calls preventDefaul
   assert.equal(calls.length, 0);
   assert.equal(await p.pressKey('Enter', { isComposing: true }), false);
   assert.equal(calls.length, 0);
+  // Some browsers report the Enter that ends a composition with key code 229 alone.
+  assert.equal(await p.pressKey('Enter', { isComposing: false, keyCode: 229 }), false);
+  assert.equal(calls.length, 0);
   assert.equal(await p.pressKey('Enter'), true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.length, 1);
