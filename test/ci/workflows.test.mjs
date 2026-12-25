@@ -16,6 +16,7 @@ import {
 const GATE_WORKFLOW = 'public-gate.yml';
 const HTTP_WORKFLOW = 'http-mcp-tests.yml';
 const SHARED_INPUT_PATHS = ['scripts/ci/**', 'package.json', 'package-lock.json'];
+const HTTP_EXTRA_PATHS = ['.github/workflows/*.yml', '.github/workflows/*.yaml', '**/*.tgz', '**/*.tar', '**/*.tar.gz'];
 const HTTP_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare http-mcp --candidate-dir "$RUNNER_TEMP/http-mcp-sdk-candidate"';
 const GATE_VALIDATION = 'node scripts/ci/sdk-input.mjs --prepare root';
 const NPM_COMMAND = /\bnpm\s+(?:ci|install|i|rebuild|run|test|exec)\b[^\n]*/g;
@@ -152,10 +153,10 @@ test('the http-mcp job runs sdk-input before both installs, http-mcp and wallet-
     assert.equal(npmCalls, '');
   });
 
-  await t.test('both the pull-request and push filters hold the plugin folder, the workflow and the shared validation inputs', () => {
+  await t.test('both the pull-request and push filters hold the plugin folder, the workflow, the shared validation inputs, the other workflows, and committed archive patterns', () => {
     for (const event of ['pull_request', 'push']) {
       const filter = pathFilter(http, event);
-      assert.deepEqual([...filter].sort(), ['.github/workflows/http-mcp-tests.yml', 'http-mcp/**', ...SHARED_INPUT_PATHS].sort(), event);
+      assert.deepEqual([...filter].sort(), ['.github/workflows/http-mcp-tests.yml', 'http-mcp/**', ...SHARED_INPUT_PATHS, ...HTTP_EXTRA_PATHS].sort(), event);
     }
   });
 });
