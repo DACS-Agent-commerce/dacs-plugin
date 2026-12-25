@@ -1003,11 +1003,15 @@ test('after a restart both amounts of a seller that is not ready any more stay r
   const { w, answer, isReadyFor } = await buyFromSellerThatStops(t), { purchaseId } = answer.value ?? assert.fail(inspect(answer)), signed = { ...w.sigs };
   const { readers } = await w.factory.get(), { expiresAt, state } = readers.operation(purchaseId), end = Date.parse(expiresAt);
   assert.equal(state.protocol.sessionBegin.body.scope.expiresAt, end, 'the signed request names the end of the purchase');
-  const again = async () => { const { adapter } = await w.reopen(), repeated = await settle(adapter.buy(w.request)); await Promise.allSettled(w.visits); return repeated; };
+  // The purchase is asked for again by its Listing and then continued by its ID.
+  const again = async () => {
+    const { adapter } = await w.reopen(), answers = [await settle(adapter.buy(w.request)), await settle(adapter.resume({ purchaseId }))];
+    await Promise.allSettled(w.visits);
+    return answers;
+  };
   for (const isReady of [false, true]) {
     isReadyFor(isReady);
-    const { value: view } = await again();
-    assert.deepEqual([view?.purchaseId, view?.status, view?.message, view?.next], [purchaseId, 'agreement_pending', KEPT, 'none'], inspect(view));
+    for (const { value: view } of await again()) assert.deepEqual([view?.purchaseId, view?.status, view?.message, view?.next], [purchaseId, 'agreement_pending', KEPT, 'none'], inspect(view));
     assert.deepEqual([stagesOf(w), w.seller.requests, w.sigs], [BOTH_KEPT, ['begin'], signed], 'nothing is freed, signed or sent');
   }
   w.advance(end - w.clock.now() + 1);
