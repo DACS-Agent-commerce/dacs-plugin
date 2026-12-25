@@ -67,8 +67,12 @@ A journal failure gives `recovery_readback_failed`. A stale revision gives
 A purchase keeps the wallet link it was prepared under. When the same wallet is linked to the same account again,
 the recovery row and the present state differ in that link and in nothing else. Two actions then pass while the row is
 `active` or `recovered` and the ids of the delivery and its Start are the reserved ones, also on a held purchase whose
-hold names only the restart (`recovery_readback_only`) or the new link (`recovery_generation_changed`). Every other
-purchase action refuses with `recovery_generation_changed`, or `recovery_held` after a restart:
+hold names only the restart (`recovery_readback_only`) or the new link (`recovery_generation_changed`). Three other ways
+that end a purchase or belong to its end do not depend on the link and keep their own rules (see Holds): the release of the
+unsent Agreement plan of an ended purchase, while no payment was handed out; the buyer's No on the page, or the end of the
+purchase's time, while no wallet fetched its Agreement request; and the withdrawal of an approval, which only saves the
+withdrawal. Every other purchase action refuses with `recovery_generation_changed`, or `recovery_held` after a restart.
+The two actions are
 
 - the buyer's cancel, while nothing of the purchase waits at a wallet. The status is `agreement_pending`,
   `awaiting_approval` or `approved`, and no payment coordinates, payment grant, event of a handed-out payment or
@@ -83,12 +87,16 @@ purchase action refuses with `recovery_generation_changed`, or `recovery_held` a
 
 A resume (`resume: true`, with or without a suspension id) and an attach (`verifyDeal` with `attachOnly`, which the page's
 automatic check and the delivery start after a restart use) are refused like every other action. They change nothing, and a
-saved pause stays. The plain check waits for a saved pause as always, so a paused purchase under a new link is only read. On a
-held purchase an attach goes to the passive reader instead of the gate: it reads the payment, writes and sends nothing and ends
-no pause. When the readback after a restart ends the hold of a purchase whose wallet was linked again since, it leaves the
-delivery to the plain check of the page and logs the refusal once, at level info.
+saved pause stays. The plain check waits for a saved pause as always (`writes_suspended`), so the delivery of a paused purchase
+under a new link is not checked. On a held purchase an attach goes to the passive reader instead of the gate: it answers
+`readback_only` from the saved records, does not read the payment from the chain, writes and sends nothing and ends no pause.
+When the readback after a restart ends the hold of a purchase whose wallet was linked again since, it leaves the delivery to
+the plain check of the page and logs the refusal once, at level info.
 
-Neither changes the recovery row or a hold. A purchase whose payment was handed out stays as it is and is only read.
+Neither changes the recovery row or a hold. For a purchase whose payment was handed out and is not verified no action passes: it
+stays as it is, and its page and its status answer from the saved records. The next start gives its hold the cause
+`recovery_generation_changed`, and from then on its payment is not read back from the chain. A purchase that was held with
+`recovery_readback_only` before its wallet was linked again is still read back until the next start.
 
 The plain check signs nothing with the wallet and sends nothing to the chain. It reads the node, and it may ask the seller
 for the delivery: one HTTPS request with the hash of the payment, the capability that the seller issued for the session and
@@ -108,6 +116,9 @@ It passes only when
 
 - the hold cause is `recovery_readback_only`, and the recovery row is there, `recovered`, with the
   same account, wallet, wallet link and startup binding;
+- the stop file is not set, and no pause of this purchase is saved. A saved one refuses with `writes_suspended`: the
+  purchase page shows where the purchase stands, and No there ends it only while that button is shown and no wallet has
+  fetched the Agreement request;
 - the purchase is `agreement_pending` at the stage `identity`, its saved state has only the members
   `prepare` saves, no write attempt, and its only event is `created`;
 - no approval, claimed challenge or challenge that names the purchase, Agreement CREATE delivery,

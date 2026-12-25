@@ -87,21 +87,25 @@ and keeps its wallet:
   server broadcast settles when it lands and its own hash is reported. One that was not
   confirmed yet stays held, because after a report no confirmation is taken for it.
 - **A payment that was confirmed and not broadcast.** It stays held, with or without a report,
-  also when it is on the chain: the server keeps the signed copy that a settlement compares
-  with only when it broadcasts.
+  also when it is on the chain: a settlement compares with the signed copy in the wallet
+  journal, which is there only once the server broadcasts. The copy that is saved with the
+  confirmation (`payment_signed_copy_saved`) is not read by the running server yet.
 
 ## A purchase whose wallet was linked again
 
 A purchase keeps the wallet link it was prepared under. After a new link of the same wallet the
 actions on it refuse with `recovery_generation_changed`, and so do `challenge`, `claim` and `pass`
-of the Agreement CREATE. Two things don't ask for the link: `agreement-create/resume`, and relay
-access that was already given out, which goes on until it expires and checks the owner. The release
-of an ended purchase's unsent Agreement passes too (`purchase-recovery.md`), and status and
-evidence stay readable. The server has no route that unlinks a wallet. What is missing:
+of the Agreement CREATE. The cancel of a purchase that waits at no wallet and the plain check of the
+delivery of a paid one pass, and so do the release of an ended purchase's unsent Agreement, the
+buyer's No and the withdrawal of an approval (`purchase-recovery.md`). Two things don't ask for the
+link: `agreement-create/resume`, and relay access that was already given out, which goes on until it
+expires and checks the owner. Status and evidence stay readable. The server has no route that unlinks
+a wallet. What is missing:
 
-- **Cancelling a purchase that never reached the wallet.** It ends with its approval window; an
-  approved one keeps the account's and the wallet's one open purchase.
-- **Checking the delivery of a paid purchase.** Its recheck refuses like every other action.
+- **Going on with a payment that was handed out and is not verified.** No action on it passes. After
+  the next start it is not read back from the chain, and the wallet stays held. A later way to end a
+  wallet link must therefore refuse while a payment of that wallet is open: `payment_handoff`,
+  `broadcast_reported` or `payment_uncertain`.
 
 ## Texts for an unknown outcome
 

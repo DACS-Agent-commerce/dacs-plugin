@@ -64,6 +64,17 @@ test('a purchase that a restart holds because its ids had changed is not cancell
   assert.equal((await cancel(w, order)).cancelled, true, 'the next restart names the new link alone');
 });
 
+test('the withdrawal of an approval and the buyer\'s No on the page pass a new link of the same wallet, and the No ends the purchase', async (t) => {
+  for (const restart of [undefined, 'after']) await t.test(restart ? 'and a restart' : 'without a restart', async (t) => {
+    const w = await startToDeliveryWorld(t), order = await w.issued('first'), quiet = outside(w);
+    await newLink(w, restart);
+    const withdrawn = await w.route(order, 'withdraw-approval'), no = await w.route(order, 'decline', { page: 'agreement' });
+    assert.deepEqual([withdrawn.status, withdrawn.body.withdrawn], [200, true], JSON.stringify(withdrawn.body));
+    assert.deepEqual([no.status, no.body.ended?.state, w.status(order)], [200, 'ended', 'cancelled'], JSON.stringify(no.body.ended ?? no.body.error));
+    assert.deepEqual(outside(w), quiet, 'nothing is signed or sent');
+  });
+});
+
 test('the delivery of a paid purchase is checked under a new link only while its recovery row is open and its payment is verified', async (t) => {
   const w = await startToDeliveryWorld(t), { order } = await paidOrder(w), { db } = w.h.app, recheck = async () => { const { status, body } = await w.route(order, 'protocol/recheck'); return [status, body.error]; };
   const refused = async () => { const before = await w.saved(), quiet = outside(w); assert.deepEqual(await recheck(), [409, CHANGED]); assert.deepEqual([await w.saved(), outside(w)], [before, quiet]); };
