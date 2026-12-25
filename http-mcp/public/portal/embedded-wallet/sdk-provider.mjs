@@ -1753,13 +1753,17 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     const lane = anchorLane(address);
     let network, view, postFork, debit, approvedDebitRecord, consent;
+    // Under a testnet pin a lane record is this order's when its approved plan or its signed content names this Agreement or job,
+    // and another order's only when both name the same other Agreement. A record that is neither is answered as unknown.
     async function checkNonceLane() {
       const previous = await storeGet(lane);
-      if (previous && previous.stage !== 'broadcast-accepted') throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'an issued anchor owns this wallet nonce lane; no other payload may be issued'), { data: { hash: previous.hash, nonce: previous.nonce } });
-      if (previous && pin && (previous.lane !== lane || !isPlainObject(previous.anchorReceipt)
-        || previous.observation !== 'native-read-visible' || !Number.isSafeInteger(previous.nonce) || previous.nonce >= plan.nonce)) {
-        throw new EmbeddedWalletError('tp1_earlier_order_pending', 'Wait for the earlier order to finish before signing this one. Nothing was signed or sent.');
-      }
+      if (!previous) return;
+      const { logicalAddress: approved, jobId } = previous.approved ?? {}, signed = previous.signedTransaction?.content?.data?.[1]?.metadata?.logicalAddress;
+      const own = [approved, signed].includes(plan.logicalAddress) || jobId === plan.jobId;
+      if (previous.stage === 'broadcast-accepted' && (!pin || (!own && previous.lane === lane && isPlainObject(previous.anchorReceipt)
+        && previous.observation === 'native-read-visible' && Number.isSafeInteger(previous.nonce) && previous.nonce < plan.nonce))) return;
+      if (pin && !own && typeof approved === 'string' && approved === signed) throw new EmbeddedWalletError('tp1_earlier_order_pending', 'the record of an earlier order owns this wallet nonce lane; nothing was signed');
+      throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'an issued anchor owns this wallet nonce lane; no other payload may be issued'), { data: { hash: previous.hash, nonce: previous.nonce } });
     }
     async function prepare() {
       if (!pin) await checkNonceLane();

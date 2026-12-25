@@ -1,18 +1,20 @@
 // Pre-sign checks for a testnet-tp1 Agreement CREATE before signing-started is saved:
 // an earlier wallet order must be released (broadcast-accepted, same lane, anchorReceipt object,
 // observation === 'native-read-visible', and a lower safe-integer nonce), and the record must fit
-// the bound journal before the lane records signing-started. Refusals leave the purchase unsigned
-// and usable.
+// the bound journal before the lane records signing-started. A refusal signs, saves and sends nothing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
 import { createDurableRecordStore, MAX_LANE_RECORDS } from '../../public/portal/embedded-wallet/effect-records.mjs';
 
+const EARLIER_JOB = '9'.repeat(26), EARLIER_AGREEMENT = 'dacs3:agreement:' + EARLIER_JOB;
 const releasedEarlier = (w, overrides = {}) => ({
   lane: w.nonceLane,
   stage: 'broadcast-accepted',
   nonce: 0,
   hash: 'c'.repeat(64),
+  approved: { jobId: EARLIER_JOB, logicalAddress: EARLIER_AGREEMENT },
+  signedTransaction: { hash: 'c'.repeat(64), content: { data: ['storageProgram', { metadata: { logicalAddress: EARLIER_AGREEMENT } }] } },
   anchorReceipt: { receiptVersion: '1', substrate: 'demos' },
   observation: 'native-read-visible',
   ...overrides,
@@ -27,7 +29,7 @@ const fillLane = async (w, count) => {
   }
 };
 
-test('create: an unreleased earlier order refuses before signing-started, leaves the purchase usable, and succeeds once released', async (t) => {
+test('create: an unreleased earlier order refuses before signing-started, and the CREATE is signed once it is released', async (t) => {
   const cases = [
     ['missing receipt and observation', { anchorReceipt: undefined, observation: undefined }],
     ['pending observation', { observation: 'sr2-readback-pending' }],
@@ -43,8 +45,9 @@ test('create: an unreleased earlier order refuses before signing-started, leaves
     const refused = await w.send();
     assert.equal(refused.success, false, label);
     assert.equal(refused.error.code, 'tp1_earlier_order_pending', `${label}: ${JSON.stringify(refused)}`);
-    assert.match(refused.error.message, /wait for the earlier order/i, label);
+    assert.equal(refused.error.message, "This purchase can't go on because of an earlier order from this wallet. Nothing was signed or sent. You can start a new purchase when that earlier order is finished.", label);
     assert.equal(refused.data.state, 'held', label);
+    assert.deepEqual([refused.data.hash, refused.data.nonce], [undefined, undefined], label);
     assert.deepEqual(w.rows(), [], `${label}: signing-started was not saved`);
     assert.equal(w.inputs.length, 0, `${label}: nothing was signed`);
     assert.deepEqual(w.posts, [], `${label}: nothing was sent`);
