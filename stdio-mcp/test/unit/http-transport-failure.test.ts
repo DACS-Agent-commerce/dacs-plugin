@@ -20,6 +20,7 @@ type CloseFailure = 'transport-sync' | 'transport-async' | 'server-non-error' | 
 class Response extends EventEmitter {
   headersSent = false;
   writableEnded = false;
+  destroyed = false;
   status = 0;
   headers: Record<string, string> = {};
   body = '';
@@ -34,6 +35,12 @@ class Response extends EventEmitter {
     if (body !== undefined) this.body = body;
     this.writableEnded = true;
     this.emit('close');
+  }
+
+  destroy(): this {
+    this.destroyed = true;
+    this.emit('close');
+    return this;
   }
 }
 
@@ -116,7 +123,13 @@ async function requestWithFailure(failure: Failure, closeFailure?: CloseFailure)
       headers: { authorization: 'Bearer unit-test-placeholder', host: '127.0.0.1:12345' },
     }, response));
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(response.writableEnded, true);
+    if (failure === 'request-after-headers') {
+      assert.equal(response.destroyed, true);
+      assert.equal(response.writableEnded, false);
+    } else {
+      assert.equal(response.destroyed, false);
+      assert.equal(response.writableEnded, true);
+    }
     assert.equal(calls.responseClosed, 1);
     assert.equal(response.headers['content-type'], 'application/json');
     return { response, calls, stderr };
@@ -149,10 +162,11 @@ test('keyless http closes both resources after a successful request', async () =
   assert.deepEqual(stderr, []);
 });
 
-test('keyless http ends the response when a request fails after headers were sent', async () => {
+test('keyless http destroys the response when a request fails after headers were sent', async () => {
   const { response, calls, stderr } = await requestWithFailure('request-after-headers');
   assert.equal(response.status, 200);
-  assert.equal(response.writableEnded, true);
+  assert.equal(response.destroyed, true);
+  assert.equal(response.writableEnded, false);
   assert.equal(response.body, '');
   assert.equal(calls.transportClosed, 1);
   assert.equal(calls.serverClosed, 1);

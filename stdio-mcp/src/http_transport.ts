@@ -113,7 +113,7 @@ export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string
         res.writeHead(500, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'transport failed' }));
       } else if (!res.writableEnded) {
-        res.end();
+        res.destroy();
       }
     }
   });
