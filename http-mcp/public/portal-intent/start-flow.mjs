@@ -183,9 +183,10 @@ export async function runStart({
     let stageError = null;
     try {
       return await run(async (sig, kept) => {
-        if (sig !== undefined) { signatureStarted = signatureMade = true; newlyMade ||= !kept; }
-        keptSent = kept;
-        try { return await post(sig); } catch (error) { stageError = error; throw error; } finally { keptSent = newlyMade ? undefined : 'earlier'; }
+        // A submit without a signature sends none, so what is said of a kept one stays.
+        const signed = sig !== undefined;
+        if (signed) { signatureStarted = signatureMade = true; newlyMade ||= !kept; keptSent = kept; }
+        try { return await post(sig); } catch (error) { stageError = error; throw error; } finally { if (signed) keptSent = newlyMade ? undefined : 'earlier'; }
       });
     } catch (error) {
       throw stageError ?? error;

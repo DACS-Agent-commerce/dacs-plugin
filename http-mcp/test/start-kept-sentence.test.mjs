@@ -12,11 +12,15 @@ const SENT = {
 };
 const EARLIER = `Earlier in this start your wallet sent a signature it already had, and it does not sign or send it again in this start. ${END}`;
 
-/** Runs a Start whose step `method` sends a kept signature with the mark `kept`, and whose stage `refusing` the server refuses. */
-async function refusal(resumeKind, method, kept, refusing) {
+/**
+ * Runs a Start whose step `method` sends a kept signature with the mark `kept`, and whose stage `refusing` the server refuses. The step
+ * `unsigned` submits without a signature.
+ */
+async function refusal(resumeKind, method, kept, refusing, unsigned = null) {
   const fx = await makeStagedFixture({ resumeKind, needsProof: true });
   const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === refusing ? { status: 409, json: { error: 'invalid_state', message: 'nothing was sent' } } : fx.answers[stage]) });
-  const gate = { ...w.gate, [method]: (subject, options) => w.gate[method](subject, { ...options, submit: (signature) => options.submit(signature, kept) }) };
+  const gate = { ...w.gate, [method]: (subject, options) => w.gate[method](subject, { ...options, submit: (signature) => options.submit(signature, kept) }),
+    ...(unsigned && { [unsigned]: (_subject, options) => options.submit(undefined) }) };
   const error = await runStart({ ...w.runArgs(), gate }).then(() => null, (e) => e);
   assert.deepEqual([error?.code, error?.status, w.posts.at(-1).stage], ['invalid_state', 409, refusing]);
   return error.message.replace('The server refused this step (invalid_state). ', '');
@@ -30,6 +34,10 @@ for (const kept of ['again', 'last']) {
 
   test(`a later step that sends no signature names the kept one (${kept}) as sent earlier in this start`, async () => {
     assert.equal(await refusal('reuse-delegation', 'signIdentity', kept, 'context'), EARLIER);
+  });
+
+  test(`a later step that submits without a signature still names the kept one (${kept}) as sent earlier in this start`, async () => {
+    assert.equal(await refusal('begin', 'beginProof', kept, 'delegation', 'signDelegation'), EARLIER);
   });
 
   test(`once the wallet signs a later step anew, a refusal names that signature and no longer the kept one (${kept})`, async () => {
