@@ -73,9 +73,10 @@ export async function world(t, {cap = 100n, omit = [], readUnsentStart, fsImpl, 
 }
 
 // Forwards every call. `w.hold` pauses the next owner write before or after it commits; `w.fault` sees each
-// settlement section before and after the lane's mutator and may throw to refuse that write.
+// settlement section before and after the lane's mutator and may throw to refuse that write. `w.approvals` changes the approvals the lane reads.
 function faultyJournal(w, journal) {
   return {...journal,
+    approvalView(owner) { const view = journal.approvalView(owner); return w.approvals ? w.approvals(view) : view; },
     update(...args) { w.plainUpdates++; return journal.update(...args); },
     async updateUnderOwner(owner, mutator) {
       const hold = w.hold;

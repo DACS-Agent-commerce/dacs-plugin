@@ -1266,7 +1266,7 @@ test('a legacy reservation and a buyer cannot spend the same remaining limit', a
 
 /** The durable proof of a Start that ended without a send, and the release it allows. */
 const unsentProof = (w, id) => ({operation: {id: binding(id, 'anchor').operationId, status: 'cancelled', state: {protocol: {stage: 'identity', listing: {}, attempts: []}}},
-  history: [{seq: 1, type: 'created'}], approval1: {purchaseId: id, operationId: binding(id, 'anchor').operationId, closed: true, revision: w.closedAt}});
+  history: [{seq: 1, type: 'created'}, {seq: 2, type: 'cancelled'}], approval1: {purchaseId: id, operationId: binding(id, 'anchor').operationId, closed: true, revision: w.closedAt}});
 const releaseUnsent = (w, id) => w.wallet.journal.withLock(owner => {
   w.closedAt ??= w.wallet.journal.liveView().revision;
   return w.wallet.lane.releaseUnsentStart(owner, {purchaseId: id, operationId: binding(id, 'anchor').operationId, bindingClosedRevision: w.closedAt});
@@ -2060,8 +2060,9 @@ test('a repeated reservation, day move, settlement or limit is saved again befor
     }
     assert.deepEqual(await saves(t, w, link, undefined, x => rows(x).map(([, s]) => s).join()), [...again, row('linked')]);
   }
-  const unsent = await world(t, {options: {readUnsentStart: () => unsentProof(unsent, A)}});
-  await check(unsent);
+  // An unsent Start has no entry in the journal yet: that is saved after its order record was read back.
+  const unsent = await world(t, {options: {readUnsentStart: () => unsentProof(unsent, A)}, paid: {}});
+  await reserveDirect(unsent);
   await fails(unsent, () => releaseUnsent(unsent, A), 3);
   assert.deepEqual([unsent.ledger().keyedAll().map(r => r.settlements.length), intents(unsent)], [[1, 1], ['open', 'open']]);
   unsent.wallet.ledger.settle = () => assert.fail('settled again');

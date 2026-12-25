@@ -1,12 +1,13 @@
-// Declined or expired order-record pages keep the amount reserved for that UTC budget day only, never carry it over to the next day, and
-// tell the buyer in plain words that the reserved amount still counts for its day and that nothing was paid. A first page whose time is over
-// before it can be answered reserves nothing, so the whole limit of the day is there for the next purchase.
+// The amounts of an order record whose page was declined or expired: freed, another purchase of the same UTC budget day can use them once.
+// Kept, they count for that day only and never carry over to the next day. The buyer reads in plain words whether they still count, and that
+// nothing was paid. A first page whose time is over before it can be
+// answered reserves nothing, so the whole limit of the day is there for the next purchase.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createStartWorld, CEILING_OS, HOUR, PRICE_OS, START } from '../helpers/start-world.mjs';
-import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, ONE_CREATE, refuseRelease, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { connectTools } from '../helpers/tool-client.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS, OperationError } = await import('@kynesyslabs/dacs-client');
@@ -15,25 +16,45 @@ const { OUTWARD_REFUSALS, SELLER_DATA_LABEL } = await import('../../src/seller-o
 const { createBuyerServer } = await import('../../src/server.mjs');
 
 const ONE_PURCHASE_OS = PRICE_OS + BigInt(CREATE_STORAGE_RESERVE_OS) + 2n * BigInt(CEILING_OS);
+const ENDINGS = [
+  ['declined', 'approval_declined', () => 'deny'],
+  ['expired', 'approval_expired', world => { world.advance(300_001); return 'leave'; }],
+];
+/** A world whose daily limit fits one purchase. Its first order-record page ends with `onFirstAnchor`, and every other page is approved. */
+function limitedWorld(t, onFirstAnchor) {
+  let isFirst = true;
+  return createStartWorld(t, { limitOs: ONE_PURCHASE_OS, answer(page, given) {
+    if (page.kind === 'start' || !isFirst) return 'approve';
+    isFirst = false;
+    return onFirstAnchor(given, page);
+  } });
+}
+
+test('a new purchase of the same day can use the freed amount of a declined or expired order-record page again, once', async t => {
+  for (const [name, expectedCode, onFirstAnchor] of ENDINGS) await t.test(name, async t => {
+    const world = await limitedWorld(t, onFirstAnchor), first = await finished(world, await world.buy());
+    assertUnsent(first, expectedCode);
+    assert.equal(world.ledger.spentToday(), 0n);
+
+    const second = await finished(world, await world.buy('same-day-report'));
+    assert.deepEqual([second.view?.status, sentOf(second.effects), second.saved.held, world.ledger.spentToday()], ['awaiting_approval', ONE_CREATE, BOTH, ONE_PURCHASE_OS]);
+    const day = new Date(world.clock.now()).toISOString().slice(0, 10);
+    assert.deepEqual(world.ledger.keyedAll().map(row => [row.purchaseId, row.stage, row.day, row.released, row.settlements.length]).sort(),
+      [[first.id, 'anchor', day, true, 1], [first.id, 'payment', day, true, 1], [second.id, 'anchor', day, false, 0], [second.id, 'payment', day, false, 0]].sort());
+
+    // The amount is in use again, so a third purchase is refused before any page.
+    const pagesBefore = world.pages.length, third = await world.buy('third-report');
+    assert.deepEqual([third.code, world.pages.length, world.ledger.spentToday()], ['purchase_budget_cap_exceeded', pagesBefore, ONE_PURCHASE_OS]);
+  });
+});
 
 test('a declined or expired order-record reservation ends with its budget day and never carries over to the next day', async t => {
-  const cases = [
-    ['declined', 'approval_declined', () => 'deny'],
-    ['expired', 'approval_expired', world => { world.advance(300_001); return 'leave'; }],
-  ];
-  for (const [name, expectedCode, onFirstAnchor] of cases) await t.test(name, async t => {
-    let isFirst = true;
-    const world = await createStartWorld(t, {
-      limitOs: ONE_PURCHASE_OS,
-      answer(page, given) {
-        if (page.kind === 'start') return 'approve';
-        if (isFirst) { isFirst = false; return onFirstAnchor(given, page); }
-        return 'approve';
-      },
-    });
+  for (const [name, expectedCode, onFirstAnchor] of ENDINGS) await t.test(name, async t => {
+    const world = await limitedWorld(t, onFirstAnchor);
+    refuseRelease(world);
     const day1 = new Date(world.clock.now()).toISOString().slice(0, 10);
     const first = await finished(world, await world.buy());
-    assertUnsent(first, expectedCode);
+    assertUnsent(first, expectedCode, { isKept: true });
     assert.equal(world.ledger.spentToday(), ONE_PURCHASE_OS);
     assert.throws(() => world.ledger.checkPurchase(1n, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
 
@@ -62,22 +83,20 @@ test('a declined or expired order-record reservation ends with its budget day an
   });
 });
 
-test('a declined or expired order-record answer tells the buyer in plain words that the amount still counts for the day it was reserved and never that something was paid', async t => {
+test('a declined or expired order-record answer tells the buyer in plain words whether the amount still counts for the day it was reserved and never that something was paid', async t => {
   const assertNoPaidClaim = message => {
     assert.match(message, /Nothing was paid\./);
     const withoutNegation = message.replaceAll(/Nothing was paid\./g, '');
     assert.doesNotMatch(withoutNegation, /\b(?:paid|charged|spent|debited)\b/i, message);
   };
-  for (const [name, expectedCode, onAnchor] of [
-    ['declined', 'approval_declined', () => 'deny'],
-    ['expired', 'approval_expired', world => { world.advance(300_001); return 'leave'; }],
-  ]) await t.test(name, async t => {
+  for (const isKept of [false, true]) for (const [name, expectedCode, onAnchor] of ENDINGS) await t.test(`${name}, and the amount is ${isKept ? 'kept' : 'freed'}`, async t => {
     const world = await createStartWorld(t, { answer: (page, given) => page.kind === 'start' ? 'approve' : onAnchor(given, page) });
+    if (isKept) refuseRelease(world);
     const tools = createPurchaseTools(world.buyer);
     const { isError, result: view } = await tools.buy({ ...world.requestOf(), new_purchase: false });
-    assert.deepEqual([isError, view.outcome.class, view.outcome.code, view.diagnostics.reservation], [false, 'refused', expectedCode, 'purchase_release_unproven']);
+    assert.deepEqual([isError, view.outcome.class, view.outcome.code, view.diagnostics.reservation], [false, 'refused', expectedCode, isKept ? 'purchase_release_unproven' : 'released']);
     assert.match(view.message, /not sent/i);
-    assertSaysKept(view);
+    if (isKept) assertSaysKept(view); else assert.doesNotMatch(view.message, /still counts/i);
     assertNoPaidClaim(view.message);
   });
 
@@ -204,9 +223,10 @@ test('a repeat of an ended purchase whose first approval is saved, or may be, na
   for (const [name, { before = () => {}, answer = () => 'approve', after = () => {}, hasBody = false, hasApproval = true, held = BOTH, code = 'cancelled_unpaid' }] of Object.entries({
     'the wallet did not open and the release is not saved': { before(world) { world.on('adapter.walletFor', closedWallet); world.on('lane.releaseUnsentStart', refuse('purchase_journal_commit_uncertain')); } },
     'the reservation was refused after the approval': { held: [], before(world) { world.on('lane.reserveForPurchase', refuse('purchase_budget_cap_exceeded')); }, after: world => world.service.cancel({ accountId: world.accountId, operationId: world.newest().id }) },
-    'the order page was declined': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, code: 'ended_record_unknown' },
+    'the order page was declined and both amounts are free again': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, held: [], code: 'ended_record_unknown' },
+    'the order page was declined and the release is not saved': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, code: 'ended_record_unknown', before(world) { world.on('lane.releaseUnsentStart', refuse('purchase_journal_commit_uncertain')); } },
     'the approval was moved to the archive and the journal keeps its reservation': { held: [], before(world) { world.on('adapter.walletFor', closedWallet); }, after(world) { world.on('journal.read', async run => ({ ...await run(), approvals: {} })); } },
-    'only the client still has the approval': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, code: 'ended_record_unknown', after(world) { world.on('journal.read', async run => ({ ...await run(), approvals: {}, reservations: [] })); } },
+    'only the client still has the approval': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, held: [], code: 'ended_record_unknown', after(world) { world.on('journal.read', async run => ({ ...await run(), approvals: {}, reservations: [] })); } },
     'the journal cannot be read either': { answer: () => 'deny', hasApproval: false, held: [], after(world) { world.on('journal.read', refuse('purchase_journal_unreadable')); } },
   })) await t.test(name, async sub => {
     const world = await createStartWorld(sub, { answer });
@@ -339,19 +359,23 @@ test('registered buy leaves Start step fixed sentences unwrapped for their view 
     assert.deepEqual([view.status, view.outcome.class, view.message], ['awaiting_approval', 'unknown', KEPT]);
   });
 
-  await t.test('declined order-record page', async sub => {
-    const view = await buyRegistered(sub, { onAnchor: () => 'deny' });
-    assert.equal(view.status, 'cancelled');
-    assert.deepEqual([view.outcome.class, view.outcome.code, view.outcome.retry], ['refused', 'approval_declined', 'explicit-new']);
-    assert.equal(view.message, `${DECLINED} ${KEPT}`);
-  });
+  // The sentence about the reserved amount follows the release: it stands only while the release is not saved.
+  const isUnfreed = world => { world.on('lane.releaseUnsentStart', () => { throw new OperationError('store_busy', 'store_busy'); }); };
+  for (const [name, before, more] of [['', undefined, ''], [', and its release is not saved', isUnfreed, ` ${KEPT}`]]) {
+    await t.test(`declined order-record page${name}`, async sub => {
+      const view = await buyRegistered(sub, { onAnchor: () => 'deny', before });
+      assert.equal(view.status, 'cancelled');
+      assert.deepEqual([view.outcome.class, view.outcome.code, view.outcome.retry], ['refused', 'approval_declined', 'explicit-new']);
+      assert.equal(view.message, `${DECLINED}${more}`);
+    });
 
-  await t.test('expired order-record page', async sub => {
-    const view = await buyRegistered(sub, { onAnchor: world => { world.advance(300_001); return 'leave'; } });
-    assert.equal(view.status, 'cancelled');
-    assert.deepEqual([view.outcome.class, view.outcome.code, view.outcome.retry], ['refused', 'approval_expired', 'explicit-new']);
-    assert.equal(view.message, `${EXPIRED} ${KEPT}`);
-  });
+    await t.test(`expired order-record page${name}`, async sub => {
+      const view = await buyRegistered(sub, { onAnchor: world => { world.advance(300_001); return 'leave'; }, before });
+      assert.equal(view.status, 'cancelled');
+      assert.deepEqual([view.outcome.class, view.outcome.code, view.outcome.retry], ['refused', 'approval_expired', 'explicit-new']);
+      assert.equal(view.message, `${EXPIRED}${more}`);
+    });
+  }
 
   await t.test('closed order-record page', async sub => {
     const view = await buyRegistered(sub, { onAnchor: (world, page) => { page.handle.cancel(); return 'leave'; } });
