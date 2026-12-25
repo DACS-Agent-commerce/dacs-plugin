@@ -467,7 +467,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
       reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service, accountId, tokenOf: readers.token, walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped });
       await journal.withLock(async lockOwner => { boundReaders = recoveryReaders; await reconciliation.recheckPayments(lockOwner); await reconciliation.run(lockOwner); });
-      const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed, walletRows: createWalletRows({ durableJournal, walletIdentity }) });
+      const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, isSimulated, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed, walletRows: createWalletRows({ durableJournal, walletIdentity }) });
       await ownResource(closer, 'guard', () => guard.close());
       const rawPage = createPageApproval({ now: () => clock.now() }); await ownResource(closer, 'page', () => rawPage.close());
       const wrappedPage = trackPageApprovals(seams.stopWithClient(rawPage, seams.disconnect.signal), closer);

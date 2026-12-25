@@ -403,7 +403,7 @@ row('Approval 2 accepts Approval 1 closed by a finished Start and refuses every 
       const custom = createApprovalGuard({
         journal: wrappedJournal, lane: w2.lane, guards: {effectsStoppedReason: () => null},
         admission: {bind: async () => ({}), fences: {beforeSignature: async () => ({})}},
-        clock: {now: () => w2.now}, monotonic: () => w2.elapsed, binding: w2.binding, currentLocal: () => w2.owner.currentLocal(),
+        clock: {now: () => w2.now}, monotonic: () => w2.elapsed, binding: w2.binding, currentLocal: () => w2.owner.currentLocal(), isSimulated: () => false,
         readOperation: pid => w2.operations.get(pid), consumeApprovedSelection: () => undefined, assertPayeeAllowed: () => undefined,
       });
       await w2.journal.withLock(async owner => {

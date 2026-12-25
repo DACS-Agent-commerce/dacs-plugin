@@ -503,14 +503,16 @@ test('a new block right after the claim of an order record ends that purchase in
   await Promise.allSettled(w.visits);
 });
 
-for (const [name, change] of Object.entries({
-  'the node takes and never shows': node => { node.mode = 'hidden'; },
-  'is sent without an answer of the node': node => { node.mode = 'lost'; },
-  'the node shows only in answers marked as simulated': node => { node.isMarked = true; },
+/** Change the node on the page with this number. The fourth page asks about the exact payment, right before it is sent. */
+const onPage = (page, change) => ({ answer({ number, node }) { if (number === page) change(node); return 'approve'; } });
+for (const [name, options] of Object.entries({
+  'the node takes and never shows': onPage(4, node => { node.mode = 'hidden'; }),
+  'is sent without an answer of the node': onPage(4, node => { node.mode = 'lost'; }),
+  // The answer to the send is the first one with the mark.
+  'the node shows only in answers marked as simulated': { onBroadcast(node) { node.isMarked = node.broadcasts === 2; } },
 })) {
   test(`a payment that ${name} stays unknown, keeps its whole amount and refuses the next purchase`, async t => {
-    // The fourth page asks about the exact payment, right before it is sent.
-    const w = await createFactoryWorld(t, { answer({ number, node }) { if (number === 4) change(node); return 'approve'; } });
+    const w = await createFactoryWorld(t, options);
     const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.equal(code, null);
@@ -525,6 +527,20 @@ for (const [name, change] of Object.entries({
     assert.deepEqual([next.code, next.error?.details?.blockingPurchaseId], ['purchase_wallet_blocked', view.purchaseId], inspect(next));
     assert.deepEqual([w.links.length, w.sigs.transactions, w.node.broadcasts, amounts().length], [4, 2, 2, 2], 'nobody was asked, and nothing was signed, sent or reserved');
     assert.deepEqual(amounts().find(([, stage]) => stage === 'payment'), kept);
+  });
+}
+
+for (const [page, name, isKept] of [[1, 'the purchase', false], [2, 'the order record', true], [3, 'the payment', true], [4, 'the exact payment', true]]) {
+  test(`a connection whose answers are marked as simulated from the page of ${name} on signs and sends nothing more`, async t => {
+    let sent;
+    const w = await createFactoryWorld(t, onPage(page, node => { node.isMarked = true; sent = leftWallet(w); }));
+    const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([w.links.length, leftWallet(w)], [page, sent], inspect({ code, view }));
+    const [id] = Object.keys(journalOf(w).approvals), rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === id && row.stage === 'payment');
+    assert.deepEqual([rows.length, rows[0]?.released, journalOf(w).useIntents[id]?.['2:payment']?.writeState], [1, !isKept, page === 4 ? 'approved' : undefined]);
+    assert.equal((await savedStatus(w, id)).message?.endsWith(KEPT) ?? false, isKept);
+    assert.doesNotMatch(JSON.stringify(view ?? null), /settled|broadcast/);
   });
 }
 

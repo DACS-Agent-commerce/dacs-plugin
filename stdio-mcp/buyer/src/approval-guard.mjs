@@ -122,7 +122,8 @@ const CHECKS = {
 /**
  * Create the guard. Every port but `walletRows` is required; a missing one throws TypeError. Two of them are checks that throw to refuse
  * and must return undefined: `consumeApprovedSelection(selection, approved)` uses up one page selection, and
- * `assertPayeeAllowed(payee)` applies the user's list. A refused method throws a coded error and grants nothing:
+ * `assertPayeeAllowed(payee)` applies the user's list. While `isSimulated()` is not false, which means that an answer of the node was marked
+ * as simulated, a step signs and sends nothing. A refused method throws a coded error and grants nothing:
  * - recordApproval1/2(owner, binding) resolve {revision} once the approval is durable and read back. The feeCeilingOs of Approval 2
  *   must be the limit that the SDK gives for what the signed CREATE of the saved purchase cost. The payment is recorded, refreshed and
  *   claimed only with exactly that limit, and the SDK's own write-fee-cap passes unchanged when nothing is left.
@@ -161,10 +162,10 @@ const CHECKS = {
  * - lastRefusal(purchaseId) returns {code, at} or null. close() refuses every later use with wallet_closed.
  */
 export function createApprovalGuard(ports) {
-  const {journal, lane, guards, admission, clock, monotonic, binding, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed} = ports;
+  const {journal, lane, guards, admission, clock, monotonic, binding, currentLocal, isSimulated, readOperation, consumeApprovedSelection, assertPayeeAllowed} = ports;
   const functions = [journal?.withLock, journal?.isLive, journal?.liveView, journal?.approvalView, journal?.updateApprovals,
     journal?.updateUnderOwner, journal?.read, journal?.archiveApprovals, journal?.archivedApproval, lane?.coverage, lane?.egressAllowed,
-    lane?.releasedStages, guards?.effectsStoppedReason, admission?.bind, admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed];
+    lane?.releasedStages, guards?.effectsStoppedReason, admission?.bind, admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal, isSimulated, readOperation, consumeApprovedSelection, assertPayeeAllowed];
   if (!functions.every(port => typeof port === 'function') || typeof binding?.localDigest !== 'string') throw new TypeError('approval guard port missing');
   const refusals = new Map();
   let closed = false, current = null, lastOwner;
@@ -229,6 +230,7 @@ export function createApprovalGuard(ports) {
   }
   function checkStep(step) {
     checkOpen();
+    demand(isSimulated() === false, 'network_identity_mismatch');
     demand(step && step === current, 'approval_step_required');
     timeLeft(step);
     const open = openApproval(step.owner, step);

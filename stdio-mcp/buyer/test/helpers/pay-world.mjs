@@ -348,7 +348,7 @@ export async function createPayWorld(t, {
   const assertPayeeAllowed = payee => { if (payee !== allowed.payee) throw new OperationError('purchase_payee_not_allowed', 'the address is not on the list'); };
   const rawGuard = createApprovalGuard({
     journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }),
-    clock, monotonic: elapsed, binding, currentLocal,
+    clock, monotonic: elapsed, binding, currentLocal, isSimulated: () => false,
     readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed,
     walletRows: createWalletRows({ durableJournal, walletIdentity }),
   });

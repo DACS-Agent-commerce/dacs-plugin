@@ -170,7 +170,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
     reset() {
       fs.rmSync(kill, {force: true});
       w.node(null);
-      Object.assign(w, {now: NOW, elapsed: 0, allowed: null, onFence: null, onUpdate: null, onView: null, onPhase: null, onEgress: null, localReader: null});
+      Object.assign(w, {now: NOW, elapsed: 0, allowed: null, onFence: null, onUpdate: null, onView: null, onPhase: null, onEgress: null, localReader: null, isMarked: false});
     }};
   w.reset();
   const closers = given ? [] : [() => fs.rmSync(dir, {recursive: true, force: true})];
@@ -224,7 +224,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
           return checked;
         }},
       },
-      binding: w.binding, currentLocal: () => (w.localReader ?? w.owner.currentLocal)(),
+      binding: w.binding, currentLocal: () => (w.localReader ?? w.owner.currentLocal)(), isSimulated: () => w.isMarked,
       readOperation: id => w.operations.get(id),
       consumeApprovedSelection(selection, approved) {
         const issued = selections.get(selection);
