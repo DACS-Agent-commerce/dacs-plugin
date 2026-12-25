@@ -2,7 +2,7 @@
 // the authenticated seller exchange, the CREATE approval page, broadcast/readback and seller commitment, with every
 // member of dacsProtocol built by the factory itself. Also covers client disconnect and stopWithClient wiring.
 import assert from 'node:assert/strict';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import fs, { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -616,7 +616,9 @@ test('a payment that the node shows after the approved time is still confirmed a
 
 test('a repeat while the payment is being sent answers at once and signs and sends nothing', async t => {
   let repeat = null, isOpen = true;
-  const { w, purchaseId } = await buyUnconfirmed(t, { onSent(world) { repeat = settle(world.factory.get().then(({ adapter }) => adapter.buy(world.request))).then(answer => ({ ...answer, isFirstOpen: isOpen })); } });
+  // Bound here, so the repeat is a call of its own as another tool call is, and not one from inside the payment.
+  const ask = AsyncResource.bind(world => settle(world.factory.get().then(({ adapter }) => adapter.buy(world.request))).then(answer => ({ ...answer, isFirstOpen: isOpen })));
+  const { w, purchaseId } = await buyUnconfirmed(t, { onSent(world) { repeat = ask(world); } });
   isOpen = false;
   const { value, isFirstOpen } = await repeat;
   assert.deepEqual([value?.purchaseId, value?.outcome.class, isFirstOpen], [purchaseId, 'unknown', true]);
