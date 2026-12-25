@@ -1,8 +1,8 @@
-// Notes what the purchase factory hands to eight of its parts. Each call runs the real part, unless a test sets a change for it.
+// Notes what the purchase factory hands to nine of its parts. Each call runs the real part, unless a test sets a change for it.
 // Import this module, then load runtime.mjs with a dynamic import.
 import {registerHooks} from 'node:module';
 
-const PARTS = {'./approval-guard.mjs': 'createApprovalGuard', './buyer-adapter.mjs': 'createBuyerAdapter', './page.mjs': 'createPageApproval',
+const PARTS = {'./approval-guard.mjs': 'createApprovalGuard', './authority-sources.mjs': 'createStdioAuthoritySources', './buyer-adapter.mjs': 'createBuyerAdapter', './page.mjs': 'createPageApproval',
   './purchase-store.mjs': 'buildPurchaseService', './step-wallet.mjs': 'createStepSessionOpener', './wallet-for.mjs': 'createWalletFor',
   './wallet-journal.mjs': 'createRecoveryReaders', './wallet-seam.mjs': 'createKeystoreWalletActions'};
 

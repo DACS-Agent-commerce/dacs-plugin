@@ -176,6 +176,20 @@ test('no view of a purchase offers to continue it', () => {
   }
 });
 
+test('a view offers a new purchase only once this one has ended', () => {
+  const classes = ['not-started', 'not-sent', 'failed-bootstrap'], offered = new Set();
+  const results = [undefined, new SellerTlsUnusableError('private'), ...[...classes, 'definite', 'progress', 'unknown'].map(answerClass => ({ answerClass, code: 'a_code' })), local('a_code')];
+  for (const status of Object.keys(PURCHASE_STATUS_HELP)) for (const clientResult of results) for (const historyMark of clientResult ? [undefined, 0, 3] : [undefined]) {
+    const { outcome: { retry } } = saved({ status, history: events(...START) }).view(clientResult && { clientResult, historyMark });
+    if (retry === 'explicit-new') offered.add(status);
+  }
+  // A payment of a superseded or a failed purchase can still land. A cancelled or an expired one shows its own ending here.
+  assert.deepEqual([...offered].sort(), ['agreement_rejected', 'terms_changed']);
+  // The class and the code of the answer stay as they are.
+  const { outcome } = saved({ history: events(...START) }).view({ clientResult: new SellerTlsUnusableError('private'), historyMark: 0 });
+  assert.deepEqual(outcome, { class: 'not-started', code: 'seller_tls_unusable', cause: 'tls', retry: 'none', transportInvoked: false });
+});
+
 test('an order that was recorded but never paid has its own ending', () => {
   const anchored = { planned: {}, walletAnchor: {}, agreement: { anchorReceipt: {} } }, order = `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. No payment was signed or sent. `
     + 'Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';

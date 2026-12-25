@@ -307,6 +307,50 @@ test('a run for one purchase leaves the half-finished release of an unsent Start
   assert.deepEqual([w.gate(id), w.spent(), settlements(), states()], ['open', 0n, [1, 1], ['done', 'done']]);
 });
 
+test('an unsent Start whose order record a restart revoked gets its payment back once from the repeat of its release', async t => {
+  // The repeat runs through, or a process is killed in it after its row is saved or after the ledger took it.
+  for (const cut of [null, 'intents', 'anchor']) {
+    const {w, id, killedAt, release} = await unsent(t, {bindAnchor: true}), next = await w.buy('next'), charged = () => STAGES.map(stage => w.charged(id, stage));
+    await w.start();
+    await w.run();
+    const [{id: revoked}] = w.record(id, 'anchor').settlements;
+    assert.deepEqual([w.gate(id), charged(), w.intents(id).map(row => [row.settlementId, row.state])], ['open', [0n, full.payment], [[revoked, 'done']]], cut);
+    if (cut) {
+      killedAt(cut);
+      await w.start();
+      const before = w.bytes();
+      await w.run();
+      assert.deepEqual([w.gate(id), w.gate(next), charged(), w.bytes()], [UNMATCHED, 'open', [0n, cut === 'intents' ? full.payment : 0n], before], cut);
+    }
+    await release();
+    const freed = w.bytes();
+    for (const again of [false, true]) {
+      if (again) {
+        await w.start();
+        await w.run();
+      }
+      await release();
+      assert.equal(await w.run({purchaseId: id}), undefined);
+      assert.deepEqual([w.gate(id), w.gate(next), charged(), w.record(id, 'anchor').settlements.map(row => row.id), w.record(id, 'payment').settlements.length, w.intents(id).map(row => row.state), w.bytes()],
+        ['open', 'open', [0n, 0n], [revoked], 1, ['done', 'done'], freed], `${cut}, after a restart: ${again}`);
+    }
+    assert.equal(w.spent(), full.anchor + full.payment, 'the other purchase keeps its own');
+  }
+});
+
+test('the payment of an unsent Start stays reserved while the ledger still counts its revoked order record', async t => {
+  const {w, id, release} = await unsent(t, {bindAnchor: true});
+  await w.start();
+  await w.run();
+  const {keyedAll} = w.ledger, before = w.bytes(), isAnchor = row => row.purchaseId === id && row.stage === 'anchor';
+  w.ledger.keyedAll = () => keyedAll.call(w.ledger).map(row => isAnchor(row) ? {...row, released: false} : row);
+  await assert.rejects(release(), {code: 'purchase_release_unproven'});
+  assert.deepEqual([w.charged(id, 'payment'), w.bytes()], [full.payment, before]);
+  w.ledger.keyedAll = keyedAll;
+  await release();
+  assert.equal(w.charged(id, 'payment'), 0n);
+});
+
 test('a release of an unsent Start that is killed on its way through the ledger holds its purchase until the repeat', async t => {
   // Killed after both rows are saved and before the ledger takes either, then between the two settlements of the ledger.
   for (const [cut, left] of [['intents', [full.anchor, full.payment]], ['anchor', [0n, full.payment]]]) {

@@ -2,13 +2,16 @@
 
 export const observation = {
   redirects: { runtime: false, entryEvents: false, stdio: false, mcp: false, tools: false, fees: false, terminal: false },
-  factories: [], ports: [], buyRefusals: [], transports: [], handlers: {}, wiring: [], leftBeforeListener: false, foreignRequests: 0, events: [],
+  factories: [], ports: [], buyRefusals: [], transports: [], handlers: {}, wiring: [], leftBeforeListener: false, foreignRequests: 0, permitEntries: 0, events: [],
 };
 /** The parts behind the numbers above. They never leave this process. */
 export const live = { callbacks: new Map(), transport: null };
 /** What the test asked for: `factoryClose` and `transportClose` as 'reject', `holdDone`, `holdImport`, `holdClose`. */
 export const armed = {};
 const holds = new Map();
+
+/** Record one permit entry without keeping permit or request bytes. */
+export function notePermitEntry() { observation.permitEntries++; }
 
 /** Tell the test about one moment, with everything seen until then. */
 export const send = (kind, extra = {}) => { process.send({ kind, snapshot: structuredClone(observation), ...extra }); };
@@ -31,6 +34,11 @@ const commands = {
   callHandler: ({ name, args }) => live.callbacks.get(name)(args, {}),
   notifyClose() { live.transport.onclose(); return true; },
   async closeTransport() { await live.transport.close(); return true; },
+  async agreement({ jobId, logicalAddress, saved }) {
+    const { doubles } = await import('../purchase-doubles.mjs');
+    doubles.agreements.set(jobId, saved).set(logicalAddress, saved);
+    return true;
+  },
 };
 /** Run one command and answer it. An unknown one gets no answer, so the test ends by its time limit. */
 export async function onCommand({ id, command, input }) {

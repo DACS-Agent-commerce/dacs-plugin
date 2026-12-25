@@ -4,7 +4,7 @@ import { contentHash } from '@kynesyslabs/dacs/canonical';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { projectBuyerListing } from '../../src/listing.mjs';
 import { protocolSupport } from '../../src/protocol-contract.mjs';
-import { plainRefusal } from '../../src/outcomes.mjs';
+import { endingTexts, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, plainRefusal, UNSIGNED_PAYMENT_TEXT } from '../../src/outcomes.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { sellerData } from '../../src/seller-output.mjs';
 import { createBuyerServer } from '../../src/server.mjs';
@@ -175,8 +175,8 @@ test('a wrong, missing or unknown field in a buy request is refused by name with
   assert.equal(tools.find(({ name }) => name === 'dacs_buy').description,
     'Rehearse a purchase with separate local approvals for Start and Pay. '
     + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the purchase of that Listing that was started without new_purchase. '
-    + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
-    + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.');
+    + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false.');
+  for (const { name, description } of tools) assert.doesNotMatch(description, /continu|resum/i, name);
 });
 
 test('a repeat through the registered buy returns the first purchase, and a full record or a refused text answers in plain words', async t => {
@@ -215,6 +215,20 @@ test('the registered buy names the purchase that blocks the wallet', async t => 
   assert.deepEqual(rows, [{ answer, touched: {}, reads: 0 }, { answer, touched: { byKey: 1 }, reads: 0 }]);
   // The request of that purchase itself is answered with its saved view, which names it too.
   assert.deepEqual([own.answer.purchaseId, own.answer.isError, own.touched, effects], [id, false, { byKey: 1 }, 0]);
+});
+
+test('the registered tools show each text of a payment that was not made as it stands, and any other text as seller data', async t => {
+  const id = 'pur_' + 'a'.repeat(16);
+  let message;
+  const answer = async () => ({ purchaseId: id, status: 'order_recorded_never_paid', message }), server = createBuyerServer({ buyer: { buy: answer, resume: answer, status: answer }, directoryClient: {}, getListing: answer, projectListing: answer });
+  const call = await connectTools(t, server), shown = async (tool, args) => (await call(tool, args)).structuredContent.message;
+  const texts = [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`)];
+  for (const text of texts) for (const [tool, args] of [['dacs_buy', request], ['dacs_purchase_status', { purchaseId: id }]]) {
+    message = text;
+    assert.equal(await shown(tool, args), text);
+    message = text + '!';
+    assert.deepEqual(await shown(tool, args), sellerData(text + '!'));
+  }
 });
 
 test('a refusal right before the first page keeps its details for local errors, and hides a seller 409 behind buyer_operation_refused', async t => {

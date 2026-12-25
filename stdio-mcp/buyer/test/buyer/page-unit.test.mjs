@@ -739,7 +739,10 @@ const otherConnection = {'content.content.networkBinding.connectionId': '1111111
 const MOVED = `The network moved on before your earlier approval was used. This payment was not signed or sent. ${NEW}`;
 const RECONNECTED = `The connection changed before your earlier approval was used. This payment was not signed or sent. ${NEW}`;
 const BOTH_CHANGED = `The connection changed and the network moved on before your earlier approval was used. This payment was not signed or sent. ${NEW}`;
-const ROSE = `The network fee changed. Nothing was sent. Please check the new amount. ${NEW}`;
+const ROSE = {
+  create: `The network fee changed. Nothing was sent. Please check the new amount. ${NEW}`,
+  payment: `The network fee changed. This payment was not signed or sent. Please check the new amount. ${NEW}`,
+};
 const limitOf = os => ({feeCeilingOs: String(os), 'content.content.feeCeilingOs': String(os)});
 
 for (const [kind, {build, input}] of Object.entries(CARDS)) test(`A renewed approval says that it is new: ${kind}`, async t => {
@@ -753,10 +756,10 @@ for (const [kind, {build, input}] of Object.entries(CARDS)) test(`A renewed appr
   // A CREATE may get another fee limit with its fresh preview. The limit of a payment is part of its approval.
   const dearer = changed(withDebit(input, {networkFeeDem: 2n * DEM}), {...higher, ...(kind === 'create' ? limitOf(CEILING - DEM) : {})}), third = build(dearer);
   const totals = kind === 'create' ? ['3 DEM', '4 DEM'] : ['4.5 DEM', '5.5 DEM'];
-  assert.deepEqual(renewedApprovalCard(first, third).rows, [['Why this page opened again', ROSE], ...heights,
+  assert.deepEqual(renewedApprovalCard(first, third).rows, [['Why this page opened again', ROSE[kind]], ...heights,
     ['Earlier total with fees', totals[0]], ['Total with fees now', totals[1]], ...third.rows]);
   const limited = changed(input, {...higher, ...limitOf(CEILING - DEM)});
-  if (kind === 'create') assert.equal(renewedApprovalCard(first, build(limited)).rows[0][1], ROSE);
+  if (kind === 'create') assert.equal(renewedApprovalCard(first, build(limited)).rows[0][1], ROSE.create);
   // The network can move on again while the renewed page is open.
   assert.equal(renewedApprovalCard(renewed, build(changed(input, {'content.content.referenceBlock': 3}))).rows[1][1], '2');
   assert.deepEqual(await drive(t, () => renewedApprovalCard(first, third), canonicalize(dearer.content)), {code: null, pages: 1, permits: 1, signatures: 1});
@@ -790,7 +793,7 @@ test('A renewed payment card says whether the connection, the block height, both
     ['only the connection differs', changed(paymentInput, otherConnection), RECONNECTED, ['1', '1']],
     ['only the block height differs', changed(paymentInput, higher), MOVED, ['1', '2']],
     ['both the connection and the block height differ', changed(paymentInput, {...otherConnection, ...higher}), BOTH_CHANGED, ['1', '2']],
-    ['the connection, the block height and the network fee all differ', changed(dearerPayment, {...otherConnection, ...higher}), ROSE, ['1', '2'],
+    ['the connection, the block height and the network fee all differ', changed(dearerPayment, {...otherConnection, ...higher}), ROSE.payment, ['1', '2'],
       [['Earlier total with fees', '4.5 DEM'], ['Total with fees now', '5.5 DEM']]],
   ]) await t.test(name, () => {
     const next = paymentWriteCard(input), renewed = renewedApprovalCard(first, next);

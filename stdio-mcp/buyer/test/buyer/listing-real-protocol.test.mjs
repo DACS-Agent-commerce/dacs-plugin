@@ -20,6 +20,8 @@ const allowed = {
     names: ['../../src/activation.mjs', '../fixtures/activation-*.mjs'], preloads: []},
   'test/helpers/client-hold-hook.mjs': {replaces: "the installed client's purchase switch",
     names: ['../fixtures/client-hold-open.mjs'], preloads: []},
+  'test/helpers/seller-connector-hook.mjs': {replaces: "the network under the client's seller connector, which runs itself",
+    names: ['./dacs/seller-https-connector.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/helpers/fee-ceiling-hook.mjs': {replaces: 'the client package in the fee test',
     names: ['../fixtures/fee-ceiling-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   // The test that imports it holds one test and runs in a process of its own.
@@ -69,6 +71,9 @@ const allowed = {
   // It keeps the parts that buyer-adapter.mjs hands to one function of the purchase server. The real function runs.
   'test/helpers/start-resume-parts.mjs': {replaces: 'nothing: it notes the parts and the calls of the start resume',
     names: ['*?observe=start-resume', './start-resume.mjs', '/buyer/src/buyer-adapter.mjs', '?observe=', 'module', 'start-resume'], preloads: []},
+  // It keeps the real payment driver that buyer-adapter.mjs builds without changing arguments, results or errors.
+  'test/helpers/pay-driver-hook.mjs': {replaces: 'nothing: it notes the payment driver and ports that buyer-adapter.mjs builds',
+    names: ['../../src/buyer-adapter.mjs', '../fixtures/pay-driver.mjs', './engine-pay.mjs'], preloads: []},
   // It runs alone in a process that install-archive.test.mjs starts.
   'test/helpers/seller-held-entry.mjs': {replaces: "one function of the client's seller connector, and one text of its protocol code when the caller names a cut",
     names: ['* holds the replaced text once', 'dacs/*'], preloads: []},
@@ -92,18 +97,19 @@ const allowed = {
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},
   'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
-  // It gives the shipped entry an observed module for seven of its own imports. Each runs the real one.
-  'test/helpers/entry-observation/loader.mjs': {replaces: 'nothing: it notes what the shipped entry closes, and in which order',
+  // It gives the shipped entry an observed module for seven of its own imports and counts permit entries in the pinned client module.
+  'test/helpers/entry-observation/loader.mjs': {replaces: 'one line of the pinned client permit gate, to count entries, while observing seven imports of the shipped entry',
     names: ['../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
-      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs',
-      '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js'], preloads: []},
-  'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook and the observer',
-    names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', './hook.mjs', './network.mjs']},
-  // It wraps one export of eight modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
-  'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of eight modules of the purchase factory',
-    names: ['*?part=*', '../../src/runtime.mjs', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
+      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs', './state.mjs', './wallet/paid-approval.mjs',
+      '@kynesyslabs/dacs-client', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js', 'module', 'paid-approval is not an ES module',
+      "record.state = 'inFlight';"], preloads: []},
+  'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook, the seller hooks and the observer',
+    names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', '../seller-connector-hook.mjs', '../purchase-doubles.mjs', './hook.mjs', './network.mjs']},
+  // It wraps one export of nine modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
+  'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of nine modules of the purchase factory',
+    names: ['*?part=*', '../../src/runtime.mjs', './approval-guard.mjs', './authority-sources.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
       './wallet-journal.mjs', './wallet-seam.mjs', '?part=', 'buildPurchaseService', 'createApprovalGuard', 'createBuyerAdapter',
-      'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
+      'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStdioAuthoritySources', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
   // Only a child of the network record's test loads it.
   'test/helpers/pin-record-hook.mjs': {replaces: "the client's approved network record, for the buyer's two readers of it",
     names: ['../../src/admission.mjs', '../../src/guards.mjs', '../fixtures/pin-*.mjs', '@kynesyslabs/dacs/wire'], preloads: []},

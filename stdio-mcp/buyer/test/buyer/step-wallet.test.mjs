@@ -346,7 +346,7 @@ test('after a restart with a re-approval open, walletFor with approval R opens t
   await journal.open();
   const lane = createReservationLane({ ledger: world.ledger, journal, clock: () => new Date(world.clock.now()) });
   const guard = createApprovalGuard({ journal, lane, guards: world.guards, admission: { bind: unused, fences: { beforeSignature: unused } }, clock: world.clock, monotonic: () => world.clock.now(),
-    binding: world.binding, currentLocal: world.currentLocal, readOperation: world.readOperation, consumeApprovedSelection: unused, assertPayeeAllowed() {} });
+    binding: world.binding, currentLocal: world.currentLocal, isSimulated: () => false, readOperation: world.readOperation, consumeApprovedSelection: unused, assertPayeeAllowed() {} });
   const walletFor = createWalletFor({ lane, guard, openStepSession: world.open });
   await journal.withLock(async owner => {
     guard.beginStep(owner, { purchaseId: PURCHASE, operationId: PURCHASE, deadlineAt: world.clock.now() + STEP_MS, approval: 'R' });
