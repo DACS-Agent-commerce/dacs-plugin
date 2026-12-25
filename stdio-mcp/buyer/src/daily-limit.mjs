@@ -29,8 +29,9 @@ export function assertDailyLimit({stateDir, keystorePath, dailyCapOs} = {}, now 
     throw refusal('keystore_address_unavailable', cause);
   }
   const buyerDir = `${realKeystorePath}.purchase-budget`;
+  const buyerLedger = new SpendLedger(buyerDir, dailyCapOs, now, stateDir);
   try {
-    new SpendLedger(buyerDir, dailyCapOs, now, stateDir).checkPurchase(0n, 'purchase');
+    buyerLedger.checkPurchase(0n, 'purchase');
   } catch (error) {
     if (error?.code === 'purchase_budget_reconciliation_required' && error?.step === 'spend-ledger') {
       throw refusal('purchase_limit_invalid', error);
@@ -38,5 +39,5 @@ export function assertDailyLimit({stateDir, keystorePath, dailyCapOs} = {}, now 
     if (typeof error?.code === 'string' && error.code) throw refusal(limitRefusal(error), error);
     throw error;
   }
-  if (new SpendLedger(stateDir, dailyCapOs, now).capOs === 0n) throw refusal('purchase_budget_cap_exceeded');
+  if (buyerLedger.capOs === 0n || new SpendLedger(stateDir, dailyCapOs, now).capOs === 0n) throw refusal('purchase_budget_cap_exceeded');
 }
