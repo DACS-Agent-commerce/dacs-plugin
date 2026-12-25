@@ -3,9 +3,11 @@
 // block height: only the height may differ when a fresh permit is taken for it. Anything else that changed opens a new page or refuses.
 import { canonicalize, OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs, purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { osToDem } from '../dist/amount.js';
+import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, operationIsOver, repeatsPreview } from './approval-records.mjs';
 import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
+import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
@@ -93,10 +95,18 @@ export async function closeOpenApprovals({ guard, journal }, owner, { purchaseId
   return isAllClosed;
 }
 
-/** Create the Pay driver over the adapter's injected ports. */
+/** The purchase ID of an input that is exactly `{purchaseId}`. */
+function resumedId(input) {
+  demand(input !== null && typeof input === 'object' && Reflect.ownKeys(input).length === 1 && Object.hasOwn(input, 'purchaseId'), 'purchase_id_invalid');
+  const { purchaseId } = input;
+  demand(isPurchaseId(purchaseId), 'purchase_id_invalid');
+  return purchaseId;
+}
+
+/** Create the Pay driver over the adapter's injected ports. `resuming` holds what only `resume` needs. */
 export function createPayDriver({
   runStepFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases,
-  lane, guard, gates, journal, page, clock, outcomeOf, countsToday,
+  lane, guard, gates, journal, page, clock, outcomeOf, countsToday, resuming,
 }) {
   void resumeStartStage; void outcomeOf;
   const asked = new Set();
@@ -403,5 +413,15 @@ export function createPayDriver({
   }
   /** End a purchase whose payment went to the wallet step and has no claim, as this step ends one. The client cancels it only on its own proof. */
   const endUnclaimed = (owner, purchaseId) => boundDecisionRefused(owner, purchaseId, purchaseId, 'unresolved_payment', () => historyLength(readers, purchaseId));
-  return Object.freeze({ pay, endUnclaimed });
+
+  /** Continue one saved purchase, as far as its saved state allows. It signs and sends nothing that the first call was not allowed to. */
+  async function resume(input) {
+    const purchaseId = resumedId(input);
+    if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') refuse('funded_purchase_unavailable');
+    resuming.requireRunning();
+    const operation = readers.operation(purchaseId) ?? refuse('purchase_not_found');
+    gates.agreement(operation);
+    return mapPurchaseView(operation);
+  }
+  return Object.freeze({ pay, endUnclaimed, resume });
 }

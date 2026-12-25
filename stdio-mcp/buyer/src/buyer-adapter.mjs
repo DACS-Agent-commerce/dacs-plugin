@@ -694,7 +694,11 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
   /** Whether the amount reserved for a payment counts on the current day. Without an answer of the ledger it does. */
   const countsToday = purchaseId => orElse(() => ledger.keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment').day >= new Date(clock.now()).toISOString().slice(0, 10), true);
-  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday });
+  /** What only continuing a saved purchase needs. */
+  const resuming = Object.freeze({
+    requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
+  });
+  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday, resuming });
 
   /** The client starts no purchase while an earlier payment is handed out. End that purchase if no claim of its payment stands and its records match.
    * Otherwise throw the refusal. */
