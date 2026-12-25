@@ -68,11 +68,14 @@ the recovery row and the present state differ in that link and in nothing else. 
 held purchase, and every other action refuses with `recovery_generation_changed`, or `recovery_held` after a restart:
 
 - the buyer's cancel, while nothing of the purchase waits at a wallet. The status is `agreement_pending`,
-  `awaiting_approval` or `approved`, no payment coordinates are saved, and the delivery record of the Agreement CREATE
-  is complete and shows no request, one that no wallet fetched, or one that is read back: the saved stage is
-  `seller-committed` and the receipt of the CREATE is saved. A field that is missing or cannot be read refuses.
-  This is read when the cancel is asked for and again when the purchase client reads the purchase, in the tick in
-  which the client saves the end (`src/sdk/unissued-purchase.mjs`).
+  `awaiting_approval` or `approved`, and no payment coordinates, payment grant, event of a handed-out payment or
+  wallet report is saved. The delivery record of the Agreement CREATE is complete and shows no request, one that no
+  wallet fetched and that has no relay grant, or one that is read back: the saved stage is `seller-committed` and the
+  receipt of the CREATE is saved. A field that is missing or cannot be read refuses, and after a restart a saved
+  pause does too. This is read when the cancel is asked for and again when the purchase client reads
+  the purchase, in the tick in which the client saves the end (`src/sdk/unissued-purchase.mjs`). In between, the open
+  mark of a payment handout is closed, as in every cancel that goes to the client, so a handout that is still on its
+  way gets no grant.
 - the check of the delivery (`protocol/recheck`) of a paid purchase, whose payment is verified.
 
 Neither changes the recovery row or a hold. A purchase whose payment was handed out stays as it is and is only read.

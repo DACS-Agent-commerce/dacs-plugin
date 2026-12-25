@@ -1048,9 +1048,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return digest;
   }
   const reserveEffectIds = args => rows.reserve({ ...args, accounts, currentBindingDigest });
-  // Whether the buyer's cancel may pass a new link of the same wallet: nothing of the purchase waits at a wallet or was paid.
   const onlyRelinked = (args, holds) => rows.onlyRelinked({ ...args, accounts, currentBindingDigest }, holds);
-  const mayCancelRelinked = args => onlyRelinked(args, () => unissuedPurchase({ db, coordinates, delivery, accountId: args.accountId, operationId: args.operationId }));
+  // Whether the buyer's cancel may pass a new link of the same wallet: nothing of the purchase waits at a wallet or was paid. On a
+  // purchase held after a restart a saved pause refuses it, as it refuses every other cancel there (createRestartCancel).
+  const savedPause = db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id IN (?, '*') LIMIT 1");
+  const mayCancelRelinked = ({ accountId, operationId, wallet }) => onlyRelinked({ accountId, operationId, wallet }, () => !(held.has(operationId) && savedPause.get(operationId))
+    && unissuedPurchase({ db, coordinates, delivery, signedLane, accountId, operationId }));
   // Whether the purchase is paid and verified, so that its delivery may be checked under a new link of the same wallet.
   const mayRecheckRelinked = args => onlyRelinked(args, () => ops.get(args.accountId, args.operationId).status === 'settled_verified' && Boolean(coordinates.get(args.operationId)?.verifiedAt));
   // The cancel that passed a new wallet link, for the client call that runs it; the session's operation store asks for it.
