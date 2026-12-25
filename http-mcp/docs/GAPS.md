@@ -107,6 +107,9 @@ a wallet. What is missing:
   the next start it is not read back from the chain, and the wallet stays held. A later way to end a
   wallet link must therefore refuse while a payment of that wallet is open: `payment_handoff`,
   `broadcast_reported` or `payment_uncertain`.
+- **Going on after a readback that did not finish.** The recovery row then stays `recovering`. A later
+  start reads the purchase again only under the same wallet link; under a new one its cancel and its
+  delivery check refuse. A later way to end a wallet link must also refuse while such a row is there.
 
 ## Texts for an unknown outcome
 
