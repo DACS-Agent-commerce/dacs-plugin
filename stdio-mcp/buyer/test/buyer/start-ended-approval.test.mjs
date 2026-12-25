@@ -53,7 +53,10 @@ test('a first approval whose close was not saved is closed by the next call, and
 
 test('an unconfirmed order that cannot be ended yet keeps its first approval open', async t => {
   const run = await unconfirmed(t), { world, id } = run;
-  world.on('service.cancel', () => { throw coded('store_busy'); });
-  const { saved } = await repeated(run);
-  assert.deepEqual([world.readers.operation(id).status, saved.approval1.closed, saved.held, world.count('guard.closeBinding')], ['agreement_pending', false, BOTH, 0]);
+  // The client refuses the cancel with both codes and saves no ending. The second one is also its answer to a purchase that has ended.
+  for (const code of ['store_busy', 'invalid_state']) {
+    world.on('service.cancel', async () => { throw coded(code); });
+    const { saved } = await repeated(run);
+    assert.deepEqual([world.readers.operation(id).status, saved.approval1.closed, saved.held, world.count('guard.closeBinding')], ['agreement_pending', false, BOTH, 0], code);
+  }
 });
