@@ -403,7 +403,11 @@ async function assembleApp(options, cleanup) {
     if (sdk?.restartParts) {
       // After a new link of the wallet only the plain check of the page goes on with the delivery, so that refusal is no warning.
       const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
-        .catch((error) => logger[error?.code === 'recovery_generation_changed' ? 'info' : 'warn']('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
+        .catch((error) => {
+          const entry = { operationId: args.operationId, cause: error?.code ?? 'unknown' };
+          if (entry.cause === 'recovery_generation_changed') logger.info('purchase_restart_delivery_failed', entry);
+          else logger.warn('purchase_restart_delivery_failed', entry);
+        });
       const check = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
         paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
         stopped: (id) => {
