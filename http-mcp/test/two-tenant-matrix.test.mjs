@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, assertNoEffect, routeInventory, said, snapshot, toolInventory, twoTenants, withoutEffect } from './helpers/two-tenants.mjs';
+import express from 'express';
 import { startHarness } from './helpers/harness.mjs';
 import { savedPurchase } from './helpers/saved-purchase.mjs';
 import { LISTING, SELLER, admittedSessionWorld } from './helpers/admitted-session.mjs';
@@ -59,6 +60,8 @@ const ROUTES = [
   ...rows('start', APPROVAL, START_ROUTES.map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('create', APPROVAL, ['challenge', 'claim', 'pass', 'resume'].map((action) => `POST ${CREATE}/${action}`)),
   ...rows('evidence', EVERY, ['journal', 'result', 'retire'].map((action) => `POST ${CREATE}/${action}`)),
+  // The rate limiter across the MCP, portal API, authorization and OAuth paths.
+  ...rows('public', EVERY, ['USE /mcp', 'USE /oauth', 'USE /portal/api', 'USE /portal/authorize']),
   // The error answers of the two CREATE routers.
   ...rows('public', EVERY, [`USE ${CREATE}`]),
   ...rows('public', APPROVAL, [`USE ${CREATE}`]),
@@ -68,6 +71,49 @@ const actionsOf = (cell, kinds) => ROUTES.filter(([line, kind, cells]) => kinds.
 const SCOPED = ['purchase read', 'purchase action', 'start', 'create', 'evidence'];
 
 const TOOLS = ['cancel_wallet_handoff', 'get_account_status', 'get_identities', 'get_listing', 'get_profile', 'get_purchase_status', 'prepare_purchase', 'search_agents', 'start_identity_action', 'start_wallet_link', 'verify_deal'];
+
+test('the route inventory sees lists of paths and patterns, and fails on any route it cannot read', () => {
+  const noop = (_req, _res, next) => next();
+  const sample = express();
+  const listed = express.Router(), patterned = express.Router(), mixed = express.Router();
+  listed.get('/item', noop);
+  patterned.post('/step', noop);
+  mixed.get('/leaf', noop);
+  sample.use(['/first', '/second'], listed);
+  sample.use(['/limit-a', '/limit-b'], noop);
+  sample.use(/^\/pattern/, patterned);
+  sample.use(/^\/guard/, noop);
+  sample.use(['/mix-a', /^\/mix-b/], mixed);
+  sample.get(/^\/direct/, noop);
+  sample.get(['/shared-a', /^\/shared-b/], noop);
+  assert.deepEqual(routeInventory(sample), [
+    'GET /^\\/direct/',
+    'GET /^\\/mix-b//leaf',
+    'GET /^\\/shared-b/',
+    'GET /first/item',
+    'GET /mix-a/leaf',
+    'GET /second/item',
+    'GET /shared-a',
+    'POST /^\\/pattern//step',
+    'USE /^\\/guard/',
+    'USE /limit-a',
+    'USE /limit-b',
+  ]);
+
+  // A layer with a path that was not recorded, a mounted sub-app and a route with an unreadable path all fail.
+  const unrecorded = express();
+  unrecorded.router.stack.push({ handle: noop, slash: false, name: 'unrecorded' });
+  assert.throws(() => routeInventory(unrecorded), /unreadable/);
+
+  const nestedApp = express(), childApp = express();
+  childApp.get('/hidden', noop);
+  nestedApp.use(childApp);
+  assert.throws(() => routeInventory(nestedApp), /unreadable/);
+
+  const badRoute = express();
+  badRoute.router.stack.push({ route: { path: {}, methods: { get: true } } });
+  assert.throws(() => routeInventory(badRoute), /unreadable/);
+});
 
 test('the tenant matrix matches each purchase and intent composition', async (t) => {
   for (const cell of EVERY) {
