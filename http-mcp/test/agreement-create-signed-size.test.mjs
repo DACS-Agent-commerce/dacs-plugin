@@ -29,6 +29,7 @@ for (const activated of [false, true]) for (const largest of [false, true]) for 
     assert.deepEqual(shape(measured), shape(signedTransaction));
     const over = bytes(measured) - bytes(signedTransaction);
     assert.ok(over >= 0 && over <= 64, `the copy is ${over} bytes larger than the signed transaction`);
+    if (height !== 41) assert.equal(over, 0, 'only the block height can make the copy larger');
     w.restore();
   });
 }
