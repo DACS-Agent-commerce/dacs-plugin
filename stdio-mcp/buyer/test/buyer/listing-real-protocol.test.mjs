@@ -95,11 +95,12 @@ const allowed = {
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},
   'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
-  // It gives the shipped entry an observed module for seven of its own imports. Each runs the real one.
-  'test/helpers/entry-observation/loader.mjs': {replaces: 'nothing: it notes what the shipped entry closes, and in which order',
+  // It gives the shipped entry an observed module for seven of its own imports and counts permit entries in the pinned client module.
+  'test/helpers/entry-observation/loader.mjs': {replaces: 'one line of the pinned client permit gate, to count entries, while observing seven imports of the shipped entry',
     names: ['../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
-      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs',
-      '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js'], preloads: []},
+      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs', './state.mjs', './wallet/paid-approval.mjs',
+      '@kynesyslabs/dacs-client', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js', 'module', 'paid-approval is not an ES module',
+      "record.state = 'inFlight';"], preloads: []},
   'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook and the observer',
     names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', './hook.mjs', './network.mjs']},
   // It wraps one export of eight modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
