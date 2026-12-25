@@ -111,7 +111,7 @@ test('a restart without a copy, with a damaged copy, with a second copy, or with
   });
 
   await t.test('another wallet copy', async (t) => {
-    const p = await paidPurchase(t, { reported: true, retained: false });
+    const p = await paidPurchase(t, { reported: false, retained: false });
     const other = createEphemeralWallet();
     const otherSigned = signedPayment({ wallet: other, payee: SELLER.address, amountOs: p.signed.content.amount, nonce: p.signed.content.nonce });
     seedConfirmedCopy(p, { tx: asConfirmed(otherSigned), wallet: other.address });
@@ -156,7 +156,7 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
     const holds = new Map([[p.operationId, 'recovery_readback_only']]);
     const control = new AbortController();
     p.node.during = (message) => {
-      if (message === 'getTxByHash') { control.abort(new Error('stopped late')); throw new Error('late'); }
+      if (message === 'getTxByHash') control.abort(new Error('stopped late'));
     };
     const { check, due, close } = createRestartCheck({
       parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
@@ -165,6 +165,7 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
     const outcome = await check(due()[0], control.signal).catch((error) => error?.message ?? 'aborted');
     await close();
     assert.notEqual(outcome, 'verified');
+    assert.equal(outcome, 'stopped late');
     assert.equal((await p.state()).verified, false);
     assert.equal((await p.state()).blocked, true);
   });
@@ -234,6 +235,24 @@ test('a restart settles from the saved copy when the wallet journal holds anothe
       assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
     });
   }
+
+  await t.test('another payment in the lane beside an own record of the wanted hash (unreported)', async (t) => {
+    const p = await paidPurchase(t, { reported: false, retained: true });
+    const journal = p.services().clientJournal;
+    const own = await journal.get(p.intent);
+    const earlier = signedPayment({ wallet: p.buyer.user.wallet, payee: SELLER.address, amountOs: p.signed.content.amount, nonce: p.signed.content.nonce + 10 });
+    const earlierRow = { hash: earlier.hash, nonce: earlier.content.nonce, stage: 'observed', signedTransaction: structuredClone(earlier), networkBinding: own.networkBinding };
+    await journal.put(p.lane, earlierRow);
+    seedConfirmedCopy(p);
+    assert.equal(await p.restart(), 'verified');
+    const state = await p.state();
+    assert.deepEqual({ status: state.status, hash: state.hash, verified: state.verified, blocked: state.blocked },
+      { status: 'settled_verified', hash: p.signed.hash, verified: true, blocked: false });
+    await until(() => p.deliveries.length > 0);
+    assert.equal(p.deliveries.length, 1);
+    assert.deepEqual(p.node.sent, []);
+    assertNoCopy(p.w.h.logs.join('\n'), p.signed, 'logs');
+  });
 
   for (const reported of [true, false]) {
     await t.test(`lane names payment without own record (${reported ? 'reported' : 'unreported'})`, async (t) => {
