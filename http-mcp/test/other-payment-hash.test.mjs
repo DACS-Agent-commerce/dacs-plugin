@@ -8,6 +8,7 @@ const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { buyerRequests, fee } = await import('./helpers/signed-relay-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
+const { unresolved } = await import('./helpers/ungranted-handout.mjs');
 
 const LIMIT = { timeout: 180_000 };
 const OTHER_CASES = ['not-found', 'pending', 'other-nonce'];
@@ -147,5 +148,55 @@ for (const kind of OTHER_CASES) {
 
     assert.equal(w.coordinates(order).verifiedAt, null);
     assert.equal(hasDeliveryStarted(w, order), false);
+  });
+
+  test(`other payment hash (${kind}): never frees the wallet before or after restart`, LIMIT, async (t) => {
+    const { w, order, otherTx } = await setupOtherHash(t, kind);
+
+    const reported = await postJson(w.h, `/portal/api/purchase/${order.id}/report`, reportBody(order, otherTx.hash));
+    assert.equal(reported.status, 200, JSON.stringify(reported.body));
+
+    // Chat cancel refuses in the running server.
+    const chatCancel = await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: order.id });
+    if (chatCancel.isError) {
+      assert.notEqual(w.status(order), 'cancelled');
+    } else {
+      assert.equal(chatCancel.structuredContent.cancelled, false, JSON.stringify(chatCancel.structuredContent));
+      assert.notEqual(chatCancel.structuredContent.status, 'cancelled');
+    }
+
+    // Page cancel and approval withdrawal refuse in the running server.
+    for (const page of ['agreement', 'start']) {
+      const declined = await postJson(w.h, `/portal/api/purchase/${order.id}/decline`, { token: order.token, page });
+      if (declined.status === 200) assert.notEqual(declined.body.status, 'cancelled', `decline(${page})`);
+      assert.notEqual(w.status(order), 'cancelled', `status after decline(${page})`);
+    }
+    const withdrawn = await postJson(w.h, `/portal/api/purchase/${order.id}/withdraw-approval`, { token: order.token });
+    assert.equal(withdrawn.status, 409, JSON.stringify(withdrawn.body));
+    assert.equal(withdrawn.body.error, 'invalid_state');
+
+    // Next purchase for the same wallet refuses.
+    await assert.rejects(w.prepare(`next-running-${kind}`), unresolved(order));
+
+    await w.restart();
+    scriptOtherHash(w, otherTx, kind);
+
+    // Chat cancel refuses after a restart.
+    const chatCancelAfter = await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: order.id });
+    assert.equal(chatCancelAfter.isError, true, JSON.stringify(chatCancelAfter.content));
+    assert.equal(JSON.parse(chatCancelAfter.content[0].text).error, 'recovery_held');
+    assert.notEqual(w.status(order), 'cancelled');
+
+    // Page cancel and approval withdrawal refuse after a restart.
+    for (const page of ['agreement', 'start']) {
+      const declinedAfter = await postJson(w.h, `/portal/api/purchase/${order.id}/decline`, { token: order.token, page });
+      if (declinedAfter.status === 200) assert.notEqual(declinedAfter.body.status, 'cancelled', `decline(${page}) after restart`);
+      assert.notEqual(w.status(order), 'cancelled', `status after decline(${page}) after restart`);
+    }
+    const withdrawnAfter = await postJson(w.h, `/portal/api/purchase/${order.id}/withdraw-approval`, { token: order.token });
+    assert.equal(withdrawnAfter.status, 409, JSON.stringify(withdrawnAfter.body));
+
+    // Next purchase for the same wallet still refuses after a restart.
+    await assert.rejects(w.prepare(`next-restart-${kind}`), unresolved(order));
   });
 }
