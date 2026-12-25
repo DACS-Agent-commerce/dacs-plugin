@@ -515,13 +515,15 @@ test('the suspended row goes only when the client took the resumed call: a refus
     await savesReport(p, 'refused');
   });
 
-  await t.test('a refusal after a pending answer brings the row back, and the waiting page gets that refusal', async () => {
-    const p = await suspended('late'), held = gate();
+  await t.test('a refusal after a pending answer leaves the row as it was, and the waiting page gets that refusal', async () => {
+    const p = await suspended('late'), row = rowOf(p), held = gate();
     recheck = async () => { await held.opened; throw new OperationError('listing_not_transactable', 'TEST refused later'); };
-    assert.equal((await click(p)).body.poll.pending, true);
-    assert.equal(rowOf(p), undefined);
+    const pending = await click(p);
+    assert.deepEqual([pending.body.poll.pending, pending.body.writesSuspended, rowOf(p)], [true, false, row], 'the row stays saved while the client works, and the page can follow the work');
+    // A server that starts on the same database while the client works, or after a stop of this one, still finds the pause.
+    assert.equal(createStopGuard({ stopped: () => false, db: world.db, dataDir: world.dataDir }).isSuspended(p.id), true);
     held.open(); await settled();
-    assert.equal(rowOf(p)?.cause, 'resume_refused');
+    assert.deepEqual(rowOf(p), row, 'the same time, cause and route');
     assert.equal((await poll(p)).body.error, 'listing_not_transactable');
     assert.equal((await poll(p)).body.error, 'writes_suspended', 'no automatic check starts work of its own');
     await savesReport(p, 'late');
@@ -550,6 +552,15 @@ test('the suspended row goes only when the client took the resumed call: a refus
     held.open(); await settled();
     assert.deepEqual([(await click(p)).body.verification, rowOf(p)], [{ outcome: 'readback_only' }, row]);
     await savesReport(p, 'held');
+  });
+
+  await t.test('a success after a pending answer removes the row once the client is done', async () => {
+    const p = await suspended('late-success'), row = rowOf(p), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.deepEqual([(await click(p)).body.poll.pending, rowOf(p)], [true, row]);
+    held.open(); await settled();
+    assert.equal(rowOf(p), undefined);
+    assert.deepEqual([(await poll(p)).body.poll.pending, world.stopGuard.isSuspended(p.id)], [false, false]);
   });
 
   await t.test('a stop recorded while the client works stays recorded after its success', async () => {

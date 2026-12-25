@@ -739,7 +739,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const operation = purchases.portalOperation(id(req), token(req));
     if (req.body?.resume !== undefined && req.body.resume !== true) throw new OperationError('invalid_request', 'resume must be true when present');
     const isResume = req.body?.resume === true, sdkSuspension = operation.state?.protocol?.sellerSuspension ?? null, givenId = req.body?.resumeSuspensionId;
-    let resume = null, resuming = false, lifted = false;
+    let resume = null, resuming = false;
     if (isResume) {
       if (sdkSuspension ? (typeof givenId !== 'string' || givenId !== sdkSuspension.id) : givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId does not match the retained suspension');
       resume = stopGuard?.beginResume({ operationId: operation.id, route: 'protocol/recheck' });
@@ -758,9 +758,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume ? { resume: true, ...(givenId ? { resumeSuspensionId: givenId } : {}) } : {}) }), () => savedOnly(req),
         () => { meetStop(operation.id, 'protocol/recheck', resume); resuming = isResume; });
     };
-    // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row,
-    // or puts it back when a pending answer had already removed it.
-    // A click that is refused before its turn, or gave up its wait, took nothing and has nothing to put back.
+    // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row.
+    // A click that is refused before its turn, or gave up its wait, took nothing.
     const resumed = async () => {
       let took = false, onlyRead = false;
       try {
@@ -768,7 +767,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         onlyRead = result.verification?.outcome === 'readback_only' && !isEnded(result.operation);
         took = !onlyRead && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
-      } finally { if (took) resume?.taken(); else if (resuming && (lifted || !onlyRead)) resume?.kept(); resuming = false; }
+      } finally { if (took) resume?.taken(); else if (resuming && !onlyRead) resume?.kept(); resume?.ended(); resuming = false; }
     };
     // An automatic poll may collect what a click started. Only one that starts work of its own needs a purchase without a row.
     const work = () => {
@@ -776,8 +775,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       return observeSdkSuspension(operation.id, token(req), 'protocol/recheck', isResume ? resumed : check);
     };
     const polled=await purchasePoll.poll(id(req),work,()=>({operation:purchases.portalOperation(id(req),token(req))}));
-    // The client still works on the click's call, so it took it, except for a purchase that is held for readback. `resumed` puts the row back if that call then only read.
-    if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) { lifted = true; resume?.taken(); }
+    // The client still works on the click's call, except for a purchase that is held for readback. The row stays until `resumed` knows how the call ended.
+    if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) resume?.started();
     purchases.portalOperation(id(req), token(req));
     const unsent = notSent(polled.result.operation);
     return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result),...unsent});

@@ -54,10 +54,11 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   let unrecorded = false, stopsSeen = 0;
   // `finished`: the purchases that ran out and were shown as ended, so the next status asks about others. It holds only listed pauses.
   const observed = new Map(), finished = new Map();
+  // The clicks that a client still works on, by purchase.
+  const working = new Map();
   let lastAsked = -Infinity;
   const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
-  const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
   const getRow = db.prepare('SELECT observed_at, cause FROM stop_suspensions WHERE operation_id = ?');
   // A stop met while a row exists renews its time and cause, so that a click of another server process that began before it
   // leaves it. The row keeps the route where the pause began. A refused click only puts its row back: it renews none.
@@ -123,7 +124,13 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     if (existingIds) return commitRows([['*', at, cause, route], ...existingIds.map((id) => [id, at, cause, route])]) && exists;
     return exists ? commitRows([[operationId, at, cause, route]], insert) : false;
   }
-  const isSuspended = (operationId) => Boolean(operationId && hasRow.get(operationId));
+  const pausesSeen = (operationId) => observed.get(operationId) ?? 0;
+  // While the client works on a click, the row that the click read stays saved, so a server that ends meanwhile leaves the pause.
+  // In this server that row does not count, so the page's polls join the work; a row that was renewed or noted since does.
+  function isSuspended(operationId) {
+    const row = operationId ? getRow.get(operationId) : null, click = working.get(operationId);
+    return Boolean(row) && !(click && click.row.observed_at === row.observed_at && click.row.cause === row.cause && click.pauses === pausesSeen(operationId));
+  }
   function checkEffect({ operationId, route = 'unknown', automatic = false }) {
     if (stoppedNow()) throw new WritesStopped('writes_stopped', { operationId, route });
     if (automatic && isSuspended(operationId)) throw new WritesStopped('writes_suspended', { operationId, route });
@@ -135,17 +142,21 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       throw error;
     }
   }
-  // Refuses while stopped and leaves the row. `taken()` removes the row that this click read, unless a stop was seen since.
-  // `kept()`, after a refusal or a failure, puts the row back if it is gone and counts as a pause for the clicks that wait. A call
-  // that only read calls neither: its row stays as it is. Neither writes anything for a purchase that was not suspended.
+  // Refuses while stopped and leaves the row. `started()`, once the client works on the click, lets the polls of this server pass until
+  // `ended()`; the row stays saved. `taken()` removes the row that this click read, unless a stop was seen since.
+  // `kept()`, after a refusal or a failure, leaves the row as it is, saves one if another click removed it, and counts as a pause for
+  // the clicks that wait. A call that only read calls neither. None of them writes anything for a purchase that was not suspended.
   // `still()`, for a click that waits, refuses once this server saved a pause of this purchase since; an older one does not count.
   function beginResume({ operationId, route }) {
     afterAuthorization({ operationId, route });
-    const count = () => observed.get(operationId) ?? 0, row = operationId ? getRow.get(operationId) ?? null : null, suspended = Boolean(row), seen = stopsSeen, opSeen = count();
+    const count = () => pausesSeen(operationId), row = operationId ? getRow.get(operationId) ?? null : null, suspended = Boolean(row), seen = stopsSeen, opSeen = count();
+    const overtaken = () => !row || stoppedNow() || stopsSeen !== seen || count() !== opSeen, click = { row, pauses: opSeen };
     return Object.freeze({
       still() { if (count() !== opSeen) throw new WritesStopped('writes_suspended', { operationId, route }); },
+      started() { if (!overtaken()) working.set(operationId, click); },
+      ended() { if (working.get(operationId) === click) working.delete(operationId); },
       taken() {
-        if (!row || stoppedNow() || stopsSeen !== seen || count() !== opSeen) return;
+        if (overtaken()) return;
         // Only the row that this click read: one that another server process renewed has another time or cause.
         deleteExactRow.run(operationId, row.observed_at, row.cause);
       },

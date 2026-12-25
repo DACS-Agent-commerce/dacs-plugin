@@ -114,7 +114,7 @@ for (const page of PAGES) {
       await h.click('Send payment from wallet');
       assert.deepEqual(h.reports().map(({ txHash }) => txHash), [HASH]);
       // With the wallet's error the hash was a note about that error. It then goes out alone, once.
-      const expected = answer.success ? [undefined] : ['TEST unknown', undefined];
+      const expected = answer.success ? [undefined] : [`Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Do not start another payment. Keep your order number: TEST.`, undefined];
       for (let i = 0; i < 2; i++) await h.connect();
       assert.deepEqual(h.reports().map(({ txHash, walletError }) => [txHash, walletError]), expected.map((error) => [HASH, error]));
     }

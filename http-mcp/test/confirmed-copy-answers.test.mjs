@@ -44,7 +44,7 @@ const { CHAIN, COPY_EVENT, NETWORK, buildChainReader, completeTerms, confirmWith
 const READ_ONLY = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ], extra: { issuer: 'wallet', subject: 'acct-relay' } } } };
 const READ_WRITE = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ, SCOPES.PURCHASES_WRITE], extra: { issuer: 'wallet', subject: 'acct-relay' } } } };
 const VIEWS = [{}, { showcaseLedger: true }, { showcaseReportView: true }];
-const NO_STOP = { afterAuthorization() {}, commitObservation() {}, rawStopped: () => false, isSuspended: () => false, beginResume: () => ({ taken() {}, kept() {}, still() {} }), middleware: () => (_req, _res, next) => next() };
+const NO_STOP = { afterAuthorization() {}, commitObservation() {}, rawStopped: () => false, isSuspended: () => false, beginResume: () => ({ started() {}, ended() {}, taken() {}, kept() {}, still() {} }), middleware: () => (_req, _res, next) => next() };
 // No answer about a purchase repeats this many characters of the signed content in a row; an address alone is shorter.
 const RUN = 90;
 
