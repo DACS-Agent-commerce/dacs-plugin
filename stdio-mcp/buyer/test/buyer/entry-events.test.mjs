@@ -52,6 +52,7 @@ test('each way of stopping closes everything once', async () => {
     await shared;
     // Each run sees the connection close by itself, so nothing is left to close there.
     assert.deepEqual([w.count('close'), w.count('transport close'), w.count('done'), w.count('exit')], [1, 0, 1, 0], name);
+    assert.equal(w.count('kept callback'), 1, name);
 
     const alone = wiring();
     stop(alone);

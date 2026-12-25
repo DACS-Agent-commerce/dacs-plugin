@@ -59,9 +59,11 @@ test('closing before the first purchase creates no store', async t => {
     assert.deepEqual(ordered(closed.events), ORDER);
     assert.deepEqual([closed.wiring[0].closeCalls, closed.factories], [1, []]);
 
-    const answer = await child.callHandler('dacs_buy', request), after = await child.snapshot();
+    const answer = await child.callHandler('dacs_buy', request), shown = await child.callHandler('dacs_get_listing', coords), after = await child.snapshot();
     assert.deepEqual([answer.isError, answer.structuredContent], [true, REFUSED]);
     assert.deepEqual(after.buyRefusals, ['purchase_composition_closed']);
+    assert.notEqual(shown.structuredContent?.purchasable, true);
+    assert.deepEqual(after.ports, [], 'a Listing asked for after the close makes no checker');
     // The check comes before the first lazy import, so the call read no setting and no file.
     assert.deepEqual([after.redirects.fees, after.factories], [false, []]);
     assert.deepEqual(child.files(), files);
@@ -186,7 +188,8 @@ test('a call that comes while the parts close makes no purchase factory, and its
   // The app is gone, and one more call still ends: the connection is open until the parts are closed, so the server writes its answer.
   child.closeOutput();
   child.beginCall('dacs_buy', coords);
-  while ((await child.snapshot()).buyRefusals.length < 2);
+  const late = Date.now() + 30_000;
+  while ((await child.snapshot()).buyRefusals.length < 2) assert.ok(Date.now() < late, 'the second call was not refused in time');
   assert.equal((await child.snapshot()).ports[0].closeState, 'pending');
   await child.release('releaseClose');
   const { snapshot } = await endedInOrder(child, doubles);
