@@ -107,6 +107,8 @@ test('33w-4: ordered payment flow, digest swap refusal, and lane/guard verificat
 
 /** What the buyer saw on the page: the first recorded preview, without its block height. */
 const withoutHeight = preview => { const copy = structuredClone(preview); delete copy.content.referenceBlock; return copy; };
+/** Where the journal keeps the preview that a fresh one replaced. */
+const replacedSlot = (slot, index) => slot + '#' + index;
 const recordedPreviews = world => ['guard.recordPreparedWrite', 'guard.refreshPreparedWrite'].flatMap(name => world.argsOf(name)).map(([, input]) => input).filter(input => input.kind === 'payment').map(input => input.content);
 
 test('33w-5: a new block alone takes a fresh permit for the approved payment without another page', async t => {
@@ -129,8 +131,8 @@ test('33w-5: a new block alone takes a fresh permit for the approved payment wit
     assert.equal(world.count('guard.claimPreparedWrite'), 1);
     assert.equal(world.node.broadcasts, 1);
     const { slots } = await world.saved(anchored.id), [approved, used] = recordedPreviews(world);
-    assert.equal(slots['2:payment#1'].closed, true);
-    assert.equal(slots['2:payment#1'].writeState, 'approved');
+    const replaced = slots[replacedSlot('2:payment', 1)];
+    assert.deepEqual([replaced.closed, replaced.writeState], [true, 'approved']);
     const { closed, writeState, requestHash, request } = slots['2:payment'];
     assert.deepEqual([closed, writeState, requestHash, request], [true, 'issued', claimed.requestHash, undefined]);
     const kept = JSON.parse(claimed.request).content;
