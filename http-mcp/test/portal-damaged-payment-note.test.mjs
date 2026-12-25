@@ -12,6 +12,7 @@ const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', net
 const DOMAIN = { mode: 'public-chain-read', network: PINNED.network, chainIdentity: PINNED.chainIdentity };
 const NATIVE = { evidence: { protocol: { stage: 'agreement-anchored', nativePayment: {} } } };
 const CHECK_STATUS = "Your wallet was not asked for the payment this time. A payment for this purchase may already have been sent. Do not buy it again. Check the purchase status in ChatGPT. Also look in your wallet's history for this payment; if it is there, keep its transaction hash. Start a new purchase only if the purchase status tells you to.";
+const NOT_RECORDED = 'This browser could not record the payment, so the wallet was not asked. This attempt sent nothing.';
 const DAMAGED_ENTRIES = [
   ['broken JSON', '{bad'],
   ['null', 'null'],
@@ -59,3 +60,19 @@ for (const auto of [false, true]) {
     }
   }
 }
+
+test('default page: a storage returning other text on read-back refuses before asking the wallet', async () => {
+  const base = tabStorage();
+  const shared = {
+    getItem: (k) => (k === KEY && base.getItem(k) !== null ? '{bad' : base.getItem(k)),
+    setItem: (k, v) => base.setItem(k, v),
+    removeItem: (k) => base.removeItem(k),
+    keys: () => base.keys(),
+    notes: () => base.notes(),
+  };
+  const h = openPage({ auto: false, initial: 'approved', shared });
+  await h.start();
+  await h.click('Send payment from wallet');
+  assert.equal(h.wallet.length, 0, 'wallet must not be asked when read-back is damaged');
+  assert.ok(h.log().includes(NOT_RECORDED), `expected NOT_RECORDED in log: ${h.log()}`);
+});

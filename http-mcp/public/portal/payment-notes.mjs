@@ -87,7 +87,7 @@ export function createPaymentNotes(storage, locks) {
     refuseNoted(id);
     before?.();
     write(id, { nonce, txHash: null });
-    if (saved(id)) return send();
+    if (readSaved(id).note) return send();
     clear(id);
     throw notRecorded();
   });

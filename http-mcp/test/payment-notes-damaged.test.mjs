@@ -159,3 +159,28 @@ test('blocked storage behaves as before', async () => {
   notes.clear(ID);
   assert.equal(notes.read(ID), null);
 });
+
+for (const [label, returned] of [
+  ['broken JSON', '{bad'],
+  ['null', 'null'],
+  ['empty list', '[]'],
+  ['missing txHash', JSON.stringify({ nonce: 7 })],
+]) {
+  test(`once refuses with payment_not_recorded when storage returns ${label} on read-back`, async () => {
+    const inner = new Map();
+    const api = {
+      getItem: (key) => (key === KEY && inner.has(key) ? returned : (inner.has(key) ? inner.get(key) : null)),
+      setItem: (key, value) => { inner.set(key, String(value)); },
+      removeItem: (key) => { inner.delete(key); },
+    };
+    const notes = createPaymentNotes(() => api, makeLocks);
+    let walletCalls = 0;
+
+    await assert.rejects(
+      () => notes.once(ID, 7, async () => { walletCalls += 1; return HASH; }),
+      { code: 'payment_not_recorded', notAsked: true },
+    );
+    assert.equal(walletCalls, 0);
+    assert.equal(inner.has(KEY), false, 'clear removes the stored entry after failed read-back');
+  });
+}
