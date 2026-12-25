@@ -443,3 +443,54 @@ test('dropping older purchase lines does not shift the kept array and preserves 
   assert.equal(parsed.has(`pur_s_${String(total - keepCount).padStart(4, '0')}`), true);
   assert.equal(parsed.has(`pur_s_${String(total - 1).padStart(4, '0')}`), true);
 });
+
+test('a real shell pipe between two processes reads /dev/stdin with the purchase-line bound', (t) => {
+  const dir = tempDir(t);
+  const logPath = join(dir, 'shell-pipe.log');
+  const firstLine = `${stepLine('pur_sh_first', 1769999999000, { step: 'sign' })}\n`;
+  const oldLine = `${stepLine('pur_sh_old', 1770000000000, { step: 'sign', pad: 'x'.repeat(2000) })}\n`;
+  const count = Math.ceil((timeline.MAX_TIMELINE_LOG_BYTES + 4096) / oldLine.length);
+  const newLine = `${stepLine('pur_sh_new', 1770000002000, { step: 'stage-change', stage: 'completed' })}\n`;
+  writeFileSync(logPath, firstLine + oldLine.repeat(count) + newLine);
+
+  const run = spawnSync('sh', ['-c', 'cat "$1" | "$2" scripts/purchase-timeline.mjs /dev/stdin', 'sh', logPath, process.execPath], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.split('\n')[0], 'older purchase lines were not read');
+  assert.equal(run.stdout.includes('pur_sh_first'), false);
+  assert.match(run.stdout, /pur_sh_old \(cut off: earlier lines omitted\)/);
+  assert.ok(run.stdout.includes('pur_sh_new'));
+  assert.equal(run.stdout.includes('pur_sh_new (cut off: earlier lines omitted)'), false);
+});
+
+test('a complete last line without a trailing newline is kept', (t) => {
+  const dir = tempDir(t);
+  const logPath = join(dir, 'no-eol.log');
+  const first = `${stepLine('pur_first', 1770000001000, { step: 'sign' })}\n`;
+  const last = stepLine('pur_no_eol', 1770000002000, { step: 'broadcast' });
+  writeFileSync(logPath, first + last);
+
+  const tail = timeline.readLogTail(logPath, { maxBytes: 4096 });
+  assert.equal(tail.truncated, false);
+  const parsed = timeline.purchaseTimeline(tail.text, tail);
+  assert.deepEqual([...parsed.keys()].sort(), ['pur_first', 'pur_no_eol']);
+
+  const cliOutput = execFileSync(process.execPath, ['scripts/purchase-timeline.mjs', logPath], { encoding: 'utf8' });
+  assert.ok(cliOutput.includes('pur_no_eol'));
+});
+
+test('a purchase line embedded in the tail of an over-long line is skipped while the following line is read', (t) => {
+  const dir = tempDir(t);
+  const logPath = join(dir, 'after-long.log');
+  const hidden = stepLine('pur_inside_long', 1770000001000, { step: 'sign' });
+  const longLine = `${JSON.stringify({ event: 'http', pad: 'a'.repeat(500) })}${hidden}\n`;
+  const nextLine = `${stepLine('pur_after_long', 1770000002000, { step: 'broadcast' })}\n`;
+  writeFileSync(logPath, longLine + nextLine);
+
+  const tail = timeline.readLogTail(logPath, { maxBytes: 300 });
+  assert.equal(tail.truncated, true);
+  assert.equal(tail.tooLongLines, 1);
+  assert.equal(tail.olderOmitted, undefined);
+  const parsed = timeline.purchaseTimeline(tail.text, tail);
+  assert.equal(parsed.has('pur_inside_long'), false);
+  assert.equal(parsed.has('pur_after_long'), true);
+});
