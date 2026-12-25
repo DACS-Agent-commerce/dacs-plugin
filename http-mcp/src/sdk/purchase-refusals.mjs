@@ -48,8 +48,7 @@ export const paymentOutcomeUnknownText = (id) => `It is not known whether your w
 
 /** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
 export const deliveryOpenText = (id, { place = 'on this page', held = false, stopped = false, paused = false } = {}) => {
-  const next = held ? 'This server has paused deliveries.'
-    : stopped ? 'Deliveries are paused while the stop file is present.'
+  const next = held || stopped ? 'This server has paused deliveries.'
     : paused ? `Deliveries are paused for this purchase. Use “Re-check DACS steps” ${place} to go on with the delivery.`
     : `Check again ${place} to go on with the delivery.`;
   return `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${next}`;

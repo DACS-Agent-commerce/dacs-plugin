@@ -84,7 +84,7 @@ test('deliveryOpenText reflects stop file and saved pause on portal view and cha
   stopPresent = true;
   const stoppedView = await readView();
   const stoppedChat = await readChat();
-  assert.equal(stoppedView.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Deliveries are paused while the stop file is present.`);
+  assert.equal(stoppedView.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. This server has paused deliveries.`);
   assert.equal(stoppedChat.next, stoppedView.next);
   assert.equal(stoppedView.reads, 1);
   assert.equal(stoppedChat.reads, 1);
