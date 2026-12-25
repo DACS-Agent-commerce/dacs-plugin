@@ -131,13 +131,35 @@ time is over and `cancelled` before, and frees what every other end frees. A `re
 without the whole of this counts as pending. A purchase that ended this way never comes
 back, and a record of its request that lands later leads to no payment.
 
+The transaction's status is read first and its body after it. The status has to name the
+block that committed the result, and the body has to be confirmed in the block that the
+status names. A status without that block leaves the request pending.
+
 The server also tries this by itself, without the journal capability and without a new
-signature: when the buyer says No on the purchase's page or checks it again, and when the
-same wallet prepares its next purchase. It then reads its own records first and tries
-nothing while one names a signature: a relay lease that was given or can still come, a
-stored browser stage, pass or wallet result, a started retirement, or signed bytes in the
-wallet journal. One try of a purchase runs at a time, and the pause before the next one
-grows from two seconds to one minute. Under the stop file nothing is read or saved.
+signature, at these moments:
+
+- the buyer says No on the purchase's page or checks it again;
+- the buyer cancels it in the chat, and the server then releases the wallet;
+- a sign step of its Agreement is sent again, on its page or by a Start;
+- the same wallet prepares its next purchase;
+- another purchase of the same wallet ended unpaid and its wallet is released, also by a
+  view of its page. A release goes through the wallet's purchases, newest first, and tries
+  the fetched requests that it reaches. Otherwise a view of a page tries nothing.
+
+It reads its own records first and tries nothing while one names a signature: a relay
+lease that was given, a signed lane that can still get one, a stored browser stage, pass
+or wallet result, or a started retirement. Signed bytes in the wallet journal keep the
+request pending too; they are read after the chain. Each server runs one try of a purchase
+at a time, and its pause before the next one grows from two seconds to one minute. Two
+servers can try at the same moment, and a restart clears the pause; the end is still saved
+once. Under the stop file nothing is read or saved.
+
+A purchase that the server holds after a restart is not tried, also when it was cancelled
+before: its wallet stays locked even if another transaction has used the account number.
+The page and the chat name such a transaction as the way out only while the saved delivery
+and its relay lane allow a try. Otherwise they say that the wallet stays locked, and a
+release answers `stays-locked` instead of `may-have-been-sent`. A wallet result or signed
+bytes that only the client journal holds are read later, during the try.
 
 The response gives `retirement.state`. Retirement is refused with `readback_only`
 when a `result` event is saved, and with `signed_relay_recovery_unavailable` when

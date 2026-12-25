@@ -1,6 +1,7 @@
 // Anchor page endings from client disconnect, closed page, or timeout at or before the purchase deadline.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { freeFrom } from '../helpers/start-answers.mjs';
 import { assertHeld, assertUnsent, BOTH, coded, KEPT, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
@@ -13,7 +14,7 @@ test('an anchor page that ends because the client left, the page closed or it co
     const run = await runStart(t, options);
     assertHeld(run, { code: 'buyer_operation_refused', writeState: null });
     assert.deepEqual([run.view.outcome.class, run.operation.status, PAID(run.world), sentOf(run.effects)], ['unknown', 'agreement_pending', ['bridgeWallet.preparePaidWrite'], NOTHING]);
-    assert.equal(run.view.message, `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${KEPT}`);
+    assert.equal(run.view.message, `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${freeFrom(run.operation.expiresAt)} ${KEPT}`);
   });
 });
 

@@ -10,9 +10,10 @@ export function txSignatureText(answer, hash, activatedChains = new Set()) {
   if (!plain(osDenomination) || !Object.hasOwn(osDenomination, 'activated') || typeof osDenomination.activated !== 'boolean') return null;
   const fork = forks.signatureDomain, chainId = answer.chainId;
   if (Object.hasOwn(forks, 'signatureDomain') && (!object(fork) || typeof fork.activated !== 'boolean')) return null;
+  // A full list remembers no further chain, so an unseen one gets neither form.
+  if (!activatedChains.has(chainId) && activatedChains.size >= 16) return null;
   if (fork?.activated !== true) return activatedChains.has(chainId) ? null : hash;
   if (!Number.isSafeInteger(chainId) || chainId < 0) return null;
-  if (!activatedChains.has(chainId)) activatedChains.add(chainId);
-  if (activatedChains.size > 16) activatedChains.delete(activatedChains.values().next().value);
+  activatedChains.add(chainId);
   return `demos-tx:v1:${chainId}:${hash}`;
 }

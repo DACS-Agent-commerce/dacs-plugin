@@ -60,6 +60,9 @@ function fetchState(delivery, args) {
   } catch { return 'unreadable'; }
 }
 
+// Whether a check of the purchase can still read the proof that its fetched request is spent: the delivery's own rule for a try.
+const canBeProven = (delivery, operationId) => Boolean(delivery.unsignedRequest?.(operationId));
+
 function payLaneState(signedLane, operationId) {
   if (!signedLane) return null;
   try { return signedLane({ operationId, kind: 'pay' }); }
@@ -96,8 +99,8 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
 /**
  * Ends one purchase whose request no wallet fetched, in one write transaction, so a signature, a stored request or a fetch of the
  * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, `expired`, or
- * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what
- * the purchase's own store throws.
+ * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. For a fetched request
+ * `provable` says whether a check can still prove it spent. Throws only what the purchase's own store throws.
  */
 export function endAgreement({ db, ops, delivery, signedLane = null, accountId, operationId, why, now }) {
   return transaction(db, () => {
@@ -107,7 +110,8 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
     if (!operation || isAnchored(operation) || !(pending || ENDED.has(operation.status))) return answer('not-pending');
     if (signedLane && payLaneState(signedLane, operationId) !== 'unsigned') return answer('record-unreadable', 'agreement');
     const fetched = fetchState(delivery, { accountId, operationId });
-    if (fetched === 'fetched' || fetched === 'unreadable') return answer(fetched === 'fetched' ? 'already-started' : 'record-unreadable', 'agreement');
+    if (fetched === 'fetched') return { ...answer('already-started', 'agreement'), provable: canBeProven(delivery, operationId) };
+    if (fetched === 'unreadable') return answer('record-unreadable', 'agreement');
     if (!pending) return fetched === 'retired' ? { ...answer('ended', 'agreement'), retired: true } : answer('ended');
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'fetched' || (why === 'expired' && !elapsed(operation, now))) return answer('not-pending');
@@ -143,7 +147,7 @@ export function endRetired({ ops, signedLane, accountId, operationId, now }) {
 export async function releaseUnsentAgreement({ act, end, retireFetched = async () => false, delivery, ops, accountId, wallet, now, pathHeld, stopped }) {
   if (pathHeld()) return null;
   let unread = null, purchaseId = null;
-  const tell = state => Object.freeze({ state, purchaseId });
+  const tell = state => Object.freeze({ state: state === 'may-have-been-sent' && !canBeProven(delivery, purchaseId) ? 'stays-locked' : state, purchaseId });
   try {
     for (const { operation } of plannedPurchases({ ops, accountId, wallet })) {
       if (isAnchored(operation)) return unread;

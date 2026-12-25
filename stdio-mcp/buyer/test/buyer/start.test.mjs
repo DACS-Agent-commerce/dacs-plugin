@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { assertHeld, BOTH, coded, finished, KEPT, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, createStartWorld, DEM, PRICE_OS, SELLER, settle } from '../helpers/start-world.mjs';
+import { unclaimedText } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS, readAnchorReservedWriteId } = await import('@kynesyslabs/dacs-client');
@@ -58,7 +59,7 @@ test('a missing or invalid saved anchor ID refuses with purchase_reservation_unb
       return operation;
     } } }), before(world) { world.on(ORDER[1], async run => { const saved = await run(); isChanged = true; return saved; });
       world.on('journal.withLock', run => run().catch(error => { refused ??= error; throw error; })); } });
-    assert.deepEqual([refused?.code, refused?.cause?.code, run.answer.code, run.view?.outcome.code, run.view?.next, run.view?.message], ['purchase_reservation_unbound', cause, null, 'purchase_reservation_unbound', 'none', KEPT]);
+    assert.deepEqual([refused?.code, refused?.cause?.code, run.answer.code, run.view?.outcome.code, run.view?.next, run.view?.message], ['purchase_reservation_unbound', cause, null, 'purchase_reservation_unbound', 'none', unclaimedText(run.operation.expiresAt)]);
     assert.deepEqual([ran(run.world), run.saved.held, run.operation.status], [{ [ORDER[0]]: 1, [ORDER[1]]: 1, [ORDER[2]]: 1 }, BOTH, 'agreement_pending']);
     assertUntouched(run);
   });
@@ -140,7 +141,7 @@ test('Start signs the saved begin proof, delegation, identity presentation and A
   });
   await t.test('without a recorded Approval 1', async t => {
     const run = await runStart(t, { before(world) { world.on('guard.recordApproval1', async () => ({ revision: 1 })); } });
-    assert.deepEqual([run.answer.code, run.view?.outcome.class, run.view?.outcome.code, run.view?.next, run.view?.message, run.saved.held], [null, 'unknown', 'approval_binding_missing', 'none', KEPT, BOTH]);
+    assert.deepEqual([run.answer.code, run.view?.outcome.class, run.view?.outcome.code, run.view?.next, run.view?.message, run.saved.held], [null, 'unknown', 'approval_binding_missing', 'none', unclaimedText(run.operation.expiresAt), BOTH]);
     assert.deepEqual([run.effects.messages, run.effects.sellerRequests, sentOf(run.effects)], [0, 0, NOTHING]);
   });
 });

@@ -333,6 +333,33 @@ test('a send whose answer is too large, malformed, oversized in a list or not an
   }
 });
 
+test('a broadcast reply that omits or mismatches the sent hash stays unknown as bounded_shape, and a matching reply is accepted', limited, async (t) => {
+  const other = 'b'.repeat(64);
+  for (const kind of KINDS) {
+    for (const [label, body] of [['bare result 200', { result: 200 }], ['other hash', { result: 200, response: { hash: other } }]]) {
+      const w = await transactionWallet(t, kind);
+      const received = await receiver(t, w, { broadcastTx: ({ reply }) => reply(200, {}, JSON.stringify(body)) });
+      const answer = await w.send();
+      checkUnknown(w, answer, 'broadcastTx');
+      assert.equal(w.rows().at(-1).cause.code, 'bounded_shape', `${kind} ${label}`);
+      assert.equal(received.filter((request) => request.extra === 'broadcastTx').length, 1, `${kind} ${label}`);
+      assert.equal(w.inputs.length, 1, `${kind} ${label}`);
+      assert.equal((await w.send()).error.code, 'outcome_unknown', `${kind} ${label}`);
+      assert.equal(received.filter((request) => request.extra === 'broadcastTx').length, 1, `${kind} ${label}`);
+      assert.equal(w.inputs.length, 1, `${kind} ${label}`);
+      await checkWalletFree(w);
+      w.restore();
+    }
+    const w = await transactionWallet(t, kind);
+    const received = await receiver(t, w, {});
+    const answer = await w.send();
+    assert.equal(answer.success, true, JSON.stringify(answer.error));
+    assert.equal(answer.data.status, 'broadcast_accepted');
+    assert.equal(received.filter((request) => request.extra === 'broadcastTx').length, 1);
+    w.restore();
+  }
+});
+
 test('the reply to the largest Agreement CREATE the wallet supports is read whole, and an ordinary one fits the relay\'s request limit', limited, async (t) => {
   for (const largest of [true, false]) {
     const w = await transactionWallet(t, 'create', { largest });

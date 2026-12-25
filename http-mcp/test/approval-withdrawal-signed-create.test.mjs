@@ -24,6 +24,7 @@ const MAY_BE_WRITTEN = 'The order record may still be written and cost its stora
 const ONLY_LOCKED = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
 const STAYS_LOCKED = `${ONLY_LOCKED} If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.`;
 const NOT_FETCHED = 'This purchase cannot go on. No wallet fetched its request. Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.';
+const NUMBER_USED = 'Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
 const EXPECTED_NOTE =`${MAY_BE_WRITTEN} ${STAYS_LOCKED}`;
 const count =(db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
 async function withdrawViaRoute(t, s, delivery = s.w.delivery, more = {}) {
@@ -54,7 +55,7 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     const s = await signedWorld(t), f = await createFlow(s);
     assert.equal(s.w.db.prepare('SELECT lane_stage FROM signed_relay_grants').get().lane_stage, 'unsigned');
     const withdrawn = await withdrawViaRoute(t, s);
-    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: STAYS_LOCKED }]);
+    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: `${STAYS_LOCKED} ${NUMBER_USED}` }]);
     // The relay answers with its own code, and its log names the cause.
     for (const [phase, step] of [['bind', () => f.steps.bind()], ['confirmTx', () => f.steps.confirm(f.tx)]]) {
       const refused = await step();
@@ -65,13 +66,13 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     assert.deepEqual([s.w.db.prepare('SELECT lane_stage FROM signed_relay_grants').get().lane_stage, s.node.confirms.length, s.node.broadcasts.length], ['unsigned', 0, 0]);
   });
 
-  await t.test('directly after bind (before signature): every later step is refused, so the note only says that the wallet stays locked', async (t) => {
+  await t.test('directly after bind (before signature): every later step is refused, so the note names only another transaction as the way out', async (t) => {
     const s = await signedWorld(t), f = await createFlow(s);
     const bound = await f.steps.bind();
     assert.equal(bound.status, 200);
     assert.equal(s.w.db.prepare('SELECT lane_stage FROM signed_relay_grants').get().lane_stage, 'signed');
     const withdrawn = await withdrawViaRoute(t, s);
-    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: ONLY_LOCKED }]);
+    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: `${ONLY_LOCKED} ${NUMBER_USED}` }]);
     const answer = { result: 200, response: { data: { valid: true, message: 'accepted', gas_operation: null, transaction: f.tx } } };
     for (const step of [() => f.steps.signature(bound.body.binding), () => f.steps.bind(), () => f.steps.confirm(f.tx), () => f.steps.claim('a'.repeat(32), f.tx.hash), () => f.steps.broadcast(answer)]) assert.equal((await step()).status, 403);
     assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);

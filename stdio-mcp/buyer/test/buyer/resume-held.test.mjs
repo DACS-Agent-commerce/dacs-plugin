@@ -1,0 +1,17 @@
+// With the shipped activation a purchase is not continued, and nothing of it is read.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
+const { createPayDriver } = await import('../../src/engine-pay.mjs');
+
+test('resume is refused with the shipped activation before any port is used', async () => {
+  const used = [], port = name => new Proxy({}, { get: (_target, member) => (...args) => { used.push([name, member, args]); throw new Error(`${name}.${String(member)}`); } });
+  const names = ['service', 'protocol', 'readers', 'savedPurchases', 'lane', 'guard', 'gates', 'journal', 'page', 'clock', 'resuming'];
+  const calls = ['runStepFrame', 'resumeStartStage', 'mapPurchaseView', 'outcomeOf', 'countsToday'];
+  const driver = createPayDriver({ ...Object.fromEntries(names.map(name => [name, port(name)])), ...Object.fromEntries(calls.map(name => [name, () => { used.push([name]); throw new Error(name); }])) });
+  assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
+  await assert.rejects(driver.resume({ purchaseId: 'pur_0123456789abcdef' }), { code: 'funded_purchase_unavailable' });
+  await assert.rejects(driver.resume({ purchaseId: 'x' }), { code: 'purchase_id_invalid' });
+  assert.deepEqual(used, []);
+});

@@ -21,6 +21,8 @@ import { BLOCK_ONE_HASH } from '../helpers/block-one.mjs';
 import { signEnrollmentAnswer, trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
 import { runEntry } from '../helpers/entry-child.mjs';
 import { createProductionOpenerWorld, entry as openerEntry, stepWallet } from '../helpers/production-opener-world.mjs';
+import { EIGHT_DEM, withSignedCreate } from '../helpers/saved-create.mjs';
+import { PURCHASE } from '../helpers/wallet-for-world.mjs';
 
 const origin = 'https://directory.invalid', rpcUrl = 'https://rpc.invalid/', approvalOrigin = 'https://buyer.invalid';
 const foreign = '9'.repeat(64);
@@ -542,6 +544,63 @@ test('only the current step can use its wallet for an anchor', async t => {
   assert.throws(() => bridge.getPublicAccount(), expectedRefusal('getPublicAccount'));
   assert.equal(world.counts().signatures, 0);
   assert.equal(world.counts().broadcasts, 0);
+});
+
+const PRICE_OS = '50000000000', ONE_MORE_OS = '50000000001', LEFT_OS = '10000000000';
+/** A new world for a payment of 50 DEM after a CREATE of 8 DEM. The product's own calculation gives the fee limits of the step. */
+const dearWorld = t => createProductionOpenerWorld(t, { inputs: { stepFeeCeilings }, saved: { priceOs: BigInt(PRICE_OS), savedAs: operation => withSignedCreate(operation, EIGHT_DEM) } });
+
+/** Send a payment that is open and prepared, as the payment step does: record, permit, and in one pass claim, last check and request. */
+async function sendPrepared({ guard }, owner, { wallet, names, material, originalRequest }, { prepared, content }) {
+  await guard.recordPreparedWrite(owner, { ...names, content, material, originalRequest });
+  const paidApproval = await wallet.authorizePaidWrite(prepared, content);
+  return wallet.runStep(async () => {
+    await guard.claimPreparedWrite(owner, names);
+    guard.finalCheck({ phase: 'sign' });
+    return wallet.request(originalRequest, { paidApproval });
+  });
+}
+
+test('a payment priced above the fee limit is sent once', async t => {
+  const world = await dearWorld(t), { LIMIT: feeCeilingOs, node } = world;
+  assert.equal(feeCeilingOs, LEFT_OS, 'the CREATE of 8 DEM left 10 of the 18 DEM');
+  await world.runLocked(async owner => {
+    const paid = await world.payStep(owner, { last: 'open' }), { wallet, material, originalRequest } = paid;
+    assert.deepEqual(Object.keys(wallet).sort(), ['authorizePaidWrite', 'close', 'preparePaidWrite', 'request', 'runStep']);
+    const ready = await wallet.preparePaidWrite(originalRequest, { feeCeilingOs }), { content: shown } = ready.content;
+    const answer = await sendPrepared(world, owner, paid, ready);
+    assert.equal(answer.success, true, JSON.stringify(answer.error));
+    assert.deepEqual([material.feeCeilingOs, shown.feeCeilingOs, shown.amountOs], [LEFT_OS, LEFT_OS, PRICE_OS]);
+    assert.deepEqual(world.counts(), { opened: 1, signatures: 1, confirms: 1, broadcasts: 1 });
+    const [{ response: { data: { transaction: { content: { to, amount } } } } }] = node.applied;
+    assert.deepEqual([to, String(amount), node.applied.length], [world.readOperation(PURCHASE).payee, PRICE_OS, 1], 'the node took the approved payment');
+    assert.deepEqual([openerEntry.calls[0].feeCeilingOs, openerEntry.passes[0].feeCeilingOs], [LEFT_OS, LEFT_OS]);
+    assert.deepEqual([world.slot(owner).write, world.slot(owner).entry], ['issued', 'issued']);
+  });
+});
+
+test('a price one unit too high is refused although the fees fit', async t => {
+  // Every field of the payment that names the amount, or every one that names the receiver, changes together. The approval stays.
+  for (const [name, change] of Object.entries({ amount: { amountOs: ONE_MORE_OS }, receiver: { to: OTHER_PAYEE }, control: {} })) {
+    const world = await dearWorld(t), { LIMIT: feeCeilingOs, guard } = world, { payee } = world.readOperation(PURCHASE), { amountOs = PRICE_OS, to = payee } = change;
+    await world.runLocked(async owner => {
+      const paid = await world.payStep(owner, { last: 'open', ...change }), { wallet, names, material, originalRequest } = paid;
+      const ready = await wallet.preparePaidWrite(originalRequest, { feeCeilingOs }), { content: shown } = ready.content, [{ content: { data: [, { args }], ...transfer } }] = originalRequest.params;
+      assert.deepEqual([transfer.amount, args[1], shown.amountOs, material.transactionSummary.amountOs], Array(4).fill(amountOs), name);
+      assert.deepEqual([transfer.to, args[0], shown.to, material.transactionSummary.to], Array(4).fill(to), name);
+      const feesOs = BigInt(shown.debit.totalOs) - BigInt(amountOs);
+      assert.ok(shown.feeCeilingOs === LEFT_OS && material.feeCeilingOs === LEFT_OS && feesOs > 0n && feesOs <= BigInt(LEFT_OS), `${name}: the fees fit into what is left`);
+      const saved = JSON.stringify(await world.journal.read());
+      if (name === 'control') {
+        assert.equal((await sendPrepared(world, owner, paid, ready)).success, true, 'the control: the approved payment is sent');
+        assert.deepEqual(world.counts(), { opened: 1, signatures: 1, confirms: 1, broadcasts: 1 });
+        return;
+      }
+      await assert.rejects(async () => guard.recordPreparedWrite(owner, { ...names, content: ready.content, material, originalRequest }), { code: 'approval_material_invalid' }, name);
+      assert.equal(JSON.stringify(await world.journal.read()), saved, `${name}: nothing is recorded`);
+      assert.deepEqual(world.counts(), { opened: 1, signatures: 0, confirms: 0, broadcasts: 0 }, name);
+    });
+  }
 });
 
 test('a purchase over plain HTTP refuses before anything is opened', async t => {

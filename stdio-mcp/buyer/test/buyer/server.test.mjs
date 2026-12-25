@@ -175,8 +175,10 @@ test('a wrong, missing or unknown field in a buy request is refused by name with
   assert.equal(tools.find(({ name }) => name === 'dacs_buy').description,
     'Rehearse a purchase with separate local approvals for Start and Pay. '
     + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the purchase of that Listing that was started without new_purchase. '
-    + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false.');
-  for (const { name, description } of tools) assert.doesNotMatch(description, /continu|resum/i, name);
+    + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
+    + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.');
+  // No other tool speaks of continuing.
+  for (const { name, description } of tools) if (name !== 'dacs_buy') assert.doesNotMatch(description, /continu|resum/i, name);
 });
 
 test('a repeat through the registered buy returns the first purchase, and a full record or a refused text answers in plain words', async t => {

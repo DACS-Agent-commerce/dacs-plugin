@@ -1150,7 +1150,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   /**
    * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent, and then
-   * frees its wallet. A plain view (`expired`) reads no chain. Resolves `{ ended, walletRelease }`, the release being null when there
+   * frees its wallet. A plain view (`expired`) reads no chain itself; the release of the wallet can try another fetched request of it. Resolves `{ ended, walletRelease }`, the release being null when there
    * was none to make. It opens no session of its own, and rejects with the refusal of a purchase action before it writes.
    */
   async function endPurchase({ accountId, operationId, why }) {

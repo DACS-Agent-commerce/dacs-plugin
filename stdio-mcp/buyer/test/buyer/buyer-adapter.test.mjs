@@ -302,8 +302,8 @@ test('the buyer never creates, stores or uses a session key', async t => {
     assert.deepEqual([found, effects], [[], 0]);
     codes.push(...rest.codes);
   }
-  // The registered tool shows the closed code in place of the internal one.
-  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
+  // The registered tool shows the closed code in place of the internal one. Continuing the purchase by its ID shows it and refuses nothing.
+  assert.deepEqual(codes, ['start_reached', null, 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
   for (const name of readdirSync(new URL('../../src/', import.meta.url))) assert.doesNotMatch(source(name), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/, name);
   // A wallet reaches the buyer only through its port.
   for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /wallet(-seam)?\.mjs/, name);
@@ -404,10 +404,10 @@ test('a repeat of an existing purchase returns it even after its Listing is with
   assert.deepEqual([foreign, foreignListings], ['listing_not_transactable', 1]);
 });
 
-test('buy goes from Approval 1 to the first locked step of the start before any reservation, wallet or seller request, and resume refuses resume_unbuilt before any read', async t => {
+test('buy goes from Approval 1 to the first locked step of the start before any reservation, wallet or seller request, and continuing it by its ID stops at that step too', async t => {
   const { effects, resumed, view, stage, approvals } = await only(t, 'seam');
   assert.equal(effects, 0);
-  assert.deepEqual([resumed.code, resumed.touched], ['resume_unbuilt', {}]);
+  assert.deepEqual([resumed.code, resumed.touched, resumed.view], [null, {}, { ...view, class: 'refused', code: 'start_reached' }]);
   assert.deepEqual([view, stage, approvals], [{ purchaseId: view.purchaseId, status: 'agreement_pending', ...IN_PROGRESS }, 'identity', { 1: 'open', 2: 'none' }]);
 });
 
@@ -446,7 +446,7 @@ test('diagnostics reports availability, activation, wallet mode and stop on ever
   const inputs = { ...unboundPurchasePorts(), async getListing() {}, page: {}, terminal: {}, guards: { effectsStopped: () => false, effectsStoppedReason: () => null }, mode: 'keystore', clock: { now: () => 0 } };
   assert.deepEqual(createBuyerAdapter(inputs).diagnostics(), { ...on, fundedPurchaseAvailable: false, activation: 'held' });
   // A missing input stops the start of the buyer, and not a purchase later on.
-  for (const name of ['getListing', 'walletFor', 'assertPayeeAllowed', 'readers', 'ledger', 'journal', 'service', 'anchorPermit', 'savedPurchases', 'binding', 'purchasesOf']) assert.throws(() => createBuyerAdapter({ ...inputs, [name]: undefined }), { code: HELD }, name);
+  for (const name of ['getListing', 'walletFor', 'assertPayeeAllowed', 'readers', 'ledger', 'journal', 'service', 'anchorPermit', 'savedPurchases', 'binding', 'purchasesOf', 'isSellerAdmitted']) assert.throws(() => createBuyerAdapter({ ...inputs, [name]: undefined }), { code: HELD }, name);
   assert.throws(() => createBuyerAdapter({ ...inputs, ledger: { reserve() {} } }), { code: HELD }, 'a ledger that cannot compare');
 });
 
@@ -489,6 +489,19 @@ test('a purchase whose fees and storage could pass the limit is refused before a
   });
   assert.deepEqual(said, { result: { code: 'purchase_charge_cap', message: plainRefusal('purchase_charge_cap') }, isError: true });
   assert.deepEqual(found, { isSame: true, code: 'purchase_in_progress', touched: { byKey: 1 } });
+});
+
+test('a new purchase is prepared only after a clear yes about its seller, and each other answer has its own refusal', async t => {
+  const { rows, said, given, listing, isEnded, found } = await only(t, 'admission'), read = { listing: 1, verifier: 1 };
+  const refused = (code, details) => ({ code, ...details && { details }, touched: read, effects: 0 }), none = 'seller_not_admitted', unread = 'seller_check_unavailable', stopped = 'writes_stopped';
+  assert.deepEqual(rows, {
+    listed: { ...refused('start_reached'), touched: CREATED }, 'not listed': refused(none), 'no answer': refused(unread), 'another value': refused(unread), 'a list': refused(unread), 'a failed read': refused(unread),
+    'a reader that throws at once': refused(unread), 'a closed factory': refused('purchase_composition_closed'), 'a stop during the read': refused(stopped, { reason: 'kill' }), 'a stop before the answer': refused(stopped, { reason: 'plugin_held' }),
+  });
+  assert.equal(isEnded, true, 'a stop ends the read');
+  assert.deepEqual(given, Object.keys(rows).map(() => listing), 'each purchase asks once, about the Listing that was just checked');
+  assert.deepEqual(said, Object.fromEntries([['not listed', none], ['unread', unread]].map(([name, code]) => [name, { result: { code, message: plainRefusal(code) }, isError: true }])));
+  assert.deepEqual(found, { isSame: true, touched: { byKey: 1 } });
 });
 
 test('the two tool calls pass the agreed arguments and return only a view or a closed refusal', async () => {

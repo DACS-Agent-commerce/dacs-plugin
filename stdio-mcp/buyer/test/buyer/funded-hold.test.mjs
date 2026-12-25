@@ -34,13 +34,12 @@ test('funded Start and Pay are shut and every purchase input check holds', async
     'wallet purchase': () => wallet.purchase(),
     'buy': () => buyer.buy({...LISTING, newPurchase: false}),
     'new buy': () => buyer.buy({...LISTING, newPurchase: true}),
+    'resume': () => buyer.resume({purchaseId: 'pur_' + 'a'.repeat(16)}),
   };
   const open = [];
   for (const [name, action] of Object.entries(ways)) {
     if (!await refusal(action, 'funded_purchase_unavailable')) open.push(name);
   }
-  // The later steps of a saved purchase are not built.
-  if (!await refusal(() => buyer.resume({purchaseId: 'missing'}), 'resume_unbuilt')) open.push('resume');
 
   const intent = makeIntent(terms, {data: {agreement: 'agreement', jobId: 'job', signature: 'first'}});
   captureIntent(intent, transport);

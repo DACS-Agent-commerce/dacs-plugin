@@ -342,6 +342,8 @@ test('broadcastTaken accepts real node and loopback answers and refuses extra.tx
     { result: 200, response: null, extra: { txHash: hash, disposition: 'mempool', published: true } },
   ]) assert.equal(broadcastTaken(accepted, hash), true, JSON.stringify(accepted));
   for (const refused of [
+    { result: 200 },
+    { result: 200, response: { hash: other } },
     { result: 200, response: { hash }, extra: { txHash: other } },
     { result: 200, response: null, extra: { txHash: hash } },
     { result: 200, response: null, extra: { hash } },

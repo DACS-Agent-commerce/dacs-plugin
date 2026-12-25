@@ -11,7 +11,8 @@ import { RECHECK_BOUNDS } from './restart-readback.mjs';
 /**
  * Resolves the proof that `request` can never be included, or null. `nonce` names an included transaction that `wallet` signed with
  * the request's own account number and that is not the request; `absence` names the block at which the request's address was read as
- * empty, that transaction's block or a later one. `source` is a keyless purchase source of the request's own chain. Never rejects.
+ * empty, that transaction's block or a later one. The transaction counts once its status names the block that committed its result and
+ * its body, read after that, is confirmed in the same block. `source` is a keyless purchase source of the request's own chain. Never rejects.
  */
 export async function proveRequestSpent({ source, request, wallet, signal }) {
   try {
@@ -20,12 +21,14 @@ export async function proveRequestSpent({ source, request, wallet, signal }) {
     // The history of the wallet, whatever kind its transactions have. It only names the one to read.
     const { status, hash } = await source.chainReader().findTransferAtNonce(wallet, nonce, { signal });
     if (status !== 'found') return null;
+    // The status is read first, so that the body below is the one after the result of its block was committed.
+    const result = await readNode(source, 'getTransactionStatus', { hash }, signal);
     const { content, signature, blockNumber, ...body } = await readNode(source, 'getTxByHash', { hash }, signal);
     const networkInfo = await readNode(source, 'getNetworkInfo', {}, signal);
     if (body.hash !== hash || body.status !== 'confirmed' || content.from !== wallet || (content.from_ed25519_address ?? wallet) !== wallet
       || String(content.nonce) !== String(nonce) || content.to === storageAddress || canonicalize(content.data) === canonicalize(planned.data)
       || signature.type !== 'ed25519' || verifyDemosTransactionSignature({ networkInfo, hash, signature: signature.data, publicKey: wallet }) !== 'valid'
-      || resultRecorded(await readNode(source, 'getTransactionStatus', { hash }, signal), blockNumber) !== true) return null;
+      || resultRecorded(result, blockNumber) !== true || !Object.hasOwn(result, 'resultCommittedInBlock')) return null;
     const { asOfBlock, proofs } = await readNode(source, 'getStorageProof', { storageAddresses: [storageAddress] }, signal);
     if (!Number.isSafeInteger(asOfBlock) || asOfBlock < blockNumber || proofs.length !== 1 || proofs[0].storageAddress !== storageAddress || proofs[0].record !== null) return null;
     return { nonce: { planned: nonce, transaction: { hash, blockNumber } }, absence: { storageAddress, blockNumber: asOfBlock } };
@@ -38,8 +41,10 @@ const hasSignedCopy = (entries, { logicalAddress, transaction: { content: { to }
 
 /**
  * Returns `readRequestProof(operationId)`, the proof above for the saved request of a purchase or null, and `retireFetched(operationId)`,
- * which resolves true once the purchase is over on that proof. One read of a purchase runs at a time, and after each the next one waits
- * as a re-check after a restart does. While `stopped()` is true nothing is read or saved. `openSource` opens a source that is closed again.
+ * which resolves true once the purchase is over on that proof. The retire route asks for the first. The second runs at a No, a check and
+ * a sign step of the purchase, and at every release of its wallet: a cancel in the chat, the next purchase, and the end or a view of another
+ * purchase that ended unpaid. In one server one read of a purchase runs at a time, and after each the next one waits as a re-check after a
+ * restart does. While `stopped()` is true nothing is read or saved. `openSource` opens a source that is closed again.
  */
 export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, openSource, stopped, now }) {
   const running = new Map(), limits = new Map(), { limit, basePauseMs, maxPauseMs } = RECHECK_BOUNDS;

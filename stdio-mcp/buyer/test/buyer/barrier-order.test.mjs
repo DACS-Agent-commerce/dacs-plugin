@@ -190,7 +190,7 @@ describe('order and Start barrier checks', () => {
     const reserved = world.reserved();
     const repeat = read(await call('dacs_buy', world.request));
     assert.equal(codeOf(repeat), 'writes_stopped');
-    assert.equal((await call('dacs_buy', { purchaseId })).isError, true);
+    assert.equal(codeOf(read(await call('dacs_buy', { purchaseId }))), 'writes_stopped');
     assert.deepEqual([effectsOf(world), world.links.length, world.reserved()], [left[1], links, reserved]);
     await world.closeServer();
 
@@ -276,7 +276,7 @@ describe('order and Start barrier checks', () => {
     for (let round = 0; round < 2; round++) {
       const again = read(await call('dacs_buy', world.request));
       assert.equal(codeOf(again), UNKNOWN);
-      assert.equal((await call('dacs_buy', { purchaseId })).isError, true);
+      assert.equal(codeOf(read(await call('dacs_buy', { purchaseId }))), UNKNOWN);
     }
     await later();
     assert.deepEqual([effectsOf(world), world.links.length, world.reserved()], [left[1], links, reserved]);

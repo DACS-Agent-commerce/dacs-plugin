@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { ownKeystoreLock, walletInUse } from './config.js';
+import { hasOneName, keystoreLinked, ownKeystoreLock, walletInUse } from './config.js';
 
 const reason = (e: unknown): string => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
 
@@ -30,12 +30,14 @@ function removeIf(path: string, isOwn: () => boolean): void {
 
 /** Makes and saves the lock file, or throws before anything is signed. */
 function take(keystorePath: string): { path: string; content: string } {
-  let path: string;
+  let keystore: string;
   try {
-    path = `${realpathSync(keystorePath)}.purchase-lock`;
+    keystore = realpathSync(keystorePath);
   } catch (cause) {
     throw new Error(`cannot resolve the keystore path (${reason(cause)}); nothing was signed`, { cause });
   }
+  if (!hasOneName(keystore)) throw new Error(keystoreLinked(keystore));
+  const path = `${keystore}.purchase-lock`;
   // The pid is a hint for the person who looks at the file. It never decides whether the lock still holds.
   const content = JSON.stringify({ server: 'demos-mcp', since: new Date().toISOString(), pid: process.pid, token: randomUUID() });
   let fd: number;

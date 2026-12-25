@@ -24,6 +24,23 @@ export const PURCHASE_FINISHED_STATUSES = Object.freeze(['settled_verified', 'pa
   'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 /** The statuses of a payment that may be out and has no result yet. With these the client's recheck only reads, until the payment is proven. */
 export const PAYMENT_OUT = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
+/** The causes that the client saves when a stop on this computer ends its work on a purchase. */
+export const HOST_STOPS = Object.freeze(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
+/** The stages of a proven payment before a result of the seller is saved, and the route of the question for it. */
+const UNANSWERED = ['seller-committed', 'payment-observed'], PAYMENT_ROUTE = '/dacs/v1/payments';
+/**
+ * The mark `{id, cause}` of a stop on this computer that held back the delivery of a paid purchase, or null. It stays until the seller's answer is
+ * saved, a result or a signed refusal. The client drops its own mark right before it asks the seller, so after a question without an answer only
+ * the history still has it, without an `id`. A suspension with another cause is not lifted here, and it takes the place of an earlier stop.
+ * `readHistory()` is called only when the client has no mark.
+ */
+export function stoppedDelivery(operation, readHistory) {
+  const {stage, sellerSuspension, delegatedCommandHandoffs} = operation?.state?.protocol ?? {};
+  if (operation?.status !== 'settled_verified' || !UNANSWERED.includes(stage)) return null;
+  const isRefused = () => Object.values(delegatedCommandHandoffs ?? {}).some(({route, refusal}) => route === PAYMENT_ROUTE && refusal);
+  const {id = null, cause} = sellerSuspension ?? (isRefused() ? null : readHistory()?.findLast(({type}) => type === 'seller_suspended')?.data) ?? {};
+  return HOST_STOPS.includes(cause) ? {id, cause} : null;
+}
 /** Every member of the client's service whose use of a handoff value after 24 hours was reviewed. */
 export const PURCHASE_SERVICE_MEMBERS = Object.freeze(['prepare', 'status', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
   'nativePaymentLaneRead', 'reportWalletResult', 'verifyDeal', 'verifyDealPassive', 'cancel', 'retireUnsentAgreementPlan', 'portalOperation', 'portalEvidence',
@@ -243,7 +260,8 @@ function readHandoffSecret(db) {
 
 /** Build the client's purchase service and its protocol factory on an open store, which stays the caller's to close. `readers` need no
  * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. `purchasesOf({listingId, version, seller})`
- * answers `{id, status, expiresAt}` of each saved purchase of one Listing, the oldest first. Throws TypeError('stop_seam_invalid') first,
+ * answers `{id, status, expiresAt}` of each saved purchase of one Listing, the oldest first, and `openStarts()` the same of each purchase
+ * whose Start has not finished and whose time is not over. Throws TypeError('stop_seam_invalid') first,
  * then purchase_store_option_invalid with the `option`, the refusal of a missing handoff secret, or the client's own construction errors. */
 export function buildPurchaseService({db, store, coordinates, admission, wallet, origin, stopped, chain, verifier, service: listingService,
   config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs} = {}) {
@@ -263,7 +281,9 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   const ofListing = `SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
     AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
   const purchasesOf = ({listingId, version, seller}) => db.prepare(ofListing).all(accountId, listingId, version, seller);
-  return Object.freeze({service, protocol, accountId, purchasesOf, readers: Object.freeze({
+  const ofOpenStarts = "SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND status = 'agreement_pending' AND expires_at > ? ORDER BY rowid";
+  const openStarts = () => db.prepare(ofOpenStarts).all(accountId, new Date(now()).toISOString());
+  return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, readers: Object.freeze({
     operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
     operationByKey(key) {
       if (!isText(key)) throw refusal('buy_input_invalid');
