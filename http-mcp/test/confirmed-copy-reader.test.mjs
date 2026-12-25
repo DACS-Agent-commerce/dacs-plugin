@@ -213,3 +213,18 @@ test('a negative zero is neither an amount nor a projected zero', () => {
   assert.equal(executedPaymentMatches({ amount: 0 }, { amount: '0' }, 'e'.repeat(64)), true);
   assert.equal(executedPaymentMatches({ amount: -0 }, { amount: '0' }, 'e'.repeat(64)), false);
 });
+
+test('a list does not match an object, and an own __proto__ member is compared as a key on each side', () => {
+  const hash = 'e'.repeat(64), withProto = (value) => JSON.parse(`{"__proto__":${JSON.stringify(value)}}`);
+  assert.equal(Object.hasOwn(withProto(1), '__proto__'), true);
+  assert.equal(executedPaymentMatches(['a'], { 0: 'a' }, hash), false);
+  assert.equal(executedPaymentMatches({ 0: 'a' }, ['a'], hash), false);
+  assert.equal(executedPaymentMatches([], {}, hash), false);
+  assert.equal(executedPaymentMatches({}, [], hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), {}, hash), false);
+  assert.equal(executedPaymentMatches({}, withProto(1), hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), { a: 1 }, hash), false);
+  assert.equal(executedPaymentMatches({ a: 1 }, withProto(1), hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), withProto(2), hash), false);
+  assert.equal(executedPaymentMatches(withProto(1), withProto(1), hash), true);
+});
