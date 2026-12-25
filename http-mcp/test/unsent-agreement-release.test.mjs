@@ -73,8 +73,8 @@ test('a purchase that expired while nobody looked and a rejected one are freed b
 test('no sentence about a wallet that stays locked sends the buyer to another wallet', () => {
   const ended = ['already-started', 'record-unreadable'].flatMap(state => ['start', 'agreement'].map(page => purchaseEndedText({ state, page })));
   const kept = WALLET_RELEASE_STATES.filter(state => state !== 'free').map(state => walletReleaseText({ state, purchaseId: 'pur_TEST' }));
-  assert.equal(kept.length, 7);
-  for (const text of [...ended, ...kept]) assert.doesNotMatch(text, /(?:new|another|different) wallet/i);
+  assert.equal(kept.length, 8);
+  for (const text of [...ended, purchaseEndedText({ state: 'already-started', page: 'agreement', provable: true }), ...kept]) assert.doesNotMatch(text, /(?:new|another|different) wallet/i);
 });
 
 test('a cancel from the chat of a purchase that ran out says what is not known only when a wallet fetched its request', async t => {
@@ -114,7 +114,7 @@ test('an Agreement that was handed to the wallet stays locked, and cancel and pr
   named(await w.cancelTool(buyer, fetched), 'may-have-been-sent', fetched, maySent);
   named(await w.prepareTool(buyer), 'may-have-been-sent', fetched, maySent);
   await w.restart();
-  named(await w.prepareTool(buyer), 'may-have-been-sent', fetched, maySent);
+  named(await w.prepareTool(buyer), 'stays-locked', fetched, maySent);
   assert.equal(await stageOf(fetched), 'handoff-issued');
   assert.equal(w.asked.length, asked, 'the client is not asked about a request the wallet fetched');
 

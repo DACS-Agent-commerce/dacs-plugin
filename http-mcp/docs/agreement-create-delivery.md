@@ -139,6 +139,12 @@ stored browser stage, pass or wallet result, a started retirement, or signed byt
 wallet journal. One try of a purchase runs at a time, and the pause before the next one
 grows from two seconds to one minute. Under the stop file nothing is read or saved.
 
+A purchase that the server holds after a restart is not tried, also when it was cancelled
+before: its wallet stays locked even if another transaction has used the account number.
+The page and the chat name such a transaction as the way out only while the server's own
+records allow a try. Otherwise they say that the wallet stays locked, and a release answers
+`stays-locked` instead of `may-have-been-sent`.
+
 The response gives `retirement.state`. Retirement is refused with `readback_only`
 when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
 the signed relay lane is `signed` or cannot be read, also with purchases off. One signed

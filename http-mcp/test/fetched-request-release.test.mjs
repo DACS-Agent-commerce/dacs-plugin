@@ -12,6 +12,9 @@ const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
 
 const PROVEN = 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
 const keptText = id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`;
+const STAYS = 'The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again.';
+const staysText = id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`;
+const NUMBER_USED = 'Any other transaction from this wallet uses up the account number of that request; after it, check';
 
 async function world(t, options) {
   const w = await releaseWorld(t, { settings: { intentApproval: 'on' }, ...options }), chain = chainOver(w);
@@ -55,6 +58,61 @@ test('a client that takes a retired request frees the wallet, and its next purch
     const next = await fetchedPurchase(w, buyer);
     assert.deepEqual([w.delivered(next).state, w.delivered(purchase).state], ['claimed', 'claimed']);
     assert.notEqual(next.address, purchase.address);
+  });
+});
+
+test('another transaction is named as the way out only where a check of the purchase can read the proof', async t => {
+  const { w, chain } = await world(t, { base: takesRetired }), hash = 'e'.repeat(64), statusOf = ({ operationId }) => w.h.app.db.prepare('SELECT status FROM operations WHERE id = ?').get(operationId).status;
+  const event = (kind, body) => purchase => w.h.app.services.switchOn.delivery.appendEvent({ deliveryId: w.delivered(purchase).delivery_id, kind, body });
+  const cases = {
+    'no record names a signature': () => {},
+    'a lease was given': ({ operationId }) => assert.equal(w.h.app.db.prepare(`UPDATE signed_relay_grants SET lane_stage = 'signed', first_signed_phase = 'bind', signed_at = ?, lease_hash = ?
+      WHERE operation_id = ? AND kind = 'create'`).run(Date.now(), 'a'.repeat(64), operationId).changes, 1),
+    'a browser stage is saved': event('browser-stage', { stage: 'dispatch-started', passId: 'TEST', hash }),
+    'a result is saved': event('result', { state: 'submitted', hash }),
+    'the server started again': () => w.restart(),
+  };
+  for (const [name, set] of Object.entries(cases)) await t.test(name, async () => {
+    const provable = name === 'no record names a signature', buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer), { operationId } = purchase;
+    await set(purchase);
+    wait(w);
+    const onPage = { state: 'already-started', text: provable ? `${STAYS} ${NUMBER_USED} this page again.` : STAYS };
+    assert.deepEqual((await TRIES['a No'](w, buyer, purchase)).ended, onPage);
+    // Its time runs out, so that the same wallet can prepare its next purchase in the chat.
+    w.clock.at = purchase.expiresAt + 1000;
+    assert.deepEqual((await post(w, purchase, 'view')).ended, onPage);
+    const { release, text } = await w.prepareTool(buyer);
+    assert.deepEqual(release, { state: provable ? 'may-have-been-sent' : 'stays-locked', purchaseId: operationId });
+    assert.deepEqual([text.includes(staysText(operationId)), text.includes(NUMBER_USED)], [true, provable], text);
+    // What the text says is what a check then finds.
+    chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
+    wait(w);
+    chain.reads.length = 0;
+    await TRIES['a check'](w, buyer, purchase);
+    assert.deepEqual([chain.reads.includes('getStorageProof'), marks(w, purchase).some(({ state }) => state === 'retired')], [provable, provable]);
+    assert.equal(statusOf(purchase) === 'expired' && (await w.nextPrepare(buyer))?.state === 'free', provable);
+    w.clock.at = null;
+  });
+  await t.test('a cancel in the chat names it too, and the check on the page then frees the wallet', async () => {
+    const buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer), { operationId } = purchase, { release, text } = await w.cancelTool(buyer, purchase);
+    assert.deepEqual([release, statusOf(purchase)], [{ state: 'may-have-been-sent', purchaseId: operationId }, 'cancelled']);
+    assert.ok(text.includes(`${staysText(operationId)} ${NUMBER_USED} that purchase again on its page.`), text);
+    chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
+    wait(w);
+    assert.equal((await TRIES['a check'](w, buyer, purchase)).http, 200);
+    assert.deepEqual([marks(w, purchase).at(-1).state, (await purchase.plan()).stage], ['retired', 'denied-unsigned']);
+  });
+  await t.test('a purchase that the chat cancelled before the server started again is not tried, and the next one names no way out', async () => {
+    const buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer), { operationId } = purchase;
+    await w.cancelTool(buyer, purchase);
+    await w.restart();
+    chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
+    wait(w);
+    chain.reads.length = 0;
+    const { release, text } = await w.prepareTool(buyer);
+    assert.deepEqual([release, text.includes(staysText(operationId)), text.includes(NUMBER_USED)], [{ state: 'stays-locked', purchaseId: operationId }, true, false]);
+    await TRIES['a check'](w, buyer, purchase);
+    assert.deepEqual([chain.reads, marks(w, purchase), statusOf(purchase)], [[], [], 'cancelled']);
   });
 });
 

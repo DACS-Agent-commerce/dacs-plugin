@@ -3,11 +3,13 @@ const REFUSALS = Object.freeze({
   'write-fee-cap': 'The fees, gas and storage of this purchase would pass its limit, or could not be read. Nothing was offered for signing by this step. Try again when the network fee is lower.',
   payment_recovery_uncertain: 'It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.',
 });
-// The way out of a lock whose request may have been signed: the request can only be recorded under its own account number.
+// The way out of a lock whose request may have been signed: the request can only be recorded under its own account number. It is named
+// only where a check of the purchase can read that proof.
 const NUMBER_USED = 'Any other transaction from this wallet uses up the account number of that request;';
 // The outcome of a purchase that keeps its wallet locked is unknown, so none of these sentences sends the buyer to another wallet.
 const RELEASES = Object.freeze({
   'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again. ${NUMBER_USED} after it, check that purchase again on its page.`,
+  'stays-locked': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`,
   'fetched-not-freed': id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
   'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. Do not approve ${id}. Ask again later.`,
   'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
@@ -66,12 +68,12 @@ export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase can
   : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
-export function purchaseEndedText({ state, page, retired = false }) {
+export function purchaseEndedText({ state, page, retired = false, provable = false }) {
   // A wallet had the request, so this says what the chain shows and nothing about a signature.
   if (state === 'ended' && retired) return 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
   if (state === 'ended') return 'No transaction was signed and nothing was paid. This purchase has ended.';
   if (state === 'record-unreadable') return `It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
   if (state !== 'already-started') return null;
   return page === 'start' ? 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.'
-    : `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. ${NUMBER_USED} after it, check this page again.`;
+    : `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again.${provable ? ` ${NUMBER_USED} after it, check this page again.` : ''}`;
 }
