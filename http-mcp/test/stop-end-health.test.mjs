@@ -249,6 +249,22 @@ test('while the marker of an unsaved stop lies in the data folder the stop is no
   assert.deepEqual(guard.status(), ended);
 });
 
+test('a server that can write neither the pause row nor the marker never reports acknowledged: true', (t) => {
+  const w = world(t), missingDir = join(w.root, 'no-such-dir'), marker = join(missingDir, 'KILL.unrecorded');
+  const { db, stop, guard } = w.server({ dataDir: missingDir });
+  seed(db, 'open');
+  stop.on = true;
+  db.exec('PRAGMA query_only = ON');
+  guard.start();
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(guard.status(), { writes: 'stopped', suspension: { acknowledged: false, since: null, purchases: 0 } });
+  // Removing the stop file leaves unrecorded set in memory, so status stays unacknowledged even with no marker on disk.
+  stop.on = false;
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(guard.status(), { writes: 'stopped', suspension: { acknowledged: false, since: null, purchases: 0 } });
+  db.exec('PRAGMA query_only = OFF');
+});
+
 test('/health shows the end of a stop on a server with purchases on, and asks how the page shows a purchase that ran out', async (t) => {
   const w = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
   const buyer = await w.linkBuyer(), kill = join(w.h.config.dataDir, 'KILL');
