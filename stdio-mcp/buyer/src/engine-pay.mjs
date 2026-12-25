@@ -79,6 +79,20 @@ function parseChallenge(raw) {
   return { challenge, message: raw.message, challengeId: raw.challengeId };
 }
 
+/**
+ * Close every approval that is still open of a purchase whose end the caller has proved. A missing one is skipped, and a close that fails
+ * stops neither the next one nor the caller. Resolves true only when none stayed open, so that a later read can repeat it.
+ */
+export async function closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason }) {
+  let records, isAllClosed = true;
+  try { records = journal.approvalView(owner).approvals[purchaseId] ?? {}; } catch { return false; }
+  for (const approval of [1, 2, 'R']) {
+    if (!records[approval] || records[approval].closed) continue;
+    try { await guard.closeBinding(owner, { purchaseId, approval, reason }); } catch { isAllClosed = false; }
+  }
+  return isAllClosed;
+}
+
 /** Create the Pay driver over the adapter's injected ports. */
 export function createPayDriver({
   runStepFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases,
@@ -130,6 +144,7 @@ export function createPayDriver({
     if (STILL_CAN_LAND.includes(after.status)) return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr });
     if (PROVEN_ENDINGS.includes(after.status)) {
       await markPaymentFailed(owner, purchaseId);
+      await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason });
       const view = mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ? undefined : cancelRes }), ending = endingOf(after, readers.history(purchaseId));
       return ending ? withCause(view, reason, countsToday(purchaseId) ? `${ending.text} ${KEPT_AMOUNT_TEXT}` : ending.text) : view;
     }
@@ -150,6 +165,7 @@ export function createPayDriver({
     if (STILL_CAN_LAND.includes(after.status)) return { view: mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr }) };
     if (after.status === 'cancelled' || after.status === 'expired') {
       await markPaymentFailed(owner, purchaseId);
+      await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason });
       return { confirmedCancellation: true, view: ended(mapPurchaseView(after, { historyMark: mark }), capMsg ?? staleMsg) };
     }
     const clientResult = cancelErr ?? (cancelRes?.cancelled === false && after.status === 'payment_uncertain' ? new OperationError('payment_uncertain', 'payment_uncertain') : new OperationError(reason, reason));
@@ -193,6 +209,7 @@ export function createPayDriver({
       walletErrorCode: sendError?.code ?? sendAnswer?.error?.code,
     }));
     if (canCallActive()) lastView = await callSdk(() => service.protocolRecheck({ operationId, token }));
+    if (verifiedView(readers.operation(purchaseId))) await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
     return lastView;
   }
 
