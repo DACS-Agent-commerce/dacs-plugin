@@ -30,7 +30,7 @@
 // The records are in memory only. After a restart a purchase whose seller
 // session had begun gets no new Start here.
 import { randomBytes } from 'node:crypto';
-import { SellerRefusedError } from '@kynesyslabs/dacs-client';
+import { SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../../public/portal/tp1-profile.mjs';
@@ -67,6 +67,9 @@ const unsuspended = (operation) => {
 };
 const malformed = (field) => new OperationError('intent_refused', `malformed request: ${field}`);
 const notConfigured = (part, cause) => new OperationError('not_configured', `this server cannot run the purchase start: ${part} is unavailable`, undefined, { cause });
+const isSignedUnknownSellerStatus = (error) => error instanceof SellerUnavailableError
+  && error.answerClass === 'unknown'
+  && (error.causeCode === 'status-4xx' || error.causeCode === 'status-5xx');
 const unfinished = (code, cause) => Object.assign(new OperationError(code, 'this step has not finished; ask again without a new signature', undefined, { cause }), { httpStatus: 202 });
 const saved = (operation) => operation.state?.protocol ?? {};
 const draftOf = ({ sessionDelegation, delegationMessage }) => (sessionDelegation?.payload && delegationMessage ? { payload: sessionDelegation.payload, message: delegationMessage } : null);
@@ -296,7 +299,17 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         },
         async call(name, more = {}) {
           let result;
-          try { result = await clientStep(record, token, name, more); } catch (error) { current(); guard(id, action); throw UNFINISHED[error?.code] ? unfinished(UNFINISHED[error.code], error) : error; }
+          try { result = await clientStep(record, token, name, more); } catch (error) {
+            current();
+            guard(id, action);
+            if (UNFINISHED[error?.code]) throw unfinished(UNFINISHED[error.code], error);
+            if (isSignedUnknownSellerStatus(error) && (action === 'presentation' || action === 'context')) {
+              let canContinue = false;
+              try { const { plan } = read(); canContinue = plan === null || plan.kind !== 'failed'; } catch { canContinue = false; }
+              if (canContinue) throw unfinished('context_attempt_pending', error);
+            }
+            throw error;
+          }
           const state = read();
           guard(id, action);
           return { ...state, result };
