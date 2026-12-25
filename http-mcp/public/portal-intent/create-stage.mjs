@@ -5,7 +5,7 @@ import { IntentMismatch, canonicalJson, createClaimMessage, sha256Hex } from './
 
 const READBACK_ONLY_ANSWER = Object.freeze({ kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
 const GATE_METHODS = ['checkedClaimContext', 'signCreateClaim', 'expectAgreementCreate', 'coverCreate', 'openReadbackOnly'];
-const CLAIM_REPLY_MAX_BYTES = 98_304, SMALL_REPLY_MAX_BYTES = 4_096, REQUEST_MAX_BYTES = 65_536, DEADLINE_MS = 10_000;
+const CLAIM_REPLY_MAX_BYTES = 98_304, SMALL_REPLY_MAX_BYTES = 4_096, REQUEST_MAX_BYTES = 65_536, DEADLINE_MS = 35_000;
 const nonEmpty = (v) => typeof v === 'string' && v.length > 0;
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const exactly = (v, keys) => plain(v) && Object.keys(v).length === keys.length && keys.every((key) => Object.hasOwn(v, key));

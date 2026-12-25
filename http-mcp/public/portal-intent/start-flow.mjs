@@ -5,7 +5,7 @@
 import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
 
 const MAX_BYTES = 65_536;
-const DEADLINE_SIGNED_MS = 10_000;
+const DEADLINE_SIGNED_MS = 35_000;
 const DEADLINE_UNSIGNED_STAGE3_MS = 65_000;
 const POLL_INTERVAL_MS = 2_000;
 const CODE = /^[a-z0-9_]{1,64}$/;
@@ -150,7 +150,12 @@ export async function runStart({
         maxBytes: MAX_BYTES, deadlineMs, accept, credentials: 'same-origin',
       });
     } catch (error) {
-      if (signedSend) throw signedUnknown(stage, error);
+      if (signedSend) {
+        const view = error?.code === 'bounded_timeout' && typeof api === 'function'
+          ? await Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null)
+          : null;
+        throw Object.assign(signedUnknown(stage, error), view ? { view } : {});
+      }
       if (error?.code === 'bounded_timeout') {
         const msg = (stage === 'presentation' || stage === 'context')
           ? `Stage 3 timed out: outcome unknown; nothing is signed again. Check purchase ${id} status before starting again.`
