@@ -927,15 +927,25 @@ async function purchaseFlow(id) {
     }
     await giveKnownHash();
   }
-  // The hash that the server answered for, also with a refusal: this page does not give it again. After a report without an answer the
-  // hash stays to be given, by the buyer's next connect or re-check click.
+  // The hash that the server answered for, also with a final refusal: this page does not give it again. After a passing refusal,
+  // a timeout, an unknown code or a report without an answer, the hash stays to be given by the buyer's next connect or re-check click.
+  const FINAL_REPORT_CODES = new Set([
+    'agreement_payment_held',
+    'buyer_access_closed',
+    'evidence_limit',
+    'hash_conflict',
+    'invalid_report',
+    'invalid_state',
+    'invalid_tx_hash',
+    'not_found',
+  ]);
   let givenHash = null;
   const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
   async function sendReport(body) {
     const answered = () => { if (body.txHash) givenHash = bareHash(body.txHash); };
     let reported;
     try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...body }); } catch (error) {
-      if (typeof error.code === 'string') answered();
+      if (FINAL_REPORT_CODES.has(error.code)) answered();
       throw error;
     }
     answered();
