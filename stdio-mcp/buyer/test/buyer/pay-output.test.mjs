@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createAnchoredTemplate, createPayWorld, DEM, LISTING_ID, openFromTemplate, SELLER } from '../helpers/pay-world.mjs';
+import { createAnchoredTemplate, createPayWorld, DEM, LISTING_ID, openFromTemplate } from '../helpers/pay-world.mjs';
 import { connectTools, expectResult } from '../helpers/tool-client.mjs';
 
 const { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
@@ -223,7 +223,8 @@ test('payment refusals, endings and node failures emit the exact code, text, ret
     assert.equal(view.outcome.retry, 'none');
     assert.equal(view.next, 'none');
     assert.equal(view.message, FEE_CHANGED_OPEN_TEXT);
-    assert.ok(!res.content[0].text.includes('cancel_lost'));
+    // A code that is on no list stands only inside an envelope.
+    assert.equal(decodeEnvelope(view.outcome.code), 'cancel_lost');
   });
 
   await t.test('changed fee over charge limit emits purchase_charge_cap cause and PAYMENT_FEES_ROSE_TEXT', async t => {
