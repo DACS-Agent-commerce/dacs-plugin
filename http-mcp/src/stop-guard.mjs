@@ -21,6 +21,8 @@ const MESSAGES = Object.freeze({
 // Closed for good by its saved status alone. `settled_verified` can still wait for its delivery, and the page decides about `expired`.
 const CLOSED = [...CLOSED_PURCHASE_STATUSES].filter((status) => status !== 'settled_verified' && status !== 'expired').map((status) => `'${status}'`).join(', ');
 const MAY_HAVE_RUN_OUT = new Set(['expired', 'agreement_pending', 'awaiting_approval']);
+// How many purchases that may have run out one status asks about, the longest paused first. /health has no sign-in, so its reads are bounded.
+const MOST_ASKED = 50;
 
 export class WritesStopped extends OperationError {
   constructor(code = 'writes_stopped', details) {
@@ -200,22 +202,26 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   }
   /**
    * The stop and what is still paused. Changes no row. The general row stays saved after a stop, because no saved row says whether another
-   * server process still holds one. It counts while this server sees a stop or the marker of an unsaved one.
+   * server process still holds one. It counts while this server sees a stop or the marker of an unsaved one. While that marker lies in the
+   * data folder the stop is not acknowledged: this server or another one with the same data folder could not save it.
    * `shownAs({ accountId, operationId, status })` is how the page shows a purchase; one that ran out with an unknown outcome is not finished.
+   * Neither is one that nobody can say this of, nor one beyond the first MOST_ASKED.
    */
   function status({ shownAs = null } = {}) {
-    const stoppedFlag = stoppedNow();
+    const stoppedFlag = stoppedNow(), marker = markerPresent();
+    let asked = 0;
     const counts = ({ operation_id: operationId, account_id: accountId, status: saved }) => {
-      if (operationId === '*') return stoppedFlag || markerPresent();
-      if (!MAY_HAVE_RUN_OUT.has(saved)) return true;
+      if (operationId === '*') return stoppedFlag || marker;
+      if (!MAY_HAVE_RUN_OUT.has(saved) || !shownAs || asked >= MOST_ASKED) return true;
+      asked++;
       try {
-        const shown = shownAs?.({ accountId, operationId, status: saved }) ?? { status: saved };
-        return !hasEnded(shown) || Boolean(shown.outcomeUnknown);
+        const shown = shownAs({ accountId, operationId, status: saved });
+        return !shown || !hasEnded(shown) || Boolean(shown.outcomeUnknown);
       } catch { return true; }
     };
     try {
       const rows = pauses.all().filter(counts);
-      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded, since: rows[0]?.observed_at ?? null, purchases: rows.filter((row) => row.operation_id !== '*').length } };
+      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded && !marker, since: rows[0]?.observed_at ?? null, purchases: rows.filter((row) => row.operation_id !== '*').length } };
     } catch {
       return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };
     }
