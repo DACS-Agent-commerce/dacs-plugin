@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {fork, spawnSync} from 'node:child_process';
-import * as nodeFs from 'node:fs';
+import fs, * as nodeFs from 'node:fs';
 import {existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -1093,4 +1094,68 @@ test("Invalid inputs, duplicate steps and missing or expired owners grant no aut
   await noOwner(dead);
   assert.throws(() => lane.coverage(pay), ownerRequired);
   assert.throws(w.journal.liveView, ownerRequired);
+});
+
+test("A non-EEXIST lock failure at the debit closes both open rows without charging and lets the next Start pass", async t => {
+  await t.test('journal save succeeds and closes both rows', async t => {
+    const w = await wallet(t);
+    const realOpenSync = fs.openSync;
+    const injected = Object.assign(new Error('ENFILE: injected lock failure'), {code: 'ENFILE'});
+    let lockOpens = 0;
+    t.mock.method(fs, 'openSync', (...args) => {
+      if (args[0] === w.inner && args[1] === 'wx' && ++lockOpens === 2) throw injected;
+      return realOpenSync(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    await assert.rejects(reserve(w), error => {
+      assert.equal(error.code, lockRefused.code);
+      assert.equal(error.cause, injected);
+      assert.match(error.message, /failed to open.*ENFILE/);
+      return true;
+    });
+    assert.equal(lockOpens, 2);
+    const fresh = w.reopen();
+    assert.equal(existsSync(w.file), false);
+    assert.equal(fresh.ledger.spentToday(), 0n);
+    const closed = (await fresh.journal.read()).reservations;
+    assert.deepEqual(closed.map(r => [r.state, r.code]), [
+      ['closed-refused', lockRefused.code],
+      ['closed-refused', lockRefused.code],
+    ]);
+    await reserve(fresh);
+    assert.equal(fresh.ledger.spentToday(), 39n * dem);
+    const after = (await fresh.journal.read()).reservations;
+    assert.equal(after.length, 4);
+    assert.deepEqual(after.map(r => r.state), ['closed-refused', 'closed-refused', 'linked', 'linked']);
+  });
+
+  await t.test('a failed journal save in closeRefused keeps both rows open and withholds', async t => {
+    const w = await wallet(t);
+    const realOpenSync = fs.openSync;
+    const injected = Object.assign(new Error('ENFILE: injected lock failure'), {code: 'ENFILE'});
+    let lockOpens = 0;
+    t.mock.method(fs, 'openSync', (...args) => {
+      if (args[0] === w.inner && args[1] === 'wx' && ++lockOpens === 2) throw injected;
+      return realOpenSync(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const update = w.journal.updateUnderOwner;
+    let saves = 0;
+    w.lane = createReservationLane({...w, journal: {...w.journal, updateUnderOwner(...args) {
+      if (++saves === 2) throw new Error('journal save failed');
+      return update(...args);
+    }}});
+
+    await assert.rejects(reserve(w), withheld);
+    assert.equal(lockOpens, 2);
+    assert.equal(saves, 2);
+    const fresh = w.reopen();
+    assert.equal(existsSync(w.file), false);
+    assert.equal(fresh.ledger.spentToday(), 0n);
+    const open = (await fresh.journal.read()).reservations;
+    assert.deepEqual(open.map(r => r.state), ['open', 'open']);
+  });
 });

@@ -46,7 +46,7 @@ for (const [errno, pattern] of ERRNO_CASES) {
       () => ledger.reserve(ONE, 'pay'),
       (error: unknown) => {
         assert.ok(error instanceof SpendCapError);
-        assert.equal(error.code, 'purchase_budget_reconciliation_required');
+        assert.equal(error.code, 'purchase_budget_locked_reconcile_before_retry');
         assert.equal(error.step, undefined);
         assert.match(error.message, pattern);
         assert.equal(error.cause, injected);

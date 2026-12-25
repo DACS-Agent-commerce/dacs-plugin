@@ -516,7 +516,7 @@ export class SpendLedger {
           const detail = errCode ? `${kind} (${errCode})` : kind;
           throw new SpendCapError(
             `could not create spend ledger lock file ${basename(lock)}: ${detail}`,
-            'purchase_budget_reconciliation_required',
+            'purchase_budget_locked_reconcile_before_retry',
             { cause },
           );
         }
