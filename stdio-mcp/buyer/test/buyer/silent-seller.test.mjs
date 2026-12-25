@@ -1,4 +1,5 @@
-// A seller or a node that does not answer while a payment that was sent is read, over the real factory, the real server and local connections.
+// A seller or a node that does not answer while a payment that was sent is read, over the real factory, the real server and local connections. One test
+// holds the doubles of the Directory and the node instead.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -18,9 +19,12 @@ test.beforeEach(forget);
 const isPaymentRead = (name, world) => world?.node.broadcasts === 2 && PAYMENT_READS.includes(name);
 
 /** A world whose node shows a sent payment only once `show()` was called. */
-async function hiddenPaymentWorld(t, options) {
+async function hiddenPaymentWorld(t, { onRead, ...options } = {}) {
   let isShown = false;
-  const w = await createFactoryWorld(t, { onRead(name, world) { if (!isShown && isPaymentRead(name, world)) throw new TypeError('fetch failed'); }, ...options });
+  const w = await createFactoryWorld(t, { ...options, onRead(name, world, init) {
+    if (!isShown && isPaymentRead(name, world)) throw new TypeError('fetch failed');
+    return onRead?.(name, world, init);
+  } });
   return Object.assign(w, { show() { isShown = true; } });
 }
 /** Sends each payment command of the newest seller through the client's own connector to `server`. */
@@ -98,29 +102,33 @@ test('a payment is shown as paid soon after its send, and its seller is asked on
   assert.equal(server.count(), 1, 'a repeat of a paid purchase asks the seller nothing');
 });
 
-test('a close ends the read of the Listing that checks who answered for a seller', async t => {
-  let isHeld = false, noteAsked;
+for (const held of ['Directory', 'node']) test(`a close ends the read of the Listing that checks who answered for a seller, while the ${held} is asked`, async t => {
+  let isRepeat = false, isAsking = false, noteAsked;
   const asked = new Promise(resolve => { noteAsked = resolve; });
-  const w = await hiddenPaymentWorld(t, { onDirectory: init => isHeld && new Promise((_resolve, reject) => {
+  const hold = init => isAsking && new Promise((_resolve, reject) => {
     init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
-    noteAsked(true);
-  }) }), build = observed.change.buildPurchaseService;
+    noteAsked(init.signal);
+  });
+  const w = await hiddenPaymentWorld(t, held === 'node' ? { onRead: (_name, _world, init) => hold(init) } : { onDirectory: hold }), build = observed.change.buildPurchaseService;
   // The client asks for the seller's keys when that seller has answered. Here the read of the payment does so itself.
-  const askKeys = (operation, request) => observed.calls.createStdioAuthoritySources.at(-1).made.participantImplementations
-    .entriesFor(w.request.seller, { sessionId: operation(request.operationId).terms.protocol.jobId });
+  const askKeys = (operation, request) => {
+    isAsking = true;
+    return observed.calls.createStdioAuthoritySources.at(-1).made.participantImplementations
+      .entriesFor(w.request.seller, { sessionId: operation(request.operationId).terms.protocol.jobId });
+  };
   observed.change.buildPurchaseService = (real, options) => {
     const built = build(real, options), { service, readers } = built;
     return options.dacsProtocol.sellerRequestTimeoutMs === undefined ? built
-      : { ...built, service: { ...service, protocolRecheck: request => isHeld ? askKeys(readers.operation, request) : service.protocolRecheck(request) } };
+      : { ...built, service: { ...service, protocolRecheck: request => isRepeat ? askKeys(readers.operation, request) : service.protocolRecheck(request) } };
   };
   const { adapter } = await payWithoutResult(t, w);
-  isHeld = true;
-  const repeat = settle(adapter.buy(w.request));
-  assert.equal(await Promise.race([asked, repeat]), true);
-  const start = performance.now();
-  await Promise.all([repeat, w.factory.close()]);
-  const took = performance.now() - start;
-  assert.ok(took < 3_000, `the close took ${took} ms`);
+  isRepeat = true;
+  const repeat = settle(adapter.buy(w.request)), signal = await Promise.race([asked, repeat]);
+  assert.equal(signal.aborted, false, 'the read waits for an answer');
+  // The client ends such a request itself after a while, so only the state right after the call shows what the close did.
+  const closing = w.factory.close(), isEnded = signal.aborted;
+  await Promise.all([repeat, closing]);
+  assert.equal(isEnded, true);
   assert.equal(isLocked(w), false);
 });
 

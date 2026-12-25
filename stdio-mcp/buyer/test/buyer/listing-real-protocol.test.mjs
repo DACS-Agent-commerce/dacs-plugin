@@ -105,11 +105,11 @@ const allowed = {
       "record.state = 'inFlight';"], preloads: []},
   'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook, the seller hooks and the observer',
     names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', '../seller-connector-hook.mjs', '../purchase-doubles.mjs', './hook.mjs', './network.mjs']},
-  // It wraps one export of eight modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
-  'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of eight modules of the purchase factory',
-    names: ['*?part=*', '../../src/runtime.mjs', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
+  // It wraps one export of nine modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
+  'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of nine modules of the purchase factory',
+    names: ['*?part=*', '../../src/runtime.mjs', './approval-guard.mjs', './authority-sources.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
       './wallet-journal.mjs', './wallet-seam.mjs', '?part=', 'buildPurchaseService', 'createApprovalGuard', 'createBuyerAdapter',
-      'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
+      'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStdioAuthoritySources', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
   // Only a child of the network record's test loads it.
   'test/helpers/pin-record-hook.mjs': {replaces: "the client's approved network record, for the buyer's two readers of it",
     names: ['../../src/admission.mjs', '../../src/guards.mjs', '../fixtures/pin-*.mjs', '@kynesyslabs/dacs/wire'], preloads: []},

@@ -90,7 +90,7 @@ async function countSignatures(t, onSigned) {
  * - `answer({number, link, html, world})` runs when a link is shown and answers 'approve', 'deny' or anything else for no press.
  * - `onAnswer(answer, number, world)` runs when a page got its answer, before the purchase goes on with it.
  * - `onSigned(kind, count, world)` runs after each signature. `onNode(event, world)` runs at 'confirmTx' and 'broadcastTx', before the answer.
- * - `onRead(name, world)` runs at each read of the node, before the answer, with the name of the node's call.
+ * - `onRead(name, world, init)` runs at each read of the node, before the answer, with the name of the node's call and the options of the request.
  * - `onDirectory(init, world)` runs at each read of the Directory, before the answer, with the options of the request.
  * - `node.chain` is the chain identity the node gives, and `node.isLost` loses the answer of a broadcast.
  * - `settings` are laid over the settings of the server. With `usesDefaultState` the state folder is the one the server takes by itself, in a home of its own.
@@ -175,7 +175,7 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
     }
     if (method !== 'nodeCall') return reply(url, { result: 400, response: 'error', require_reply: false, extra: '' });
     if (!Object.hasOwn(answers, message)) throw Error(`the node double has no answer for ${message}`);
-    await onRead?.(message, world);
+    await onRead?.(message, world, init);
     return answers[message](url, data, init);
   }
   async function directoryFetch(input, init) {

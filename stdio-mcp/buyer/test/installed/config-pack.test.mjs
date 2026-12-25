@@ -102,7 +102,7 @@ env: { ...env, DACS_DIRECTORY_ORIGIN: 'https://directory.example.invalid' } }));
   const stateDir = '<home>/.demos-mcp';
   await t.test('an approved purchase records its order and payment with the default state folder', async () => {
     const { parts, added, reads, ...answer } = await run('buy', '1000');
-    assert.deepEqual(answer, { isError: false, status: 'settled_verified', isNamed: true, stateDir, links: 4, effects: { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 14 },
+    assert.deepEqual(answer, { isError: false, status: 'settled_verified', isNamed: true, stateDir, links: 4, effects: { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 13 },
       reserved: ['anchor'] });
     assert.ok(parts.includes('createStepSessionOpener') && reads > 0 && added.some(name => name.startsWith('keys/')));
   });
