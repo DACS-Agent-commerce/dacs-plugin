@@ -101,3 +101,43 @@ test('a start with a stop file refuses before it reads anything, and the first s
     await start.close();
   });
 });
+
+/** What the server says about a purchase that is paid and has no delivery yet. */
+function assertPaid({ isError, structuredContent: view }) {
+  assert.ok(!isError, JSON.stringify(view));
+  assert.deepEqual([view.purchaseId, view.status, view.stage], [id, 'settled_verified', 'payment-observed']);
+  assert.deepEqual(view.outcome, { class: 'unknown', code: 'settled_verified', retry: 'none', transportInvoked: null });
+}
+
+test('a start that finds the payment confirmed signs nothing and asks the seller nothing, and every later answer says paid', async t => {
+  for (const state of STATES) await t.test(state, async () => {
+    confirmed(state);
+    const before = world.left(), start = world.start(), { readers } = await start.get();
+    assert.equal(readers.operation(id).state.protocol.sellerSuspension, undefined);
+    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [], before]);
+    await start.close();
+
+    const server = await world.server(), [{ listingId, version, seller: party }] = world.requests;
+    assertPaid(await server.call('dacs_purchase_status', { purchaseId: id }));
+    // The repeat opens the purchase part, so this is the second start.
+    assertPaid(await server.call('dacs_buy', { listingId, version, seller: party }));
+    assertPaid(await server.call('dacs_purchase_status', { purchaseId: id }));
+    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [], before]);
+    await server.close();
+  });
+});
+
+test('with a registered wallet connection the start sends the seller one payment request and signs nothing, and a second start sends none', async () => {
+  confirmed('broadcast_reported', { isRegistered: true });
+  const before = world.left();
+  for (let round = 1; round <= 2; round++) {
+    const start = world.start(), { adapter } = await start.get();
+    assertPaid({ structuredContent: await adapter.status(id) });
+    assert.deepEqual([seller.asked, world.payment(id), world.left()], [[PAYMENTS], PAID, before], `start ${round}`);
+    await start.close();
+  }
+  const [{ payload, ...command }] = seller.sent;
+  assert.deepEqual(command, { route: PAYMENTS, jobId: payload.jobId });
+  assert.deepEqual(Object.keys(payload).sort(), ['jobId', 'nativePaymentEvidence', 'payerPayingKey', 'txHash']);
+  assert.equal(payload.txHash, node.blocks.at(-1).signed.hash);
+});
