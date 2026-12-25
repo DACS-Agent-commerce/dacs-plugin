@@ -657,10 +657,11 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
  * approved network record. An approved `buy` records the Agreement on the network and then continues into the payment step.
  * `purchasesOf({listingId, version, seller})` answers `{id, status, expiresAt}` of each saved purchase of a Listing.
+ * `readback` has the two calls of the service that read the result of a sent payment, `reportWalletResult` and `protocolRecheck`.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  */
-export function createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
+export function createBuyerAdapter({ accountId, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
   needFunctions(requirePassword, purchasesOf, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
@@ -702,7 +703,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
   /** Whether the amount reserved for a payment counts on the current day. Without an answer of the ledger it does. */
   const countsToday = purchaseId => orElse(() => ledger.keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment').day >= new Date(clock.now()).toISOString().slice(0, 10), true);
-  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday });
+  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, readback, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday });
 
   /** The client starts no purchase while an earlier payment is handed out. End that purchase if no claim of its payment stands and its records match.
    * Otherwise throw the refusal. */

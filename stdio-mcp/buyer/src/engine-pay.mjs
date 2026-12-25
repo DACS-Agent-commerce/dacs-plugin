@@ -81,7 +81,7 @@ function parseChallenge(raw) {
 
 /** Create the Pay driver over the adapter's injected ports. */
 export function createPayDriver({
-  runStepFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases,
+  runStepFrame, resumeStartStage, mapPurchaseView, service, readback = service, protocol, readers, savedPurchases,
   lane, guard, gates, journal, page, clock, outcomeOf, countsToday,
 }) {
   void resumeStartStage; void outcomeOf;
@@ -187,12 +187,13 @@ export function createPayDriver({
     };
     let lastView = mapPurchaseView(readers.operation(purchaseId));
     if (!canCallActive()) return lastView;
-    lastView = await callSdk(() => service.reportWalletResult(txHash ? { operationId, token, txHash } : {
+    lastView = await callSdk(() => readback.reportWalletResult(txHash ? { operationId, token, txHash } : {
       operationId, token,
       walletError: sendError?.message ?? sendAnswer?.error?.message ?? 'wallet returned no payment hash',
       walletErrorCode: sendError?.code ?? sendAnswer?.error?.code,
     }));
-    if (canCallActive()) lastView = await callSdk(() => service.protocolRecheck({ operationId, token }));
+    // A report that proved the payment has asked the seller for the delivery already.
+    if (readers.operation(purchaseId)?.status !== 'settled_verified' && canCallActive()) lastView = await callSdk(() => readback.protocolRecheck({ operationId, token }));
     return lastView;
   }
 
