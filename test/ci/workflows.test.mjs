@@ -506,7 +506,8 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
   refused('buyer-installed', '      - run: npm run test:buyer:floor\n', '', 'no floor tests');
   refused('buyer-installed', 'node-version: "20.19.0"', 'node-version: "22.23.3"', 'floor tests on another Node');
   const expectedPaths = [
-    '.github/workflows/stdio-buyer.yml', 'http-mcp/src/mcp/bounded-json.mjs', 'http-mcp/src/mcp/seller-content.mjs', 'stdio-mcp/**', ...SHARED_INPUT_PATHS,
+    '.github/workflows/stdio-buyer.yml', 'http-mcp/src/mcp/bounded-json.mjs', 'http-mcp/src/mcp/seller-content.mjs',
+    'http-mcp/scripts/run-test-files.mjs', 'http-mcp/package-lock.json', 'stdio-mcp/**', ...SHARED_INPUT_PATHS,
   ].sort();
   for (const event of ['pull_request', 'push']) {
     assert.deepEqual([...pathFilter(text, event)].sort(), expectedPaths, event);
