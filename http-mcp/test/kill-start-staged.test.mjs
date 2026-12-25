@@ -1,7 +1,7 @@
 // Stop-file guards on all six staged Start routes, buyerClick signal on stage 1 (including G10 runStart),
 // failed-admission suspension preservation, and post-await late-stop barriers (F1, F9, F10, F24-F28; T1, T8, C2, C6).
 // Imports staged-start-world.mjs first to lift the purchase hold in this process and hook the private begin import.
-import { HOUR, refused, stagedWorld } from './helpers/staged-start-world.mjs';
+import { HOUR, refused, stagedWorld, until } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -831,4 +831,59 @@ test('a stop and a pause that belong to another purchase leave a waiting Start c
     // A stop that was seen while the click ran keeps an older pause; a pause of another purchase does not.
     assert.equal(s.suspendRow().length, stop ? 1 : 0, label);
   }
+});
+
+test('a request that joins a running delegation step runs its own stop check before answering', async (t) => {
+  const joinDelegation = async ({ stopAt = 0, pauseAt = 0 } = {}) => {
+    let armed = false, checks = 0;
+    const s = await stopStagedWorld(t, {
+      stopWrap: (raw, dir) => () => {
+        if (armed) {
+          checks += 1;
+          if (checks === stopAt) writeFileSync(join(dir, 'KILL'), '');
+          if (checks === pauseAt) s.guard().commitObservation({ operationId: s.world.id, route: 'view', cause: 'stopped' });
+        }
+        return raw();
+      },
+    });
+    await s.world.openStage('delegation');
+    const sig = s.world.signed.delegation();
+    const gate = s.world.hold('agreementDelegation:end');
+    armed = true;
+    const first = s.world.stage('delegation', sig);
+    await gate.reached;
+    const beforeJoin = checks;
+    const joined = s.world.stage('delegation', sig);
+    await until(() => checks >= beforeJoin + 2, 'joined delegation request reached flight wait');
+    gate.release();
+    const [firstAnswer, joinedAnswer] = await Promise.all([first, joined]);
+    armed = false;
+    return { world: s.world, suspendRow: s.suspendRow, firstAnswer, joinedAnswer, checks, beforeJoin };
+  };
+
+  // Dry run: both requests share one delegation call and receive the same answer.
+  const dry = await joinDelegation();
+  assert.equal(dry.firstAnswer.status, 200, dry.firstAnswer.text);
+  assert.equal(dry.joinedAnswer.status, 200, dry.joinedAnswer.text);
+  assert.deepEqual(dry.joinedAnswer.body, dry.firstAnswer.body);
+  assert.deepEqual(dry.world.actions(), ['agreementDelegation']);
+
+  // A pause saved after the first request settles refuses the joined request at its final stop check.
+  const landedCheck = dry.beforeJoin + 5, finalCheck = dry.beforeJoin + 6;
+  const paused = await joinDelegation({ pauseAt: landedCheck });
+  assert.equal(paused.firstAnswer.status, 200, paused.firstAnswer.text);
+  assert.deepEqual(refused(paused.joinedAnswer), SUSPENDED, 'joined request refuses writes_suspended when paused before answering');
+  assert.notEqual(paused.joinedAnswer.body.message, paused.firstAnswer.body.message);
+  assert.deepEqual(Object.keys(paused.joinedAnswer.body).filter((k) => !['error', 'message', 'details'].includes(k)), []);
+  assert.deepEqual(paused.world.actions(), ['agreementDelegation']);
+  assert.equal(paused.suspendRow().length, 1);
+
+  // A stop file appearing at the joined request's final stop check refuses only the joined request and saves a pause.
+  const stopped = await joinDelegation({ stopAt: finalCheck });
+  assert.equal(stopped.firstAnswer.status, 200, stopped.firstAnswer.text);
+  assert.deepEqual(refused(stopped.joinedAnswer), STOPPED, 'joined request refuses writes_stopped at final stop check');
+  assert.notEqual(stopped.joinedAnswer.body.message, stopped.firstAnswer.body.message);
+  assert.deepEqual(Object.keys(stopped.joinedAnswer.body).filter((k) => !['error', 'message', 'details'].includes(k)), []);
+  assert.deepEqual(stopped.world.actions(), ['agreementDelegation']);
+  assert.equal(stopped.suspendRow().length, 1);
 });
