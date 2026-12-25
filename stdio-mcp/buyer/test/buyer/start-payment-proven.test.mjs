@@ -24,10 +24,12 @@ await unanswered.close();
 node.unseen = 0;
 world.keep('broadcast_reported');
 
-/** The world of `state` with its payment in a block now. With `isRegistered` the client can send the seller a payment request at a start. */
+/**
+ * The world of `state` with its payment in a block now. With `isRegistered` the client can send the seller a payment request at a start. The
+ * seller drops the connection of each one, because a signed refusal is final and the client asks no second time after it.
+ */
 function confirmed(state, { isRegistered = false } = {}) {
   Object.assign(node, { silent: () => false, onRead: () => {}, lag: 0 });
-  seller.refuse(PAYMENTS, { status: 409, error: 'payment_pending', message: 'The delivery is not ready yet.' });
   world.restore(state);
   node.include();
   assert.equal(savedStatus(id), state);
@@ -171,6 +173,9 @@ test('a seller that never answers, or answers byte by byte, holds no start up, a
   for (const mode of ['silent', 'slow']) await t.test(mode, async t => {
     const ids = await severalOpen(), before = world.left(), charges = ids.map(world.charge);
     seller.mode = mode;
+    // Bytes that come slowly need an answer that they belong to.
+    seller.refuse(PAYMENTS, mode === 'slow' ? { status: 409, error: 'payment_pending', message: 'The delivery is not ready yet. '.repeat(4) } : null);
+    t.after(() => seller.refuse(PAYMENTS, null));
     holdTime(t);
     const start = await timedStart(t);
     assert.equal(start.code, null);
