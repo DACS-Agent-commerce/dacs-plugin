@@ -41,8 +41,10 @@ const hasSignedCopy = (entries, { logicalAddress, transaction: { content: { to }
 
 /**
  * Returns `readRequestProof(operationId)`, the proof above for the saved request of a purchase or null, and `retireFetched(operationId)`,
- * which resolves true once the purchase is over on that proof. One read of a purchase runs at a time, and after each the next one waits
- * as a re-check after a restart does. While `stopped()` is true nothing is read or saved. `openSource` opens a source that is closed again.
+ * which resolves true once the purchase is over on that proof. The retire route asks for the first. The second runs at a No, a check and
+ * a sign step of the purchase, and at every release of its wallet: a cancel in the chat, the next purchase, and the end or a view of another
+ * purchase that ended unpaid. In one server one read of a purchase runs at a time, and after each the next one waits as a re-check after a
+ * restart does. While `stopped()` is true nothing is read or saved. `openSource` opens a source that is closed again.
  */
 export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, openSource, stopped, now }) {
   const running = new Map(), limits = new Map(), { limit, basePauseMs, maxPauseMs } = RECHECK_BOUNDS;
