@@ -13,6 +13,7 @@ import { PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
 import { createFakeIndexedDb } from './helpers/indexeddb-double.mjs';
 import { makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';
 import { now as NOW, purchase } from './helpers/tp1-create-content.mjs';
+import { mountHookedPurchasePage } from './helpers/agreement-request-start.mjs';
 
 function makeClock() {
   let at = 0;
@@ -261,4 +262,47 @@ test('create-stage claim succeeds after 12 s and 29 s, and reads back once witho
   const timedOut = await runWithDelay(null);
   assert.deepEqual([timedOut.result.outcome, timedOut.result.code, timedOut.calls.filter((a) => a === 'claim').length, timedOut.views.length], ['readback_only', 'claim_answer_missing', 1, 1]);
   assert.equal(timedOut.views[0], `/portal/api/purchase/${PURCHASE}/view`);
+});
+
+test('hooked purchase page draws error.view when startIntent.run rejects with a view', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'accepted' });
+  const id = fx.input.view.id;
+  const initialView = {
+    id, status: 'agreement_pending', termsHash: fx.input.view.termsHash,
+    terms: structuredClone(fx.input.view.terms), delivery: null,
+    evidence: { protocol: { stage: 'agreement-signing', layers: {}, limits: { payment: 'held' } } },
+  };
+  const updatedView = {
+    ...initialView,
+    delivery: { id: 'd'.repeat(22), state: 'claimed', feeCeilingOs: fx.input.view.terms.price.amountOs, retirement: null, canProveUnused: false },
+  };
+  const errMsg = `Connection lost after signing (sign): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
+  const page = await mountHookedPurchasePage({
+    id, token: 'tok_test', address: fx.input.wallet,
+    session: {
+      isLocked: () => false,
+      getWriteProfile: () => ({
+        profile: 'testnet-tp1',
+        evidenceMode: 'testnet-tp1-pinned',
+        network: fx.input.view.terms.domain.network,
+        chainIdentity: fx.input.view.terms.domain.chainIdentity,
+        methods: ['sendTransaction'],
+      }),
+      request: async () => ({}),
+      setRelayAccess() {},
+    },
+    startIntent: {
+      covers: () => true,
+      run: async () => { throw Object.assign(new Error(errMsg), { code: 'bounded_timeout', outcomeUnknown: true, view: updatedView }); },
+    },
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/view')) return new Response(JSON.stringify(initialView), { status: 200, headers: { 'content-type': 'application/json' } });
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+  assert.ok(page.button('dacs-sign-agreement'), 'sign button shown before click');
+  await page.clickStart();
+  assert.equal(page.button('dacs-sign-agreement'), null, 'error.view replaced sign button');
+  assert.match(page.flow.text, /may have signed the request/i, 'error.view claimed state drawn');
+  assert.match(page.log(), /outcome unknown/i, 'error message still logged');
 });

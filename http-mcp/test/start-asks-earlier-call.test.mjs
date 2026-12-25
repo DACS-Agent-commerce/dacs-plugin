@@ -28,9 +28,14 @@ const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
+const { contentHash } = await import('@kynesyslabs/dacs');
 const { openDatabase } = await import('../src/store/database.mjs');
 const { createLogger } = await import('../src/util/log.mjs');
+const installedClient = await import('@kynesyslabs/dacs-client');
+const { admittedSessionWorld, verifiedOffer } = await import('./helpers/admitted-session.mjs');
+const { AGREEMENT_PROFILE } = await import('../src/sdk/purchase-hold.mjs');
 const { makeStagedFixture, UUID_V4 } = await import('./helpers/start-staged-tp1-world.mjs');
+const { saveRow } = await import('./helpers/switch-on-world.mjs');
 const { now: NOW } = await import('./helpers/tp1-create-content.mjs');
 
 test.after(() => { hook.deregister(); delete globalThis.__askEarlierBegins; });
@@ -174,4 +179,77 @@ test('a call that never ends stops holding intent/start after askWaitMs on the s
   // Clean up so the test exits cleanly.
   release.resolve();
   await stuck;
+});
+
+test('composed app with real switch-on wiring refuses intent/start while protocol/recheck hangs', async (t) => {
+  const entered = later(), release = later();
+  const baseClient = {
+    ...installedClient,
+    createPurchaseService(options) {
+      const built = installedClient.createPurchaseService(options);
+      if (options.passiveOnly === true) return built;
+      return {
+        ...built,
+        async protocolRecheck() {
+          entered.resolve();
+          await release.promise;
+          return { operation: null, verification: { outcome: 'readback_only' } };
+        },
+      };
+    },
+  };
+  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  const w = await admittedSessionWorld(t, {
+    settings: { intentApproval: 'on' },
+    appOptions: {
+      purchaseClientNamespace: baseClient,
+      listingVerifierFactory: () => ({
+        verify: async () => ({
+          ...verifiedOffer({ listing: fx.input.start.listing, seller: fx.input.view.terms.seller.claim, payee: fx.input.view.terms.seller.payee }),
+          anchor: fx.input.view.terms.listing.anchor,
+        }),
+      }),
+    },
+  });
+  const buyer = await w.linkBuyer();
+  const expiresAt = new Date(Date.now() + 120_000).toISOString();
+  const terms = {
+    ...fx.input.view.terms,
+    approvalExpiresAt: expiresAt,
+    buyer: { accountId: buyer.accountId, wallet: buyer.wallet },
+    protocol: {
+      ...fx.input.view.terms.protocol,
+      profile: AGREEMENT_PROFILE,
+      sellerAgent: new URL(fx.input.start.listing.seller.publicEndpoint).origin,
+    },
+  };
+  const { operation, handoffToken } = w.h.app.services.ops.createIdempotent({
+    accountId: buyer.accountId, kind: 'purchase', idempotencyKey: 'composed-hanging-recheck', request: {}, status: 'agreement_pending',
+    terms, termsHash: contentHash(terms), jobId: fx.scope.jobId,
+    state: { protocol: { stage: 'identity', listing: fx.input.start.listing } },
+    expiresAt,
+  });
+  saveRow(w.h, { operationId: operation.id, accountId: buyer.accountId, wallet: buyer.wallet });
+
+  const recheckPromise = fetch(`${w.h.origin}/portal/api/purchase/${operation.id}/protocol/recheck`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: handoffToken }),
+  });
+  const outcome = await Promise.race([
+    entered.promise.then(() => 'entered'),
+    recheckPromise.then(async (res) => `recheck returned ${res.status}: ${await res.text()}`),
+  ]);
+  assert.equal(outcome, 'entered');
+
+  const heldRes = await fetch(`${w.h.origin}/portal/api/purchase/${operation.id}/intent/start`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: handoffToken, address: buyer.wallet, buyerClick: true }),
+  });
+  const heldBody = await heldRes.json();
+  assert.deepEqual([heldRes.status, heldBody.error], [409, 'intent_refused'], JSON.stringify(heldBody));
+  assert.match(heldBody.message, /earlier step of this purchase is still being finished/i);
+  assert.equal(w.h.app.services.switchOn.starts.current(operation.id), null);
+
+  release.resolve();
+  await recheckPromise.catch(() => {});
 });
