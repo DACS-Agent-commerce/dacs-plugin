@@ -89,7 +89,8 @@ and keeps its wallet:
 - **A payment that was confirmed and not broadcast.** It stays held, with or without a report,
   also when it is on the chain: a settlement compares with the signed copy in the wallet
   journal, which is there only once the server broadcasts. The copy that is saved with the
-  confirmation (`payment_signed_copy_saved`) is not read by the running server yet.
+  confirmation (`payment_signed_copy_saved`) is not used for a settlement yet; that it exists
+  only refuses the close of a stopped payment.
 
 ## A purchase whose wallet was linked again
 
