@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
-const { CHANGED, HELD, newLink, outside, paidOrder, rows } = await import('./helpers/relinked-purchase-world.mjs');
+const { CHANGED, finished, HELD, newLink, outside, paidOrder, rows } = await import('./helpers/relinked-purchase-world.mjs');
 const { pageWallet } = await import('./helpers/page-wallet.mjs');
 const { until } = await import('./helpers/paid-readback-world.mjs');
 const { RESTART_BOUNDS } = await import('../src/sdk/restart-readback.mjs');
@@ -16,7 +16,9 @@ const answered = ({ status, body }) => [status, body.error ?? body.status];
 const refused = (code) => [409, code];
 const pauses = (w) => rows(w, 'stop_suspensions');
 const kept = async (w, p) => ({ saved: await w.saved(), outside: outside(w), asked: p.requests().length });
-const click = async (w, order, given) => answered(await w.route(order, 'protocol/recheck', given));
+const click = async (w, order, given) => answered(await finished(() => w.route(order, 'protocol/recheck', given), () => w.route(order, 'protocol/recheck')));
+/** The page's automatic check, with the hash that its wallet returned. */
+const automatic = async (w, order, txHash) => answered(await finished(() => w.route(order, 'auto/recheck', txHash ? { txHash } : {}), () => w.route(order, 'auto/recheck')));
 const events = (w, name) => w.h.logs.map((line) => JSON.parse(line)).filter(({ event }) => event === name);
 
 /** Saves a pause of `order` as the stop file leaves it. */
@@ -150,7 +152,7 @@ test('after the same wallet is linked again nothing is attached to a paid purcha
       if (paused) { pause(w, order); suspend(w, order); }
       for (const [name, txHash] of Object.entries(hashes(hash))) {
         const before = await kept(w, p);
-        assert.deepEqual(answered(await w.route(order, 'auto/recheck', txHash ? { txHash } : {})), refused(paused ? 'writes_suspended' : CHANGED), name);
+        assert.deepEqual(await automatic(w, order, txHash), refused(paused ? 'writes_suspended' : CHANGED), name);
         assert.equal(await attach(w, order, txHash), CHANGED, name);
         assert.deepEqual(await kept(w, p), before, name);
       }
@@ -164,7 +166,7 @@ test('after the same wallet is linked again nothing is attached to a paid purcha
       if (paused) { pause(w, order); suspend(w, order); }
       for (const [name, txHash] of Object.entries(hashes(hash))) {
         const before = await kept(w, p), read = txHash === OTHER_HASH ? refused('invalid_state') : [200, 'settled_verified'];
-        assert.deepEqual(answered(await w.route(order, 'auto/recheck', txHash ? { txHash } : {})), paused ? refused('writes_suspended') : read, name);
+        assert.deepEqual(await automatic(w, order, txHash), paused ? refused('writes_suspended') : read, name);
         assert.deepEqual(await attach(w, order, txHash), txHash === OTHER_HASH ? 'invalid_state' : ['settled_verified', 'readback_only'], name);
         assert.deepEqual(await kept(w, p), before, `${name}: nothing is written, sent or ended`);
       }
@@ -173,7 +175,7 @@ test('after the same wallet is linked again nothing is attached to a paid purcha
 
   await t.test('on an unchanged link it is checked as before', async (t) => {
     const { w, order, hash } = await paidWorld(t, AUTOMATIC);
-    assert.deepEqual(answered(await w.route(order, 'auto/recheck', { txHash: hash })), [200, 'settled_verified']);
+    assert.deepEqual(await automatic(w, order, hash), [200, 'settled_verified']);
     assert.deepEqual(await attach(w, order), ['settled_verified', 'verified']);
   });
 
@@ -195,7 +197,7 @@ test('after the same wallet is linked again nothing is attached to a paid purcha
 test('the readback after a restart leaves the delivery of a purchase whose wallet was linked again to the page, once and without a warning', async (t) => {
   const { w, order } = await paidWorld(t);
   await newLink(w, 'before');
-  await until(() => events(w, 'purchase_restart_readback').length > 0);
+  await until(() => events(w, 'purchase_restart_readback').length > 0 && events(w, 'purchase_restart_delivery_failed').length > 0);
   await new Promise((resolve) => { setTimeout(resolve, RESTART_BOUNDS.pauseMs + 500); });
   assert.deepEqual(events(w, 'purchase_restart_readback').map(({ outcome }) => outcome), ['verified']);
   assert.deepEqual(events(w, 'purchase_restart_delivery_failed').map(({ level, operationId, cause }) => [level, operationId, cause]), [['info', order.id, CHANGED]]);
