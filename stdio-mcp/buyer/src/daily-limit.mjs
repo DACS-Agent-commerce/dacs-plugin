@@ -6,7 +6,10 @@ import {SpendLedger} from '../dist/spend.js';
 import {limitRefusal} from './outcomes.mjs';
 import {markRefusalProof} from './seller-output.mjs';
 
-const refusal = (code, cause) => markRefusalProof(Object.assign(new Error(code, cause && {cause}), {code}), 'before-approval');
+const LIMIT_REFUSALS = new WeakSet();
+const refusal = (code, cause) => { const error = markRefusalProof(Object.assign(new Error(code, cause && {cause}), {code}), 'before-approval'); LIMIT_REFUSALS.add(error); return error; };
+/** Whether `assertDailyLimit` itself made this error. Another refusal with the same code is not one of them. */
+export const isLimitRefusal = error => LIMIT_REFUSALS.has(error);
 
 /**
  * Throws `purchase_limit_invalid` unless `dailyCapOs` is a non-negative bigint, `stateDir` is an absolute path, and every counted

@@ -22,7 +22,7 @@ const needFunctions = (...members) => demand(areFunctions(...members), 'buyer_op
 /** The saved history of a purchase, or null when it cannot be read. */
 const historyOf = (readers, purchaseId) => { try { const history = readers.history(purchaseId); return Array.isArray(history) ? history : null; } catch { return null; } };
 
-/** A deadline refused here, before any page. Only this ends the purchase it belongs to: a page that fails does not. */
+/** A deadline that passed before the first page could be answered. Only this ends the purchase it belongs to: a page that fails for another reason does not. */
 class DeadlineRefused extends OperationError {}
 function decisionDeadlineMs(expiresAt, clock) {
   if (!Number.isSafeInteger(expiresAt) || expiresAt < 0) throw new DeadlineRefused('approval_expiry_invalid', 'approval_expiry_invalid');
@@ -346,11 +346,30 @@ const KEPT = 'The reserved amount still counts toward the daily limit of the day
 /** The view of an ending that keeps the reserved amount, which its message says last. The fixed text of a held purchase says it itself. */
 const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : view.message === plainRefusal('purchase_held_unmatched') ? view.message : `${view.message} ${KEPT}` });
 const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
-  approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
-const unsentText = (code, ending) => {
-  const base = Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+  approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.' });
+const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+const LOCAL_START_REFUSALS = new WeakSet();
+const unsentText = (code, ending, isLocal) => {
+  const base = isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
   return ending?.reservation && !['released', 'none'].includes(ending.reservation) ? `${base} ${KEPT}` : base;
 };
+/** Fixed Start-step sentences allowed for a projected view state, each also with KEPT behind it. Local-only refusal sentences require a locally produced view. */
+export function startOwnTexts({ code, view, source } = {}) {
+  if (!view) return [];
+  const out = [];
+  // Until the seller's commitment is read back, a recorded order is still saved as agreement_pending.
+  if (view.isPostCreate && !view.ending && ['progress', 'suspended'].includes(view.outcomeClass) && ['agreement_pending', 'awaiting_approval'].includes(view.status)) {
+    out.push(ORDER_RECORDED);
+  }
+  if (!view.isPostCreate && !view.ending && code === 'buyer_operation_refused' && view.status === 'agreement_pending' && view.outcomeClass === 'unknown') {
+    out.push(PAGE_ENDED);
+  }
+  if (!view.isPostCreate && !view.ending && view.outcomeClass === 'refused' && (view.status === 'cancelled' || view.status === 'expired')) {
+    out.push(UNSENT_ENDED);
+    if (LOCAL_START_REFUSALS.has(source) && view.retry === 'explicit-new' && Object.hasOwn(UNSENT_TEXTS, code)) out.push(UNSENT_TEXTS[code]);
+  }
+  return out.flatMap(text => [text, `${text} ${KEPT}`]);
+}
 
 /**
  * Build `start(operation)`, which takes a purchase from its first approval to the verified record of its Agreement. It saves the approval,
@@ -611,12 +630,15 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
     const kept = ending.reservation && !['released', 'none'].includes(ending.reservation);
     if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...(kept ? withKept(view) : view), diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
-    return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending), diagnostics: ending });
+    const isLocal = !isSellerAnswer(clientResult);
+    const endedView = Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code, ending, isLocal), diagnostics: ending });
+    if (isLocal) LOCAL_START_REFUSALS.add(endedView);
+    return endedView;
   }
   return { start, startWork, endUnsentStart };
 }
 
-/** Mark a local refusal raised before the first approval page, never a seller answer. */
+/** Mark a local refusal raised before the first approval page, never a seller answer (second guard: markRefusalProof also rejects seller answers; checking here also blocks top-level answerClass/status before copying). */
 const markLocal = (error, proof) => !isSellerAnswer(error) && error instanceof OperationError && plainRefusal(error.code) !== null
   ? markRefusalProof(Object.assign(new OperationError(error.code, plainRefusal(error.code), error.details), error.step !== undefined ? { step: error.step } : {}), proof) : error;
 const beforeApproval = error => markLocal(error, 'before-approval');
@@ -627,7 +649,7 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
  * approved network record. An approved `buy` goes on until the order record is verified on the network. It never asks for the payment.
- * `purchasesOf({listingId, version, seller})` answers the IDs of all saved purchases of a Listing.
+ * `purchasesOf({listingId, version, seller})` answers `{id, status, expiresAt}` of each saved purchase of a Listing.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  */
@@ -661,9 +683,17 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     }
   }
 
-  const hasDebit = (purchaseId, isMeant) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), true);
-  /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing. */
-  const isKept = purchaseId => hasDebit(purchaseId, row => !row.released);
+  const hasDebit = (purchaseId, isMeant, unread = true) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), unread);
+  /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing: `unread` is false only when nothing can have been reserved. */
+  const isKept = (purchaseId, unread) => hasDebit(purchaseId, row => !row.released, unread);
+  /** Whether an amount of this purchase can have been reserved: its first approval is saved before that, in the journal. What cannot be read counts as saved. */
+  async function mayBeReserved({ id, state }) {
+    if (state.protocol.sessionBegin?.body) return true;
+    try {
+      const { approvals = {}, reservations = [] } = await journal.read();
+      return Object.hasOwn(approvals, id) || reservations.some(({ purchaseId }) => purchaseId === id);
+    } catch { return true; }
+  }
   /** The view after `error` once something of this purchase may have left, or null while nothing can have. */
   function leftView(purchaseId, error) {
     if (!earlierAttemptsOf(historyOf(readers, purchaseId)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return null;
@@ -689,7 +719,8 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       };
     } catch (error) { throw beforeApproval(error); }
     let answer;
-    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw beforeSigning(error); }
+    // The code is the same when the deadline has passed before the page and when the page's time runs out before its link works.
+    try { answer = await pages.showDecisionPage({ card, expiresAt }); } catch (error) { throw error?.code === 'approval_expired' ? new DeadlineRefused(error.code, error.code) : beforeSigning(error); }
     if (answer === 'approved') {
       try { assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage); }
       catch (error) { throw beforeSigning(error); }
@@ -740,8 +771,8 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : firstPurchaseKey(request);
       const known = newPurchase ? null : readers.operationByKey(idempotencyKey), isKnown = known !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       // No repeat finds a purchase that was started as a new one, so each call first ends the overdue ones of its Listing. A failure ends nothing.
-      for (const id of orElse(() => purchasesOf(request), [])) if (id !== known?.id) {
-        try { const kept = readers.operation(id); if (isOverdue(kept)) await endOverdue(kept); } catch { /* It stays as it is. */ }
+      for (const found of orElse(() => purchasesOf(request), [])) if (found.id !== known?.id) {
+        try { if (isOverdue(found)) await endOverdue(readers.operation(found.id)); } catch { /* It stays as it is. */ }
       }
       if (isKnown && isOverdue(known)) {
         // A failure ends nothing, and the saved purchase says how far it came.
@@ -764,8 +795,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         if (operation.status === 'agreement_pending') gates.payee(operation);
         // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
         // Only a yes reserves an amount, so a purchase that has one in the ledger, freed or not, shows how it ended.
-        const isEnded = ['cancelled', 'expired'].includes(operation.status), view = (isEnded && !hasDebit(id, () => true) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
-        return isEnded && isKept(id) ? withKept(view) : view;
+        const isEnded = ['cancelled', 'expired'].includes(operation.status), unread = isEnded && await mayBeReserved(operation);
+        const view = (isEnded && !hasDebit(id, () => true, unread) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
+        return isEnded && isKept(id, unread) ? withKept(view) : view;
       }
       let answer;
       try {
@@ -779,7 +811,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         throw error;
       }
       if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
-      // Approval 1 was given: nothing after this point may get a before-approval or before-signing mark.
+      // Approval 1 was given: Start adds no before-approval or before-signing mark (except gates.agreement in the step frame before any send).
       try {
         return await start(readers.operation(id));
       } catch (error) {

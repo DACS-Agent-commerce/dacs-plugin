@@ -4,8 +4,10 @@ import test from 'node:test';
 import '../helpers/start-resume-parts.mjs';
 import { BOTH, coded, finished } from '../helpers/start-checks.mjs';
 import { begun, lostAnswer, lostRecord, repeated, saveStatus } from '../helpers/start-repeat.mjs';
-import { createStartWorld } from '../helpers/start-world.mjs';
+import { createStartWorld, settle } from '../helpers/start-world.mjs';
 import { REAL } from '../helpers/unsent-anchor.mjs';
+
+const { createBuyerAdapter } = await import('../../src/buyer-adapter.mjs');
 
 const NEW = { newPurchase: true }, tooLate = (world, id) => world.advance(Date.parse(world.readers.operation(id).expiresAt) - world.clock.now() + 1000);
 test('each call first ends the purchases of its Listing whose saved time is over, also those that were started as a new one', async t => {
@@ -28,6 +30,14 @@ test('each call first ends the purchases of its Listing whose saved time is over
     await world.buy(undefined, more);
     assert.deepEqual([{ ...await world.saved(early.id), revision: 0 }, world.count('lane.releaseUnsentStart')], [{ ...bytes, revision: 0 }, 1]);
   });
+});
+
+test('a call goes on when the earlier purchases of its Listing cannot be looked up', async t => {
+  const world = await createStartWorld(t, REAL);
+  let looks = 0;
+  const buyer = createBuyerAdapter({ ...world.options, purchasesOf() { looks++; throw coded('store_unavailable'); } });
+  const { answer, view, saved } = await finished(world, await settle(buyer.buy(world.requestOf())));
+  assert.deepEqual([looks, answer.code, view?.status, saved?.held], [1, null, 'awaiting_approval', BOTH], answer.message);
 });
 
 test('a new call of the same Listing ends no purchase that may still be paid, and none whose saved time is not over', async t => {

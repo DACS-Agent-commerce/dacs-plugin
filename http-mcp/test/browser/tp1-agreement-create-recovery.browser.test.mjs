@@ -249,7 +249,7 @@ test('a recovery start reads no purchase history, signs nothing, and makes no cl
   assert.equal(requests.length, beforeReqs);
 });
 
-test('a forward start is refused before any request or dialog', { skip }, async (t) => {
+test('a forward start without an approved Start is refused before any request or dialog', { skip }, async (t) => {
   const { page, clock, requests, address } = await openRecoveryBrowser(t);
   const endMs = clock.now() + 300_000;
   const wireIso = new Date(endMs).toISOString();
@@ -262,12 +262,12 @@ test('a forward start is refused before any request or dialog', { skip }, async 
       await stage5({ id: 'pur_1', token: 'tok', address, gate, api: () => {}, origin: location.origin, view: {}, start });
       return { ok: true };
     } catch (e) {
-      return { ok: false, name: e.name, isPlainError: e.constructor === Error, message: e.message, dialogs: document.querySelectorAll('dialog').length };
+      return { ok: false, name: e.name, code: e.code, message: e.message, dialogs: document.querySelectorAll('dialog').length };
     }
   }, { address, wireIso });
   assert.equal(res.ok, false);
-  assert.equal(res.isPlainError, true);
-  assert.equal(res.message, 'The Agreement creation stage is not available; nothing was requested.');
+  assert.deepEqual([res.name, res.code], ['IntentMismatch', 'intent_mismatch']);
+  assert.match(res.message, /^Nothing was signed: /);
   assert.equal(res.dialogs, 0);
   assert.equal(requests.length, beforeReqs);
 });

@@ -19,9 +19,10 @@ async function restart(t, before) {
 
 test('recovery refuses a new payment grant and rolls back its capability', async t => {
   const before = await appWorld(t);
-  approvePayment(before.w);
   const { w } = await restart(t, before);
-  assert.throws(() => issue(w, 'pay'), { causeCode: 'recovery_held' });
+  const proof = w.admission.preparePaymentGrant({ operationId: 'purchase' });
+  approvePayment(w);
+  assert.throws(() => issue(w, 'pay', undefined, proof), { causeCode: 'recovery_held' });
   for (const table of ['signed_relay_grants', 'relay_capabilities']) {
     assert.equal(w.db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
   }
@@ -30,8 +31,9 @@ test('recovery refuses a new payment grant and rolls back its capability', async
 for (const kind of ['pay', 'create']) {
   test('recovery blocks the first signed phase of a live ' + kind + ' grant before transport', async t => {
     const before = await appWorld(t);
+    const proof = kind === 'pay' ? before.w.admission.preparePaymentGrant({ operationId: 'purchase' }) : undefined;
     if (kind === 'pay') approvePayment(before.w);
-    const relay = kind === 'pay' ? issue(before.w, kind) : (await createFlow(before)).relay;
+    const relay = kind === 'pay' ? issue(before.w, kind, undefined, proof) : (await createFlow(before)).relay;
     const after = await restart(t, before), calls = transport.calls.length;
     if (kind === 'create') after.w.start();
     const rows = databaseRows(after.w.db);

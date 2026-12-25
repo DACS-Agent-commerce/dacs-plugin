@@ -18,6 +18,7 @@ const { endAgreement, releaseUnsentAgreement } = await import('../src/sdk/unsent
 const { createSignedRelayAdmission } = await import('../src/wallet/signed-relay-admission.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { signedHistory } = await import('./helpers/create-delivery-world.mjs');
+const { openStopGuard } = await import('./helpers/create-evidence-world.mjs');
 const { finish, issuedCreate, lane, readCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { raceWorker } = await import('./helpers/two-conn-race.mjs');
 
@@ -44,7 +45,7 @@ async function mountEvidence(t, s, { delivery = s.w.delivery, readRetirementNonc
   const { w } = s;
   const server = http.createServer(express().use(createAgreementCreateEvidenceRouter({
     delivery, journal: w.journal, accounts: w.accounts, now: s.clock.now, readRetirementNonce, recorder,
-    readPurchase: evidencePurchase(w),
+    readPurchase: evidencePurchase(w), stopGuard: openStopGuard(),
   })));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));

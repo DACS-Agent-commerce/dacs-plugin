@@ -111,6 +111,7 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
       }),
       add: (value, outOfLine) => write(value, false, outOfLine),
       put: (value, outOfLine) => write(value, true, outOfLine),
+      delete: (wanted) => enqueue(tx, () => { rows().delete(key(wanted)); }),
     };
   }
 

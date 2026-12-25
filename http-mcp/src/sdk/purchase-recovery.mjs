@@ -105,6 +105,11 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   }
   return {
     get, create, reserve,
+    /** Whether the purchase has a row and its wallet still has that row's account and link. */
+    linkCurrent(id, accounts) {
+      const row = get(id);
+      return Boolean(row) && accounts.walletOwner(row.wallet) === row.account_id && accounts.walletLinkGeneration(row.wallet) === row.binding_generation;
+    },
     advance(id, state, revision) {
       transaction(db, () => {
         if (!update.run(state, iso(), id, revision).changes) fail('recovery_conflict');

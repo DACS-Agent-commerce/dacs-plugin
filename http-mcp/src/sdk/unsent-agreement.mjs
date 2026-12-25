@@ -7,6 +7,8 @@ import { transaction } from '../store/database.mjs';
 const ANCHOR_INTENT = 'protocol_wallet_anchor_intent', ANCHOR_NOT_ISSUED = 'protocol_wallet_anchor_not_issued', FENCED = 'wallet-fenced';
 const NEWEST = 100, NOTHING_HELD = 'agreement_plan_missing';
 const ENDED = new Set(['cancelled', 'expired', 'agreement_rejected']);
+const PAYMENT_OPEN = new Set(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
+const TERMINAL = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'cancelled', 'agreement_rejected', 'terms_changed', 'superseded']);
 // The release state of each refusal of the client; any other one is uncertain.
 const REFUSED = new Map([['agreement_handoff_issued', 'may-have-been-sent'], ['agreement_signed_record_present', 'may-have-been-sent'],
   ['agreement_anchor_unproven', 'may-have-been-sent'], ['agreement_delivery_unproven', 'record-unreadable'], ['agreement_handoff_unproven', 'cannot-be-proven'],
@@ -58,15 +60,28 @@ function fetchState(delivery, args) {
   } catch { return 'unreadable'; }
 }
 
+function payLaneState(signedLane, operationId) {
+  if (!signedLane) return null;
+  try { return signedLane({ operationId, kind: 'pay' }); }
+  catch { return 'unknown'; }
+}
+
 /**
  * Returns how a purchase read as `status` is shown: `{ status }`, or `{ status, outcomeUnknown: true }` with the status it waited in
- * when its time to approve is over and nothing proves that no wallet got its request. The client reads and saves every such
+ * when its time to approve is over and nothing proves that no wallet got its request, or with `paymentUnknown: true` when the
+ * signed lane reader answers `unknown` (or cannot be read) for an open payment. The client reads and saves every elapsed
  * purchase as expired; some answers still carry the saved row, so the time is checked here too. A paid purchase whose delivery is
  * not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
  */
-export function shownPurchase({ ops, delivery, accountId, operationId, status, now }) {
+export function shownPurchase({ ops, delivery, signedLane = null, accountId, operationId, status, now }) {
   const operation = ops.get(accountId, operationId), { status: saved, state: { protocol } } = operation;
   if (deliveryOpen(operation)) return { status, deliveryOpen: true };
+  if (signedLane && !TERMINAL.has(status)) {
+    const lane = payLaneState(signedLane, operationId);
+    if (lane === 'unknown' || (lane === 'signed' && !PAYMENT_OPEN.has(status))) {
+      return { status: PAYMENT_OPEN.has(status) ? status : (PAYMENT_OPEN.has(saved) ? saved : 'payment_uncertain'), outcomeUnknown: true, paymentUnknown: true };
+    }
+  }
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) return { status };
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
   if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {
@@ -84,12 +99,13 @@ export function shownPurchase({ ops, delivery, accountId, operationId, status, n
  * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what
  * the purchase's own store throws.
  */
-export function endAgreement({ db, ops, delivery, accountId, operationId, why, now }) {
+export function endAgreement({ db, ops, delivery, signedLane = null, accountId, operationId, why, now }) {
   return transaction(db, () => {
     const operation = ops.get(accountId, operationId), protocol = operation?.state.protocol;
     const answer = (state, page = why) => ({ state, page });
     const pending = operation?.status === 'agreement_pending';
     if (!operation || isAnchored(operation) || !(pending || ENDED.has(operation.status))) return answer('not-pending');
+    if (signedLane && payLaneState(signedLane, operationId) !== 'unsigned') return answer('record-unreadable', 'agreement');
     const fetched = fetchState(delivery, { accountId, operationId });
     if (fetched === 'fetched' || fetched === 'unreadable') return answer(fetched === 'fetched' ? 'already-started' : 'record-unreadable', 'agreement');
     if (!pending) return answer('ended');

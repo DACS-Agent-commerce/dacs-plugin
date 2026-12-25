@@ -184,12 +184,17 @@ const appendLaneRecord = (database, lane, expectedRevision, record) => transact(
 // The lane's `signed` record: its first record, or the second after a `signing-started`; undefined without one.
 const signedRecordOf = (laneRecords) => laneRecords.slice(0, laneRecords[0]?.kind === 'signing-started' ? 2 : 1).find(({ kind }) => kind === 'signed');
 
-// The pass's view of a lane: the revision, its `signed` record and the newest record, as stored.
-const toLaneHead = (laneRecords) => ({
-  revision: laneRecords.length,
-  signed: signedRecordOf(laneRecords),
-  last: laneRecords.at(-1),
-});
+// The pass's view of a lane: the revision, its `signed` record and the newest record, as stored, and for a lane with records how
+// often its message may have gone out: every `dispatch-started` whose own pass did not hold it back.
+const toLaneHead = (laneRecords) => {
+  const count = (name) => laneRecords.filter(({ kind }) => kind === name).length;
+  return {
+    revision: laneRecords.length,
+    signed: signedRecordOf(laneRecords),
+    last: laneRecords.at(-1),
+    ...(laneRecords.length > 0 && { sends: count('dispatch-started') - count('dispatch-withheld') }),
+  };
+};
 
 /**
  * Reads a lane's records (oldest first, as stored) and says what they prove about dispatch: `signed` (the lane has
@@ -224,8 +229,8 @@ export function deriveDispatchHistory(laneRecords) {
 }
 
 /**
- * The durable record store the effect boundary's pass is given: `head(lane)` -> `{revision, signed, last}` (the
- * stored records, each with its `seq`), `append(lane, expectedRevision, record)` -> `{revision}`, `history(lane)`
+ * The durable record store the effect boundary's pass is given: `head(lane)` -> `{revision, signed, last, sends}` (the
+ * stored records, each with its `seq`; `sends` only for a lane with records),`append(lane, expectedRevision, record)` -> `{revision}`, `history(lane)`
  * (every record of the lane) and `ready()`. `ready()` refuses before any signer call when Web Locks or IndexedDB is
  * missing (`eb_web_locks_unavailable`, `eb_indexeddb_unavailable`, cause kept) or a transaction does not report
  * strict durability (`eb_durability_unavailable`). `append` rejects with `eb_revision_conflict` when another writer
@@ -275,7 +280,7 @@ function copyRequest(request) {
   const { operationId, lane, pinVersion, approvalRevision, approvedHash, capability, prepare, sign, retained, stages } = request ?? {};
   return {
     operationId, lane, pinVersion, approvalRevision, approvedHash, capability, prepare, sign,
-    retained: retained?.bytes instanceof Uint8Array ? { bytes: Uint8Array.from(retained.bytes) } : retained,
+    retained: retained?.bytes instanceof Uint8Array ? { bytes: Uint8Array.from(retained.bytes), again: retained.again } : retained,
     stages: Array.isArray(stages) ? stages.map((stage) => ({ name: stage?.name, send: stage?.send })) : stages,
   };
 }

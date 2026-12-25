@@ -51,7 +51,7 @@ test('saved begin body omits proof approval and proof signature, then completes 
   assert.deepEqual(w.signed.map((s) => s.purpose), ['delegation', 'identity-presentation', 'agreement']);
 });
 
-test('decline rule 1: declining step 1 or step 2 signs nothing, sends no decline or later POST, and shows refusal text', async () => {
+test('decline rule 1: declining step 1 or step 2 signs nothing, sends no later stage POST, and shows refusal text', async () => {
   for (const [label, needsProof, dialog] of [
     ['decline step 1 proof', true, () => 'rejected'],
     ['decline step 2 start', false, () => 'rejected'],
@@ -61,7 +61,7 @@ test('decline rule 1: declining step 1 or step 2 signs nothing, sends no decline
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.ok(err, label);
     assert.equal(w.signed.length, 0, `${label}: zero signatures`);
-    assert.equal(w.posts.some((p) => p.url.includes('/decline')), false, `${label}: no decline POST`);
+    assert.equal(w.posts.some((p) => p.url.includes('/decline')), false, `${label}: no decline among the stage POSTs`);
     assert.equal(w.posts.some((p) => p.stage === 'delegation'), false, `${label}: no delegation POST`);
     assert.equal(w.stage5Calls.length, 0, `${label}: no stage5`);
     assert.ok(err.message.length > 0, `${label}: refusal text shown`);

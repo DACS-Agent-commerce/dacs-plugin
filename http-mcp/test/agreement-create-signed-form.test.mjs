@@ -950,8 +950,9 @@ test('large bodies on DEVNET_NATIVE_RPC_PATH get 64 KiB limit without a live Agr
 
   // 7. Payment permission (`kind === 'pay'`) -> 413 (64 KiB cap).
   const sPay = await signedWorld(t);
+  const proof = sPay.w.admission.preparePaymentGrant({ operationId: 'purchase' });
   approvePayment(sPay.w);
-  const payRelay = issue(sPay.w, 'pay');
+  const payRelay = issue(sPay.w, 'pay', undefined, proof);
   const payLarge = await sPay.post(DEVNET_NATIVE_RPC_PATH, largePad, { capability: payRelay.capability });
   assert.equal(payLarge.status, 413, 'live payment permission must stay at 64 KiB limit');
 
