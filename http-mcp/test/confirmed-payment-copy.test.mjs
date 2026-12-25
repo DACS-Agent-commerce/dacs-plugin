@@ -312,14 +312,14 @@ test('a damaged, missing or duplicate copy reads as unavailable and a non-final 
     s.node.fetch = async (url, init) => {
       const call = init?.body ? JSON.parse(init.body).params?.[0] : null;
       if (call?.message === 'getTxByHash' && call.data?.hash === p.tx.hash) {
-        return Response.json({ result: 200, response: { ...tamper(p.tx), blockNumber: 1 }, require_reply: false, extra: null });
+        return Response.json({ result: 200, response: { ...tamper({ ...p.tx, status: 'confirmed' }), blockNumber: 1 }, require_reply: false, extra: null });
       }
       return baseFetch(url, init);
     };
     const { reader: tamperedReader, close: closeTampered } = await buildChainReader(s);
     const seen = await tamperedReader.observePurchaseTransfer(p.tx.hash);
     await closeTampered();
-    assert.notEqual(seen.sourceDisposition, 'included', label);
+    assert.equal(seen.status, 'unavailable', label);
   }
   s.node.fetch = baseFetch;
   assert.equal((await reader.observePurchaseTransfer(p.tx.hash)).sourceDisposition, 'included');
