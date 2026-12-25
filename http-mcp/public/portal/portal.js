@@ -431,6 +431,7 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
       const empty = noted && await emptyHistory(checked, JSON.stringify(['pay', id, nonce]));
       proof.empty = !proof.blocked && empty && held && typeof code === 'string' && !NEVER_PROVES.test(code) && !findHash(res);
       proof.local = proof.empty && code !== 'busy';
+      proof.busyBeforeSign = proof.empty && walletSource === 'embedded' && checked?.isDacsEmbeddedWallet === true && res.data === null && code === 'busy';
       if (proof.local && proof.pending?.()) paymentNotes.clear(id);
     } else if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
     envelopeError(res);
@@ -515,6 +516,7 @@ const run = (fn) => async () => {
 // Secondary actions (cancel) never reach the wallet; they are marked apart
 // from the step actions but share the same lock.
 let busy = false;
+let onClickError = null;
 const LOCKABLE = 'button[data-action], button[data-secondary-action]';
 function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}) {
   const button = el('button', { class: cls, type: 'button', [secondary ? 'data-secondary-action' : 'data-action']: 'true', ...(step ? { 'data-publish-step': step } : {}), ...(id ? { id } : {}) }, label);
@@ -533,6 +535,7 @@ function locked(fn) {
     } catch (error) {
       log(error.message, 'bad');
       if (typeof error?.bootstrapCode === 'string' && error.bootstrapCode) log(`Bootstrap code: ${sellerTextLine(error.bootstrapCode)}`, 'bad');
+      await onClickError?.(error);
     } finally {
       busy = false;
       // Re-enable only buttons still on the page; a re-render replaces them.
@@ -867,6 +870,7 @@ async function purchaseFlow(id) {
   };
   // After a stop, a saved pause or a suspension the next click resumes. A payment that may be out is not offered again.
   const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
+  onClickError = refreshOn(new Set(['invalid_state']));
   // Asks the server for the payment of an approved purchase, by the route `action`.
   const askPayment = async (action, body) => {
     try { return await api(`/portal/api/purchase/${id}/${action}`, { token, ...body }); }
@@ -1025,7 +1029,7 @@ async function purchaseFlow(id) {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
     const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
-      : `${fact}${terms} You can ask to cancel this purchase.`;
+      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms} You can ask to cancel this purchase.`;
     return `${message} Keep your order number: ${id}.`;
   };
   const termsRows = (view) => {
@@ -1293,7 +1297,7 @@ async function purchaseFlow(id) {
           if (server && !proof.local && proof.pending?.()) paymentNotes.clear(id);
           if ((proof.local || server) && !paymentNotes.read(id))
             // A report kept while writes are stopped or paused has no verification either, and says nothing about the terms.
-            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status };
+            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status, ...(proof.busyBeforeSign ? { walletBusy: true } : {}) };
         }
         render(reported);
         if (unsent && !unsent.ended) return;

@@ -67,6 +67,7 @@ import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createRelayAccess } from './wallet/relay-access.mjs';
 import { createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
+import { shownPurchase as resolveShownPurchase } from './sdk/unsent-agreement.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
 import { createLegacyPublicationService } from './legacy-publications.mjs';
@@ -93,14 +94,15 @@ function openClientJournal({ config, db }) {
 
 function passiveEvidencePorts({ db, starts, ops, journal, recorderNamespace, now }) {
   const gates = { purchasesOn: () => false, stopped: () => true, bindingCause: () => 'sdk_purchases_off' };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: createSignedLaneReader({ db }), now });
+  const signedLane = createSignedLaneReader({ db });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane, now });
   const readPurchase = (id, token) => {
     const operation = ops.getByHandoff(id, token);
     return operation?.kind === 'purchase' && operation.id === id ? operation : null;
   };
   const factory = recorderNamespace?.createPurchaseEvidenceRecorder;
   const recorder = factory && journal ? factory({ admission: { binding: {}, currentLocal: () => null }, journal }) : null;
-  return { delivery, journal, readPurchase, recorder };
+  return { delivery, signedLane, journal, readPurchase, recorder };
 }
 
 function serverSecret(db, name) {
@@ -296,7 +298,8 @@ async function assembleApp(options, cleanup) {
     return [...named][0] ?? null;
   }
 
-  const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret, shownPurchase: sdk?.shownPurchase ?? null };
+  let currentShownPurchase = sdk?.shownPurchase ?? null;
+  const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret, stopGuard, shownPurchase: (args) => currentShownPurchase?.(args) ?? { status: args.status } };
   const factory = createMcpServerFactory({ config, services, logger });
   const maxRequestBodySize = 256 * 1024;
   const mcpHandler = createMcpHandler(factory, { legacy: 'stateless', maxRequestBodySize, onerror: (error) => logger.warn('mcp_protocol_error', { message: error.message }) });
@@ -397,9 +400,10 @@ async function assembleApp(options, cleanup) {
       clientJournal = openClientJournal({ config, db });
       cleanup.closeJournal = () => clientJournal.close();
     }
-    const { delivery, journal, readPurchase, recorder } = sdk
+    const { delivery, signedLane: passiveSignedLane, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
+    if (!sdk) currentShownPurchase = (args) => resolveShownPurchase({ ops, delivery, signedLane: passiveSignedLane, ...args, now });
     if (sdk?.restartParts) {
       // After a new link of the wallet only the plain check of the page goes on with the delivery, so that refusal is no warning.
       const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })

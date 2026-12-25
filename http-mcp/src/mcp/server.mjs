@@ -432,9 +432,15 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     });
     // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
-    const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => ({ status, ...shown,
-      told: shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held: purchasePathHeld() })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id, 'The purchase page')}` }
-        : shown?.earlierVersion ? { next: earlierVersionText({ held: purchasePathHeld() }) } : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held: purchasePathHeld() }) } : null });
+    const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
+      const held = purchasePathHeld();
+      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
+        : shown?.earlierVersion ? { next: earlierVersionText({ held }) }
+        : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
+            stopped: !held && Boolean(services.stopGuard?.stoppedNow()),
+            paused: !held && Boolean(services.stopGuard?.isSuspended(id)) }) } : null;
+      return { status, ...shown, told };
+    };
     const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation)) => ({
       operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
       linkExpiresAt: operation.handoffExpiresAt ?? null,
@@ -483,6 +489,15 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       if (!PAYMENT_OPEN_STATUSES.includes(operation.status)) throw error;
       return { operation, verification: { outcome: 'readback_only', reason: error.code } };
     }
+    // Answers the cancel that is refused as expired, of a purchase that ran out while a wallet may have its request, as "not cancelled",
+    // with the stored purchase. A purchase held after a restart keeps its own refusal, which names the cause.
+    function uncancelledPurchase(error, accountId, id) {
+      if (error?.code !== 'invalid_state' || error.details?.suspensionWriteError) throw error;
+      let operation;
+      try { ({ operation } = services.purchases.status(accountId, id)); } catch { throw error; }
+      if (!shownAs(operation).outcomeUnknown) throw error;
+      return { operation, cancelled: false };
+    }
 
     server.registerTool('prepare_purchase', {
       title: 'Prepare a DEM testnet purchase',
@@ -530,15 +545,17 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const canAct = ctx.http.authInfo.scopes.includes(SCOPES.PURCHASES_WRITE);
       // Only status has a schema-typed history array. Cut it before the generic model copy.
       const cut = r.history.length > MODEL_COPY_ENTRIES_MAX;
+      const shown = shownAs(r.operation), history = cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history;
       const out = {
-        ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
+        ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode, shown), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
         reportedTxHash: r.coordinates?.reportedTxHash ?? null, settlement: r.coordinates?.verifiedAt ? r.coordinates.observation : null,
-        history: cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history, ...(cut ? { historyTruncated: true } : {}),
+        history: shown.outcomeUnknown ? history.map((entry) => (entry.type === 'expired' ? { ...entry, type: shown.status } : entry)) : history,
+        ...(cut ? { historyTruncated: true } : {}),
         recoveryHeld: r.recoveryHeld === true,
       };
       out.next += lockedText(r.operation);
       // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
-      if (out.recoveryHeld) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
+      if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
     }));
 
@@ -580,9 +597,11 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const isPurchase = id.startsWith('pur_');
       const { account, denied } = principal(ctx, isPurchase ? SCOPES.PURCHASES_WRITE : SCOPES.AGENTS_WRITE);
       if (denied) return denied;
-      const r = isPurchase ? await services.purchases.cancel({ accountId: account.id, operationId: id }) : await services.agents.cancel({ accountId: account.id, operationId: id });
-      return ok({ operationId: id, status: r.operation.status, cancelled: r.cancelled, ...releaseOf(r) },
-        (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${r.operation.status}.`)) + releaseText(r));
+      const r = isPurchase ? await services.purchases.cancel({ accountId: account.id, operationId: id }).catch((error) => uncancelledPurchase(error, account.id, id)) : await services.agents.cancel({ accountId: account.id, operationId: id });
+      const shown = isPurchase ? shownAs({ accountId: account.id, id, status: r.operation.status }) : { status: r.operation.status };
+      const summary = !r.cancelled && shown.outcomeUnknown && !r.message ? `Not cancelled: ${shown.told.next}`
+        : (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${shown.status}.`));
+      return ok({ operationId: id, status: shown.status, cancelled: r.cancelled, ...releaseOf(r) }, summary + releaseText(r));
     }));
     if (config.showcaseWalkthrough === 'on') registerShowcaseStart(server, { config, livePurchase: showcaseLivePurchase, guard, noauth });
     return server;
