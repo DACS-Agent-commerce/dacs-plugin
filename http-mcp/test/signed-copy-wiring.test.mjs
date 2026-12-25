@@ -145,6 +145,65 @@ test('one restart check over a saved copy asks the status through readNode once'
   assert.deepEqual(statusCalls, [p.signed.hash]);
 });
 
+test('an abort during a restart check reaches the node status read and settles nothing', async (t) => {
+  const p = await paidPurchase(t, { retained: false });
+  seedConfirmedCopy(p);
+  const { db, services } = p.w.h.app;
+  const baseParts = services.switchOn.restartParts;
+  const holds = new Map([[p.operationId, 'recovery_readback_only']]);
+  const controller = new AbortController();
+  const reason = new Error('stopped during restart status read');
+  let capturedSignal;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { check, due, close } = createRestartCheck({
+    parts: {
+      ...baseParts,
+      openSource: async () => {
+        const real = await baseParts.openSource();
+        return {
+          ...real,
+          chainReader: () => real.chainReader(),
+          readRpc: (path, body, opts) => {
+            if (body?.params?.[0]?.message === 'getTransactionStatus') {
+              capturedSignal = opts?.signal;
+              entered.resolve();
+              return release.promise;
+            }
+            return real.readRpc(path, body, opts);
+          },
+          close: () => real.close(),
+        };
+      },
+    },
+    db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: holds, deliver: async () => {}, now: Date.now,
+  });
+  const pending = check(due()[0], controller.signal);
+  let waitTimer;
+  try {
+    await Promise.race([
+      entered.promise,
+      new Promise((_, reject) => { waitTimer = setTimeout(() => reject(new Error('getTransactionStatus was not called')), 5_000); }),
+    ]);
+    clearTimeout(waitTimer);
+    controller.abort(reason);
+    assert.ok(capturedSignal instanceof AbortSignal, 'getTransactionStatus received an AbortSignal');
+    assert.equal(capturedSignal.aborted, true, 'abort reached the restart status read signal');
+    const state = await Promise.race([
+      pending.then(() => 'resolved', () => 'rejected'),
+      new Promise((resolve) => { setTimeout(() => resolve('pending'), 50); }),
+    ]);
+    assert.equal(state, 'pending', 'nothing settles while the aborted status read does not answer');
+  } finally {
+    clearTimeout(waitTimer);
+    pending.catch(() => {});
+    release.resolve({ result: 200, response: null });
+    await Promise.allSettled([pending]);
+    await close();
+  }
+});
+
 test('while the payment records cannot be read, the page says that the purchase stays held and must not be paid a second time', async (t) => {
   for (const restarted of [false, true]) await t.test(restarted ? 'after a restart' : 'in the running server', async (t) => {
     const p = await paidPurchase(t, { retained: false }), { status } = p.node;
