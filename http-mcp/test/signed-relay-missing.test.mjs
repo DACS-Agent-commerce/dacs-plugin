@@ -39,7 +39,7 @@ test('a server that cannot build its signed relay prepares no purchase, and logs
   });
 });
 
-test('a relay that the admission refuses prepares no purchase either', async t => {
+test('a relay without its transport prepares no purchase either', async t => {
   const { w, relayLog } = await world(t, () => ({ nativeTransport: null })), buyer = await w.linkBuyer(), before = await w.saved();
   assert.deepEqual(relayLog().map(line => line.event), ['signed_relay_admission_unavailable']);
   assert.match((await prepare(w, buyer)).content[0].text, /not_configured/);

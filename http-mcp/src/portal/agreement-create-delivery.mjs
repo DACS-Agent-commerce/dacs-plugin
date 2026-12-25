@@ -194,8 +194,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
   const wasFetched = operationId => stored.get(operationId)?.state === 'claimed';
-  // Whether the request in `row` has a retirement event that names its whole proof.
-  const isSpent = row => provesSpent(latestRetirement(events(row.delivery_id))?.proofs, row);
+  // Whether the request in `row` has a retirement event that names its whole proof. An event that cannot be read proves nothing.
+  function isSpent(row) { try { return provesSpent(latestRetirement(events(row.delivery_id))?.proofs, row); } catch { return false; } }
   function signedCreate(operationId) {
     try { const state = signedLane({ operationId, kind: 'create' }); if (state === 'signed' || state === 'unsigned') return { provenSigned: state === 'signed', mayBeSigned: state === 'signed' }; } catch {}
     return { provenSigned: false, mayBeSigned: true };
