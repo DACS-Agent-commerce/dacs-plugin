@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
+const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
 const { transaction } = await import('../src/store/database.mjs');
 const { saveConfirmedPaymentCopy, CONFIRMED_PAYMENT_COPY_EVENT } = await import('../src/wallet/confirmed-payment-copy.mjs');
 const { RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
@@ -577,6 +578,13 @@ test('the real delivery step runs after a restart settlement from the saved copy
   assert.deepEqual(op.state.protocol.attempts.map(({ step, outcome, reason }) => ({ step, outcome, reason })), [
     { step: 'native-evidence', outcome: 'held', reason: 'this purchase has no saved seller capability; nothing was sent' },
   ]);
+  const { chain } = w.h.app.services.switchOn.restartParts;
+  const lane = nativeWalletLaneKey({ network: chain.network, chainIdentity: chain.pinnedIdentity }, wallet);
+  const journal = w.h.app.services.clientJournal;
+  assert.equal((await journal.get(`devnet/native-transfer/${tx.hash}`)) ?? null, null);
+  const laneRecord = await journal.get(lane);
+  assert.notEqual(laneRecord?.hash, tx.hash);
+  assert.notEqual(laneRecord?.signedTransaction?.hash, tx.hash);
   const evidence = w.captured.protocols.at(-1).dacsProtocol.nativePaymentEvidence;
   const observed = await evidence.observeDemosTransfer(tx.hash);
   assert.deepEqual(
