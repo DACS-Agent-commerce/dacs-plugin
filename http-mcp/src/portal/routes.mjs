@@ -753,7 +753,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
       }
       // While the saved request is with the wallet there is nothing to submit: this reads the purchase and leaves a pause in place.
-      return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) }), () => savedOnly(req),
+      return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume ? { resume: true, ...(givenId ? { resumeSuspensionId: givenId } : {}) } : {}) }), () => savedOnly(req),
         () => { meetStop(operation.id, 'protocol/recheck', resume); resuming = isResume; });
     };
     // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row,

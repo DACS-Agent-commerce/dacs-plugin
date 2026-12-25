@@ -5,6 +5,7 @@ import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
 import { createHandoutMarks, handoutMarked, paymentHandedOut } from './payment-handout-mark.mjs';
+import { osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
@@ -415,6 +416,18 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     }
     requireRelay(db.prepare(`UPDATE signed_relay_grants SET confirmed_hash=?, confirmed_canonical_hash=?
       WHERE capability_hash=? AND confirmed_hash IS NULL`).run(hash, canonical, grant.capability_hash).changes === 1);
+    if (grant.kind === 'pay') {
+      saveConfirmedPaymentCopy({
+        db,
+        operationId: grant.operation_id,
+        capabilityHash: grant.capability_hash,
+        wallet: grant.wallet,
+        hash,
+        canonicalHash: canonical,
+        transaction,
+        now,
+      });
+    }
   }
 
   // The unique indexes choose the lane holder and consume each signature and claim before dispatch.
@@ -524,4 +537,55 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     recordLease: guarded(recordLease),
     currentAuthorization,
   }, { hasLiveCreateGrant: { value: hasLiveCreateGrant }, hasPaymentGrant: { value: hasPaymentGrant } });
+}
+
+/**
+ * Returns a frozen read-only function that looks up and verifies the signed payment copy saved
+ * alongside a signed pay grant's confirmation. Optionally scoped to one `operationId` and/or
+ * `wallet`. Returns the verified signed transaction object, or null when missing, damaged,
+ * duplicated, ambiguous or belonging to another purchase. Invalid options throw TypeError.
+ */
+export function createConfirmedCopyReader({ db, operationId = null, wallet = null } = {}) {
+  if (typeof db?.prepare !== 'function'
+    || (operationId !== null && (typeof operationId !== 'string' || !operationId))
+    || (wallet !== null && (typeof wallet !== 'string' || !wallet))) {
+    throw new TypeError('confirmed_copy_input_invalid');
+  }
+  const grantsByHash = db.prepare(`SELECT capability_hash, operation_id, account_id, wallet, confirmed_hash, confirmed_canonical_hash
+    FROM signed_relay_grants WHERE kind='pay' AND lane_stage='signed' AND confirmed_hash=?`);
+  const purchaseRow = db.prepare("SELECT account_id FROM operations WHERE id=? AND kind='purchase'");
+  const coordsRow = db.prepare('SELECT from_address, expected_nonce, target, amount_os FROM write_coordinates WHERE operation_id=?');
+
+  return Object.freeze(function readConfirmedCopy(hash) {
+    try {
+      if (!isHash(hash)) return null;
+      const matches = grantsByHash.all(hash);
+      if (matches.length !== 1) return null;
+      const [grant] = matches;
+      if (operationId !== null && grant.operation_id !== operationId) return null;
+      if (wallet !== null && !sameWallet(grant.wallet, wallet)) return null;
+      if (!isHash(grant.confirmed_canonical_hash)) return null;
+      const operation = purchaseRow.get(grant.operation_id);
+      if (!operation || operation.account_id !== grant.account_id) return null;
+      const coords = coordsRow.get(grant.operation_id);
+      if (!coords || !sameWallet(coords.from_address, grant.wallet)) return null;
+      const copy = readConfirmedPaymentCopy({
+        db,
+        operationId: grant.operation_id,
+        capabilityHash: grant.capability_hash,
+        wallet: grant.wallet,
+        confirmedHash: grant.confirmed_hash,
+        confirmedCanonicalHash: grant.confirmed_canonical_hash,
+      });
+      if (!copy) return null;
+      const { content } = copy;
+      if (content.nonce !== coords.expected_nonce || !sameWallet(content.to, coords.target)
+        || osString(content.amount) !== coords.amount_os) {
+        return null;
+      }
+      return copy;
+    } catch {
+      return null;
+    }
+  });
 }

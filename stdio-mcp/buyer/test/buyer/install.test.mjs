@@ -54,7 +54,7 @@ test('both manifests, both lock files and the checker config pin core, client an
   checkPins(manifest, lock, pinnedPackages);
   for (const text of [readText('../../package.json'), readText('../../package-lock.json')]) assert.doesNotMatch(text, /file:|vendor|http-mcp|\.\.\//);
   assert.equal(stdio.scripts['test:buyer'], 'node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs');
-  assert.equal(stdio.scripts['test:buyer:installed'], 'node --test buyer/test/installed/install-archive.test.mjs');
+  assert.equal(stdio.scripts['test:buyer:installed'], 'node --test buyer/test/installed/install-archive.test.mjs buyer/test/installed/config-pack.test.mjs');
   assert.equal(readText('../../.nvmrc'), '22.23.3\n');
   assert.throws(() => checkPins(manifest, lock, [...pinnedPackages, pinnedPackages[0]]), assert.AssertionError);
   lock.packages['node_modules/@kynesyslabs/dacs'].integrity = 'sha512-changed';
