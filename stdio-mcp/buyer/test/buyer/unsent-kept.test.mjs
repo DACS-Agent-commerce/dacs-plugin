@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { accepted, createFactoryWorld, LISTING_ID, observed, SELLER, SELLER_ORIGIN } from '../helpers/factory-world.mjs';
+import { atOrderRecord } from '../helpers/journal-cuts.mjs';
 
 const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { CREATE_STORAGE_RESERVE_OS, PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
@@ -18,7 +19,7 @@ const { doubles } = await import('../helpers/purchase-doubles.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 
-const PAGE = 'the page of the order record is open', CLAIMED = 'after the claim', OTHER_ID = 'second-report', DAY = 86_400_000;
+const PAGE = 'the page of the order record is open', CLAIMED = 'after the claim', SIGNED = 'after the signature', OTHER_ID = 'second-report', DAY = 86_400_000;
 
 const [, , moment, savedFile] = process.argv;
 if (moment) {
@@ -32,6 +33,7 @@ if (moment) {
   // does not end within the purchase's time. The first page asks for the purchase and the second one for its order record.
   world = await createFactoryWorld({ mock, after() {} }, { startAt: Math.ceil(Date.now() / DAY) * DAY + DAY / 2,
     answer({ number }) { if (moment === PAGE && number === 2) leave(); return 'approve'; } });
+  if (moment === SIGNED) atOrderRecord(mock, 'signed', leave);
   await (await world.serverTools())('dacs_buy', world.request);
   process.exit(1);
 }
@@ -193,7 +195,7 @@ function assertKept({ w, id, reserved }, answers, status) {
   for (const answer of answers) assert.doesNotMatch(JSON.stringify(answer), /\b(freed|released)\b|available again|no longer counts?/i);
   assert.deepEqual(amountsOf(w, id), reserved);
 }
-for (const [when, records] of [[CLAIMED, []]]) test(`a purchase that stops ${when} of its order record is cancelled by the next start and counts for its day, and the next purchase works at once`, async t => {
+for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a purchase that stops ${when} of its order record is cancelled by the next start and counts for its day, and the next purchase works at once`, async t => {
   async function ended(t) {
     const stopped = await stoppedWorld(t, when);
     assert.deepEqual(await createsOf(stopped.w), records);
