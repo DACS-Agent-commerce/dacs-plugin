@@ -4,6 +4,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import './helpers/lift-purchase-hold.mjs';
 
@@ -12,6 +17,9 @@ const { createAccountService } = await import('../src/accounts.mjs');
 const { SCOPES } = await import('../src/auth/scopes.mjs');
 const { createMcpServerFactory } = await import('../src/mcp/server.mjs');
 const { sellerContentForModel } = await import('../src/mcp/seller-content.mjs');
+const { formatOpsHealth, opsHealth } = await import('../src/ops/health.mjs');
+const { formatTimeline, purchaseTimeline } = await import('../src/ops/purchase-timeline.mjs');
+const { createPurchaseStepLog } = await import('../src/util/purchase-step-log.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { createPurchaseReportRecorder } = await import('../src/portal/purchase-report-evidence.mjs');
@@ -341,4 +349,75 @@ test('the purchase receipt and evidence export keep the confirmed copy out of th
   const settledOp = withProfile(s.w.ops.get(s.state.account, 'purchase'));
   assertNoCopy(buildPurchaseReceipt(settledOp, exportOpts), p, 'settled: buildPurchaseReceipt');
   checkEvidence(exportPurchaseEvidence(settledOp, exportOpts), 'settled: exportPurchaseEvidence');
+});
+
+/** Copies the world's SQLite database to `<opsDir>/app/dacs-chatgpt.sqlite` with the purchase renamed to a `pur_` id. */
+function opsSnapshot(t, db, nowMs, purchaseId = 'pur_confirmedcopy001') {
+  const opsDir = mkdtempSync(join(tmpdir(), 'confirmed-copy-ops-'));
+  t.after(() => rmSync(opsDir, { recursive: true, force: true }));
+  const appDir = join(opsDir, 'app');
+  mkdirSync(appDir, { mode: 0o700 });
+  const databasePath = join(appDir, 'dacs-chatgpt.sqlite');
+  db.exec(`VACUUM INTO '${databasePath.replaceAll("'", "''")}'`);
+  const copy = new DatabaseSync(databasePath);
+  try {
+    copy.exec('PRAGMA foreign_keys = OFF');
+    copy.prepare("UPDATE operations SET id=?, updated_at=? WHERE id='purchase'").run(purchaseId, new Date(nowMs).toISOString());
+    for (const table of ['operation_events', 'write_coordinates', 'approvals', 'agreement_create_deliveries']) {
+      copy.prepare(`UPDATE ${table} SET operation_id=? WHERE operation_id='purchase'`).run(purchaseId);
+    }
+    copy.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } finally { copy.close(); }
+  return { opsDir, databasePath, purchaseId };
+}
+
+test('the ops health report and the purchase timeline command keep the confirmed copy out of text, JSON and stderr', async (t) => {
+  const s = await signedWorld(t);
+  const { p } = await confirmWithoutBroadcast(s);
+  completeTerms(s.w.db, { seller: { claim: 'did:demos:agent:' + 'c2'.repeat(32), payee: p.tx.content.to }, price: { amount: '25', amountOs: p.tx.content.amount },
+    approvalExpiresAt: new Date(s.clock.now() + 3600_000).toISOString() });
+  const { opsDir, databasePath, purchaseId } = opsSnapshot(t, s.w.db, s.clock.now());
+
+  // Write a real server log with both debug purchase_step and info purchase_timeline entries.
+  const logLines = [];
+  const stepLog = createPurchaseStepLog({ logger: {
+    debug: (event, fields) => logLines.push(JSON.stringify({ at: new Date(s.clock.now()).toISOString(), level: 'debug', event, ...fields })),
+    info: (event, fields) => logLines.push(JSON.stringify({ at: new Date(s.clock.now()).toISOString(), level: 'info', event, ...fields })),
+  } });
+  stepLog.record({ purchaseId, jobId: 'job-purchase', timestampMs: s.clock.now(), step: 'page-action-received', phase: 'complete', durationMs: 0, action: 'view' });
+  stepLog.record({ purchaseId, jobId: 'job-purchase', timestampMs: s.clock.now() + 10, step: 'stage-change', phase: 'complete', durationMs: 0, stage: 'payment_handoff', status: 'payment_handoff', fromStage: 'approved', fromStatus: 'approved' });
+  stepLog.close();
+  const logText = [...logLines, ...s.logger.lines, ...s.w.logger.lines].join('\n');
+  const logPath = join(opsDir, 'server.log');
+  writeFileSync(logPath, `${logText}\n`, { mode: 0o600 });
+
+  // Library API: opsHealth and formatOpsHealth.
+  const report = opsHealth({ databasePath, operatorState: opsDir, logPath, now: s.clock.now() });
+  assert.equal(report.format, 'dacs-ops-health/v2');
+  assert.equal(report.purchases.length, 1);
+  assert.equal(report.purchases[0].purchaseId, purchaseId);
+  assertNoCopy(report, p, 'opsHealth report');
+  assertNoCopy(formatOpsHealth(report), p, 'formatOpsHealth text');
+
+  // CLI: bin/dacs-ops-health.mjs as text and JSON.
+  const cwd = resolve(dirname(new URL(import.meta.url).pathname), '..');
+  for (const [label, args] of [['text', []], ['json', ['--json']]]) {
+    const run = spawnSync(process.execPath, ['bin/dacs-ops-health.mjs', '--database', databasePath, '--operator-state', opsDir, '--log', logPath, ...args],
+      { cwd, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(run.status, report.healthy ? 0 : 1, `${label}: ${run.stderr || run.stdout}`);
+    assertNoCopy(run.stdout, p, `dacs-ops-health ${label} stdout`);
+    assertNoCopy(run.stderr, p, `dacs-ops-health ${label} stderr`);
+    if (label === 'json') assert.equal(JSON.parse(run.stdout).purchases[0].purchaseId, purchaseId);
+  }
+
+  // Timeline library and CLI over the written log.
+  const timeline = purchaseTimeline(logText);
+  assert.ok(timeline.has(purchaseId));
+  assertNoCopy([...timeline.entries()], p, 'purchaseTimeline');
+  assertNoCopy(formatTimeline(logText), p, 'formatTimeline');
+  const timelineRun = spawnSync(process.execPath, ['scripts/purchase-timeline.mjs', logPath], { cwd, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(timelineRun.status, 0, timelineRun.stderr);
+  assert.ok(timelineRun.stdout.includes(purchaseId));
+  assertNoCopy(timelineRun.stdout, p, 'purchase-timeline stdout');
+  assertNoCopy(timelineRun.stderr, p, 'purchase-timeline stderr');
 });
