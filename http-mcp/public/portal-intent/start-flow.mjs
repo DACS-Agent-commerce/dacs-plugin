@@ -204,19 +204,19 @@ export async function runStart({
   }
 
   const started = await postOk('start', { token, address, buyerClick: true }, acceptStartFor, DEADLINE_SIGNED_MS);
+  const resume = started.start.resume;
+  if (resume?.kind === 'failed') {
+    const fresh = resume.freshPurchase === true;
+    const err = new IntentMismatch('bootstrap', fresh ? 'this purchase bootstrap ended; prepare a fresh purchase' : 'this purchase bootstrap ended; no fresh purchase is offered');
+    err.freshPurchase = fresh;
+    err.bootstrapCode = sellerTextLine(resume.code);
+    throw err;
+  }
+  if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : (recheck ? await recheck() : started);
+  if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
+  if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
   const fence = gate.beginStart(address);
   try {
-    const resume = started.start.resume;
-    if (resume?.kind === 'failed') {
-      const fresh = resume.freshPurchase === true;
-      const err = new IntentMismatch('bootstrap', fresh ? 'this purchase bootstrap ended; prepare a fresh purchase' : 'this purchase bootstrap ended; no fresh purchase is offered');
-      err.freshPurchase = fresh;
-      err.bootstrapCode = sellerTextLine(resume.code);
-      throw err;
-    }
-    if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : (recheck ? await recheck() : started);
-    if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
-    if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
     signatureStarted = resume?.kind === 'reuse-delegation' || resume?.kind === 'pending' || resume?.kind === 'accepted' || resume?.kind === 'signed'
       || (resume?.kind === 'begin' && resume.needsProof === false);
 
