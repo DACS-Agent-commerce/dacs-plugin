@@ -117,7 +117,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       confirmedCopy,
       assertCurrent: () => { signal?.throwIfAborted?.(); },
     });
-    return Object.freeze({ ...reader, get evidenceMode() { return reader.evidenceMode; }, observePassiveTransfer: reader.observePurchaseTransfer });
+    return Object.freeze({ ...reader, get evidenceMode() { return reader.evidenceMode; } });
   }
 
   // Ends this hold. True for the one start, of all servers on this database, that is to start the delivery.
