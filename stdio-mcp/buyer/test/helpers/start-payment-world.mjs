@@ -118,13 +118,11 @@ export async function createPaymentWorld(t) {
     if (signal?.aborted) end(); else signal?.addEventListener('abort', end, { once: true });
   });
 
-  /** Waits until `ms` have passed. */
-  async function late(ms) {
-    const request = {};
-    held.add(request);
-    await new Promise(resolve => setTimeout(resolve, ms));
-    held.delete(request);
-  }
+  /** Waits until `ms` have passed or `signal` ends the request. */
+  const late = (ms, signal) => {
+    let timer;
+    return Promise.race([hold(signal), new Promise(resolve => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
+  };
 
   const listings = new Map(LISTING_IDS.map(listingId => [listingId, signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START })]));
   const locatorOf = listingId => `stor-${sha256Hex(`${SELLER.claim} ${listingId} start payment`).slice(0, 40)}`, listingAt = address => listings.get(LISTING_IDS.find(each => locatorOf(each) === address));
@@ -177,7 +175,7 @@ export async function createPaymentWorld(t) {
     const { method, params: [{ message, extra, data }] } = program ? { params: [{ message: 'storage-program' }] } : JSON.parse(init.body), name = message ?? extra;
     node.onRead(name);
     if (node.silent(name)) return hold(init?.signal ?? input?.signal);
-    if (node.lag) await late(node.lag);
+    if (node.lag) await late(node.lag, init?.signal ?? input?.signal);
     if (program && listingAt(program)) return reply(url, { success: true, storageAddress: program, owner: SELLER.address, data: listingAt(program) });
     if (program) {
       const found = creates().find(({ storageAddress }) => storageAddress === program);
