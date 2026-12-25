@@ -307,6 +307,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         async call(name, more = {}) {
           let result;
           try { result = await clientStep(record, token, name, more); } catch (error) {
+            // The client's own stop saves the pause, also when the stop is gone by now or a newer Start replaced this one.
+            if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();
             guard(id, action);
             if (UNFINISHED[error?.code] && !isSellerRefusal(error)) throw unfinished(UNFINISHED[error.code], error);

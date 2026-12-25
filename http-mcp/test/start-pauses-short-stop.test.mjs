@@ -116,6 +116,43 @@ test('a clicked Start whose client call writes sellerSuspension and throws a sto
   assert.deepEqual(rows(), [{ operation_id: world.id, route: 'intent/start', cause: 'writes_stopped' }]);
 });
 
+for (const [stage, action] of [['begin', 'agreementBeginAccept'], ['begin', 'agreementIdentity'], ['delegation', 'agreementDelegation'], ['presentation', 'agreementIdentityAccept'],
+  ['context', 'agreementContextAccept'], ['context', 'agreementPlan'], ['sign', 'agreementSubmit']]) {
+  test(`the ${stage} step whose ${action} meets a short stop saves the pause row, and a seller refusal does not`, async (t) => {
+    const { world, rows, clear } = await startWorldWithGuard(t);
+    await world.openStage(stage);
+    // The second call of the begin step follows a saved claim, which needs no signature.
+    if (action === 'agreementIdentity') world.saveThrough('claim');
+    const signed = action === 'agreementIdentity' ? {} : world.signed[stage]();
+    for (const code of STOP_CODES) {
+      for (const error of [new SellerRefusedError(code, 'TEST seller', 409), savedRefusal(code)]) {
+        world.fail(`${action}:entry`, error);
+        const answer = await world.stage(stage, signed);
+        assert.deepEqual([...refused(answer), answer.body.cause, rows()], [409, 'seller_refused', code, []], `${error.name} ${code}`);
+      }
+      world.fail(`${action}:entry`, new OperationError(code, 'TEST short stop'));
+      assert.deepEqual(refused(await world.stage(stage, signed)), [409, 'writes_suspended'], code);
+      assert.deepEqual(rows(), [{ operation_id: world.id, route: `intent/${stage}`, cause: code }], code);
+      world.forget();
+      assert.deepEqual(refused(await world.stage(stage, signed)), [409, 'writes_suspended'], `${code}: the step stays closed`);
+      world.quiet();
+      clear();
+    }
+  });
+}
+
+test('a step whose Start was replaced meanwhile still saves the pause of a short stop', async (t) => {
+  const { world, rows } = await startWorldWithGuard(t);
+  await world.openStage('context');
+  world.points['agreementContextAccept:entry'] = () => {
+    delete world.points['agreementContextAccept:entry'];
+    world.starts.revoke(world.id);
+    throw new OperationError('writes_stopped', 'TEST short stop');
+  };
+  assert.deepEqual(refused(await world.stage('context')), [409, 'intent_refused']);
+  assert.deepEqual(rows(), [{ operation_id: world.id, route: 'intent/context', cause: 'writes_stopped' }]);
+});
+
 test('a No whose endPurchase call meets a short stop saves the pause row, and a seller refusal does not', async (t) => {
   let thrown = null;
   const { world, rows, clear } = await startWorldWithGuard(t, {
