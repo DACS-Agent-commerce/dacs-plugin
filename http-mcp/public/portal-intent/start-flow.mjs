@@ -7,7 +7,13 @@ import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
 const MAX_BYTES = 65_536;
 const DEADLINE_SIGNED_MS = 35_000;
 const DEADLINE_UNSIGNED_STAGE3_MS = 65_000;
+const VIEW_READ_TIMEOUT_MS = 3_000;
 const POLL_INTERVAL_MS = 2_000;
+const defaultSetTimer = (fn, ms) => {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
 const CODE = /^[a-z0-9_]{1,64}$/;
 const SELLER_UNAVAILABLE_CAUSES = new Set(['response-auth', 'status-4xx', 'status-5xx', 'client-sign']);
 const POSITIVE_OS = /^[1-9][0-9]*$/;
@@ -124,6 +130,7 @@ export async function runStart({
   id, token, address, gate, api, origin, sdk = false, boundedJson, sellerTextLine,
   stage5 = null, recheck = null, log = () => {}, now = () => Date.now(),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  setTimer = defaultSetTimer,
 }) {
   if (typeof sdk !== 'boolean') throw new IntentMismatch('profile', 'the wallet profile is unknown; nothing is signed');
   if (typeof boundedJson !== 'function' || typeof sellerTextLine !== 'function') throw new TypeError('runStart requires boundedJson and sellerTextLine functions');
@@ -151,10 +158,16 @@ export async function runStart({
       });
     } catch (error) {
       if (signedSend) {
-        const view = error?.code === 'bounded_timeout' && typeof api === 'function'
-          ? await Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null)
-          : null;
-        throw Object.assign(signedUnknown(stage, error), view ? { view } : {});
+        const failure = signedUnknown(stage, error);
+        if (error?.code === 'bounded_timeout' && typeof api === 'function') {
+          let cancel = () => {};
+          const view = await Promise.race([
+            Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null),
+            new Promise((resolve) => { cancel = setTimer(() => resolve(null), VIEW_READ_TIMEOUT_MS); }),
+          ]).finally(() => cancel());
+          if (view && typeof view === 'object' && view.id === id) failure.view = view;
+        }
+        throw failure;
       }
       if (error?.code === 'bounded_timeout') {
         const msg = (stage === 'presentation' || stage === 'context')

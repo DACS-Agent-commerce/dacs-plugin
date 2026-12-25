@@ -101,6 +101,85 @@ test('start-flow signed step succeeds after 12 s and 29 s, and reads back once w
   assert.equal(calls.filter((s) => s === 'sign').length, 1, 'never resent');
   assert.equal(views.length, 1, 'read state back');
   assert.equal(views[0].path, `/portal/api/purchase/${fx.input.view.id}/view`);
+  assert.deepEqual(err.view, { id: fx.input.view.id, status: 'agreement_pending' });
+});
+
+test('start-flow logs the unknown-outcome warning before /view settles, limits the /view read, and keeps the message unchanged', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'accepted' });
+  const clock = makeClock();
+  const events = [];
+  let signSent, releaseView;
+  const waitSign = new Promise((r) => { signSent = r; });
+  const viewGate = new Promise((r) => { releaseView = r; });
+  const fetchImpl = async (url, { signal }) => {
+    const stage = url.split('/').at(-1);
+    if (stage !== 'sign') return jsonResponse(fx.answers[stage].status, fx.answers[stage].json);
+    signSent();
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  };
+  const w = makeStagedWorld(fx);
+  const run = runStart({
+    ...w.runArgs(),
+    log: (text, cls) => events.push({ kind: 'log', text, cls }),
+    setTimer: clock.setTimer,
+    api: async (path) => {
+      events.push({ kind: 'view-start', path });
+      await viewGate;
+      events.push({ kind: 'view-end', path });
+      return { id: fx.input.view.id, status: 'agreement_pending' };
+    },
+    boundedJson: (url, opts) => boundedJson(url, { ...opts, fetchImpl, clock }),
+  });
+  await waitSign;
+  await clock.advance(36_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  // Warning must already be logged before /view starts or settles.
+  const warnIdx = events.findIndex((e) => e.kind === 'log' && e.cls === 'warn');
+  const viewStartIdx = events.findIndex((e) => e.kind === 'view-start');
+  assert.ok(warnIdx >= 0, 'warning logged');
+  assert.ok(viewStartIdx > warnIdx, 'warning logged before /view starts');
+  assert.match(events[warnIdx].text, /outcome unknown/i);
+  assert.equal(events.some((e) => e.kind === 'view-end'), false);
+
+  // Advance past the short /view timeout: runStart finishes without waiting for the hung /view.
+  await clock.advance(5_000);
+  const err = await run.then(() => null, (e) => e);
+  assert.ok(err, 'finished after /view timeout');
+  assert.equal(err.code, 'bounded_timeout');
+  assert.equal(err.outcomeUnknown, true);
+  assert.equal(err.message, events[warnIdx].text);
+  assert.equal(err.view, undefined);
+  releaseView();
+
+  // A failing /view read leaves the message unchanged and omits err.view.
+  const fx2 = await makeStagedFixture({ resumeKind: 'accepted' });
+  const clock2 = makeClock();
+  const logs2 = [];
+  let signSent2; const waitSign2 = new Promise((r) => { signSent2 = r; });
+  const fetchImpl2 = async (url, { signal }) => {
+    const stage = url.split('/').at(-1);
+    if (stage !== 'sign') return jsonResponse(fx2.answers[stage].status, fx2.answers[stage].json);
+    signSent2();
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  };
+  const w2 = makeStagedWorld(fx2);
+  const run2 = runStart({
+    ...w2.runArgs(),
+    log: (text, cls) => logs2.push({ text, cls }),
+    setTimer: clock2.setTimer,
+    api: async () => { throw new Error('view failed'); },
+    boundedJson: (url, opts) => boundedJson(url, { ...opts, fetchImpl: fetchImpl2, clock: clock2 }),
+  });
+  await waitSign2;
+  await clock2.advance(36_000);
+  const err2 = await run2.then(() => null, (e) => e);
+  assert.equal(err2.message, logs2.find((l) => l.cls === 'warn').text);
+  assert.equal(err2.view, undefined);
 });
 
 test('create-stage claim succeeds after 12 s and 29 s, and reads back once without resending after timeout', async () => {
