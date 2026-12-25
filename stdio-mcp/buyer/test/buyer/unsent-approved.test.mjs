@@ -15,6 +15,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { accepted, createFactoryWorld, LISTING_ID, observed, SELLER, SELLER_ORIGIN } from '../helpers/factory-world.mjs';
 
 const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
+const { SpendLedger } = await import('../../dist/spend.js');
 const { doubles } = await import('../helpers/purchase-doubles.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
 const { row: listingRow } = await import('./fixtures/listing.mjs');
@@ -235,4 +236,42 @@ test('a process that stops between the two saves leaves the record and both amou
   assert.deepEqual([status, walletAnchor, history.slice(saved.client.history.length).map(({ type }) => type)], ['expired', null, ['protocol_wallet_anchor_not_issued']]);
   assertFreedOnce(p, saved);
   assert.deepEqual([w.links, w.effects()], [[], NO_EFFECT]);
+});
+
+const partsOf = rows => rows.flatMap(({ remaining }) => Object.values(remaining)).reduce((sum, os) => sum + os, 0n);
+/** What the ledger of the wallet counts for the UTC day of `time`. */
+const countedOn = (w, time) => new SpendLedger(`${w.keystorePath}.purchase-budget`, 1n << 62n, () => new Date(time), w.stateDir).spentToday();
+/** All that is saved of every purchase: the ledger, the wallet's purchase journal and the client's rows with their history. */
+function allSaved(w) {
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`, { readOnly: true });
+  try { return { amounts: w.reserved(), journal: journalFile(w), rows: ['operations', 'operation_events'].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()) }; } finally { db.close(); }
+}
+for (const [when, isNextDay] of [['on the same day', false], ['on the next day', true]]) test(`a call with the ID ${when} frees both amounts of a dropped record once, on the day on which they were reserved`, async t => {
+  const p = await openWorld(t, await filesOf(DROPPED)), { w, id } = p, saved = savedOf(p), effects = w.effects(), reservedAt = w.clock.now(), counted = countedOn(w, reservedAt);
+  assert.deepEqual([saved.client.status, saved.client.protocol.walletAnchor, saved.amounts.map(({ released }) => released)], ['expired', null, [false, false]]);
+  assert.deepEqual(saved.amounts.map(({ day }) => day), Array(2).fill(new Date(reservedAt).toISOString().slice(0, 10)));
+  if (isNextDay) p.passDay();
+  let call = await w.serverTools();
+  await call('dacs_purchase_status', { purchaseId: id });
+  assert.deepEqual(savedOf(p), saved, 'a start and a question for the status free nothing');
+
+  const { structuredContent: { status } } = await call('dacs_buy', { purchaseId: id });
+  assert.equal(status, 'expired');
+  assertFreedOnce(p, saved);
+  assert.deepEqual(savedPurchase(w, id), saved.client);
+  assert.equal(countedOn(w, reservedAt), counted - partsOf(saved.amounts));
+  if (isNextDay) assert.equal(countedOn(w, w.clock.now()), 0n);
+
+  const all = allSaved(w);
+  for (const ask of [{ purchaseId: id }, { purchaseId: id }, w.request]) {
+    assert.equal((await call('dacs_buy', ask)).structuredContent.purchaseId, id);
+    assert.deepEqual(allSaved(w), all, 'a repeat changes nothing saved');
+  }
+  await call('dacs_purchase_status', { purchaseId: id });
+  await w.closeServer();
+  call = await w.serverTools();
+  await call('dacs_buy', { purchaseId: id });
+  await w.closeServer();
+  assert.deepEqual(allSaved(w), all, 'another start changes nothing saved');
+  assert.deepEqual([w.links, w.effects()], [[], effects]);
 });
