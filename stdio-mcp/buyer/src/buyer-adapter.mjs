@@ -697,7 +697,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   const countsToday = purchaseId => orElse(() => ledger.keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment').day >= new Date(clock.now()).toISOString().slice(0, 10), true);
   /** What only continuing a saved purchase needs. `isCreator` says whether this process created the purchase; no other one is ever added. */
   const createdHere = new Set(), resuming = Object.freeze({
-    reconciliation, isStopped, isCreator: purchaseId => createdHere.has(purchaseId),
+    reconciliation, isStopped, isCreator: purchaseId => createdHere.has(purchaseId), isPaying: purchaseId => paying.has(purchaseId),
     async whilePaying(purchaseId, run) { paying.add(purchaseId); try { return await run(); } finally { paying.delete(purchaseId); } },
     requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
   });

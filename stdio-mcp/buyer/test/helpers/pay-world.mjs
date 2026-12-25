@@ -128,7 +128,7 @@ function kindOfCard(card) {
 export async function createPayWorld(t, {
   home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
   sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
-  receiptFeeCeilings = null, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false,
+  receiptFeeCeilings = null, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
 } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'pay-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
@@ -329,12 +329,15 @@ export async function createPayWorld(t, {
   }));
   const walletIdentity = { ...record, address };
   rawReconciliation = createReconciliation({
-    journal, ledger, lane, readers: reconcilePorts, settlementEvidence, service: rawService ?? service, accountId: built.accountId, tokenOf: readers.token,
+    journal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads,
+    // The read of a sent payment is counted as a call of the service. The other calls of a release are not.
+    service: Object.freeze({ ...rawService ?? service, protocolRecheck: request => service.protocolRecheck(request) }),
     walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
   });
   await journal.withLock(owner => rawReconciliation.run(owner));
   const reconciliation = traced('reconciliation', {
     run: (...args) => rawReconciliation.run(...args),
+    recheckPayments: (...args) => rawReconciliation.recheckPayments(...args),
     heldStep: (...args) => rawReconciliation.heldStep(...args),
     release: (...args) => rawReconciliation.release(...args),
     requireReconciled(id) {

@@ -1,4 +1,5 @@
-// Continuing a purchase whose payment may be out: it is only read back, after a restart and in the process that sent it.
+// Continuing a purchase whose payment may be out: it is only read back, with the read that an opening and a repeat use, after a restart and in
+// the process that sent it.
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,8 +7,9 @@ import test from 'node:test';
 import { createOpenTemplate, openOf } from '../helpers/open-approvals.mjs';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle, START } from '../helpers/pay-world.mjs';
 
-const { OperationError } = await import('@kynesyslabs/dacs-client');
+const { OperationError } = await import('@kynesyslabs/dacs-client'), { DACS_SELLER_HTTP_PATHS: { payments: PAYMENTS } } = await import('@kynesyslabs/dacs/wire');
 const { createPayDriver } = await import('../../src/engine-pay.mjs');
+const { createPaymentReads, endsWithPaymentRead } = await import('../../src/runtime.mjs');
 const coded = code => new OperationError(code, code), cut = () => { throw new Error('cut'); };
 
 let anchoredTemplate = null, openTemplate = null;
@@ -39,14 +41,19 @@ const NEVER = ['service.cancel', 'service.approve', 'service.prepareHandoff', 's
   'guard.recordApproval2', 'guard.claimPreparedWrite', 'guard.withdrawPreparedWrite', 'lane.releaseUnsentStart', 'lane.bindReservedWrite', 'lane.registerStep', 'lane.rolloverIfDue', 'adapter.walletFor', 'page.prepare', 'wallet.request'];
 const zero = (world, from = {}) => NEVER.filter(name => world.count(name) !== (from[name] ?? 0)), countsOf = world => Object.fromEntries(NEVER.map(name => [name, world.count(name)]));
 
+/** The client's read of the payment has no answer. */
+const unread = world => world.on('service.protocolRecheck', () => { throw coded('rpc_unavailable'); });
+const readsOf = world => [world.count('reconciliation.recheckPayments'), world.count('service.protocolRecheck'), world.count('reconciliation.run')];
+
 for (const name of Object.keys(CUTS)) for (const allowAnchorHold of [false, true]) {
-  test(`after a restart a payment that was ${name} is only read back${allowAnchorHold ? ', also when no order record holds the wallet' : ''}`, async t => {
+  test(`after a restart a payment that was ${name} is only read, and stays as it is without an answer${allowAnchorHold ? ', also when no order record holds the wallet' : ''}`, async t => {
     const { world: first, id } = await payUntil(t, name), world = await restart(t, first, { allowAnchorHold }), before = await money(world, id);
+    unread(world);
     assert.equal(world.reconciliation.heldStep(id), 'payment-readback-unavailable');
     for (const turn of [1, 2]) {
       const { code, value } = await resume(world, id);
       assert.deepEqual([code, value.outcome.class, value.next], [null, 'unknown', 'none'], turn);
-      assert.deepEqual([world.count('reconciliation.run'), world.count('service.protocolRecheck'), zero(world)], [turn, 0, []]);
+      assert.deepEqual([readsOf(world), zero(world)], [[turn, turn, turn], []]);
       assert.deepEqual(await money(world, id), before);
     }
     assert.equal((await world.buy(undefined, { newPurchase: true })).code, 'purchase_wallet_blocked');
@@ -57,13 +64,14 @@ for (const name of Object.keys(CUTS)) for (const allowAnchorHold of [false, true
 test('neither a changed address list nor a missing, damaged or used-up daily limit stops the read of a payment that may be out', async t => {
   const { world: first, id } = await payUntil(t, 'sent, the answer was lost'), world = await restart(t, first), before = await money(world, id);
   const limitFile = join(world.home, 'state', 'limits.json'), kept = readFileSync(limitFile, 'utf8');
+  unread(world);
   world.allowed.payee = '0x' + 'f'.repeat(64);
   const states = { 'another address': () => {}, 'used up': () => world.ledger.setUserLimit(1n), damaged: () => writeFileSync(limitFile, '{'), missing: () => rmSync(limitFile) };
   let runs = 0;
   for (const [name, change] of Object.entries(states)) {
     change();
     const { code, value } = await resume(world, id);
-    assert.deepEqual([code, value.outcome.class, world.count('reconciliation.run'), zero(world)], [null, 'unknown', ++runs, []], name);
+    assert.deepEqual([code, value.outcome.class, readsOf(world), zero(world)], [null, 'unknown', [++runs, runs, runs], []], name);
   }
   writeFileSync(limitFile, kept);
   assert.deepEqual(await money(world, id), before);
@@ -71,6 +79,7 @@ test('neither a changed address list nor a missing, damaged or used-up daily lim
 
 test('an answer of the read that proves nothing changes nothing', async t => {
   const { world: first, id } = await payUntil(t, 'sent, the answer was lost'), world = await restart(t, first), before = await money(world, id);
+  unread(world);
   for (const answer of [async () => 'pending', async () => undefined, async () => null, async () => { throw coded('purchase_budget_reconciliation_required'); }]) {
     world.on('reconciliation.run', answer);
     const { code, value } = await resume(world, id);
@@ -86,8 +95,9 @@ test('a payment that can still land closes and frees nothing', async t => {
   for (const [status, shown] of [['superseded', 'readback-only'], ['payment_failed', 'readback-only'], ['payment_uncertain', 'unknown'], ['broadcast_reported', 'unknown']]) {
     world.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, id);
     world = await restart(t, world, { allowAnchorHold: true });
+    unread(world);
     const before = await money(world, id), { code, value } = await resume(world, id);
-    assert.deepEqual([code, value.outcome.class, value.status, world.count('reconciliation.run'), world.count('service.protocolRecheck'), zero(world)], [null, shown, status, 1, 0, []], status);
+    assert.deepEqual([code, value.outcome.class, value.status, readsOf(world), zero(world)], [null, shown, status, [1, ['payment_uncertain', 'broadcast_reported'].includes(status) ? 1 : 0, 1], []], status);
     assert.deepEqual(await money(world, id), before, status);
   }
 });
@@ -105,49 +115,77 @@ test('a saved purchase, journal or history that cannot be read counts as a payme
     world.allowed.payee = '0x' + 'f'.repeat(64);
     change(world);
     const { code, value } = await resume(world, id, driverAs(world));
-    assert.deepEqual([code, value?.outcome.class, world.count('reconciliation.run'), zero(world)], [null, 'unknown', 1, []], name);
+    assert.deepEqual([code, value?.outcome.class, world.count('reconciliation.recheckPayments'), zero(world)], [null, 'unknown', 1, []], name);
     for (const label of ['journal.approvalView', 'readers.history', 'readers.operation']) world.on(label);
     assert.deepEqual(await money(world, id), before, name);
   }
 });
 
-test('the process that sent the payment asks once more for its result and then settles and closes everything', async t => {
-  const { world, id } = await payUntil(t, 'sent, the answer was lost', { template: await getOpen() }), from = countsOf(world), sent = world.effects(), runs = world.count('reconciliation.run');
-  const driver = driverAs(world);
-  assert.deepEqual(openOf(await recordsOf(world, id)), ['1', '2', 'R']);
-  const first = world.count('service.protocolRecheck'), { code, value } = await resume(world, id, driver), after = await world.saved(id);
-  assert.deepEqual([code, value.status, after.entry.payment, after.held, openOf(await recordsOf(world, id))], [null, 'settled_verified', 'done', ['anchor'], []]);
-  assert.deepEqual([world.count('service.protocolRecheck') - first, world.count('reconciliation.run') - runs, zero(world, from)], [1, 2, ['guard.closeBinding']]);
-  assert.deepEqual({ ...world.effects(), sellerRequests: 0 }, { ...sent, sellerRequests: 0 });
-  const settled = await money(world, id);
-  assert.deepEqual([(await resume(world, id, driver)).value, world.count('service.protocolRecheck') - first, world.count('reconciliation.run') - runs], [value, 1, 2]);
-  assert.deepEqual(await money(world, id), settled);
-});
+for (const [name, isRestarted, isCreator] of [['the process that sent the payment', false, true], ['another driver of that process', false, false], ['a later process', true, false]]) {
+  test(`${name} reads a sent payment once, asks the seller at most once, settles it and closes everything, also for an address that left the list`, async t => {
+    const { world: sender, id } = await payUntil(t, 'sent, the answer was lost', { template: await getOpen() }), world = isRestarted ? await restart(t, sender, { allowAnchorHold: true }) : sender;
+    const from = countsOf(world), sent = world.effects(), reads = readsOf(world), asked = [], { gates } = world.payDriverPorts;
+    world.seller.before(PAYMENTS, () => { asked.push(PAYMENTS); });
+    world.allowed.payee = '0x' + 'f'.repeat(64);
+    const gateCalls = [], driver = driverAs(world, { isCreator, gates: { ...gates, payee: operation => { gateCalls.push('payee'); return gates.payee(operation); }, freeFor: (...args) => { gateCalls.push('freeFor'); return gates.freeFor(...args); } } });
+    assert.deepEqual(openOf(await recordsOf(world, id)), ['1', '2', 'R']);
+    const { code, value } = await resume(world, id, driver), after = await world.saved(id);
+    // The seller's connection drops, so its part stays unknown and is no refusal.
+    assert.deepEqual([code, value.status, value.outcome.class, after.entry.payment, after.held, openOf(await recordsOf(world, id))], [null, 'settled_verified', 'unknown', 'done', ['anchor'], []]);
+    assert.deepEqual([readsOf(world).map((count, at) => count - reads[at]), asked.length <= 1, gateCalls, zero(world, from).filter(each => each !== 'guard.closeBinding')], [[1, 1, 1], true, [], []]);
+    assert.deepEqual({ ...world.effects(), sellerRequests: 0 }, { ...sent, sellerRequests: 0 });
+    const settled = await money(world, id), requests = asked.length;
+    assert.deepEqual([(await resume(world, id, driver)).value, readsOf(world).map((count, at) => count - reads[at]), asked.length], [value, [1, 1, 1], requests]);
+    assert.deepEqual(await money(world, id), settled);
+  });
+}
 
-test('the result is asked for once more only in that process, with every live check passed', async t => {
-  const { world, id } = await payUntil(t, 'sent, the answer was lost'), before = await money(world, id), from = countsOf(world), asked = world.count('service.protocolRecheck');
-  const gates = world.payDriverPorts.gates, changed = more => world.on('readers.operation', run => more(structuredClone(run())));
+test('the read is the same whatever else would refuse a step of the purchase, and after a stop nothing more is read, asked or closed', async t => {
+  const { world, id } = await payUntil(t, 'sent, the answer was lost'), before = await money(world, id), from = countsOf(world);
+  const changed = more => world.on('readers.operation', run => more(structuredClone(run())));
   const rows = {
-    'another process created it': { ports: { isCreator: false } },
-    'the gate holds': { prepare: () => world.on('reconciliation.requireReconciled', () => { throw coded('purchase_reconciliation_incomplete'); }) },
-    'the address is not on the list any more': { ports: { gates: { ...gates, payee() { throw coded('purchase_payee_not_allowed'); } } } },
-    'the seller has suspended the purchase': { prepare: () => changed(operation => { operation.state.protocol.sellerSuspension = { cause: 'seller' }; return operation; }) },
-    'the permission of the seller session is over': { prepare: () => changed(operation => { operation.state.protocol.sessionDelegation.payload.expiresAt = START; return operation; }) },
-    'the time of the purchase is over': { prepare: () => changed(operation => { operation.expiresAt = new Date(START).toISOString(); return operation; }) },
-    'the program was stopped during the read': { prepare: () => world.on('reconciliation.run', async run => { const answer = await run(); world.stop('closing'); return answer; }) },
+    'the gate holds': [() => world.on('reconciliation.requireReconciled', () => { throw coded('purchase_reconciliation_incomplete'); }), [1, 1, 1]],
+    'the seller has suspended the purchase': [() => changed(operation => { operation.state.protocol.sellerSuspension = { id: 'TEST', cause: 'seller_stopped' }; return operation; }), [1, 1, 1]],
+    'the permission of the seller session is over': [() => changed(operation => { operation.state.protocol.sessionDelegation.payload.expiresAt = START; return operation; }), [1, 1, 1]],
+    'the time of the purchase is over': [() => changed(operation => { operation.expiresAt = new Date(START).toISOString(); return operation; }), [1, 1, 1]],
+    'the program is stopped before the read': [() => world.on('reconciliation.recheckPayments', run => { world.stop('closing'); return run(); }), [1, 0, 0]],
+    'the program is stopped during the read': [() => world.on('service.protocolRecheck', () => { world.stop('closing'); throw coded('writes_stopped'); }), [1, 1, 0]],
   };
-  for (const [name, { ports, prepare }] of Object.entries(rows)) {
-    prepare?.();
-    const { code, value } = await resume(world, id, driverAs(world, ports));
-    assert.deepEqual([code, value.outcome.class, world.count('service.protocolRecheck') - asked, zero(world, from)], [null, name.includes('suspended') ? 'suspended' : 'unknown', 0, []], name);
-    for (const label of ['reconciliation.requireReconciled', 'reconciliation.run', 'readers.operation']) world.on(label);
+  for (const [name, [prepare, reads]] of Object.entries(rows)) {
+    unread(world);
+    prepare();
+    const start = readsOf(world), { code, value } = await resume(world, id);
+    assert.deepEqual([code, value.outcome.class, readsOf(world).map((count, at) => count - start[at]), zero(world, from)], [null, name.includes('suspended') ? 'suspended' : 'unknown', reads, []], name);
+    for (const label of ['reconciliation.requireReconciled', 'reconciliation.recheckPayments', 'readers.operation']) world.on(label);
     world.stop(null);
     assert.deepEqual(await money(world, id), before, name);
   }
-  world.on('service.protocolRecheck', () => { throw coded('rpc_unavailable'); });
-  const { code, value } = await resume(world, id, driverAs(world));
-  assert.deepEqual([code, value.outcome.class, world.count('service.protocolRecheck') - asked, zero(world, from)], [null, 'unknown', 1, []]);
+});
+
+test('one time limit holds for the whole read, a close ends it at its connection, and neither frees anything', async t => {
+  const { world: first, id } = await payUntil(t, 'sent, the answer was lost'), closing = new AbortController(), limits = [];
+  const real = createPaymentReads(closing.signal, 300), paymentReads = { startRound(owner) { limits.push('round'); real.startRound(owner); }, read: (work, owner) => real.read(work, owner) };
+  const world = await restart(t, first, { allowAnchorHold: true, paymentReads }), before = await money(world, id);
+  // A connection that never answers. Only the signal of the read ends it.
+  let ended = 0;
+  const silent = endsWithPaymentRead((_input, { signal }) => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => { ended++; reject(signal.reason); }, { once: true }); }));
+  world.on('service.protocolRecheck', () => silent('https://node.example.invalid', {}));
+  const began = performance.now(), late = await resume(world, id);
+  assert.ok(performance.now() - began < 10_000);
+  assert.deepEqual([late.code, late.value.outcome.class, ended, limits, zero(world)], [null, 'unknown', 1, ['round'], []]);
   assert.deepEqual(await money(world, id), before);
+  world.on('service.protocolRecheck', () => { const waiting = silent('https://node.example.invalid', {}); closing.abort(new Error('closed')); return waiting; });
+  const closed = await resume(world, id);
+  assert.deepEqual([closed.code, closed.value.outcome.class, ended, limits, zero(world)], [null, 'unknown', 2, ['round', 'round'], []]);
+  assert.deepEqual(await money(world, id), before);
+});
+
+test('while this process still pays, the saved purchase is shown at once and nothing is read', async t => {
+  const { world, id } = await payUntil(t, 'sent, the answer was lost'), { resuming } = world.payDriverPorts, reads = readsOf(world);
+  await resuming.whilePaying(id, async () => {
+    const { code, value } = await resume(world, id);
+    assert.deepEqual([code, value.outcome.class, readsOf(world)], [null, 'unknown', reads]);
+  });
 });
 
 test('only the process that created a purchase counts as its creator, also when another one repeats its order', async t => {
@@ -169,6 +207,7 @@ test('approvals close only once the payment is verified and settled', async t =>
   for (const [name, status, payment, open] of [['verified and settled', 'settled_verified', 'done', []], ['not settled', 'settled_verified', 'issued', ['1', '2', 'R']], ['not verified', 'payment_uncertain', 'done', ['1', '2', 'R']]]) {
     const { world, id } = await payUntil(t, 'sent, the answer was lost', { template: await getOpen() });
     world.on('reconciliation.run', async () => undefined);
+    unread(world);
     world.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, id);
     const saved = world.payDriverPorts.journal;
     const journal = { ...saved, liveView: () => { const view = structuredClone(saved.liveView()); view.entries[id].payment = payment; return view; } };

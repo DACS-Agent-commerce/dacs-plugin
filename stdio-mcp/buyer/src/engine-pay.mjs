@@ -8,7 +8,7 @@ import { approvalBinding, operationIsOver, repeatsPreview } from './approval-rec
 import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
-import { PAYMENT_OUT, readPaymentNetworkFeeOs } from './purchase-store.mjs';
+import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
 const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
@@ -134,7 +134,7 @@ export function createPayDriver({
   lane, guard, gates, journal, page, clock, outcomeOf, countsToday, resuming,
 }) {
   void outcomeOf;
-  const { reconciliation, isCreator, requireRunning, isStopped, whilePaying } = resuming;
+  const { reconciliation, isCreator, isPaying, requireRunning, isStopped, whilePaying } = resuming;
   const asked = new Set();
   const requireOwner = owner => { demand(journal.isLive(owner), 'purchase_lane_owner_required'); };
   const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.['2:payment'];
@@ -217,14 +217,6 @@ export function createPayDriver({
     }
   }
 
-  /** Whether a sent payment may still be reported or asked for: no stop, no suspension, every time open and the address still allowed. */
-  function mayGoOn(owner, purchaseId, deadlineAt, isStopped) {
-    if (!journal.isLive(owner) || isStopped?.() || !(clock.now() < deadlineAt)) return false;
-    const op = readers.operation(purchaseId);
-    if (!op || op.state?.protocol?.sellerSuspension) return false;
-    try { payPreflight({ operation: op, deadlineAt, now: clock.now() }); gates.payee(op); return true; } catch { return false; }
-  }
-
   async function reportAndRecheck({ owner, purchaseId, operationId, token, sendAnswer, sendError, deadlineAt, isStopped, markHistory }) {
     const txHash = !sendError && sendAnswer?.success === true && isTxHash(sendAnswer?.data?.hash) ? sendAnswer.data.hash : null;
     const verifiedView = op => {
@@ -232,7 +224,12 @@ export function createPayDriver({
       const recorded = op.state?.protocol?.payment?.txHash ?? op.state?.protocol?.settlement?.txHash;
       return txHash && recorded && recorded.replace(/^0x/i, '').toLowerCase() !== txHash.replace(/^0x/i, '').toLowerCase() ? null : mapPurchaseView(op);
     };
-    const canCallActive = () => mayGoOn(owner, purchaseId, deadlineAt, isStopped);
+    const canCallActive = () => {
+      if (!journal.isLive(owner) || isStopped?.() || clock.now() >= deadlineAt) return false;
+      const op = readers.operation(purchaseId);
+      if (!op || op.state?.protocol?.sellerSuspension) return false;
+      try { payPreflight({ operation: op, deadlineAt, now: clock.now() }); gates.payee(op); return true; } catch { return false; }
+    };
     const callSdk = async call => {
       const mark = markHistory();
       let res, err;
@@ -249,7 +246,7 @@ export function createPayDriver({
     }));
     // A report that proved the payment has tried to ask the seller for the delivery already.
     if (readers.operation(purchaseId)?.status !== 'settled_verified' && canCallActive()) lastView = await callSdk(() => readback.protocolRecheck({ operationId, token }));
-    if (verifiedView(readers.operation(purchaseId))) await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
+    if (!isStopped?.() && verifiedView(readers.operation(purchaseId))) await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
     return lastView;
   }
 
@@ -464,7 +461,6 @@ export function createPayDriver({
     } catch { return { operation, isAnchored, isOut: true }; }
   }
 
-  const isReconciled = purchaseId => { try { reconciliation.requireReconciled(purchaseId); return true; } catch { return false; } };
   /** A Start that did not finish is not continued. Its one cleanup ends it on the saved proof that nothing was sent, or changes nothing. */
   async function endUnfinishedStart(purchaseId) {
     const historyMark = historyLength(readers, purchaseId);
@@ -478,26 +474,21 @@ export function createPayDriver({
   }
 
   /**
-   * A payment that may have left is only read back, before any check that could refuse: one run over the saved records and the chain, which
-   * settles it only on proof. Only the process that created the purchase then asks the client once more for the result, with every live check
-   * passed. The approvals are closed once the payment is verified and settled. Nothing is prepared, approved, signed, sent or cancelled here.
+   * A payment that may have left is only read back, before any check that could refuse, and by the read that an opening and a repeat use: the
+   * client reads the chain again for it, within the one time limit of that read, and asks the seller at most once. Then one run decides from what
+   * was saved. Once effects are stopped nothing more is read, asked or closed. A read without an answer changes nothing. The approvals are closed
+   * once the payment is verified and settled. Nothing is prepared, approved, signed, sent or cancelled here.
    */
   async function readPayment(purchaseId) {
-    const view = await journal.withLock(async owner => {
-      const readBack = async () => { try { await reconciliation.run(owner, { purchaseId }); } catch { /* Not confirmed yet. */ } }, isVerified = () => readers.operation(purchaseId).status === 'settled_verified';
-      await readBack();
-      let answered;
-      const { status, expiresAt } = readers.operation(purchaseId);
-      if (isCreator(purchaseId) && PAYMENT_OUT.includes(status) && isReconciled(purchaseId) && mayGoOn(owner, purchaseId, Date.parse(expiresAt), isStopped)) {
-        const historyMark = historyLength(readers, purchaseId);
-        let clientResult;
-        try { clientResult = await service.protocolRecheck({ operationId: purchaseId, token: readers.token(purchaseId) }); } catch (error) { clientResult = error; }
-        if (isVerified()) await readBack(); else answered = { historyMark, clientResult };
-      }
-      if (isVerified() && journal.liveView().entries[purchaseId]?.payment === 'done') await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
-      return answered && mapPurchaseView(readers.operation(purchaseId), answered);
+    await journal.withLock(async owner => {
+      try {
+        await reconciliation.recheckPayments(owner, purchaseId);
+        if (!isStopped()) await reconciliation.run(owner, { purchaseId });
+      } catch { /* It stays as it is saved. */ }
+      const isPaid = readers.operation(purchaseId).status === 'settled_verified' && journal.liveView().entries[purchaseId]?.payment === 'done';
+      if (isPaid && !isStopped()) await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
     });
-    return view ?? mapPurchaseView(readers.operation(purchaseId));
+    return mapPurchaseView(readers.operation(purchaseId));
   }
 
   /**
@@ -535,7 +526,7 @@ export function createPayDriver({
   async function finishEnding(purchaseId) {
     await journal.withLock(async owner => {
       const { isOut, operation } = savedState(owner, purchaseId);
-      if (isOut || !PROVEN_ENDINGS.includes(operation.status)) return;
+      if (isStopped() || isOut || !PROVEN_ENDINGS.includes(operation.status)) return;
       await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
       try { await reconciliation.run(owner, { purchaseId }); } catch { /* It stays reserved. */ }
     });
@@ -556,6 +547,8 @@ export function createPayDriver({
     requireRunning();
     const operation = readers.operation(purchaseId) ?? refuse('purchase_not_found');
     gates.agreement(operation);
+    // The step that still pays holds the lock and reads the result itself, so this doesn't wait for it.
+    if (isPaying(purchaseId)) return mapPurchaseView(operation);
     const { isAnchored, isOut, isFinished, operation: { status } } = await journal.withLock(async owner => savedState(owner, purchaseId));
     if (isFinished) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
