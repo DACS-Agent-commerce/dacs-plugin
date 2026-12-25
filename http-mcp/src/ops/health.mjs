@@ -660,11 +660,14 @@ export function opsHealth({databasePath,operatorState=null,logPath=null,logTail,
   });
   const authority={networkInfo,activatedChains:new Set(),unavailable:[],mismatch:[]};
   const {journals,unconfirmed}=sellerWrites(operatorState,present,rows.map(row=>row.seller),new Set(rows.map(row=>row.buyer).filter(value=>/^0x[0-9a-f]{64}$/.test(value??''))),stateRoots,new Map(rows.map(row=>[row.purchaseId,row])),authority);
-  return {format:'dacs-ops-health/v2',legacyPublications,at:new Date(now).toISOString(),healthy:stuck.length===0&&unconfirmed.length===0&&authority.unavailable.length===0&&authority.mismatch.length===0&&!legacyPublications.some(row=>OPEN_PUBLICATIONS.has(row.status)),...(tail?.truncated?{logTruncated:true}:{}),purchases,stuck,seller:{journals,unconfirmed},signatureAuthorityUnavailable:authority.unavailable,signatureFormMismatch:authority.mismatch,thresholdsMs:configured};
+  const logOlderOmitted=tail?Boolean(tail.olderOmitted??(tail.truncated&&!tail.tooLongLines&&!tail.damagedPurchaseLines)):false;
+  return {format:'dacs-ops-health/v2',legacyPublications,at:new Date(now).toISOString(),healthy:stuck.length===0&&unconfirmed.length===0&&authority.unavailable.length===0&&authority.mismatch.length===0&&!legacyPublications.some(row=>OPEN_PUBLICATIONS.has(row.status)),...(logOlderOmitted?{logTruncated:true}:{}),...(tail?.tooLongLines>0?{logLinesTooLong:tail.tooLongLines}:{}),...(tail?.damagedPurchaseLines>0?{logDamagedPurchaseLines:tail.damagedPurchaseLines}:{}),purchases,stuck,seller:{journals,unconfirmed},signatureAuthorityUnavailable:authority.unavailable,signatureFormMismatch:authority.mismatch,thresholdsMs:configured};
 }
 export function formatOpsHealth(report) {
   const lines=[`${report.healthy?'HEALTHY':'STUCK'} ${report.at}`];
   if(report.logTruncated)lines.push('server log: older purchase lines were not read');
+  if(report.logLinesTooLong>0)lines.push(report.logLinesTooLong===1?'server log: 1 line was too long and was left out':`server log: ${report.logLinesTooLong} lines were too long and were left out`);
+  if(report.logDamagedPurchaseLines>0)lines.push(report.logDamagedPurchaseLines===1?'server log: 1 damaged or incomplete purchase line was left out':`server log: ${report.logDamagedPurchaseLines} damaged or incomplete purchase lines were left out`);
   for(const purchase of report.purchases){
     lines.push(`purchase ${purchase.purchaseId} stage=${purchase.stage} ageMs=${purchase.ageMs} outcome=${purchase.outcome}${purchase.causeCode?` cause=${purchase.causeCode}`:''}${purchase.lastAttemptDispatched===false?' last-attempt=not-sent':''}${purchase.createRetirement==='none'?'':` create-retirement=${purchase.createRetirement}`}`);
     for(const event of purchase.timeline)lines.push(`  ${event.at} gapMs=${event.gapMs} ${event.lane}:${event.stage} source=${event.source}`);

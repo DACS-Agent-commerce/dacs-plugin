@@ -201,3 +201,23 @@ test('ops health reads a piped server log once even when it queries the node for
   assert.match(plainRun.stdout, /^server log: older purchase lines were not read$/m);
   assert.match(plainRun.stdout, /source=server-log/);
 });
+
+test('ops health reports too-long and damaged purchase line counts in JSON and text without changing exit code', (t) => {
+  const s = stateWith(t, createEphemeralWallet(), []);
+  const logPath = join(s.state, 'damaged.log');
+  const now = Date.now();
+  const tooLong = `${JSON.stringify({ event: 'http', pad: 'z'.repeat(MAX_TIMELINE_LOG_BYTES + 16) })}\n`;
+  const damaged = '{"event":"purchase_step","purchaseId":"pur_bad",broken\n';
+  const good = `${JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_AAAAAAAAAAAAAAAA', timestampMs: now - 1000, step: 'stage-change', phase: 'complete', stage: 'cancelled' })}\n`;
+  writeFileSync(logPath, tooLong + damaged + good);
+
+  const report = opsHealth({ databasePath: s.databasePath, operatorState: s.state, logPath, now });
+  assert.equal(report.healthy, true);
+  assert.equal(report.logTruncated, undefined);
+  assert.equal(report.logLinesTooLong, 1);
+  assert.equal(report.logDamagedPurchaseLines, 1);
+  const text = formatOpsHealth(report);
+  assert.match(text, /^server log: 1 line was too long and was left out$/m);
+  assert.match(text, /^server log: 1 damaged or incomplete purchase line was left out$/m);
+  assert.doesNotMatch(text, /^server log: older purchase lines were not read$/m);
+});

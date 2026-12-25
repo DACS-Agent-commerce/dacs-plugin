@@ -117,8 +117,8 @@ test('collector-prefixed lines are shown, and empty, oversized or incomplete lin
   const singlePath = join(dir, 'single.log');
   writeFileSync(singlePath, JSON.stringify({ event: 'http', pad: 'y'.repeat(500) }));
   const singleTail = timeline.readLogTail(singlePath, { maxBytes: 120 });
-  assert.deepEqual(singleTail, { text: '', truncated: true });
-  assert.equal(timeline.formatTimeline(singleTail.text, singleTail), 'older purchase lines were not read');
+  assert.deepEqual(singleTail, { text: '', truncated: true, tooLongLines: 1 });
+  assert.equal(timeline.formatTimeline(singleTail.text, singleTail), '1 line was too long and was left out');
 
   const prefixedPath = join(dir, 'prefixed.log');
   const commaPrefixed = `2026-12-25T00:00:00Z,web-1,${stepLine('pur_comma', 1770000001000, { step: 'sign' })}`;
@@ -369,4 +369,42 @@ test('cut labels stay on purchases with cut lines even after more than 1024 evic
   const rParsed = timeline.purchaseTimeline(rTail.text, rTail);
   assert.equal(rParsed.get('pur_reappear').truncated, true);
   assert.match(timeline.formatTimeline(rTail.text, rTail), /pur_reappear \(cut off: earlier lines omitted\)/);
+});
+
+test('too-long, damaged, and incomplete purchase lines are counted and reported in the leading lines', (t) => {
+  const dir = tempDir(t);
+  const logPath = join(dir, 'counts.log');
+  const good = `${stepLine('pur_ok', 1770000001000, { step: 'sign' })}\n`;
+  const damaged = '{"at":"2026-12-25T00:00:00Z","event":"purchase_step","purchaseId":"pur_damaged",corrupt\n';
+  const badShape = `${JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_bad_shape' })}\n`;
+  const half = '{"at":"2026-12-25T00:00:00Z","event":"purchase_timeline","purchaseId":"pur_half"';
+  const nonPurchaseDamaged = '{"event":"http","msg":"broken\n';
+  writeFileSync(logPath, good + damaged + badShape + nonPurchaseDamaged + half);
+
+  const tail = timeline.readLogTail(logPath, { maxBytes: 4096 });
+  assert.equal(tail.truncated, true);
+  assert.equal(tail.olderOmitted, undefined);
+  assert.equal(tail.tooLongLines, undefined);
+  assert.equal(tail.damagedPurchaseLines, 3);
+  const formatted = timeline.formatTimeline(tail.text, tail);
+  assert.equal(formatted.split('\n')[0], '3 damaged or incomplete purchase lines were left out');
+  assert.equal(formatted.includes('older purchase lines were not read'), false);
+  assert.ok(formatted.includes('pur_ok'));
+
+  // Combined older omission, too-long lines, and damaged purchase line.
+  const combinedPath = join(dir, 'combined.log');
+  const old = `${stepLine('pur_old', 1770000000000, { step: 'sign' })}\n`;
+  const longLine = `${JSON.stringify({ event: 'http', pad: 'z'.repeat(600) })}\n`;
+  const keep = `${stepLine('pur_keep', 1770000002000, { step: 'broadcast' })}\n`;
+  writeFileSync(combinedPath, old + old + longLine + damaged + keep);
+  const cTail = timeline.readLogTail(combinedPath, { maxBytes: Buffer.byteLength(keep, 'utf8') + 20 });
+  assert.equal(cTail.truncated, true);
+  assert.equal(cTail.olderOmitted, true);
+  assert.equal(cTail.tooLongLines, 1);
+  assert.equal(cTail.damagedPurchaseLines, 1);
+  const lines = timeline.formatTimeline(cTail.text, cTail).split('\n');
+  assert.equal(lines[0], 'older purchase lines were not read');
+  assert.equal(lines[1], '1 line was too long and was left out');
+  assert.equal(lines[2], '1 damaged or incomplete purchase line was left out');
+  assert.ok(lines[3].startsWith('pur_keep'));
 });
