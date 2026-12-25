@@ -516,7 +516,7 @@ const run = (fn) => async () => {
 // Secondary actions (cancel) never reach the wallet; they are marked apart
 // from the step actions but share the same lock.
 let busy = false;
-let onClickStart = null, onClickError = null;
+let onClickError = null;
 const LOCKABLE = 'button[data-action], button[data-secondary-action]';
 function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}) {
   const button = el('button', { class: cls, type: 'button', [secondary ? 'data-secondary-action' : 'data-action']: 'true', ...(step ? { 'data-publish-step': step } : {}), ...(id ? { id } : {}) }, label);
@@ -530,7 +530,6 @@ function locked(fn) {
     busy = true;
     const all = [...document.querySelectorAll(LOCKABLE)];
     for (const b of all) b.disabled = true;
-    onClickStart?.();
     try {
       await fn();
     } catch (error) {
@@ -871,14 +870,7 @@ async function purchaseFlow(id) {
   };
   // After a stop, a saved pause or a suspension the next click resumes. A payment that may be out is not offered again.
   const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
-  const STATE_REFUSALS = new Set(['invalid_state']);
-  let invalidStateRefreshed = false;
-  onClickStart = () => { invalidStateRefreshed = false; };
-  onClickError = async (error) => {
-    if (!STATE_REFUSALS.has(error?.code) || invalidStateRefreshed) return;
-    invalidStateRefreshed = true;
-    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
-  };
+  onClickError = refreshOn(new Set(['invalid_state']));
   // Asks the server for the payment of an approved purchase, by the route `action`.
   const askPayment = async (action, body) => {
     try { return await api(`/portal/api/purchase/${id}/${action}`, { token, ...body }); }
@@ -1037,8 +1029,7 @@ async function purchaseFlow(id) {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
     const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
-      : unsent.walletBusy ? 'Your wallet was busy. It was not asked to sign this payment, and nothing was sent. You can try again on this page.'
-      : `${fact}${terms} You can ask to cancel this purchase.`;
+      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms} You can ask to cancel this purchase.`;
     return `${message} Keep your order number: ${id}.`;
   };
   const termsRows = (view) => {

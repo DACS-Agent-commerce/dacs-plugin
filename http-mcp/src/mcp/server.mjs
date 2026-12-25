@@ -489,6 +489,14 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       if (!PAYMENT_OPEN_STATUSES.includes(operation.status)) throw error;
       return { operation, verification: { outcome: 'readback_only', reason: error.code } };
     }
+    // Answers the refused cancel of a purchase that ran out while a wallet may have its request as "not cancelled", with the stored purchase.
+    function uncancelledPurchase(error, accountId, id) {
+      if (!['invalid_state', 'recovery_held'].includes(error?.code) || error.details?.suspensionWriteError) throw error;
+      let operation;
+      try { ({ operation } = services.purchases.status(accountId, id)); } catch { throw error; }
+      if (!shownAs(operation).outcomeUnknown) throw error;
+      return { operation, cancelled: false };
+    }
 
     server.registerTool('prepare_purchase', {
       title: 'Prepare a DEM testnet purchase',
@@ -588,7 +596,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const isPurchase = id.startsWith('pur_');
       const { account, denied } = principal(ctx, isPurchase ? SCOPES.PURCHASES_WRITE : SCOPES.AGENTS_WRITE);
       if (denied) return denied;
-      const r = isPurchase ? await services.purchases.cancel({ accountId: account.id, operationId: id }) : await services.agents.cancel({ accountId: account.id, operationId: id });
+      const r = isPurchase ? await services.purchases.cancel({ accountId: account.id, operationId: id }).catch((error) => uncancelledPurchase(error, account.id, id)) : await services.agents.cancel({ accountId: account.id, operationId: id });
       const shown = isPurchase ? shownAs({ accountId: account.id, id, status: r.operation.status }) : { status: r.operation.status };
       const summary = !r.cancelled && shown.outcomeUnknown && !r.message ? `Not cancelled: ${shown.told.next}`
         : (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${shown.status}.`));

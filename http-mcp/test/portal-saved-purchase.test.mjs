@@ -197,6 +197,11 @@ test('each saved state of an open purchase reads expired after its window only w
         assert.equal(approvalUrl, null);
         for (const told of [text, next, protocol.next]) assert.doesNotMatch(told, /expired|new purchase|nothing was|not paid|nothing signed|sign the/i);
       }
+      if (!restarted) return;
+      // The last read of this purchase: a cancel after the end saves the expiry.
+      const cancel = await raw(over, 'cancel_wallet_handoff'), text = cancel.content.map((part) => part.text).join('\n');
+      assert.ok(!cancel.isError, text);
+      assert.deepEqual([cancel.structuredContent.status, cancel.structuredContent.cancelled, text], [over.status, false, `Not cancelled: ${OVER(over.id)}`]);
     });
   }
 });

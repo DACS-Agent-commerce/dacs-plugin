@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, toolRaw } from './helpers/flows.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { OperationError } from '@kynesyslabs/dacs-client';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { SCOPES } from '../src/auth/scopes.mjs';
 import { createAgreementCreateDelivery } from '../src/portal/agreement-create-delivery.mjs';
@@ -91,7 +92,7 @@ test('cancel_wallet_handoff and get_purchase_status history show the unknown sta
       purchases: {
         status: (_acc, id) => ({ operation: ops.get(accountId, id), approval: null, approvalUrl: null, coordinates: null, history: ops.history(id), recoveryHeld: false }),
         portalEvidence: () => ({ protocol: { stage: 'agreement-signing', layers: LAYERS } }),
-        cancel: async ({ operationId }) => ({ operation: ops.get(accountId, operationId), cancelled: false }),
+        cancel: async () => { throw new OperationError('invalid_state', 'purchase is expired'); },
       },
     },
     logger: { info() {}, error() {} },
@@ -105,8 +106,8 @@ test('cancel_wallet_handoff and get_purchase_status history show the unknown sta
   assert.doesNotMatch(cancelUnknown.content[0].text, /expired/i);
 
   const cancelExpired = await server._registeredTools.cancel_wallet_handoff.handler({ operationId: expiredOp.id }, auth);
-  assert.equal(cancelExpired.structuredContent.status, 'expired');
-  assert.equal(cancelExpired.content[0].text, `Not cancelled: ${expiredOp.id} is expired.`);
+  assert.equal(cancelExpired.isError, true, 'the refusal stays a refusal');
+  assert.doesNotMatch(cancelExpired.content[0].text, /It is not known whether/);
 
   const statusUnknown = await server._registeredTools.get_purchase_status.handler({ operationId: unknownOp.id }, auth);
   assert.equal(statusUnknown.structuredContent.status, 'agreement_pending');
@@ -148,22 +149,23 @@ test('portal shows a busy-before-sign sentence only for embedded testnet-tp1 bus
     if (walletSource === 'extension') h.context.fakeProvider.isDacsEmbeddedWallet = false;
     await h.start();
     await h.document.getElementById('flow').querySelectorAll('button').find((b) => b.text === 'Send payment from wallet').fire('click');
-    return { text: h.document.getElementById('flow').text, log: h.document.getElementById('log').text };
+    return { buttons: h.document.getElementById('flow').querySelectorAll('button').map((b) => b.text), text: h.document.getElementById('flow').text, log: h.document.getElementById('log').text };
   };
 
   const busyNull = await runCase({ walletCode: 'busy', data: null });
-  assert.ok(busyNull.text.includes('Your wallet was busy. It was not asked to sign this payment, and nothing was sent. You can try again on this page. Keep your order number: TEST.'), busyNull.text);
+  assert.ok(busyNull.text.includes('Your wallet was busy, so it was not asked to sign this payment. Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), busyNull.text);
+  assert.ok(!busyNull.buttons.includes('Send payment from wallet'), 'the page offers no second send');
 
   const busyWithData = await runCase({ walletCode: 'busy', data: { lane: '["pay","TEST",7]', state: 'held' } });
   assert.ok(busyWithData.text.includes('Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), busyWithData.text);
-  assert.ok(!busyWithData.text.includes('Your wallet was busy.'), busyWithData.text);
+  assert.ok(!busyWithData.text.includes('Your wallet was busy'), busyWithData.text);
 
   const rejected = await runCase({ walletCode: 'user_rejected', data: null });
   assert.ok(rejected.text.includes('Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), rejected.text);
 
   const locked = await runCase({ walletCode: 'locked', data: null });
   assert.ok(locked.log.includes('This payment may have been sent.'), locked.log);
-  assert.ok(!locked.text.includes('Your wallet was locked.'), locked.text);
+  assert.ok(!locked.text.includes('Your wallet was busy'), locked.text);
 });
 
 test('get_purchase_status omits the open-payment hold sentence only when cancelled with no saved coordinates', async (t) => {
