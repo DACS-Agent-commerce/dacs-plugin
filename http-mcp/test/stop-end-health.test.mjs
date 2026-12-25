@@ -92,7 +92,7 @@ test('a paid purchase without protocol steps counts as finished, and one whose s
 
 test('a purchase that ran out counts by how the page shows it: ended is finished, an unknown outcome or a failed read is not', (t) => {
   const { db, guard } = world(t).server();
-  for (const [id, status] of [['over', 'expired'], ['late', 'agreement_pending'], ['unknown', 'expired'], ['failing', 'expired']]) {
+  for (const [id, status] of [['over', 'expired'], ['late', 'agreement_pending'], ['unknown', 'expired'], ['unclear', 'expired'], ['failing', 'expired']]) {
     seed(db, id, { status });
     guard.commitObservation({ operationId: id });
   }
@@ -100,10 +100,11 @@ test('a purchase that ran out counts by how the page shows it: ended is finished
   const shownAs = ({ accountId, operationId, status }) => {
     asked.push([accountId, operationId, status]);
     if (operationId === 'failing') throw new Error('unreadable');
+    if (operationId === 'unclear') return { status: 'expired', outcomeUnknown: true };
     return operationId === 'unknown' ? { status: 'agreement_pending', outcomeUnknown: true } : { status: 'expired' };
   };
-  assert.equal(guard.status({ shownAs }).suspension.purchases, 2);
-  assert.deepEqual(asked.sort(), [['acct-failing', 'failing', 'expired'], ['acct-late', 'late', 'agreement_pending'], ['acct-over', 'over', 'expired'], ['acct-unknown', 'unknown', 'expired']]);
+  assert.equal(guard.status({ shownAs }).suspension.purchases, 3);
+  assert.deepEqual(asked.sort(), [['acct-failing', 'failing', 'expired'], ['acct-late', 'late', 'agreement_pending'], ['acct-over', 'over', 'expired'], ['acct-unclear', 'unclear', 'expired'], ['acct-unknown', 'unknown', 'expired']]);
 });
 
 test('a second server that starts without a stop keeps the general row of a server that still holds one', (t) => {
