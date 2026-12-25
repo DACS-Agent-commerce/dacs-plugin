@@ -308,7 +308,7 @@ export function startRestartReadback({ due, check, close, drain, logger, now, bo
 const PREPARED = Object.freeze({ status: 'agreement_pending', stage: 'identity' });
 const PREPARED_STATE = new Set(['preparedVerification', 'protocol', 'sellerDisplayName']);
 const PREPARED_PROTOCOL = new Set(['stage', 'listing', 'attempts', 'anchorWrite']);
-const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
+export const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
 const BLOCKING_ROWS = [
   ['SELECT 1 FROM approvals WHERE operation_id = ?', 'an approval is already recorded'],
   ['SELECT 1 FROM challenges WHERE consumed_by = ?', 'an approval challenge was already claimed'],
@@ -359,10 +359,11 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
     function read() {
       if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
       const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
-      // The purchase's own pause blocks signing and sending. The cancel of a handed-out payment does neither and rests on its own proof.
+      // The purchase's own pause blocks signing and sending. The cancel of a handed-out payment does neither and rests on its own proof,
+      // and a purchase that is cancelled already has nothing left to pause.
       // The general pause counts only once the wallet was linked again, as in the rule for a new link (switch-on.mjs).
       const link = recoveryRow.get(operationId)?.binding_generation, relinked = link !== undefined && link !== accounts.walletLinkGeneration(wallet);
-      if (!paymentIsOut(row?.status) && (pausedRow.get(operationId) || (relinked && pausedRow.get('*')))) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
+      if (!paymentIsOut(row?.status) && row?.status !== 'cancelled' && (pausedRow.get(operationId) || (relinked && pausedRow.get('*')))) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
       if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       if (!row) throw new OperationError('not_found', 'operation not found');
       let terms, state;

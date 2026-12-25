@@ -129,8 +129,14 @@ stays taken refuses.
 The cancel also marks the approval withdrawn and the recovery row `terminal`. Only its own answer says
 that nothing was signed. Asked again, the cancel answers that the purchase is already cancelled and
 writes nothing. After another restart the cancelled purchase is held again; repeating the cancel lifts
-that hold when the saved record is the one this cancel writes. For a purchase that was cancelled in
-another way it refuses, says that it is already cancelled, and the hold stays.
+that hold when the saved record is the one this cancel writes.
+
+A purchase that an ordinary cancel ended says the same when it is asked again, with or without a new
+wallet link or a restart, and its hold stays (`src/sdk/repeated-cancel.mjs`). The status is read before
+the pause, so a paused purchase gives this answer too, and its pause stays saved. For a purchase that
+ended in another way, such as the buyer's No on the page, and once a payment hash was reported, the
+cancel refuses as before: after a restart it says that the purchase is already cancelled, and the hold
+stays.
 
 ### A payment that stopped before signing
 

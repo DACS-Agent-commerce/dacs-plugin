@@ -77,6 +77,7 @@ import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
+import { alreadyCancelledText, createRepeatedCancel } from './repeated-cancel.mjs';
 import { createRestartCancel } from './restart-readback.mjs';
 import { paymentIsOut } from './restart-payment-cancel.mjs';
 import { paymentKeptText } from './purchase-refusals.mjs';
@@ -1161,11 +1162,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (!held.has(args?.operationId)) {
       try { return await actAndRelease(name, args); } catch (error) {
         if (isUnprovenCancel(error)) return keepPaymentHeld(args, error);
-        // The cancel after a restart ends the recovery row, which refuses every later action. Asked again, it only says so.
-        if (error?.code !== 'recovery_held' || error.details?.cause !== 'terminal') throw error;
-        const { operation } = buyerFor(args);
-        if (operation.status !== 'cancelled') throw error;
-        return { operation, cancelled: true, message: `Already cancelled: ${operation.id}.` };
+        // A purchase that a cancel ended refuses every later action: its row ended, its link changed or its status is final. Asked
+        // again, the cancel only says so.
+        if (!['recovery_held', 'recovery_generation_changed', 'invalid_state'].includes(error?.code)) throw error;
+        const { operation } = buyerFor(args), again = repeatedCancel({ accountId: operation.accountId, operationId: operation.id });
+        if (again) return again;
+        if (operation.status !== 'cancelled' || error.details?.cause !== 'terminal') throw error;
+        return { operation, cancelled: true, message: alreadyCancelledText(operation.id) };
       }
     }
     let buyer;
@@ -1176,7 +1179,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         { cause: held.get(args.operationId), reason: 'state_unreadable' });
     }
     const purchase = { ...buyer, operationId: args.operationId };
-    return mayCancelRelinked(purchase) ? actAndRelease(name, args) : cancelHeld(purchase);
+    if (mayCancelRelinked(purchase)) return actAndRelease(name, args);
+    try {
+      const answer = await cancelHeld(purchase);
+      return answer.message ? answer : { ...answer, message: alreadyCancelledText(args.operationId) };
+    } catch (error) {
+      // The hold stays: only the cancel after a restart ends one, when the record is its own.
+      const again = error?.code === 'recovery_held' ? repeatedCancel(purchase) : null;
+      if (!again) throw error;
+      return again;
+    }
   }
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
@@ -1216,6 +1228,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now,
     // Built below. Without it every purchase action is refused before this cancel (admitBuyer).
     closePayment: () => closePayment, payerNonce: wallet => chain.getAddressNonce(wallet) });
+  const repeatedCancel = createRepeatedCancel({ db, ops });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db }), handoutMarks = createHandoutMarks({ db, now });
