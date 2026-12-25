@@ -188,11 +188,12 @@ test('each saved state of an open purchase reads expired after its window only w
         for (const text of [late.text, ...chat.map((answer) => answer.text)]) assert.ok(!text.includes('It is not known whether'), text);
         return;
       }
-      assert.ok(late.text.includes(`${OVER(over.id)} This page shows the result once the server finds it on the chain.`), late.text);
+      assert.ok(late.text.includes(OVER(over.id)), late.text);
+      assert.doesNotMatch(late.text, /shows the result once the server finds it on the chain/i);
       assert.deepEqual(late.buttons, ['Re-check DACS steps'], 'nothing to sign, approve, send or end');
       assert.doesNotMatch(late.text, /expired|new purchase|nothing was|not paid|review and sign|approve DEM/i);
       for (const { text, next, approvalUrl, protocol } of chat) {
-        for (const told of [text, next]) assert.ok(told.includes(`${OVER(over.id)} The purchase page shows the result once the server finds it on the chain.`), told);
+        for (const told of [text, next]) { assert.ok(told.includes(OVER(over.id)), told); assert.doesNotMatch(told, /shows the result once the server finds it on the chain/i); }
         assert.equal(approvalUrl, null);
         for (const told of [text, next, protocol.next]) assert.doesNotMatch(told, /expired|new purchase|nothing was|not paid|nothing signed|sign the/i);
       }

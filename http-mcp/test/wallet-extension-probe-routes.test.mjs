@@ -62,7 +62,8 @@ const legacy = {
   // Only final refusal codes of the report route count as answered for a reported hash; passing refusals, timeouts and unknown codes leave it to be given again.
   // Omit the wallet check button and display CHECK_STATUS when a payment note has no nonce.
   // A hash is reported in its bare form, and a full record of reports leaves it to be given again.
-  'portal.js': '90a6d767184560d6c54645ceb81898b779d2902856caabcfa87b600ba6a10484',
+  // A click that meets a changed purchase draws it again once, and a wallet that was busy before it was asked to sign is named as the reason.
+  'portal.js': '7ba32aa20c986fafa45a472b362f2b1a2e0af07927298c73c9fb36106bff194c',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

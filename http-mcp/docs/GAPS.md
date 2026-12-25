@@ -138,8 +138,8 @@ a wallet. What is missing:
 
 Text shown to the buyer on the purchase page for an unknown outcome:
 
-> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`. This page shows the result once the server finds it on the chain.
+> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`.
 
 Text shown to the buyer in chat status tools (`get_purchase_status`, `verify_deal`):
 
-> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`. The purchase page shows the result once the server finds it on the chain.
+> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`.

@@ -186,7 +186,7 @@ test('the payment page shows an unproven payment as unknown and says not to pay 
   assert.doesNotMatch(log, /hash_required/);
 });
 
-const OVER = 'The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: TEST. This page shows the result once the server finds it on the chain.';
+const OVER = 'The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: TEST.';
 const agreementPending = { status: 'agreement_pending', canDecline: true, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } };
 // The view that the server sends once the time is over and nobody knows what the wallet did.
 const overView = (view) => {
