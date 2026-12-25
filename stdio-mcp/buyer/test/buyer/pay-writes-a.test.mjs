@@ -106,6 +106,9 @@ test('33w-5: a new block alone takes a fresh permit for the approved payment wit
         return 'approve';
       },
     });
+    // The record holds its texts until the payment is confirmed. Then its approval is closed, and their hashes stay.
+    let claimed = null;
+    world.on('guard.claimPreparedWrite', async (run, owner) => { const answer = await run(); claimed = world.journal.approvalView(owner).useIntents[anchored.id]['2:payment']; return answer; });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.status, 'settled_verified');
@@ -116,7 +119,9 @@ test('33w-5: a new block alone takes a fresh permit for the approved payment wit
     const { slots } = await world.saved(anchored.id), [approved, used] = recordedPreviews(world);
     assert.equal(slots['2:payment#1'].closed, true);
     assert.equal(slots['2:payment#1'].writeState, 'approved');
-    const kept = JSON.parse(slots['2:payment'].request).content;
+    const { closed, writeState, requestHash, request } = slots['2:payment'];
+    assert.deepEqual([closed, writeState, requestHash, request], [true, 'issued', claimed.requestHash, undefined]);
+    const kept = JSON.parse(claimed.request).content;
     assert.deepEqual(kept, used);
     assert.equal(kept.content.referenceBlock, approved.content.referenceBlock + 1, 'the record names the height that was used');
     assert.deepEqual(withoutHeight(kept), withoutHeight(approved), 'everything else is what the buyer approved');

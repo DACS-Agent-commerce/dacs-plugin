@@ -366,10 +366,18 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     }
     return EXHAUSTED;
   }
+  /** Closes the approval of a payment that is settled here, once the client saved it as verified too. A close that fails changes no outcome,
+   * and the next run repeats it. */
+  async function closePaid(owner, purchaseId) {
+    if (journal.liveView().entries[purchaseId]?.payment !== 'done' || readers.operation(purchaseId)?.status !== 'settled_verified') return;
+    if (journal.approvalView(owner).approvals[purchaseId]?.[2]?.closed !== false) return;
+    await journal.updateApprovals(owner, section => closeSlots(section, {purchaseId, approval: 2, closedRevision: journal.liveView().revision + 1}), undefined, purchaseId).catch(() => {});
+  }
   /** Reads both stages back. `missing` is the step of a payment or a settlement that has no decisive answer yet. */
   async function readPurchase(owner, purchaseId, debits, matched) {
     const steps = [];
     for (const stage of STAGES) steps.push(await readBack(owner, purchaseId, stage, debits, matched));
+    if (matched !== false) await closePaid(owner, purchaseId);
     return {missing: steps.find(step => step === PAYMENT_OPEN || step === EXHAUSTED), anchor: steps.find(step => step === ANCHOR_OPEN), unmatched: steps.includes(UNMATCHED)};
   }
 

@@ -485,6 +485,7 @@ test('a real purchase runs through createPurchaseFactory up to the confirmed pay
   const paid = w.budgetLedger().keyedAll().find(row => row.stage === 'payment');
   assert.deepEqual(paid.settlements.at(-1)?.retained ?? paid.remaining, paid.parts, 'the whole amount stays counted');
   assert.deepEqual([w.links.length, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [4, 2, 2, 2], 'four pages, and exactly one payment signed and sent');
+  assert.equal(journalOf(w).approvals[view.purchaseId][2].closed, true, 'the approval of a confirmed payment is closed');
 
   await w.factory.close();
   assert.equal(w.factory.built(), false);
@@ -530,7 +531,8 @@ for (const [name, change] of Object.entries({
 const UNKNOWN_PAYMENT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
 /** Everything that left this wallet: message signatures, transaction signatures, confirm requests and broadcasts. */
 const leftWallet = w => [w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts];
-const paymentMarkOf = (w, purchaseId) => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).entries[purchaseId].payment;
+const journalOf = w => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8'));
+const paymentMarkOf = (w, purchaseId) => journalOf(w).entries[purchaseId].payment;
 /** A purchase whose payment was sent once and has no result. `change` runs on the page of the exact payment, `onSent` right after the send. */
 async function buyUnconfirmed(t, { change = node => { node.mode = 'hidden'; }, onSent = () => {} } = {}) {
   const w = await createFactoryWorld(t, { answer({ number, node }) { if (number === 4) change(node); return 'approve'; }, onBroadcast(node) { if (node.broadcasts === 2) onSent(w); } });
@@ -545,10 +547,12 @@ async function assertPaidOnce({ w, purchaseId, sent }, adapter) {
   const view = await adapter.status(purchaseId), rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === purchaseId && row.stage === 'payment');
   assert.deepEqual([view.status, view.outcome.code, paymentMarkOf(w, purchaseId)], ['settled_verified', 'settled_verified', 'done'], JSON.stringify(view));
   assert.deepEqual([rows.length, rows[0].settlements.length, rows[0].settlements[0].retained], [1, 1, rows[0].parts], 'the whole amount stays counted, once');
+  assert.equal(journalOf(w).approvals[purchaseId][2].closed, true, 'the approval of the payment is closed');
   assert.deepEqual(leftWallet(w), sent, 'nothing was signed or sent again');
 }
 /** The purchase stays unknown with its whole amount, nothing is signed or sent, and no other purchase starts. */
 async function assertStaysHeld({ w, purchaseId, sent }, adapter) {
+  assert.equal(journalOf(w).approvals[purchaseId][2].closed, false);
   const view = await adapter.status(purchaseId), pages = w.links.length, kept = w.budgetLedger().keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment');
   assert.ok(UNKNOWN_PAYMENT.includes(view.status), JSON.stringify(view));
   assert.deepEqual([view.outcome.class, paymentMarkOf(w, purchaseId), kept.released, kept.remaining], ['unknown', 'issued', false, kept.parts]);
