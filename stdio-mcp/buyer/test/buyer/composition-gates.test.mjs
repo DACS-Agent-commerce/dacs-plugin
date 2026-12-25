@@ -14,10 +14,8 @@ const { construction } = await import('../helpers/construction-observer-hook.mjs
 const { createFactoryWorld, DEM, settle } = await import('../helpers/factory-world.mjs');
 const { countRequests, effectsOf, filesUnder } = await import('../helpers/world-effects.mjs');
 const { runInSecondProcess } = await import('../helpers/second-process.mjs');
-const { expectResult } = await import('../helpers/tool-client.mjs');
 const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
 const { listingPortFor } = await import('../../src/runtime.mjs');
-const { OUTWARD_REFUSALS } = await import('../../src/seller-output.mjs');
 
 assert.equal(STDIO_PURCHASE_ACTIVATION, isActivated ? 'testnet-tp1' : 'held');
 
@@ -55,13 +53,7 @@ async function expectNoLimit(w, changes) {
 
 test('a missing daily limit stops construction before any key, approval or seller step', async t => {
   if (isActivated) {
-    await t.test('dacs_buy says which setting is missing', async t => {
-      const w = await worldWithoutLimit(t), call = await w.serverTools();
-      const code = 'purchase_limit_invalid';
-      expectResult(await call('dacs_buy', w.request), { code, message: OUTWARD_REFUSALS[code] }, true);
-      assert.deepEqual(w.seen(), NOTHING);
-      assert.deepEqual(filesUnder(w.dir), w.files);
-    });
+    // The answer of the tool without the setting is tested in runtime.test.mjs, with every other limit that cannot be used.
     await t.test('with the setting the same call builds the purchase parts and asks the person', async t => {
       const w = await worldWithoutLimit(t, { settings: { DEMOS_DAILY_CAP_DEM: '4000' }, answer: () => 'deny' }), call = await w.serverTools();
       const { structuredContent: shown } = await call('dacs_buy', w.request);
