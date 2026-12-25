@@ -9,7 +9,7 @@ import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCa
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
-const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
+const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
@@ -87,7 +87,7 @@ export function createPayDriver({
   void resumeStartStage; void outcomeOf;
   const asked = new Set();
   const requireOwner = owner => { demand(journal.isLive(owner), 'purchase_lane_owner_required'); };
-  const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT];
+  const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.['2:payment'];
   /** Whether the guard took this claim back on its proof that nothing was signed. Without the proof, or if anything fails here, the claim stays. */
   const claimWithdrawn = (owner, claim) => guard.withdrawPreparedWrite(owner, claim).then(() => true, () => false);
   const requireLive = (owner, purchaseId, deadlineAt, isStopped) => {

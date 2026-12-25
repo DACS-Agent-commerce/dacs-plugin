@@ -138,16 +138,21 @@ export async function createPurchaseRuntime(e = process.env, {
 export function paymentReadsFrom({ sourceCapability, passiveChain, chain, isClosing, isSimulated }) {
   const { endpoint, network, chainIdentity } = sourceCapability.pins, source = sourceCapability.chainReader();
   if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, TP1_APPROVED_IDENTITY_RECORD.network, chain.pinnedIdentity])) throw invalid('sourceCapability.pins');
-  const read = (from, name) => {
-    if (!isFn(from?.[name])) throw invalid(`chain.${name}`);
+  const read = (from, name, call) => {
+    if (!isFn(call)) throw invalid(`chain.${name}`);
     return async (...given) => {
       if (isClosing()) throw closedNow();
-      const seen = await from[name](...given);
+      const seen = await Reflect.apply(call, from, given);
       if (isSimulated()) throw refusal('network_identity_mismatch');
       return name === 'observePurchaseTransfer' && seen?.status === 'included' && !Object.hasOwn(seen, 'sourceDisposition') ? { status: 'unavailable', reason: 'no signed copy to compare with' } : seen;
     };
   };
-  return Object.freeze({ observeTransfer: read(source, 'observeTransfer'), observePurchaseTransfer: read(source, 'observePurchaseTransfer'), getTransaction: read(source, 'getTransaction'), observePassiveTransfer: read(passiveChain, 'observePassiveTransfer') });
+  return Object.freeze({
+    observeTransfer: read(source, 'observeTransfer', source?.observeTransfer),
+    observePurchaseTransfer: read(source, 'observePurchaseTransfer', source?.observePurchaseTransfer),
+    getTransaction: read(source, 'getTransaction', source?.getTransaction),
+    observePassiveTransfer: read(passiveChain, 'observePassiveTransfer', passiveChain?.observePassiveTransfer),
+  });
 }
 
 /** How long the node may be read for all open payments of one opening or one repeat together. */
