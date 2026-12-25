@@ -49,8 +49,11 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
   const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
   const getRow = db.prepare('SELECT observed_at, cause FROM stop_suspensions WHERE operation_id = ?');
+  // A stop met while a row exists renews the row, so that a click of another server process that began before it leaves it.
+  // A refused click only puts its row back: it renews none.
   const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
-    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
+    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO UPDATE SET observed_at = excluded.observed_at, cause = excluded.cause, route = excluded.route
+    WHERE excluded.cause <> 'resume_refused'`);
   const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
   const summary = db.prepare(`SELECT MIN(observed_at) AS since,
     SUM(CASE WHEN operation_id = '*' THEN 0 ELSE 1 END) AS purchases FROM stop_suspensions`);

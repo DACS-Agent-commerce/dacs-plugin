@@ -59,7 +59,8 @@ test('a click on one server leaves a newer pause row saved by another server wit
   s.guardB.commitObservation({ operationId: 'newer-time', route: 'handoff', cause: 'stopped' });
   const resume = s.guardA.beginResume({ operationId: 'newer-time', route: 'protocol/recheck' });
 
-  s.dbB.prepare('DELETE FROM stop_suspensions WHERE operation_id = ?').run('newer-time');
+  s.guardB.beginResume({ operationId: 'newer-time', route: 'protocol/recheck' }).taken();
+  assert.equal(s.readRow('newer-time'), null);
   s.setClockB('2026-12-01T10:05:00.000Z');
   s.guardB.commitObservation({ operationId: 'newer-time', route: 'handoff', cause: 'stopped' });
   const expected = s.readRow('newer-time');
@@ -74,12 +75,41 @@ test('a click on one server leaves a replacement pause row saved by another serv
   s.guardB.commitObservation({ operationId: 'other-cause', route: 'handoff', cause: 'stopped' });
   const resume = s.guardA.beginResume({ operationId: 'other-cause', route: 'protocol/recheck' });
 
-  s.dbB.prepare('DELETE FROM stop_suspensions WHERE operation_id = ?').run('other-cause');
+  s.guardB.beginResume({ operationId: 'other-cause', route: 'protocol/recheck' }).taken();
+  assert.equal(s.readRow('other-cause'), null);
   s.guardB.commitObservation({ operationId: 'other-cause', route: 'handoff', cause: 'seller_stopped' });
   const expected = s.readRow('other-cause');
 
   resume.taken();
   assert.deepEqual(s.readRow('other-cause'), expected);
+});
+
+test('a stop that another server meets during a click renews the pause row, so the click leaves it and a later click removes it', (t) => {
+  const s = setup(t);
+  s.seed('renewed');
+  s.guardB.commitObservation({ operationId: 'renewed', route: 'handoff', cause: 'stopped' });
+  const resume = s.guardA.beginResume({ operationId: 'renewed', route: 'protocol/recheck' });
+
+  s.setClockB('2026-12-01T10:05:00.000Z');
+  s.guardB.commitObservation({ operationId: 'renewed', route: 'intent/start', cause: 'writes_stopped' });
+  const renewed = { operation_id: 'renewed', observed_at: '2026-12-01T10:05:00.000Z', cause: 'writes_stopped', route: 'intent/start' };
+  assert.deepEqual(s.readRow('renewed'), renewed);
+
+  resume.taken();
+  assert.deepEqual(s.readRow('renewed'), renewed);
+  s.guardA.beginResume({ operationId: 'renewed', route: 'protocol/recheck' }).taken();
+  assert.equal(s.readRow('renewed'), null);
+});
+
+test('a click that another server refused renews no pause row, so the row keeps the time and cause of its stop', (t) => {
+  const s = setup(t);
+  s.seed('kept-row');
+  s.guardA.commitObservation({ operationId: 'kept-row', route: 'handoff', cause: 'stopped' });
+  const saved = s.readRow('kept-row');
+
+  s.setClockB('2026-12-01T10:05:00.000Z');
+  s.guardB.beginResume({ operationId: 'kept-row', route: 'protocol/recheck' }).kept();
+  assert.deepEqual(s.readRow('kept-row'), saved);
 });
 
 test('a click that read no pause row leaves a pause row saved later by another server', (t) => {
