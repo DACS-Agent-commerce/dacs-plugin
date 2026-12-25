@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { Demos } from '@kynesyslabs/demosdk/websdk';
@@ -152,16 +152,15 @@ const DOMAIN_PROOF: (typeof PATHS)[number] = ['an identity proof text for a doma
 
 /**
  * The server on its real wallet opener, chain client and SDK, with a keystore file and a loopback node. Before signature number
- * `loseBefore` (from 0) the lock file is replaced, as late as this test can: right before the SDK goes on to sign.
+ * `loseBefore` (from 0) the lock file is replaced, or `lose` runs, as late as this test can: right before the SDK goes on to sign.
  */
-async function onRealWallet(t: TestContext, loseBefore?: number) {
+async function onRealWallet(t: TestContext, loseBefore?: number, lose = (key: string): void => { unlinkSync(`${key}.purchase-lock`); writeFileSync(`${key}.purchase-lock`, 'the other server'); }) {
   const steps: string[] = [], requests: string[] = [], sent = new Map<string, any>();
   let signatures = 0, lock = '', skew = 0, writesAtLoss: number[] | null = null;
   const writes = () => ['confirmTx', 'broadcastTx'].map((name) => requests.filter((one) => one === name).length);
   const step = (name: string): void => {
     if (steps.push(name) - 1 !== loseBefore) return;
-    unlinkSync(lock);
-    writeFileSync(lock, 'the other server');
+    lose(lock.slice(0, -'.purchase-lock'.length));
     writesAtLoss = writes();
   };
   const reads: Record<string, (data: any) => unknown> = {
@@ -231,6 +230,8 @@ for (const [what, run] of [...PATHS, DOMAIN_PROOF]) {
     assert.equal(w.h.ledger.spentToday() > 0n, isSigned, String(w.h.ledger.spentToday()));
     assert.ok(r.text.includes(w.lock), r.text);
     assert.equal(readFileSync(w.lock, 'utf8'), 'the other server');
+    if (w.writes()[0] === 0) assert.doesNotMatch(r.text, /sent to the RPC/, 'the node got nothing');
+    if (step === CONFIRM) assert.match(r.text, /handed over for sending, so it may have reached the RPC/);
   });
 }
 
@@ -286,7 +287,8 @@ test('the list of calls that use the wallet key is closed, and each one runs und
     // Called only by the two staged payments, see below.
     'server.ts: preparePay in signAndCheckPay',
     'server.ts: broadcast in preparePayment [stage]',
-    // The tool wrapper stages this whole tool, so it runs from the submit tool. Its row above shows the lock.
+    // The wrapper that every tool gets stages this whole tool, so that only the submit tool runs it, under the lock. No call here shows that:
+    // 'an identity proof text' in PATHS does, with its own lock and with the lock of the other server.
     'server.ts: proofPayload in demos_identity_proof_payload',
     'server.ts: prepareAttest in demos_identity_attest_prepare [stage]',
     'server.ts: broadcast in demos_identity_attest_prepare [stage]',
@@ -490,9 +492,9 @@ test('a keystore reached through a linked folder is one keystore with one lock',
   assert.match((await h.call('demos_tx_submit', waiting)).text, IN_USE);
 });
 
-test('a keystore with a second hard link, or with a count that cannot be read, takes no lock and signs nothing', async (t) => {
+for (const [tool, args, done] of [['demos_tx_prepare', PAY, 'included'], ['demos_identity_proof_payload', { context: 'github', subject: 'alice' }, 'signed']] as const) test(`a keystore with a second hard link, or with a count that cannot be read, takes no lock and signs nothing for ${tool}`, async (t) => {
   const h = await locked(t), real = realpathSync(h.key), second = join(h.config.stateDir, 'second.json');
-  const approval = await approved(h);
+  const approval = await approved(h, tool, args);
   const refused = async (what: string) => {
     const r = await h.call('demos_tx_submit', approval);
     assert.equal(r.isError, true, `${what}: ${r.text}`);
@@ -507,8 +509,31 @@ test('a keystore with a second hard link, or with a count that cannot be read, t
     await refused(what);
     restore();
   }
-  assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'with one name the same approval still works');
+  assert.equal((await h.call('demos_tx_submit', approval)).json?.status, done, 'with one name the same approval still works');
 });
+
+test('the text about a second name says where it can come from, also when the path of the keystore contains the passphrase', async (t) => {
+  const h = await lockedUnderPassphrase(t), approval = await approved(h);
+  linkSync(h.key, `${h.key}.4711.0a1b2c.tmp`);
+  const r = await h.call('demos_tx_submit', approval);
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /^Error: the keystore <keystore> has more than one name \(hard link\), or their number cannot be read\. /);
+  assert.match(r.text, /A set-up that was stopped can leave one in the same folder that ends in \.tmp: remove that one\./);
+  assert.equal(h.guard.leaks(r.text), false, r.text);
+});
+
+for (const [step, count] of [[NONCE, 0], [CONFIRM, 1], [BROADCAST, 2]] as const) {
+  test(`a payment makes no signature once the keystore has got a second name at its step ${count + 1}, ${step}`, async (t) => {
+    const second = join(mkdtempSync(join(tmpdir(), 'keystore-lock-')), 'second');
+    t.after(() => rmSync(dirname(second), { recursive: true, force: true }));
+    const w = await onRealWallet(t, count, (key) => linkSync(key, second));
+    const r = await submit(w.h);
+    assert.deepEqual([w.steps.slice(0, count + 1), w.signatures()], [SIGNATURES['a payment']!.slice(0, count + 1), count], r.text);
+    assert.deepEqual(w.writes(), w.writesAtLoss(), 'the node gets nothing more');
+    assert.match(r.text, /has more than one name \(hard link\)/);
+    assert.equal(existsSync(w.lock), false, 'the call gives its own lock back');
+  });
+}
 
 /** What a server that was started while the lock was taken must say for as long as it runs. */
 const RESTART = /was in use, or a server stopped while using it \(.*\), when this server started\. This server has no write tools until it is restarted: restart it and try again when that server has finished\./;

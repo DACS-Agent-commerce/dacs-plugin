@@ -216,12 +216,14 @@ export function createServer(deps: Deps): McpServer {
     if (!leaksSecret(text)) return text;
     const names: Array<[string, string]> = [[path.resolve(config.stateDir), '<state directory>']];
     if (config.keystorePath) {
-      names.unshift([`${config.keystorePath}.purchase`, '<keystore>.purchase']);
+      const paths = [config.keystorePath];
       try {
-        names.unshift([`${fs.realpathSync(config.keystorePath)}.purchase`, '<keystore>.purchase']);
+        paths.unshift(fs.realpathSync(config.keystorePath));
       } catch {
         /* a keystore that is gone: the configured path still counts */
       }
+      // The files beside the keystore, and with a space behind it the keystore itself.
+      names.unshift(...paths.flatMap((p) => ['.purchase', ' '].map((end): [string, string] => [p + end, `<keystore>${end}`])));
     }
     const named = names.reduce((t, [p, name]) => t.replaceAll(p, name), text);
     return leaksSecret(named) ? null : named;
@@ -1165,14 +1167,14 @@ export function createServer(deps: Deps): McpServer {
           }
           throw e;
         }
-        // signed bytes reached the RPC: the tx may still settle. Keep the reservation and
+        // signed bytes were handed over for sending: the tx may still settle. Keep the reservation and
         // record an unknown-outcome receipt with the locally computed hash.
         // Its reason can name the lock file: a passphrase in that path must not block the receipt.
         r = {
           chain: p.intent
             ? { tx_hash: e.txHash, state: 'unknown', from: p.intent.from, to: p.intent.to, amount_os: p.intent.amountOs, fee_os: p.intent.feeQuoteOs, detail: `fee_os is the approved quote (maximum), not an observed fee. ${(sayable(printable(e.message)) ?? WITHHELD).slice(0, 250)}` }
             : undefined,
-          output: { warning: 'Outcome unknown: the signed transaction was sent to the RPC before this error. The cap reservation is kept. Check demos_tx_get with the tx hash; do not resubmit.' },
+          output: { warning: 'Outcome unknown: this error came after the signed transaction was handed over for sending, so it may have reached the RPC. The cap reservation is kept. Check demos_tx_get with the tx hash; do not resubmit.' },
         };
       }
       // completed, or failed with a known fee: keep the price and the fee paid, free the rest of the quote.

@@ -200,7 +200,8 @@ function manageEnrollments(source) {
       let r;
       try { r = await opening; } finally { pending.delete(opening); }
       if (!isFn(r?.entriesFor) || !isFn(r?.close)) throw invalid('enrollments');
-      if (closing) { await Promise.resolve(r.close()).catch(() => {}); throw closedNow(); }
+      // The close below waits for each reader that is still being opened, and closes it.
+      if (closing) throw closedNow();
       live.add(r);
       return Object.freeze({ entriesFor: (c, { signal } = {}) => r.entriesFor(c, { signal }), close: () => closeOne(r) });
     },

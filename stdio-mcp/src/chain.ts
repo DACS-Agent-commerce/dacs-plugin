@@ -102,8 +102,8 @@ export interface BroadcastResult {
 export type AttestKind = 'github' | 'twitter' | 'discord' | 'domain';
 
 /**
- * A failure that happened AFTER signed bytes left this process (sent to the RPC's
- * confirm or broadcast). The transaction may still settle: callers must keep the cap
+ * A failure that happened AFTER signed bytes were handed over for sending (to the RPC's
+ * confirm or broadcast). They may have left this process and settle: callers must keep the cap
  * reservation and report the outcome as unknown, with the locally computed hash.
  */
 export class TransmittedError extends Error {
@@ -551,7 +551,7 @@ class DemosWallet implements Wallet {
       r = await op();
     } catch (e) {
       const sent = this.transmittedHash;
-      if (sent) throw new TransmittedError(`after the signed tx was sent to the RPC: ${sanitizeError(e, this.guard).message}`, sent);
+      if (sent) throw new TransmittedError(`after the signed tx was handed over for sending: ${sanitizeError(e, this.guard).message}`, sent);
       throw sanitizeError(e, this.guard);
     } finally {
       this.preflight = null;
@@ -566,7 +566,7 @@ class DemosWallet implements Wallet {
       if (p.feeOs > expected.maxFeeOs) throw new Error('confirmed fee exceeds the approved maximum');
       return p;
     } catch (e) {
-      if (sent) throw new TransmittedError(`after the signed tx was sent to the RPC: ${sanitizeError(e, this.guard).message}`, sent);
+      if (sent) throw new TransmittedError(`after the signed tx was handed over for sending: ${sanitizeError(e, this.guard).message}`, sent);
       throw e;
     }
   }

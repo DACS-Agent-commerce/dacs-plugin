@@ -234,13 +234,40 @@ test('a lock file with the same inode on another device is left alone and refuse
       const stat = fs.lstatSync(path, ...rest);
       if (path !== h.paths.lock) return stat;
       checked++;
-      return {ino: stat.ino, dev: stat.dev + 1};
+      return {ino: stat.ino, dev: stat.dev + 1n};
     },
   });
   assert.equal(await swapped.withLock(() => 'done'), 'done');
   assert.equal(checked, 1);
   assert.ok(existsSync(h.paths.lock));
   await assert.rejects(h.journal.withLock(assert.fail), {code: 'journal_locked'});
+});
+
+test('two lock files whose file numbers are equal as plain numbers are told apart', async t => {
+  const h = setup(t), mine = 2n ** 53n + 1n; await h.journal.open();
+  let named = mine;
+  const numbered = (stat, ino) => Object.assign(stat, {ino: typeof stat.ino === 'bigint' ? ino : Number(ino)});
+  const journal = h.another({...fs, fstatSync: (...args) => numbered(fs.fstatSync(...args), mine),
+    lstatSync: (path, ...rest) => path === h.paths.lock ? numbered(fs.lstatSync(path, ...rest), named) : fs.lstatSync(path, ...rest)});
+  await journal.withLock(owner => {
+    assert.deepEqual([journal.isLockLost(), journal.isLive(owner)], [false, true]);
+    named = 2n ** 53n;
+    assert.deepEqual([journal.isLockLost(), journal.isLive(owner)], [true, false]);
+  });
+  assert.ok(existsSync(h.paths.lock), 'the other file is left alone');
+});
+
+test('while the keystore has a second name the lock counts as lost, and what is known can still be saved', async t => {
+  const h = setup(t), second = join(h.dir, 'second.json'); await h.journal.open();
+  await h.journal.withLock(async owner => {
+    assert.equal(h.journal.isLockLost(), false);
+    fs.linkSync(h.keystorePath, second);
+    assert.deepEqual([h.journal.isLockLost(), h.journal.isLive(owner)], [true, true]);
+    await h.journal.updateUnderOwner(owner, () => {});
+    rmSync(second);
+    assert.deepEqual([h.journal.isLockLost(), h.journal.isLive(owner)], [false, true]);
+  });
+  assert.equal(h.onDisk().revision, 1);
 });
 
 test('a lock file whose identity cannot be checked is left alone and refuses the next caller', async t => {

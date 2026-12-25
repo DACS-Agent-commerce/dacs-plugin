@@ -1,8 +1,8 @@
 /** The lock both servers take before they buy or send: `<real path of the keystore>.purchase-lock`. */
 import { randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { keystoreLinked, ownKeystoreLock, walletInUse } from './config.js';
+import { hasOneName, keystoreLinked, ownKeystoreLock, walletInUse } from './config.js';
 
 const reason = (e: unknown): string => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
 
@@ -25,15 +25,6 @@ function removeIf(path: string, isOwn: () => boolean): void {
     if (isOwn()) remove(path);
   } catch {
     /* see above */
-  }
-}
-
-/** Whether the keystore has exactly one hard link. Without a clear answer it has not. */
-function hasOneName(keystore: string): boolean {
-  try {
-    return statSync(keystore).nlink === 1;
-  } catch {
-    return false;
   }
 }
 

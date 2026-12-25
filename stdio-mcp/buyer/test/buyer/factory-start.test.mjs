@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import fs, { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -852,7 +852,11 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.deepEqual([w.sigs.messages - w.logins.count, w.sigs.transactions, w.node.broadcasts], [5, 2, 2]);
     assert.equal(w.seller.requests.at(-1), DELIVERY, 'the seller is asked for the delivery last');
   });
-  for (const [count, sent] of [0, 0, 0, 0, 0, 1, 1, 2].entries()) await t.test(count < 7 ? `the lock file is replaced before signature ${count + 1}` : 'the lock file is replaced before the question about the delivery', async t => {
+  // For each signature: what the node was sent before it, then the class and the code of the answer, the status and the client's node logins.
+  const LOST = 'purchase_lane_owner_required', started = [0, 'unknown', LOST, 'agreement_pending', 0];
+  const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_rejected', 2],
+    [1, 'unknown', 'bad_signature', 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
+  for (const [count, [sent, ...shown]] of stops.entries()) await t.test(count < 7 ? `the lock file is replaced before signature ${count + 1}` : 'the lock file is replaced before the question about the delivery', async t => {
     let lock = null;
     const { w, answer } = await start(t, (world, number, message) => {
       if (number !== last[count][0]) return;
@@ -867,7 +871,47 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.equal(readFileSync(lock, 'utf8'), '{"pid":1}', 'the other lock file stays');
     const reserved = w.budgetLedger().keyedAll().filter(record => !record.released).map(record => record.stage).sort();
     assert.deepEqual(reserved, ['anchor', 'payment'], 'the amount stays reserved');
+    // The answer is the view of the purchase. It says that the amount stays reserved, unless the payment is made.
+    const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
+    assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
+    assert.equal(message, count < 7 ? KEPT : null);
+    assert.match(purchaseId, /^pur_/);
   });
+  // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
+  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, KEPT], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
+    let second = null;
+    const { w, answer } = await start(t, (world, number) => {
+      if (number !== last[count][0]) return;
+      linkSync(world.keystorePath, second = join(world.stateDir, 'second-name'));
+    });
+    assert.ok(second, 'the keystore has a second name');
+    assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts], [count, sent, sent], inspect(answer));
+    assert.deepEqual(w.budgetLedger().keyedAll().map(record => [record.stage, !!record.released]).sort(), [['anchor', false], ['payment', false]]);
+    assert.equal(answer.value?.message, said, inspect(answer));
+  });
+});
+
+test('dacs_buy says in a fixed text that the keystore has a second name or that the wallet is in use, and goes on once that is over', async t => {
+  const w = await createFactoryWorld(t, { answer: () => 'deny' }), lock = `${w.keystorePath}.purchase-lock`, second = join(w.stateDir, 'second-name');
+  const cases = [
+    ['keystore_hard_linked', () => linkSync(w.keystorePath, second), () => rmSync(second), 'Your keystore file has more than one name (hard link), or the number of its names cannot be read. Stop both servers, keep the name that has the purchase files beside it, remove the other names, and check DEMOS_KEYSTORE. A set-up that was stopped can leave a second name that ends in .tmp. The refused step signed and sent nothing.'],
+    ['journal_locked', () => putFile(lock, '{"pid":1}'), () => rmSync(lock), 'This wallet is in use, or a server stopped while using it. Try again when that server has finished. If this answer stays, stop both servers, check on the chain whether the last payment went out, then remove the file beside your keystore whose name ends in .purchase-lock. The refused step signed and sent nothing.'],
+  ];
+  const output = watchOutput(t), call = await w.serverTools();
+  for (const [code, put, clear, message] of cases) {
+    put();
+    const before = readdirSync(w.dir, { recursive: true }).filter(name => /purchase-|second-name/.test(name)).sort(), written = output.stderr.length;
+    expectResult(await call('dacs_buy', w.request), { code, message }, true);
+    assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
+    // The real server in a process of its own starts with this keystore and answers the same.
+    const [[{ answer, links }]] = await w.inChild({ jobs: [{ calls: [['dacs_buy', w.request]] }] });
+    expectResult(answer, { code, message }, true);
+    assert.equal(links, 0);
+    assert.deepEqual(readdirSync(w.dir, { recursive: true }).filter(name => /purchase-|second-name/.test(name)).sort(), before, 'no lock and no marker is made or removed');
+    assert.deepEqual([w.links.length, w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests], [0, { messages: 0, transactions: 0 }, 0, 0, []], 'nobody was asked, and nothing was signed or sent');
+    clear();
+  }
+  assert.equal((await call('dacs_buy', w.request)).structuredContent.outcome?.code, 'approval_declined', 'the same server goes on to its first page');
 });
 
 const named = { fileOf: ({ dir }) => join(dir, 'unlock'), settings: file => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file }) };
@@ -1676,14 +1720,14 @@ test('the new purchase check calls the same wrapped verifier instance the protoc
 
 test('each enrollment reader closes once', async t => {
   const opened = [];
-  let atOpen = null, atRead = null, atProof = null;
+  let atOpen = null, atRead = null, atProof = null, atClose = null;
   const w = await createFactoryWorld(t, { enroll: () => atProof?.(), around: { openStdioEnrollmentSource(make, given) {
     const source = make(given);
     return { async openEnrollmentReader(...asked) {
-      await atOpen?.();
       const reader = await source.openEnrollmentReader(...asked), seen = { claim: asked[0], closed: 0 };
       opened.push(seen);
-      return { async entriesFor(...args) { await atRead?.(); return reader.entriesFor(...args); }, close() { seen.closed++; return reader.close(); } };
+      await atOpen?.();
+      return { async entriesFor(...args) { await atRead?.(); return reader.entriesFor(...args); }, close() { seen.closed++; atClose?.(); return reader.close(); } };
     } };
   } } });
   await w.factory.get();
@@ -1699,7 +1743,8 @@ test('each enrollment reader closes once', async t => {
   assert.equal(await discover(), 'enrollment_unverified');
   closedOnce(1, 'a proof that fails');
 
-  // The factory closes while one reader is being opened and another one has a read that does not end.
+  // The factory closes while one reader is being opened and another one has a read that does not end. The first one arrives only once
+  // the factory closes the second one.
   const gates = { open: Promise.withResolvers(), read: Promise.withResolvers() }, reached = { open: Promise.withResolvers(), read: Promise.withResolvers() };
   t.after(() => { gates.open.resolve(); gates.read.resolve(); });
   atProof = null;
@@ -1709,9 +1754,8 @@ test('each enrollment reader closes once', async t => {
   atOpen = () => { reached.open.resolve(); return gates.open.promise; };
   const opening = discover();
   await reached.open.promise;
-  const closing = w.factory.close();
-  gates.open.resolve();
-  await closing;
+  atClose = () => gates.open.resolve();
+  await w.factory.close();
   assert.deepEqual(opened.map(({ closed }) => closed), [1, 1], 'the close of the factory closes both, although neither read has ended');
   gates.read.resolve();
   assert.ok((await Promise.all([reading, opening])).every(code => code !== null), 'a factory that closes admits nobody');

@@ -448,10 +448,10 @@ const queues = new Map();
 const heldLocks = new AsyncLocalStorage();
 const holding = lockPath => heldLocks.getStore()?.get(lockPath)?.held === true;
 
-/** Whether `path` still names the file open as `fd`. Without a clear answer it does not. */
+/** Whether `path` still names the file open as `fd`. Without a clear answer it does not. As plain numbers, large file numbers would be rounded. */
 function isOpenFile(fs, fd, path) {
   try {
-    const mine = fs.fstatSync(fd), named = fs.lstatSync(path);
+    const mine = fs.fstatSync(fd, {bigint: true}), named = fs.lstatSync(path, {bigint: true});
     return mine.ino === named.ino && mine.dev === named.dev;
   } catch { return false; }
 }
@@ -477,7 +477,7 @@ async function withWalletLock(fs, {lock: lockPath, keystore}, fn) {
       if (['EACCES', 'EPERM', 'EROFS'].includes(cause.code)) throw journalError('journal_folder_not_writable', cause);
       throw cause;
     }
-    const token = {held: true, isOwn: () => isOpenFile(fs, fd, lockPath)};
+    const token = {held: true, isOwn: () => isOpenFile(fs, fd, lockPath), hasOneName: () => hasOneName(fs, keystore)};
     try {
       // The pid is a hint for the operator; the lock holds by the file existing.
       try { fs.writeSync(fd, JSON.stringify({pid: process.pid})); } catch { /* see above */ }
@@ -520,7 +520,8 @@ async function withWalletLock(fs, {lock: lockPath, keystore}, fn) {
  * - withLock(fn, {owner}): runs fn under the lock, reusing an explicit live owner when supplied.
  *   A new lock passes fn a capability only for an initialized journal. It expires on return.
  * - isLive(owner) checks that capability, and each time that the lock path still names the held file. isInOwnerCallback(owner) also checks the async context.
- * - isLockLost() is true while a capability is out and the lock path does not clearly name the held file.
+ * - isLockLost() is true while a capability is out and the lock path does not clearly name the held file, or the keystore has a second name.
+ *   A second name alone leaves isLive as it is, so that what a purchase did can still be saved.
  * - liveView() returns frozen entries and reservation state or throws purchase_lane_owner_required.
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
  * - updateApprovals(owner, transition, newPurchase, purchaseId) returns {revision, unchanged} or rejects on owner or record errors.
@@ -682,8 +683,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   }
   let active;
   const writing = new AsyncLocalStorage();
-  const isLockLost = () => !!active && !active.token.isOwn();
-  const isLive = owner => !!active?.view && active.owner === owner && !isLockLost();
+  const isLockLost = () => !!active && !(active.token.isOwn() && active.token.hasOneName());
+  const isLive = owner => !!active?.view && active.owner === owner && active.token.isOwn();
   const isInOwnerCallback = owner => isLive(owner) && active.token === heldLocks.getStore()?.get(paths.lock);
   // Lane writes require a live owner. Explicit revision checks also require its callback context.
   function requireOwner(owner, {ownerCode = 'purchase_lane_owner_required', inCallback = false} = {}) {

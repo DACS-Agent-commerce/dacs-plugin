@@ -105,6 +105,20 @@ test('buyer guide says what a changed network fee does', () => {
   ]) assert.ok(limits.includes(sentence), sentence);
 });
 
+test('buyer guide says how the wallet lock, a second name and a mounted keystore show', () => {
+  const guide = read(GUIDE), [status, limits] = ['Status', 'Limits and cost'].map((heading) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' '));
+  for (const sentence of [
+    'On a startup refusal the server prints only `Buyer startup refused` to stderr, with no error code, and exits with code `1`.',
+    'The wallet opens with a purchase call, not at the start.',
+    '`dacs_buy` then says in a fixed text without a path that the wallet is in use (`journal_locked`, while `<keystore>.purchase-lock` is there) or that the keystore file has more than one name (`keystore_hard_linked`).',
+  ]) assert.ok(status!.includes(sentence), sentence);
+  for (const sentence of [
+    'To use the keystore in a container or on another computer, mount its whole folder, never the single file, and never use a copy of the file beside the original.',
+    'A wallet file that is mounted on its own has two places and so two locks: both can sign at the same time, and each counts a daily limit of its own.',
+  ]) assert.ok(limits!.includes(sentence), sentence);
+  assert.doesNotMatch(guide, /says so when it starts/);
+});
+
 test('buyer signing seam is present in the checker document and design note and linked files are packed', () => {
   assert.ok(headings(read(CHECKER_GUIDE)).includes(SEAM_HEADING));
   assert.ok(headings(read(DESIGN_NOTE)).includes(SEAM_HEADING));
