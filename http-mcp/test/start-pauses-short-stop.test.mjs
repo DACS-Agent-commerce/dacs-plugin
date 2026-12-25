@@ -126,7 +126,7 @@ test('a clicked Start whose client call writes sellerSuspension and throws a sto
 
 for (const [stage, action] of [['begin', 'agreementBeginAccept'], ['begin', 'agreementIdentity'], ['delegation', 'agreementDelegation'], ['presentation', 'agreementIdentityAccept'],
   ['context', 'agreementContextAccept'], ['context', 'agreementPlan'], ['sign', 'agreementSubmit']]) {
-  test(`the ${stage} step whose ${action} meets a short stop saves the pause row, and a seller refusal does not`, async (t) => {
+  test(`the ${stage} step whose ${action} meets a short stop saves the pause row, and a seller refusal or another code does not`, async (t) => {
     const { world, rows, clear } = await startWorldWithGuard(t);
     await world.openStage(stage);
     // The second call of the begin step follows a saved claim, which needs no signature.
@@ -146,6 +146,8 @@ for (const [stage, action] of [['begin', 'agreementBeginAccept'], ['begin', 'agr
       world.quiet();
       clear();
     }
+    world.fail(`${action}:entry`, new OperationError('invalid_state', 'TEST client words'));
+    assert.deepEqual([...refused(await world.stage(stage, signed)), rows()], [409, 'invalid_state', []], 'another code of the client');
   });
 }
 
