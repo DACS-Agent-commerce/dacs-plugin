@@ -695,7 +695,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/sign');
     const r = await askClient(id(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) }), () => savedOnly(req), () => meetStop(id(req), 'agreement/sign', resume));
-    if (r.verification && !isEnded(r.operation)) resume?.kept(); else resume?.taken();
+    const onlyRead = r.verification?.outcome === 'readback_only' && !isEnded(r.operation);
+    if (r.verification && !isEnded(r.operation)) { if (!onlyRead) resume?.kept(); } else resume?.taken();
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/completion/request', json, api(async (req) => {
@@ -736,12 +737,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row.
     // A click that is refused before its turn, or gave up its wait, took nothing and has nothing to put back.
     const resumed = async () => {
-      let took = false;
+      let took = false, onlyRead = false;
       try {
         const result = await check();
-        took = (result.verification?.outcome !== 'readback_only' || isEnded(result.operation)) && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
+        onlyRead = result.verification?.outcome === 'readback_only' && !isEnded(result.operation);
+        took = !onlyRead && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
-      } finally { if (took) resume?.taken(); else if (resuming) resume?.kept(); resuming = false; }
+      } finally { if (took) resume?.taken(); else if (resuming && !onlyRead) resume?.kept(); resuming = false; }
     };
     // An automatic poll may collect what a click started. Only one that starts work of its own needs a purchase without a row.
     const work = () => {

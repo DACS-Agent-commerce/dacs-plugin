@@ -1,0 +1,128 @@
+// A clicked route that only reads back and takes nothing leaves the pause row untouched
+// without making another waiting click refuse with writes_suspended.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import { OperationError } from '@kynesyslabs/dacs-client';
+import { openDatabase } from '../src/store/database.mjs';
+import { createAccountService } from '../src/accounts.mjs';
+import { createOperationStore } from '../src/operations.mjs';
+import { createChallengeService } from '../src/wallet/challenges.mjs';
+import { createStopGuard } from '../src/stop-guard.mjs';
+import { createPortalRouter } from '../src/portal/routes.mjs';
+import { createLogger } from '../src/util/log.mjs';
+import { BUYER, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
+
+const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
+
+async function setup(t, { protocolRecheck, askClient } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dacs-readonly-click-'));
+  const db = openDatabase(':memory:');
+  const accounts = createAccountService({ db, builtinIssuer: 'https://auth.example' });
+  const ops = createOperationStore({ db, handoffSecret: Buffer.alloc(32, 9) });
+  const challenges = createChallengeService({ db });
+  const stopGuard = createStopGuard({ stopped: () => false, db, dataDir, logger: SILENT_LOGGER });
+  const account = accounts.loginWithWallet({ address: BUYER, challengeId: 'c1' });
+  const at = new Date(Date.now()).toISOString();
+  const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const id = 'pur-readonly-click';
+  const token = ops.handoffTokenFor(id);
+  const { createHash } = await import('node:crypto');
+  const tokenHash = createHash('sha256').update(`dacs-handoff-hash:${token}`).digest('hex');
+  db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, terms, terms_hash, state, handoff_token_hash, handoff_expires_at, expires_at, created_at, updated_at)
+    VALUES (?, ?, 'purchase', 'k1', 'r1', 'agreement_pending', ?, '0000', ?, ?, ?, ?, ?, ?)`).run(
+    id,
+    account.id,
+    JSON.stringify({ buyer: { wallet: BUYER }, seller: { claim: 'did:demos:agent:seller' }, protocol: { jobId: 'job-1' } }),
+    JSON.stringify({ protocol: { stage: 'agreement-signing' } }),
+    tokenHash,
+    expires,
+    expires,
+    at,
+    at,
+  );
+  const purchases = {
+    portalOperation: (opId, tok) => {
+      const op = ops.getByHandoff(opId, tok);
+      if (!op) throw new OperationError('not_found', 'not found');
+      return op;
+    },
+    portalEvidence: () => ({}),
+    status: (acctId, opId) => ({ operation: ops.get(acctId, opId), history: [] }),
+    protocolRecheck: protocolRecheck ?? (async ({ operationId, token: tok }) => ({
+      operation: ops.getByHandoff(operationId, tok),
+      verification: { outcome: 'readback_only' },
+    })),
+    agreementSubmit: async ({ operationId, token: tok }) => ({ operation: ops.getByHandoff(operationId, tok) }),
+  };
+  const app = express();
+  app.use(createPortalRouter({
+    config: { publicOrigin: PUBLIC_ORIGIN, mcpUrl: `${PUBLIC_ORIGIN}/mcp`, intentApproval: 'off', portalAutoAdvance: 'off', showcaseWalkthrough: 'off', sellerIdentities: 'off', sdkPurchases: 'off' },
+    db, authServer: null, accounts, challenges, purchases, identityActions: {}, sellerIdentities: null, linkSecret: Buffer.alloc(32, 7),
+    logger: SILENT_LOGGER, chain: {}, stopGuard,
+    ...(askClient ? { createDelivery: { forOperation: () => null, askClient } } : {}),
+  }));
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  const post = async (route, body) => {
+    const response = await fetch(`${origin}/portal/api/purchase/${id}/${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: PUBLIC_ORIGIN },
+      body: JSON.stringify({ token, ...body }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const rows = () => db.prepare('SELECT operation_id, cause FROM stop_suspensions WHERE operation_id = ?').all(id).map((r) => ({ ...r }));
+  return { id, stopGuard, post, rows };
+}
+
+test('a clicked protocol/recheck that returns readback_only leaves the pause row without refusing a waiting click', async (t) => {
+  const s = await setup(t);
+  s.stopGuard.commitObservation({ operationId: s.id, route: 'handoff', cause: 'stopped' });
+  const waiting = s.stopGuard.beginResume({ operationId: s.id, route: 'agreement/sign' });
+
+  const res = await s.post('protocol/recheck', { resume: true });
+  assert.equal(res.status, 200);
+  assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: 'stopped' }]);
+  assert.doesNotThrow(() => waiting.still());
+  waiting.taken();
+  assert.deepEqual(s.rows(), []);
+});
+
+test('an agreement/sign click that only reads back leaves the pause row without refusing a waiting click', async (t) => {
+  const s = await setup(t, {
+    askClient: ({ readBack }) => readBack(),
+  });
+  s.stopGuard.commitObservation({ operationId: s.id, route: 'handoff', cause: 'stopped' });
+  const waiting = s.stopGuard.beginResume({ operationId: s.id, route: 'protocol/recheck' });
+
+  const res = await s.post('agreement/sign', { agreementSignature: 'sig' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: 'stopped' }]);
+  assert.doesNotThrow(() => waiting.still());
+  waiting.taken();
+  assert.deepEqual(s.rows(), []);
+});
+
+test('a clicked protocol/recheck that fails keeps the pause row and marks the pause observed', async (t) => {
+  const s = await setup(t, {
+    protocolRecheck: async () => { throw new OperationError('seller_unavailable', 'TEST failed'); },
+  });
+  s.stopGuard.commitObservation({ operationId: s.id, route: 'handoff', cause: 'stopped' });
+  const waiting = s.stopGuard.beginResume({ operationId: s.id, route: 'agreement/sign' });
+
+  const res = await s.post('protocol/recheck', { resume: true });
+  assert.equal(res.status, 409);
+  assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: 'stopped' }]);
+  assert.throws(() => waiting.still(), { code: 'writes_suspended' });
+});
