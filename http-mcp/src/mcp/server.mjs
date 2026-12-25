@@ -433,7 +433,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
     const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => ({ status, ...shown,
-      told: shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held: purchasePathHeld() })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id, 'The purchase page')}` }
+      told: shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held: purchasePathHeld() })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
         : shown?.earlierVersion ? { next: earlierVersionText({ held: purchasePathHeld() }) } : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held: purchasePathHeld() }) } : null });
     const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation)) => ({
       operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
