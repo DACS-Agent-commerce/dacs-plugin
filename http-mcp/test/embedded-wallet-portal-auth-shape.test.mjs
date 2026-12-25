@@ -150,6 +150,14 @@ function variants(message, address) {
   return list;
 }
 
+function loginVariants(message) {
+  return [
+    ['renamed client label', message.replace('client: ', 'other-client: ')],
+    ['renamed interaction label', message.replace('interaction: ', 'other-interaction: ')],
+    ['renamed scopes label', message.replace('scopes: ', 'other-scopes: ')],
+  ];
+}
+
 for (const { origin, raw } of HOSTS) {
   test(`server-built login and link challenges pass without a saved record on ${origin}`, async (t) => {
     const w = await openWallet(t, origin);
@@ -177,7 +185,11 @@ for (const { origin, raw } of HOSTS) {
     ];
     const expectedCode = raw ? 'transaction_preimage_refused' : 'tp1_effect_context_required';
     for (const [kind, message] of samples) {
-      for (const [label, candidate] of variants(message, w.address)) {
+      const candidates = [
+        ...variants(message, w.address),
+        ...(kind === 'login' ? loginVariants(message) : []),
+      ];
+      for (const [label, candidate] of candidates) {
         const res = await w.wallet.request({ method: 'sign', params: [candidate] });
         assert.equal(res.success, false, `${kind} / ${label} should be refused without effect context`);
         assert.equal(res.error?.code, expectedCode, `${kind} / ${label}: ${JSON.stringify(res.error)}`);
