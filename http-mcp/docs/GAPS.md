@@ -105,6 +105,10 @@ and keeps its wallet:
   consulted only when the source omits `sourceDisposition`. When the source names its own
   `sourceDisposition` or the journal already holds the matching signed copy, the source keeps
   the first word. Missing, damaged, duplicated or mismatched copies stay held and unverified.
+  After a saved-copy settlement without a wallet journal record, the client's `recheck` advances
+  to `payment-observed` and `nativePaymentEvidence.observeDemosTransfer` returns `included`; the
+  following seller HTTP and `SettlementEvidence` readback is not exercised without a saved
+  seller capability.
 
 ## A purchase whose wallet was linked again
 

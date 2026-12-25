@@ -452,3 +452,69 @@ test('the session chain reader uses the saved copy bound to its wallet and rejec
   await assert.rejects(() => sessionChain.observePurchaseTransfer(tx.hash), { code: 'not_found' });
   assert.equal(unlinked, true);
 });
+
+test('the real delivery step runs after a restart settlement from the saved copy without a journal record', async (t) => {
+  const node = paymentNode();
+  const w = await admittedSessionWorld(t, { node });
+  const buyer = await w.linkBuyer();
+  const { prepared } = await w.openSession(buyer);
+  const { accountId, wallet } = buyer;
+  const operationId = prepared.id;
+  const { db, services } = w.h.app;
+  const signed = signedPayment({ wallet: buyer.user.wallet, payee: SELLER.address, amountOs: prepared.terms.price.amountOs });
+  const state = { ...services.ops.get(accountId, operationId).state };
+  state.protocol = { ...state.protocol, stage: 'seller-committed', commitment: { contentHash: 'c'.repeat(64), signer: SELLER.claim, committedAt: new Date().toISOString() } };
+  db.prepare('UPDATE operations SET status = ?, state = ? WHERE id = ?').run('payment_handoff', JSON.stringify(state), operationId);
+  const { nonce } = signed.content;
+  const payload = { content: { ...signed.content, gcr_edits: undefined, reference_block: undefined, from_ed25519_address: undefined } };
+  services.coordinates.save({ operationId, kind: 'dem-transfer', network: prepared.terms.network, from: wallet,
+    nonceFence: nonce - 1, expectedNonce: nonce, target: prepared.terms.seller.payee, amountOs: prepared.terms.price.amountOs, payload });
+  Object.assign(node, includedAnswers(signed));
+  services.switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'protocolRecheck' });
+  const tx = asConfirmed(signed);
+  const seeded = transaction(db, () => {
+    const relay = services.switchOn.relayAccess.mint({ operationId, phases: RELAY_PHASES });
+    const now = () => Date.now();
+    const canonicalHash = digest(tx);
+    db.prepare(`INSERT INTO signed_relay_grants
+      (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, lane_stage, first_signed_phase, signed_at, expires_at, confirmed_hash, confirmed_canonical_hash)
+      VALUES (?, ?, ?, ?, 'pay', ?, 'handoff', 'signed', 'bind', ?, ?, ?, ?)`)
+      .run(relay.capabilityHash, operationId, accountId, wallet, tx.hash, now(), now() + 60_000, tx.hash, canonicalHash);
+    saveConfirmedPaymentCopy({ db, operationId, capabilityHash: relay.capabilityHash, wallet, hash: tx.hash, canonicalHash, transaction: tx, now });
+    return { relay, tx };
+  });
+
+  const parsedLogs = () => w.h.logs.map((line) => JSON.parse(line));
+  const deliveryDone = () => {
+    const current = w.h.app.services.ops.get(accountId, operationId)?.state?.protocol;
+    return parsedLogs().some(({ event }) => event === 'purchase_restart_delivery_failed')
+      || (current?.attempts?.length ?? 0) > 0;
+  };
+  const before = parsedLogs().filter(({ event }) => event === 'purchase_restart_readback').length;
+  await w.restart();
+  await until(() => parsedLogs().filter(({ event }) => event === 'purchase_restart_readback').length > before);
+  await until(deliveryDone);
+
+  const readback = parsedLogs().filter(({ event }) => event === 'purchase_restart_readback').at(-1);
+  assert.equal(readback.outcome, 'verified');
+  const op = w.h.app.services.ops.get(accountId, operationId);
+  const coords = w.h.app.services.coordinates.get(operationId);
+  assert.equal(op.status, 'settled_verified');
+  assert.equal(Boolean(coords.verifiedAt), true);
+  assert.equal(w.h.app.services.ops.history(operationId).filter(({ type }) => type === 'restart_delivery_started').length, 1);
+  const deliveryFailures = parsedLogs().filter(({ event }) => event === 'purchase_restart_delivery_failed');
+  assert.deepEqual(deliveryFailures, []);
+  assert.equal(op.state.protocol.stage, 'payment-observed');
+  assert.deepEqual(op.state.protocol.transfer, { txHash: tx.hash, blockNumber: node.block.number });
+  assert.deepEqual(op.state.protocol.attempts.map(({ step, outcome, reason }) => ({ step, outcome, reason })), [
+    { step: 'native-evidence', outcome: 'held', reason: 'this purchase has no saved seller capability; nothing was sent' },
+  ]);
+  const evidence = w.captured.protocols.at(-1).dacsProtocol.nativePaymentEvidence;
+  const observed = await evidence.observeDemosTransfer(tx.hash);
+  assert.deepEqual(
+    { status: observed.status, txHash: observed.txHash, blockNumber: observed.blockNumber, payer: observed.payer, payee: observed.payee, amountOs: observed.amountOs },
+    { status: 'included', txHash: tx.hash, blockNumber: node.block.number, payer: wallet.slice(2).toLowerCase(), payee: SELLER.address.slice(2).toLowerCase(), amountOs: tx.content.amount },
+  );
+  assert.deepEqual(node.sent, []);
+  assertNoCopy(w.h.logs.join('\n'), seeded, 'logs');
+});
