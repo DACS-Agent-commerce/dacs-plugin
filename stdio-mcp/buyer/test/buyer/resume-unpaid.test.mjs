@@ -14,7 +14,7 @@ const open = async (t, opts) => { const { world, anchored } = await openFromTemp
 const resume = (world, id, driver = world.payDriver) => settle(driver.resume({ purchaseId: id }));
 /** The driver as the process has it that created the purchase, or with other ports. */
 const driverAs = (world, { isCreator = true, ...more } = {}) => createPayDriver({ ...world.payDriverPorts, ...more, resuming: { ...world.payDriverPorts.resuming, isCreator: () => isCreator } });
-const standing = async (world, id) => { const { active: _active, ...saved } = await world.saved(id); return { saved, file: readFileSync(world.journalFile, 'utf8'), ledger: readFileSync(world.ledgerFile, 'utf8'), history: world.readers.history(id), status: world.readers.operation(id).status, effects: world.effects() }; };
+const standing = async (world, id) => { const saved = { ...await world.saved(id) }; delete saved.active; return { saved, file: readFileSync(world.journalFile, 'utf8'), ledger: readFileSync(world.ledgerFile, 'utf8'), history: world.readers.history(id), status: world.readers.operation(id).status, effects: world.effects() }; };
 const kinds = world => world.pages.map(({ kind }) => kind);
 /** Stop the first process right after Approval 2 was recorded, and start again at `startAt`. */
 async function restartAfterYes(t, startAt, opts) {

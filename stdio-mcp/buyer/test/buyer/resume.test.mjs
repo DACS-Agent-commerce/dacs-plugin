@@ -36,7 +36,7 @@ test('resume refuses an ID that is not saved, and a purchase without the Agreeme
   let from = world.events.length;
   assert.equal((await resume(world, { purchaseId: other })).code, 'purchase_not_found');
   assert.deepEqual(callsOf(world, from), ['readers.operation']);
-  world.on('readers.operation', run => { const { terms: { protocol: _mode, ...terms }, ...operation } = run(); return { ...operation, terms }; });
+  world.on('readers.operation', run => { const operation = run(), terms = { ...operation.terms }; delete terms.protocol; return { ...operation, terms }; });
   from = world.events.length;
   assert.equal((await resume(world, { purchaseId: id })).code, 'agreement_mode_required');
   assert.deepEqual(callsOf(world, from), ['readers.operation']);
