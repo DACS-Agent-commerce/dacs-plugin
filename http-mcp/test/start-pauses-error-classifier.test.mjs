@@ -10,7 +10,7 @@ function withHasInstance(Ctor, target, run) {
   const previous = Object.getOwnPropertyDescriptor(Ctor, Symbol.hasInstance);
   Object.defineProperty(Ctor, Symbol.hasInstance, {
     configurable: true,
-    value: (value) => value === target || Function.prototype[Symbol.hasInstance].call(Ctor, value),
+    value: (value) => value === target || Object.prototype.isPrototypeOf.call(Ctor.prototype, value),
   });
   try {
     return run();
