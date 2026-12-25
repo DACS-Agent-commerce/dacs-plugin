@@ -64,6 +64,9 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
     VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO UPDATE SET observed_at = excluded.observed_at, cause = excluded.cause
     WHERE excluded.cause <> 'resume_refused'`);
+  // A suspension that is still saved and is only seen again is no new stop: it saves a pause where none is, and renews none.
+  const insertMissingRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
+    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
   const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
   // The saved pauses without those of purchases that are finished: closed, or paid with every protocol step done and the buyer's copy
   // read back. A purchase whose saved text cannot be read is not finished.
@@ -99,14 +102,14 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     logger?.error?.('stop_suspension_commit_failed', { code: error?.code ?? 'unknown' });
     return false;
   }
-  function commitRows(rows) {
+  function commitRows(rows, insert = insertRow) {
     try {
-      transaction(db, () => { for (const row of rows) insertRow.run(...row); });
+      transaction(db, () => { for (const row of rows) insert.run(...row); });
       if (unrecorded) { unrecorded = false; clearMarker(); }
       return true;
     } catch (error) { return failCommit(error); }
   }
-  function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}) {
+  function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}, insert = insertRow) {
     if (operationId) {
       observed.set(operationId, (observed.get(operationId) ?? 0) + 1);
       finished.delete(operationId);
@@ -118,7 +121,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       if (unrecorded) existingIds = allPurchases.all().map((r) => r.id);
     } catch (error) { return failCommit(error); }
     if (existingIds) return commitRows([['*', at, cause, route], ...existingIds.map((id) => [id, at, cause, route])]) && exists;
-    return exists ? commitRows([[operationId, at, cause, route]]) : false;
+    return exists ? commitRows([[operationId, at, cause, route]], insert) : false;
   }
   const isSuspended = (operationId) => Boolean(operationId && hasRow.get(operationId));
   function checkEffect({ operationId, route = 'unknown', automatic = false }) {
@@ -154,7 +157,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     if (stoppedNow()) { commitObservation({ operationId, route, cause: 'stopped' }); return true; }
     return isSuspended(operationId);
   }
-  const noteObserved = ({ operationId, cause = 'seller_stopped', route = 'sdk' }) => commitObservation({ operationId, route, cause });
+  const noteObserved = ({ operationId, cause = 'seller_stopped', route = 'sdk' }) => commitObservation({ operationId, route, cause }, insertMissingRow);
   function readToken(req, done) {
     const tokenFrom = (value) => {
       if (value && typeof value === 'object' && !Array.isArray(value)) return typeof value.token === 'string' && value.token ? value.token : null;

@@ -101,6 +101,22 @@ test('a stop that another server meets during a click renews the pause row, so t
   assert.equal(s.readRow('renewed'), null);
 });
 
+test('a seller suspension that is seen again renews no pause row, and saves one where none is', (t) => {
+  const s = setup(t);
+  s.seed('seen-again');
+  s.guardA.commitObservation({ operationId: 'seen-again', route: 'handoff', cause: 'stopped' });
+  const saved = s.readRow('seen-again'), resume = s.guardA.beginResume({ operationId: 'seen-again', route: 'protocol/recheck' });
+
+  s.setClockB('2026-12-01T10:05:00.000Z');
+  s.guardB.noteObserved({ operationId: 'seen-again', cause: 'seller_stopped', route: 'protocol/recheck' });
+  assert.deepEqual(s.readRow('seen-again'), saved);
+  resume.taken();
+  assert.equal(s.readRow('seen-again'), null);
+
+  s.guardB.noteObserved({ operationId: 'seen-again', cause: 'seller_stopped', route: 'protocol/recheck' });
+  assert.deepEqual(s.readRow('seen-again'), { operation_id: 'seen-again', observed_at: '2026-12-01T10:05:00.000Z', cause: 'seller_stopped', route: 'protocol/recheck' });
+});
+
 test('a click that another server refused renews no pause row, so the row keeps the time and cause of its stop', (t) => {
   const s = setup(t);
   s.seed('kept-row');
