@@ -36,14 +36,14 @@ test('agreement/plan replaces SDK error text in the bound Agreement context refu
   ));
   assert.equal(answer.status, 409);
   assert.equal(answer.body.error, 'agreement_context_held');
-  assert.equal(answer.body.message, 'The Agreement context could not be used; no Agreement was planned or signed.');
+  assert.equal(answer.body.message, 'The Agreement context is not ready or could not be used; no Agreement was planned or signed.');
   assert.ok(!JSON.stringify(answer.body).includes(SELLER_WORDS));
 });
 
 test('agreement/plan replaces unknown agreement_context_held text with a fixed sentence and keeps the fixed Vet refs sentence', async (t) => {
   const unknown = await planRejecting(t, new OperationError('agreement_context_held', SELLER_WORDS));
   assert.equal(unknown.status, 409);
-  assert.equal(unknown.body.message, 'The Agreement context could not be used; no Agreement was planned or signed.');
+  assert.equal(unknown.body.message, 'The Agreement context is not ready or could not be used; no Agreement was planned or signed.');
   assert.ok(!JSON.stringify(unknown.body).includes(SELLER_WORDS));
 
   const vetRefs = 'the derived Agreement does not carry the bound context Vet refs; no Agreement was planned or signed';

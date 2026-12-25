@@ -103,7 +103,7 @@ function planContextHeldError(error) {
     ? `The Agreement context is ${match[1]}; no Agreement was planned or signed.`
     : error.message === AGREEMENT_CONTEXT_VET_REFS
       ? AGREEMENT_CONTEXT_VET_REFS
-      : 'The Agreement context could not be used; no Agreement was planned or signed.';
+      : 'The Agreement context is not ready or could not be used; no Agreement was planned or signed.';
   return new OperationError('agreement_context_held', message);
 }
 
