@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, mock, test } from 'node:test';
-import { createPaymentWorld, PAYMENTS, settle } from '../helpers/start-payment-world.mjs';
+import { createPaymentWorld, holdTime, PAYMENTS, secondsUntil, settle } from '../helpers/start-payment-world.mjs';
 
 const world = await createPaymentWorld({ after, mock }), { node, seller } = world;
 const STATES = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
@@ -140,4 +140,101 @@ test('with a registered wallet connection the start sends the seller one payment
   assert.deepEqual(command, { route: PAYMENTS, jobId: payload.jobId });
   assert.deepEqual(Object.keys(payload).sort(), ['jobId', 'nativePaymentEvidence', 'payerPayingKey', 'txHash']);
   assert.equal(payload.txHash, node.blocks.at(-1).signed.hash);
+});
+
+const isPaymentRead = name => ['getTransactionStatus', 'getTxByHash'].includes(name);
+/** Open a further factory while the test holds the time. Answers what it opened, or the code of its refusal, and the seconds it took. */
+async function timedStart(t) {
+  const start = world.start(), { seconds, answer } = await secondsUntil(t, world, start.get());
+  return { seconds, code: answer.code, readers: answer.value?.readers, close: () => secondsUntil(t, world, start.close()) };
+}
+let others = null;
+/** The world with three open payments that the node confirms. Answers the numbers of their purchases. */
+async function severalOpen() {
+  if (!others) {
+    confirmed('broadcast_reported');
+    const start = world.start();
+    await start.get();
+    await start.close();
+    others = [await world.pay(1), await world.pay(2)];
+    world.keep('several');
+  }
+  Object.assign(node, { silent: () => false, onRead: () => {}, lag: 0 });
+  world.restore('several');
+  const ids = [id, ...others];
+  world.reopen(ids);
+  for (const each of ids) assert.equal(savedStatus(each), 'broadcast_reported');
+  return ids;
+}
+
+test('a seller that never answers, or answers byte by byte, holds no start up, also with three open payments', async t => {
+  for (const mode of ['silent', 'slow']) await t.test(mode, async t => {
+    const ids = await severalOpen(), before = world.left(), charges = ids.map(world.charge);
+    seller.mode = mode;
+    holdTime(t);
+    const start = await timedStart(t);
+    assert.equal(start.code, null);
+    assert.ok(start.seconds <= 10, `${start.seconds} s`);
+    for (const each of ids) assert.equal(start.readers.operation(each).status, 'settled_verified');
+    assert.deepEqual([ids.map(world.charge), world.left()], [charges, before]);
+    await start.close();
+  });
+});
+
+test('a node that leaves every read of a payment unanswered: the server opens within a minute, the payment stays unknown, and a later start confirms it', async t => {
+  for (const state of STATES) await t.test(state, async t => {
+    confirmed(state);
+    const before = world.left(), held = world.payment(id);
+    node.silent = isPaymentRead;
+    holdTime(t);
+    const start = await timedStart(t);
+    assert.equal(start.code, null);
+    assert.ok(start.seconds >= 10 && start.seconds <= 60, `${start.seconds} s`);
+    // The wallet's own journal has the hash, so the client saves that the payment was sent.
+    assert.equal(start.readers.operation(id).status, 'broadcast_reported');
+    assert.deepEqual([world.payment(id), held.mark, held.released, seller.asked, world.left()], [held, 'issued', false, [], before]);
+    await start.close();
+
+    node.silent = () => false;
+    const next = await timedStart(t);
+    assert.equal(next.readers.operation(id).status, 'settled_verified');
+    assert.deepEqual([world.payment(id), world.left()], [PAID, before]);
+    await next.close();
+  });
+});
+
+test('three open payments whose reads the node leaves unanswered: the server opens within a minute, and a later start confirms all three', async t => {
+  const ids = await severalOpen(), before = world.left(), charges = ids.map(world.charge);
+  node.silent = isPaymentRead;
+  holdTime(t);
+  for (const [status, from, to] of [['broadcast_reported', 20, 60], ['settled_verified', 0, 10]]) {
+    const start = await timedStart(t);
+    assert.ok(start.seconds >= from && start.seconds <= to, `${start.seconds} s`);
+    for (const each of ids) assert.equal(start.readers.operation(each).status, status);
+    assert.deepEqual([ids.map(world.charge), world.left()], [charges, before]);
+    await start.close();
+    node.silent = () => false;
+  }
+});
+
+test('a node that answers nothing ends the start within a minute and changes nothing', async t => {
+  confirmed('broadcast_reported');
+  const before = world.left(), held = world.payment(id);
+  node.silent = () => true;
+  holdTime(t);
+  const start = await timedStart(t);
+  assert.equal(start.code, 'testnet_admission_refused');
+  assert.ok(start.seconds <= 60, `${start.seconds} s`);
+  await start.close();
+  assert.deepEqual([savedStatus(id), world.payment(id), world.left()], ['broadcast_reported', held, before]);
+});
+
+test('a node that takes a second for each read: the start confirms the payment within a minute', async t => {
+  confirmed('broadcast_reported');
+  node.lag = 1000;
+  holdTime(t);
+  const start = await timedStart(t);
+  assert.ok(start.seconds >= 10 && start.seconds <= 60, `${start.seconds} s`);
+  assert.deepEqual([start.readers.operation(id).status, world.payment(id)], ['settled_verified', PAID]);
+  await start.close();
 });
