@@ -419,7 +419,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
    * longer than the limit is refused and changes nothing, and the calls after it go on waiting for the ones before it.
    */
   async function askClient({ operationId, journal, check = () => {}, ask, readBack }) {
-    const earlier = [...asking].findLast(other => other.operationId === operationId)?.promise, call = { operationId, ...Promise.withResolvers() };
+    const earlier = [...asking].findLast(other => other.operationId === operationId)?.promise, call = { operationId, startedAt: now(), ...Promise.withResolvers() };
     let left;
     asking.add(call);
     try {
@@ -514,8 +514,13 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     const [, , wallet] = JSON.parse(lane);
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
+  /** Whether an earlier call of this purchase is still running within `askWaitMs` on the store's clock. */
+  const isAsking = operationId => {
+    const at = now();
+    return [...asking].some(call => call.operationId === operationId && at - call.startedAt < askWaitMs);
+  };
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, unsignedRequest, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
+    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, isAsking, provenUnfetched, hasReadbackHash, unsignedRequest, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');
