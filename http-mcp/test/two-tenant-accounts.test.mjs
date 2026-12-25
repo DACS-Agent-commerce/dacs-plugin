@@ -130,6 +130,18 @@ test('a wallet link opens only with its separate code, and only for its own acco
     await linkRefused(h, short, {}, headers, 'the cookie of an expired link');
   });
 
+  await t.test('a link whose account no longer exists is refused on every route', async () => {
+    const gone = await tenant(h), goneLink = await newLink(gone), other = await newLink(a);
+    const browser = await linkSession(h.origin, goneLink);
+    const cookie = { cookie: browser.jar.header(h.origin + LINK) };
+    h.app.db.prepare('DELETE FROM wallets WHERE account_id = ?').run(gone.accountId);
+    h.app.db.prepare('DELETE FROM accounts WHERE id = ?').run(gone.accountId);
+    await linkRefused(h, goneLink, { proofCode: goneLink.proofCode }, {}, 'deleted account with code');
+    await linkRefused(h, goneLink, {}, cookie, 'deleted account with link cookie');
+    await linkRefused(h, other, { proofCode: other.proofCode }, gone.bearer(), 'deleted account bearer on another link');
+    await linkRefused(h, other, { proofCode: other.proofCode }, cookies(gone), 'deleted account browser on another link');
+  });
+
   await t.test('a code and a cookie from before a restart still open the link', async () => {
     const wallet = createEphemeralWallet(), kept = await newLink(a), browser = await linkSession(h.origin, kept), unopened = await newLink(b);
     await h.restart();

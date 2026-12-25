@@ -15,7 +15,8 @@ import * as installedReceipts from '@kynesyslabs/dacs-client/dacs/sr2-receipts';
 import * as installedBridge from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import * as installedRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
-import { createLaneView, walletLane } from '../../src/portal/agreement-create-lane.mjs';
+import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
+import { canonicalWithPreserved, createLaneView, walletLane } from '../../src/portal/agreement-create-lane.mjs';
 import { checkNativeInputs } from '../../src/sdk/native-session-capabilities.mjs';
 import { AGREEMENT_PROFILE, purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 import { sha256Hex } from '../../src/util/ids.mjs';
@@ -158,6 +159,39 @@ function recordedParts(namespace, names, captured, hooks) {
 }
 
 const countBy = (list) => list.reduce((counts, name) => ({ ...counts, [name]: (counts[name] ?? 0) + 1 }), {});
+
+// The exact body of a browser stage: the signed transaction keeps the member order in which it was signed.
+const stageBody = (seed, { lane, record }) => canonicalWithPreserved({ token: seed.handoffToken, op: 'put', lane, record }, record.signedTransaction?.content);
+
+/**
+ * Posts one browser stage of a claimed delivery to the mounted journal route, as the page does. `seed` is a claimed seed
+ * (`{ operationId, handoffToken, delivery: { journalCapability } }`) and `record` a wallet's own record; nothing here builds or
+ * completes one. Resolves `{ status, body }`, also for a refusal.
+ */
+export async function postBrowserStage(world, seed, { lane, record }) {
+  const response = await fetch(`${world.h.origin}/portal/api/purchase/${seed.operationId}/agreement-create/journal`, { method: 'POST',
+    headers: { 'content-type': 'application/json', connection: 'close', [CREATE_JOURNAL_HEADER]: seed.delivery.journalCapability }, body: stageBody(seed, { lane, record }) });
+  return { status: response.status, body: await response.json() };
+}
+
+/**
+ * Measures the CREATE records of a claimed `seed` in bytes: `issued` lists the canonical journal body of each supported worst-case
+ * shape at its larger issued stage, `{ shape, bytes }`, and `finished` is the stored value of the seed's wallet lane once it holds
+ * the CREATE's receipt and readback, null before. Posts and writes nothing.
+ */
+export async function measureBodies(world, seed) {
+  const { largeAgreement } = await import('./create-evidence-world.mjs');
+  const issued = [];
+  for (const [shape, longSchemaUrl] of [['quotes up to the request limit', false], ['escaped schemaUrl', true]]) {
+    const { record } = await largeAgreement(longSchemaUrl);
+    issued.push({ shape, bytes: Buffer.byteLength(stageBody(seed, { lane: record.lane, record: { ...record, stage: 'broadcast-accepted' } })) });
+  }
+  const { wallet, request_bytes: bytes } = world.h.app.db.prepare('SELECT wallet, request_bytes FROM agreement_create_deliveries WHERE operation_id = ?').get(seed.operationId);
+  const { network, transaction: { content: { chainIdentity } } } = JSON.parse(Buffer.from(bytes));
+  const saved = await createLaneView({ journal: world.h.app.services.clientJournal }).get(walletLane({ network, chainIdentity, address: wallet }));
+  const isFinished = Boolean(saved?.anchorReceipt) && saved.observation === 'native-read-visible';
+  return { issued, finished: isFinished ? Buffer.byteLength(canonicalize(saved)) : null };
+}
 
 /**
  * Starts the enabled app at the installed pin over `node` (tp1Node() by default) and returns the world. `appOptions` are

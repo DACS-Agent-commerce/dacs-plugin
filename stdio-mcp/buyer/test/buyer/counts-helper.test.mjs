@@ -1,4 +1,4 @@
-// Checks the shared test counts, the two hooks that write them and the page driver. Each child runs the installed client behind the hooks.
+// Checks the shared test counts, the three hooks that write them and the page driver. Each child runs the installed client behind the hooks.
 import assert from 'node:assert/strict';
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {createHash, createPrivateKey, createPublicKey} from 'node:crypto';
@@ -8,21 +8,27 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {inspect, promisify} from 'node:util';
-import {contentHash} from '@kynesyslabs/dacs/canonical';
 import {TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES} from '@kynesyslabs/dacs/wire';
+import {stepFeeCeilings} from '../../src/fee-ceilings.mjs';
 import {trustedNode} from '../helpers/enrollment-proof-fixture.mjs';
 import {createPageDriver} from '../helpers/page-driver.mjs';
+import {withSignedCreate} from '../helpers/saved-create.mjs';
 import {readBuyerTestCounts, readBuyerTestEvents} from '../helpers/test-counts.mjs';
-import {activeRow} from './fixtures/directory-rows.mjs';
+import {DIRECTORY_ORIGIN as DIRECTORY, NODE_URL as NODE, scenarioOf} from './entry-fixture-loader.mjs';
 import {bundle, CLAIM, LOCATOR, MARKER, NOW, OTHER_CLAIM, OTHER_PRIV, PUB, record, revocationFixture, row, setup, signedListing} from './fixtures/listing.mjs';
 
 const nodeHook = new URL('../helpers/entry-node-hook.mjs', import.meta.url).href;
 const signHook = new URL('../helpers/keystore-sign-hook.mjs', import.meta.url).href;
-const preloads = {node: ['--import', nodeHook], sign: ['--import', signHook]};
+const observeHook = new URL('../helpers/entry-observe-hook.mjs', import.meta.url).href;
+const removal = new URL('../helpers/hook-removal.mjs', import.meta.url).href;
+const preloads = {node: ['--import', nodeHook], sign: ['--import', signHook], observe: ['--import', observeHook]};
+/** Takes one registration of a hook off again, before the child loads the client. */
+const without = registration => ['--import', `${removal}?${registration}`];
 const childFile = fileURLToPath(new URL('../helpers/counts-child.mjs', import.meta.url)), buyer = fileURLToPath(new URL('../../', import.meta.url));
-const NODE = 'https://rpc.invalid/', DIRECTORY = 'https://directory.invalid', PAYEE = `0x${PUB}`, OTHER_PAYEE = `0x${'9'.repeat(64)}`;
+const PAYEE = `0x${PUB}`, OTHER_PAYEE = `0x${'9'.repeat(64)}`;
 const ZERO = {artifactSignatures: 0, rpcAuthenticatedRequests: 0, dispatches: {confirm: 0, broadcast: 0}, unexpectedRequests: []};
 const run = promisify(execFile), digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -32,21 +38,17 @@ function privateRoot(t) {
   return root;
 }
 
-/** A Listing for 1 DEM as the Directory and the chain show it at `now`, and the one payment that fits it. 8 of the 18 DEM for fees are spent. */
-function supportedScenario(now = Date.now()) {
-  const listing = signedListing({pricing: {kind: 'fixed', price: {amount: '1', currency: 'DEM'}}}, {now}), shown = activeRow();
-  const listingPin = {listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing)};
-  return {now, seller: CLAIM, participants: [CLAIM], listingPin, programs: {[LOCATOR]: record(listing)},
-    row: activeRow({...listingPin, anchor: {kind: 'storage-program', locator: LOCATOR}, seller: {...shown.seller, primaryClaim: CLAIM},
-      pricing: {...shown.pricing, priceHint: '1'}, catalogObservedAt: now - 60_000}),
-    payment: {payee: PAYEE, amountOs: '1000000000', feeCeilingOs: String(18_000_000_000n - 8_000_000_000n)}};
+/** The supported scenario of the loader, except that 8 of the 18 DEM for fees are spent. */
+function supportedScenario(now) {
+  const scenario = scenarioOf('supported', now);
+  return {...scenario, payment: {...scenario.payment, feeCeilingOs: String(18_000_000_000n - 8_000_000_000n)}};
 }
 
-/** Runs the steps in one child behind both hooks and returns what each step gave, with the counts after it, and the request list. */
-async function runSteps(t, steps, {scenario = supportedScenario(), env = {}} = {}) {
+/** Runs the steps in one child behind the node hook and the signature hook, or the hooks given, and returns what each step gave, with the counts after it, and the request list. */
+async function runSteps(t, steps, {scenario = supportedScenario(), env = {}, hooks = [...preloads.node, ...preloads.sign]} = {}) {
   const root = privateRoot(t), countsPath = join(root, 'counts.json'), scenarioPath = join(root, 'scenario.json');
   writeFileSync(scenarioPath, JSON.stringify(scenario));
-  const {stdout} = await run(process.execPath, [...preloads.node, ...preloads.sign, '--disable-warning=ExperimentalWarning', childFile, JSON.stringify(steps)], {
+  const {stdout} = await run(process.execPath, [...hooks, '--disable-warning=ExperimentalWarning', childFile, JSON.stringify(steps)], {
     cwd: buyer, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
     env: {PATH: process.env.PATH, NODE_ENV: 'test', DACS_BUYER_TEST_COUNTS: countsPath, DACS_BUYER_TEST_DIRECTORY: scenarioPath,
       DACS_CHAIN_RPC_URL: NODE, DACS_DIRECTORY_ORIGIN: DIRECTORY, DACS_TRUSTED_NODE_PUBLIC_KEY: trustedNode.publicKey, ...env},
@@ -180,6 +182,51 @@ test('refused requests, messages and wire requests in turn each change only thei
   assert.ok(!JSON.stringify([seen, log]).includes('secret'));
 });
 
+const all = [...preloads.node, ...preloads.sign, ...preloads.observe], reasons = ({seen}) => seen.map(({value, refused}) => value ?? refused);
+const REFUSED = 'test_network_refused';
+
+test('an outgoing connection or name lookup that no double answers is recorded and refused', async t => {
+  const reach = (way, name) => ['reach', {way, name}], name = 'name.invalid', port = '127.0.0.1:9';
+  const [{seen, log}, open] = await Promise.all([
+    runSteps(t, [['loopback'], ...['port', 'options', 'path', 'tls', 'datagram'].map(way => reach(way)), ...['lookup', 'callback', 'resolve', 'resolver'].map(way => reach(way, name)),
+      reach('lookup', '127.0.0.1'), ['directory']], {hooks: all}),
+    // Without the hook the same calls reach this machine, so this child asks for no other name.
+    runSteps(t, [['loopback'], reach('lookup', 'localhost')])]);
+  const [{refused: byFetch}, ...others] = seen;
+  assert.equal(byFetch, 'fetch failed');
+  assert.deepEqual(reasons({seen: others.slice(0, -1)}), [...Array(9).fill(REFUSED), 'reached'], 'an address is no name, so its lookup passes');
+  assert.equal(others.at(-1).value.length, 1, 'a request that a double answers opens no connection');
+  const targets = log.events.filter(({kind}) => kind === 'network').map(({target}) => target);
+  assert.equal(targets.length, 10, 'one event for each call');
+  assert.match(targets.shift(), /^127\.0\.0\.1:\d+$/);
+  assert.match(targets.splice(2, 1)[0], /counts\.json\.socket$/);
+  assert.deepEqual(targets, [port, port, port, port, name, name, name, name]);
+  assert.deepEqual([log.events.length, log.events.at(-1).name], [11, 'GET /api/dacs/listings']);
+  assert.deepEqual(log.armed, {network: true, staging: false, seller: true}, 'the child has loaded the client, but not the wrapper');
+  assert.deepEqual([reasons(open), open.log], [['local', 'reached'], {armed: {network: false, staging: false, seller: false}, events: []}]);
+});
+
+test("each entry into the wrapper's stage is recorded before the wrapper refuses it", async t => {
+  const refused = {isError: true, isFenced: true, runs: 0};
+  const [recorded, open, dropped] = await Promise.all([all, undefined, [...all, ...without('stageHook')]].map(hooks => runSteps(t, [['stage']], {hooks})));
+  for (const child of [recorded, open, dropped]) assert.deepEqual(reasons(child), [refused]);
+  assert.deepEqual(recorded.log, {armed: {network: true, staging: true, seller: true}, events: [{seq: 1, kind: 'staging', tool: 'probe_effect'}]});
+  assert.deepEqual([open.log, dropped.log], [false, true].map(hasHook => ({armed: {network: hasHook, staging: false, seller: hasHook}, events: []})));
+});
+
+test('each request to a seller is recorded before the installed client opens a connection', async t => {
+  // The client refuses the first address by itself, so this step stays on this machine without the hook too.
+  const local = ['proof', {endpoint: 'https://127.0.0.1/'}], named = ['proof', {endpoint: 'https://seller.example/'}];
+  const request = {kind: 'request', channel: 'seller', name: 'GET /.well-known/dacs-seller.json', authenticated: false}, network = {kind: 'network', target: 'seller.example'};
+  const [recorded, open, dropped] = await Promise.all([runSteps(t, [local, named], {hooks: all}), runSteps(t, [local]), runSteps(t, [local, named], {hooks: [...all, ...without('sellerHook')]})]);
+  for (const child of [recorded, open, dropped]) assert.ok(reasons(child).every(reason => reason === 'seller_https_failed'), 'the proof itself fails the same way in each child');
+  const numbered = events => events.map((event, index) => ({seq: index + 1, ...event}));
+  assert.deepEqual(recorded.log, {armed: {network: true, staging: false, seller: true}, events: numbered([request, request, network])});
+  assert.deepEqual(open.log, {armed: {network: false, staging: false, seller: false}, events: []});
+  assert.deepEqual(dropped.log, {armed: {network: true, staging: false, seller: false}, events: numbered([network])});
+  assert.deepEqual(recorded.counts, ZERO);
+});
+
 test('the identity setting changes two block answers and nothing else', async t => {
   const scenario = supportedScenario(), reads = [read('getBlockByNumber', {blockNumber: 0}), read('getBlockByNumber', {blockNumber: '0'}), read('getBlockByNumber', {blockNumber: 1}),
     read('getBlockByNumber', {blockNumber: 2}), read('getBlockByNumber', {blockNumber: 120345}), read('getLastBlockNumber'), read('getAddressNonce'), read('getNetworkParameters'),
@@ -198,6 +245,58 @@ test('the identity setting changes two block answers and nothing else', async t 
 });
 const digestOf = text => createHash('sha256').update(text, 'utf8').digest('hex');
 
+test("the buyer's own admission takes the testnet identity and refuses the other one", async t => {
+  const scenario = scenarioOf('supported'), admit = identity => runSteps(t, [['admit']], {scenario, env: {DACS_BUYER_TEST_IDENTITY: identity}});
+  const [testnet, mainnet] = await Promise.all(['testnet', 'mainnet'].map(admit));
+  assert.deepEqual(testnet.seen, [{value: true, counts: ZERO}]);
+  assert.deepEqual(mainnet.seen, [{value: {message: 'testnet_admission_refused', code: 'identity_mismatch'}, counts: ZERO}]);
+});
+
+test('each Directory scenario gives the Listing reader its own answer', async t => {
+  const now = Date.now(), scenarios = ['supported', 'unsupported', 'invalid', 'revoked'].map(name => scenarioOf(name, now)), [supported, unsupported, invalid, revoked] = scenarios;
+  const [first, second, ...rest] = await Promise.all(scenarios.map(scenario => runSteps(t, [['listing']], {scenario})));
+  const answer = {verified: true, purchasable: true, price: {kind: 'fixed', amount: '1', currency: 'DEM', amountOs: '1000000000'}}, refused = {verified: false, purchasable: false, purchaseReason: 'listing_not_verified'};
+  assert.deepEqual([first, second, ...rest].map(({seen: [{value}]}) => value), [answer, {verified: true, purchasable: false, purchaseReason: 'pricing_not_fixed'},
+    {...refused, reason: 'transaction_readiness_invalid'}, {...refused, reason: 'listing_revoked'}]);
+  const chain = ({log}) => names(log).filter(name => name === 'nodeCall/getStorageProgram').length;
+  assert.deepEqual([first, second, ...rest].map(chain), [1, 1, 0, 2], 'the Listing is read once, not at all without readiness, and with its marker when revoked');
+  for (const {counts} of [first, second, ...rest]) assert.deepEqual(counts, ZERO);
+
+  const {listing} = revocationFixture({pricing: {kind: 'fixed', price: {amount: '1', currency: 'DEM'}}}, {now}), {row: shown, listingPin} = supported;
+  assert.deepEqual(supported.programs, {[LOCATOR]: record(listing)});
+  assert.deepEqual([shown.listingId, shown.version, shown.contentHash], [listingPin.listingId, listingPin.version, listingPin.contentHash]);
+  assert.deepEqual([shown.seller, shown.pricing, shown.anchor, shown.catalogObservedAt], [{primaryClaim: CLAIM, displayName: 'Seller 1'},
+    {kind: 'fixed', priceHint: '1', currency: 'DEM', unit: 'job'}, {kind: 'storage-program', locator: LOCATOR}, now - 60_000]);
+  const {transactionReadiness, ...withoutReadiness} = shown, {status, revocation, ...others} = revoked.row;
+  assert.equal(transactionReadiness.disposition, 'unassessed');
+  assert.deepEqual(invalid, {...supported, row: withoutReadiness});
+  assert.deepEqual([{...others, status: 'active'}, status, revoked.listingPin], [shown, 'revoked', listingPin]);
+  assert.deepEqual([revocation.listingContentHash, revocation.markerAnchor.locator, revoked.programs[MARKER].data.listingContentHash], [listingPin.contentHash, MARKER, listingPin.contentHash]);
+  assert.equal(unsupported.row.pricing.kind, 'negotiable');
+
+  const buyer = {id: 'test', terms: {buyer: {wallet: PAYEE}}}, saved = withSignedCreate(buyer, {networkFee: 1, rpcFee: 0, additionalFee: 0, gas: 1, storage: 1});
+  for (const {payment: {payee, amountOs, feeCeilingOs}} of scenarios) {
+    assert.deepEqual([payee, amountOs], [PAYEE, '1000000000']);
+    assert.equal(stepFeeCeilings({stages: ['payment'], priceOs: 1n, operation: saved}).passCeilingOs, feeCeilingOs, 'what the order record leaves for the payment');
+  }
+});
+
+test('without the node hook nothing is answered or counted, and nothing leaves the process', async t => {
+  const steps = [['directory'], ['pay', {stage: 'confirmTx', content: payment()}], ['pay', {stage: 'broadcastTx', content: payment()}], ['enroll', {}]];
+  const {seen, counts, log} = await runSteps(t, steps, {hooks: [...preloads.sign, ...preloads.observe]});
+  assert.ok(seen.every(({value, refused}) => value === undefined && refused));
+  assert.deepEqual(counts, ZERO);
+  assert.ok(log.events.length >= steps.length && log.events.every(({kind}) => kind === 'network'));
+  assert.deepEqual([...new Set(log.events.map(({target}) => target))].sort(), [`${new URL(DIRECTORY).hostname}:443`, `${new URL(NODE).hostname}:443`]);
+});
+
+test('without the signature hook, or with its registration taken off, a verified message is not counted', async t => {
+  for (const hooks of [[...preloads.node, ...preloads.observe], [...all, ...without('signHook')]]) {
+    const {seen} = await runSteps(t, [['message', {}]], {hooks});
+    assert.deepEqual(seen, [{value: {calls: 1, verified: true}, counts: ZERO}]);
+  }
+});
+
 test('the public key of the test node follows from its label', () => {
   const seed = createHash('sha256').update('dacs-plugin/enrollment-proof-test-only/v1', 'utf8').digest();
   const key = createPrivateKey({format: 'der', type: 'pkcs8', key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed])});
@@ -211,7 +310,7 @@ test('each hook loads only in a test process, takes no counts file twice and is 
   writeFileSync(scenarioPath, JSON.stringify(supportedScenario()));
   const start = (preload, NODE_ENV = 'test') => run(process.execPath, [...preload, childFile, '[]'], {cwd: buyer, timeout: 30_000,
     env: {PATH: process.env.PATH, NODE_ENV, DACS_BUYER_TEST_COUNTS: countsPath, DACS_BUYER_TEST_DIRECTORY: scenarioPath}});
-  for (const [preload, reason] of [[preloads.node, /test node refused/], [preloads.sign, /test signature count refused/]]) {
+  for (const [preload, reason] of [[preloads.node, /test node refused/], [preloads.sign, /test signature count refused/], [preloads.observe, /test observation refused/]]) {
     for (const other of ['', 'production', 'Test']) await assert.rejects(start(preload, other), reason);
     assert.equal(existsSync(countsPath), false);
     await start(preload);
@@ -223,7 +322,7 @@ test('each hook loads only in a test process, takes no counts file twice and is 
   for (const cwd of [buyer, join(buyer, '..')]) {
     const [{files}] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'], {cwd, encoding: 'utf8', timeout: 60_000}));
     assert.ok(files.length > 0);
-    assert.deepEqual(files.map(({path}) => path).filter(path => /(?:^|\/)test\/|(?:hook|test-counts|counts-child|page-driver|page-child)\.mjs$/.test(path)), []);
+    assert.deepEqual(files.map(({path}) => path).filter(path => /(?:^|\/)test\/|(?:hook|hook-removal|test-counts|counts-child|page-driver|page-child|terminal-relay|terminal-probe|entry-fixture-loader)\.mjs$/.test(path)), []);
   }
 });
 
@@ -243,6 +342,24 @@ test('the signature hook refuses an installed client that does not hold its line
       env: {PATH: process.env.PATH, NODE_ENV: 'test', DACS_BUYER_TEST_COUNTS: join(root, 'counts.json')}});
     if (count === '1') await started; else await assert.rejects(started, /test signature count refused/, `${count} lines`);
     assert.equal(existsSync(join(root, 'counts.json')), count === '1');
+  }
+});
+
+test('the observe hook refuses a built wrapper that does not hold the head of its stage exactly once', async t => {
+  const source = readFileSync(new URL('../../../dist/server.js', import.meta.url), 'utf8');
+  const line = 'const stage = async (kind, card, lines, digestBody, spendOs, execute, extra, intent) => {', times = {0: source.replace(line, ''), 1: source, 2: source.replace(line, `${line} ${line}`)};
+  for (const [count, text] of Object.entries(times)) {
+    const root = privateRoot(t), helpers = join(root, 'buyer/test/helpers'), client = join(root, 'node_modules/@kynesyslabs/dacs-client'), empty = join(root, 'empty.mjs');
+    for (const folder of [helpers, client, join(root, 'dist')]) mkdirSync(folder, {recursive: true});
+    writeFileSync(join(client, 'package.json'), JSON.stringify({type: 'module', exports: './index.mjs'}));
+    writeFileSync(join(client, 'index.mjs'), '');
+    writeFileSync(join(root, 'dist/server.js'), text);
+    writeFileSync(empty, '');
+    for (const name of ['entry-observe-hook.mjs', 'test-counts.mjs']) copyFileSync(new URL(`../helpers/${name}`, import.meta.url), join(helpers, name));
+    const copy = join(helpers, 'entry-observe-hook.mjs'), countsPath = join(root, 'counts.json');
+    const started = run(process.execPath, ['--import', copy, empty], {timeout: 30_000, env: {PATH: process.env.PATH, NODE_ENV: 'test', DACS_BUYER_TEST_COUNTS: countsPath}});
+    if (count === '1') await started; else await assert.rejects(started, /test observation refused/, `${count} lines`);
+    assert.equal(existsSync(countsPath), count === '1');
   }
 });
 
@@ -313,11 +430,40 @@ test('the page driver approves a page once and never twice', async t => {
   assert.ok(!inspect([failures, page, String(Buffer.concat(output))], {depth: 9}).includes(link.slice(-43)), 'no link in an error, the driver or the output');
 });
 
+/** The answer of a call that has to answer by itself. */
+const soon = answer => Promise.race([answer, wait(5_000, undefined, {ref: false}).then(() => { throw new Error('no answer in time'); })]);
+
+test('a page driver that is ended submits nothing more and records no decision', async t => {
+  const stop = new AbortController(), page = await pageDouble(t, [200, 410]), driver = createPageDriver({links: (async function* () { yield page.link; })(), pending: new Promise(() => {}), cards, signal: stop.signal});
+  await driver.approve(1);
+  stop.abort();
+  await assert.rejects(driver.pressAgain(1), unavailable);
+  await assert.rejects(driver.approve('create'), unavailable);
+  assert.deepEqual([page.requests.length, driver.approved], [2, [1]]);
+  for (const [method, posts] of [['GET', 0], ['POST', 1]]) {
+    const end = new AbortController(), double = await pageDouble(t, [200], undefined, request => { if (request === method) end.abort(); });
+    const late = createPageDriver({links: (async function* () { yield double.link; })(), pending: new Promise(() => {}), cards, signal: end.signal});
+    await assert.rejects(late.approve(1), unavailable, method);
+    assert.deepEqual([double.requests.filter(([name]) => name === 'POST').length, late.approved], [posts, []]);
+  }
+  const end = new AbortController(), waiting = createPageDriver({links: (async function* () { yield await new Promise(() => {}); })(), pending: new Promise(() => {}), cards, signal: end.signal}), answer = waiting.approve(1);
+  end.abort();
+  await assert.rejects(soon(answer), unavailable, 'a selection that waits for its link');
+  await assert.rejects(soon(waiting.approve(1)), unavailable);
+  // Here the driver ends when the page has accepted, but before the driver has seen that.
+  const last = new AbortController(), double = await pageDouble(t, [200]), {fetch: load} = globalThis;
+  t.mock.method(globalThis, 'fetch', async (url, init) => { const response = await load(url, init); if (init.method === 'POST') last.abort(); return response; });
+  const accepted = createPageDriver({links: (async function* () { yield double.link; })(), pending: new Promise(() => {}), cards, signal: last.signal});
+  await assert.rejects(accepted.approve(1), unavailable, 'an answer that comes too late');
+  assert.deepEqual([double.requests.length, accepted.approved], [2, []]);
+});
+
 /** Serves one page that looks like the card and answers its posts with these statuses in turn. */
-async function pageDouble(t, answers, card = cards[1].join('')) {
+async function pageDouble(t, answers, card = cards[1].join(''), onRequest = () => {}) {
   const token = 'T'.repeat(43), requests = [], server = createServer(async (req, res) => {
     const chunks = await req.setEncoding('utf8').toArray();
     requests.push([req.method, req.url, req.headers.origin, req.headers['content-type'], chunks.join('')]);
+    onRequest(req.method);
     res.writeHead(req.method === 'GET' ? 200 : answers.shift(), {connection: 'close', location: '/elsewhere'});
     res.end(`${card}<form method="post" action="/a/${token}/approve">`);
   });
@@ -372,6 +518,9 @@ test('the page driver submits nothing for a wrong card, an extra link, a second 
   shown.resolve(single.link);
   await first;
   assert.deepEqual([posts(single), one.approved], [1, [1]]);
+  const early = await pageDouble(t, [200]), none = createPageDriver({links: (async function* () { yield early.link; })(), pending: new Promise(() => {}), cards, hasStarted: () => false});
+  await assert.rejects(none.approve(1), unavailable, 'no purchase was asked for');
+  assert.deepEqual(early.requests, []);
   const other = 'http://localhost:1/a/secret';
   await assert.rejects(driverFor([other]).approve(1), error => error.message === 'not an approval link' && !inspect(error).includes('secret'));
   await assert.rejects(driverFor([]).approve(1), unavailable, 'no link can come');

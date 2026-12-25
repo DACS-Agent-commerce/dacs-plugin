@@ -62,6 +62,7 @@ const { createEnabledApp } = await import('../src/sdk/enabled-bin-startup.mjs');
 const { loadConfig } = await import('../src/config.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createWalletRpcRouter } = await import('../src/portal/wallet-rpc.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { FIXTURE_CHAIN, NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -642,7 +643,7 @@ async function enabled(t, mode) {
     captured.transport = relay.nativeTransport;
     return relay;
   } };
-  const routerFactories = { portal(options) { captured.portal = options; return createPortalRouter(options); }, agreementCreate: createAgreementCreateRouter };
+  const routerFactories = { portal(options) { captured.portal = options; return createPortalRouter(options); }, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter };
   const app = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, logger: recordingLogger(), fetchImpl: routedFetch(node),
     createApp(options) {
       assert.equal(options.tp1Relay, null);
