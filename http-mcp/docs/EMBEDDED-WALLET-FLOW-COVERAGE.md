@@ -132,7 +132,9 @@ test elsewhere.
   hash, block, amount, payee and your wallet. `get_purchase_status` must say
   `settled_verified` with simulated evidence.
 - If the page reports an unknown outcome, do NOT retry. Retry is blocked by design.
-  Use `verify_deal` with the hash from the wallet's history.
+  With the purchase's wallet connected, the purchase page reports the hash that it
+  knows. `verify_deal` only reads the saved purchase: a hash given to it must match
+  the recorded one, and it cannot save a new hash.
 
 ### 4. Identity actions: limits
 
