@@ -72,7 +72,7 @@ test('create: a released earlier order with receipt, native-read-visible observa
   w.restore();
 });
 
-test('create: an effect lane that already holds records, here as many as it can, is answered as unknown; the records stay and nothing is signed or sent', async (t) => {
+test('create: an effect lane whose saved signed record cannot be read is answered as unknown before the approval; its records stay and nothing is signed or sent', async (t) => {
   const w = await transactionWallet(t, 'create');
   await fillLane(w, MAX_LANE_RECORDS);
   const before = w.rows();
@@ -81,6 +81,7 @@ test('create: an effect lane that already holds records, here as many as it can,
   assert.equal(answer.error.code, 'outcome_unknown', JSON.stringify(answer));
   assert.equal(answer.data.state, 'unknown', JSON.stringify(answer));
   assert.deepEqual(w.rows(), before);
+  assert.deepEqual(w.prompts, [], 'no approval was asked');
   assert.equal(w.inputs.length, 0);
   assert.deepEqual(w.posts, []);
   w.restore();
