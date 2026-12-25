@@ -512,11 +512,11 @@ let busy = false;
 const LOCKABLE = 'button[data-action], button[data-secondary-action]';
 function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}) {
   const button = el('button', { class: cls, type: 'button', [secondary ? 'data-secondary-action' : 'data-action']: 'true', ...(step ? { 'data-publish-step': step } : {}), ...(id ? { id } : {}) }, label);
-  button.addEventListener('click', locked(fn, button));
+  button.addEventListener('click', locked(fn));
   return button;
 }
-// Runs `fn` under that lock, for a click on `button` or, without one, for the page itself.
-function locked(fn, button = null) {
+// Runs `fn` under that lock, for a click or for the page itself.
+function locked(fn) {
   return async () => {
     if (busy) return;
     busy = true;

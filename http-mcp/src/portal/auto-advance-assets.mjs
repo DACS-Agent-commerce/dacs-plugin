@@ -16,7 +16,8 @@ export function autoAdvancePortalSource(source){
   replace("const response = await fetch(path,", "let response;\n  try { response = await fetch(path,");
   replace("credentials: 'same-origin' });", "credentials: 'same-origin', signal: AbortSignal.timeout(10000) }); } catch(error) { throw Object.assign(error,{indeterminate:true}); }");
   replace("{ txHash: hash === 'unknown' ? null : hash }", "{ txHash: hash === 'unknown' ? null : hash, code:'outcome_unknown' }");
-  replace("if (busy) return;", "if (busy||(button&&purchaseAuto?.blocks(button))||purchaseAuto?.disposed) return;");
+  replace("if (busy) return;", "if (busy||purchaseAuto?.disposed) return;");
+  replace("button.addEventListener('click', locked(fn));", "button.addEventListener('click', ()=>purchaseAuto?.blocks(button)?undefined:locked(fn)());");
   // After pagehide no wallet call is made. Each step's first request is
   // claimed right before the call, and a claim refuses after teardown; every
   // signature, including the later ones of a step, also checks here. A
