@@ -12,8 +12,6 @@ import { CLAIMED_TEXT } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { REAL, released, standing } from '../helpers/unsent-anchor.mjs';
 
-const { KEPT } = await import('../../src/outcomes.mjs');
-
 const NEW = { newPurchase: true }, OTHER = 'another-report';
 function newHome(t) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'start-restart-')));
