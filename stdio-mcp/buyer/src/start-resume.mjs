@@ -33,24 +33,29 @@ function isRevokedAnchorId(purchaseId, id) {
     && /^(0|[1-9][0-9]*)$/.test(id.slice(prefix.length, -suffix.length));
 }
 
+/** Whether a settlement row frees its whole stage. */
+const zeroRetained = row => row.release === true && row.retained?.priceOs === '0' && row.retained?.networkFeeOs === '0' && row.retained?.storageFeeOs === '0';
+/** The close revision that an open row of an unsent Start's release names, or null for a row that `releaseUnsentStart` does not save like this. */
+function openReleaseRev({ purchaseId, stage, state, key, intentId, settlementId, ...row }) {
+  const closedRev = Number(/:(0|[1-9][0-9]*)$/.exec(settlementId ?? '')?.[1] ?? NaN);
+  return Number.isSafeInteger(closedRev) && settlementId === `${UNSENT}${stage}:${closedRev}` && intentId === settlementId && state === 'open'
+    && key === JSON.stringify([purchaseId, stage]) && zeroRetained(row) ? closedRev : null;
+}
+
 /**
  * If the only mismatch in the live journal is this purchase's open `unsent:` pair (or its open `unsent:payment:` row beside a completed
- * anchor revocation), return its stored Approval 1 close revision; otherwise return null so the gate refusal stands untouched.
+ * anchor revocation), return its stored Approval 1 close revision; otherwise return null so the gate refusal stands untouched. An open row
+ * of another purchase's own release changes nothing about this one: the lane settles and marks only rows of the purchase it is asked for.
  */
 function openUnsentClosedRev(view, purchaseId, operationId) {
   // A refused row never reached the ledger. The lane leaves it out of the pair too.
   const allIntents = view?.settlementIntents ?? [], ownIntents = allIntents.filter(row => row.purchaseId === purchaseId && row.state !== 'closed-refused');
-  if (ownIntents.length !== 2 || allIntents.some(row => row.purchaseId !== purchaseId && row.state === 'open')) return null;
+  if (ownIntents.length !== 2 || allIntents.some(row => row.purchaseId !== purchaseId && row.state === 'open' && openReleaseRev(row) === null)) return null;
   const byStage = Object.fromEntries(ownIntents.map(row => [row.stage, row]));
   if (!byStage.anchor || !byStage.payment) return null;
-  const zeroRetained = row => row.release === true && row.retained?.priceOs === '0' && row.retained?.networkFeeOs === '0' && row.retained?.storageFeeOs === '0';
-  const okIntent = (row, stage) => row.state === 'open' && row.intentId === row.settlementId && zeroRetained(row)
-    && row.key === JSON.stringify([purchaseId, stage]);
-  const payMatch = /^unsent:payment:([0-9]+)$/.exec(byStage.payment.settlementId ?? '');
-  if (!payMatch || !okIntent(byStage.payment, 'payment')) return null;
-  const closedRev = Number(payMatch[1]);
-  if (!Number.isSafeInteger(closedRev)) return null;
-  const anchorUnsent = byStage.anchor.settlementId === `${UNSENT}anchor:${closedRev}` && okIntent(byStage.anchor, 'anchor');
+  const closedRev = openReleaseRev(byStage.payment);
+  if (closedRev === null) return null;
+  const anchorUnsent = openReleaseRev(byStage.anchor) === closedRev;
   const anchorRevoked = byStage.anchor.state === 'done' && zeroRetained(byStage.anchor)
     && byStage.anchor.key === JSON.stringify([purchaseId, 'anchor']) && isRevokedAnchorId(purchaseId, byStage.anchor.settlementId);
   if (!anchorUnsent && !anchorRevoked) return null;
