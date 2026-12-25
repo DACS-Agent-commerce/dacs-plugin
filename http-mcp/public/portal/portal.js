@@ -903,8 +903,10 @@ async function purchaseFlow(id) {
   // Shown in place of every payment action while a payment may have been sent.
   const paymentWarning = ({ nonce, txHash }) => (txHash
     ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id, recheckShown))]
-    : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
-      action('Check this payment in your wallet', () => checkPayment(nonce))]);
+    : nonce === null
+      ? [el('p', { class: 'warn', role: 'alert' }, `This payment may have been sent, and this page has no answer from the wallet. ${CHECK_STATUS}`)]
+      : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
+        action('Check this payment in your wallet', () => checkPayment(nonce))]);
   let lastSellerIdentity;
   const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
   const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);

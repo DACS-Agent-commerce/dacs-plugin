@@ -56,7 +56,8 @@ const legacy = {
   // A payment that no wallet was asked for offers no Re-check unless it is paused, a check that ran out of time draws its view before it logs, and a page that goes on checking by itself names no button.
   // A payment the server refuses because it may already be out, or was already given to a wallet, draws the saved purchase again.
   // One text for a payment that the server's saved facts prove was not sent, and a line beside the Re-check button that says what a press may do.
-  'portal.js': '7f2ed8f21a47002a8a540afca4c2d5b8b6438f9df128274954766fddc7b710cd',
+  // Omit the wallet check button and display CHECK_STATUS when a payment note has no nonce.
+  'portal.js': '28612c2ae93d22bae8746123a504925e1e1a875e9160186ec63f9056671f0a66',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
