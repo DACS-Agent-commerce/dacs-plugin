@@ -1,5 +1,6 @@
 // dacs_buy with a purchase ID alone, through the real server and the real purchase factory over a scripted node, Directory and seller.
-// The purchase itself goes no further than the call into the adapter, which refuses to go on with a saved purchase.
+// The saved purchase has a recorded order that is not paid. A server that starts after it holds the purchase, so a call with its ID shows it and asks,
+// signs and sends nothing.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
@@ -7,6 +8,7 @@ import { createFactoryWorld, observed } from '../helpers/factory-world.mjs';
 
 const { DACS_SELLER_HTTP_PATHS } = await import('@kynesyslabs/dacs/wire');
 const { filesOf, GATES, watchPurchaseFiles, withFaults } = await import('../helpers/entry-gates.mjs');
+const { KEPT } = await import('../../src/outcomes.mjs');
 const { expectResult } = await import('../helpers/tool-client.mjs');
 
 const UNSAVED = { purchaseId: 'pur_' + 'a'.repeat(16) }, ACTIVATED = Object.keys(GATES).filter(name => name !== 'activation');
@@ -97,12 +99,17 @@ test('orders of both forms at the same time share one purchase factory, and a st
 
     const repeated = given[byForm.get(listing)].structuredContent;
     assert.deepEqual([repeated.purchaseId, repeated.status, repeated.verified], [purchaseId, 'awaiting_approval', undefined], inspect(repeated));
-    expectResult(given[byForm.get(saved)], { code: 'buyer_operation_refused' }, true);
-    // A later order of each form uses the same factory again.
-    for (const [tool, args] of order) await call(tool, args);
+    // The purchase ID reaches the purchase itself, which is held with its amount.
+    const continued = given[byForm.get(saved)], view = continued.structuredContent;
+    expectResult(continued, view);
+    assert.deepEqual([view.purchaseId, view.status, view.verified, view.outcome, view.next, view.message],
+      [purchaseId, 'awaiting_approval', undefined, { class: 'unknown', code: 'purchase_reconciliation_incomplete', retry: 'none', transportInvoked: null }, 'none', KEPT], inspect(view));
+    // A later order of each form uses the same factory again and gets the same answer.
+    for (const each of order) assert.deepEqual(await call(...each), given[byForm.get(each)]);
     assert.deepEqual([added('createKeystoreWalletActions'), added('createBuyerAdapter')], [1, 1]);
-    const calls = { buy: ['buy', { ...w.request, newPurchase: false }], resume: ['resume', { purchaseId }] };
-    assert.deepEqual(asked.toSorted(([a], [b]) => a.localeCompare(b)), [calls.buy, calls.buy, calls.resume, calls.resume]);
+    // Only the first order for the Listing hears that its own call opened the factory.
+    const buy = isJustOpened => ['buy', { ...w.request, newPurchase: false }, { isJustOpened }], resume = ['resume', { purchaseId }];
+    assert.deepEqual(asked.toSorted(([a], [b]) => a.localeCompare(b)), [buy(true), buy(false), resume, resume]);
     assert.deepEqual(effects(), done);
     await w.closeServer();
   });

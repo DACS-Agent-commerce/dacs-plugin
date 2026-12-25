@@ -94,7 +94,10 @@ export const endingTexts = id => Object.freeze([
 ]);
 /** Every other text that a payment which was not made can show for one purchase ID. */
 export const unpaidTexts = id => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`)];
-/** Whether a saved purchase can be continued. It is not built, so no view offers it. The part that builds it changes this value. */
+/**
+ * Whether a view offers to continue its purchase. It would then offer it for every open step, also for a paid purchase whose delivery is not
+ * complete and for a Start that did not finish and still has time. `resume` only shows these two, so no view offers it.
+ */
 export const CAN_CONTINUE = false;
 /** What the view of a Start says about its order record, and last about an amount that stays reserved. */
 export const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';

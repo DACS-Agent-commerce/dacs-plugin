@@ -29,13 +29,16 @@ const isPurchaseEnvelope = v => v !== null && typeof v === 'object' && !Array.is
   && Object.hasOwn(v, 'result') && Object.hasOwn(v, 'isError') && typeof v.isError === 'boolean';
 
 let ownTextsPromise;
-const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs')])
-  .then(([{ endingTexts, KEPT, keptTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }]) => ({
+const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs'), import('./engine-pay.mjs')])
+  .then(([{ endingTexts, KEPT, keptTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source } = {}) {
       const out = [];
       if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code));
       if (view) out.push(...startOwnTexts({ code, view, source }));
+      // The two holds of a continued purchase, each only with its own code.
+      const held = view?.outcomeClass !== 'unknown' ? null : code === 'unavailable' ? APPROVAL_TIME_HELD_TEXT : code === 'approval_write_spent' ? APPROVAL_ASKED_HELD_TEXT : null;
+      if (held) out.push(held, `${held} ${KEPT}`);
       if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT, `${PAYMENT_FEES_ROSE_TEXT} ${KEPT}`);
       if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) out.push(walletBlockedText(blockingPurchaseId, s, p));
       if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
@@ -101,7 +104,8 @@ function createServer({ directoryClient, getListing, projectListing }, buy, stat
   register('dacs_buy', server, buyInput, buy, {
     description: 'Rehearse a purchase with separate local approvals for Start and Pay. '
       + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the purchase of that Listing that was started without new_purchase. '
-      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false.',
+      + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
+      + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   });
   register('dacs_purchase_status', server, z.object({ purchaseId: z.string().min(1) }).strict('Unexpected status field'), status, {

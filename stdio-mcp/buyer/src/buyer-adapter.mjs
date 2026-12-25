@@ -178,7 +178,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const isUnmatched = answered.class === 'held' && answered.code === 'purchase_held_unmatched' && answered.transportInvoked === null;
     const ending = isUnmatched || (clientResult && answered.code === 'writes_stopped') ? null : endingOf(operation, history);
     const meant = isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
-    // Continuing is offered only where it is built, and a new purchase only once this one has ended for good. Of an open one the rest can only be continued.
+    // Continuing is offered only while `CAN_CONTINUE` says so, and a new purchase only once this one has ended for good. Of an open one the rest can only be continued.
     const canBuyAgain = isEnding || [...ENDED, 'terms_changed'].includes(status), retry = meant.retry === 'explicit-new' && !canBuyAgain ? isEnded ? 'none' : 'resume' : meant.retry;
     const outcome = Object.freeze({ ...meant, retry: retry === 'resume' && !CAN_CONTINUE ? 'none' : retry });
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
@@ -697,10 +697,11 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   }
   /** Whether the amount reserved for a payment counts on the current day. Without an answer of the ledger it does. */
   const countsToday = purchaseId => orElse(() => ledger.keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment').day >= new Date(clock.now()).toISOString().slice(0, 10), true);
-  /** What only continuing a saved purchase needs. `isCreator` says whether this process created the purchase; no other one is ever added. */
-  const createdHere = new Set(), resuming = Object.freeze({
+  /** What only continuing a saved purchase needs. `isCreator` says whether this process created the purchase; no other one is ever added.
+   * `paidViews` holds the views that a continued payment step itself answered with. */
+  const createdHere = new Set(), paidViews = new WeakSet(), resuming = Object.freeze({
     reconciliation, isStopped, isCreator: purchaseId => createdHere.has(purchaseId), isPaying: purchaseId => paying.has(purchaseId),
-    async whilePaying(purchaseId, run) { paying.add(purchaseId); try { return await run(); } finally { paying.delete(purchaseId); } },
+    async whilePaying(purchaseId, run) { paying.add(purchaseId); try { const view = await run(); if (view) paidViews.add(view); return view; } finally { paying.delete(purchaseId); } },
     requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
   });
   const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, readback, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday, resuming });
@@ -738,6 +739,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   const hasDebit = (purchaseId, isMeant, unread = true) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), unread);
   /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing: `unread` is false only when nothing can have been reserved. */
   const isKept = (purchaseId, unread) => hasDebit(purchaseId, row => !row.released, unread);
+  /** The view of a payment step. The text of a purchase that ended there says itself what happens with its amount. */
+  const paidView = (purchaseId, view) => ENDED.includes(view.status) ? view : nameKept(view, isKept(purchaseId));
   /** Whether an amount of this purchase can have been reserved: its first approval is saved before that, in the journal. What cannot be read counts as saved. */
   async function mayBeReserved({ id, state }) {
     if (state.protocol.sessionBegin?.body) return true;
@@ -896,9 +899,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
         const after = readers.operation(id);
         if (started.outcome.class === 'progress' && after?.status === 'awaiting_approval' && after.state?.protocol?.agreement?.anchorReceipt && after.state?.protocol?.sellerReceipt) {
           paying.add(id);
-          const view = await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) });
-          // The text of a purchase that ended says itself what happens with its amount.
-          return ENDED.includes(view.status) ? view : nameKept(view, isKept(id));
+          return paidView(id, await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) }));
         }
         return started;
       } catch (error) {
@@ -908,7 +909,11 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
         throw error;
       } finally { paying.delete(id); }
     },
-    async resume() { refuse('resume_unbuilt'); },
+    /** Continue one saved purchase by its ID, as far as its saved state allows. An amount that stays reserved is named as in the views of `buy`. */
+    async resume(input) {
+      const view = await payDriver.resume(input), { purchaseId } = view;
+      return paidViews.has(view) ? paidView(purchaseId, view) : nameKept(view, isKept(purchaseId, await mayBeReserved(readers.operation(purchaseId))));
+    },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */
     async status(purchaseId) {
       if (!isPurchaseId(purchaseId)) refuse('purchase_id_invalid');

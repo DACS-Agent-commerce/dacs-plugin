@@ -361,7 +361,7 @@ test('dacs_buy and dacs_purchase_status refusals that need no continuation stay 
       { label: 'null new_purchase', args: ctx.world.requestOf(LISTING_ID, { new_purchase: null }), expectedCode: 'buy_input_invalid' },
       { label: 'malformed purchaseId', args: { purchaseId: 'not-a-purchase-id' }, expectedCode: 'purchase_id_invalid' },
       { label: 'purchaseId with coordinates', args: { ...ctx.world.requestOf(), purchaseId: id }, expectedCode: 'buy_input_invalid' },
-      { label: 'purchaseId alone before resume exists', args: { purchaseId: id }, expectedCode: 'buyer_operation_refused' },
+      { label: 'purchaseId that is not saved', args: { purchaseId: 'pur_AAAAAAAAAAAAAAAA' }, expectedCode: 'purchase_not_found' },
     ];
     for (const row of buyRefusals) {
       const res = await ctx.buyTool(row.args);
@@ -369,8 +369,10 @@ test('dacs_buy and dacs_purchase_status refusals that need no continuation stay 
       assert.equal(body.code, row.expectedCode, row.label);
     }
 
-    // Direct adapter resume refuses resume_unbuilt at this base.
-    await assert.rejects(() => ctx.world.buyer.resume({ purchaseId: id }), { code: 'resume_unbuilt' });
+    // A saved purchase that is continued after a restart is held and shown. Nothing is signed or sent for it.
+    const effects = ctx.world.effects(), held = assertPairedToolResult(await ctx.buyTool({ purchaseId: id }), false);
+    assert.deepEqual([held.purchaseId, held.status, held.outcome.class, held.next], [id, 'awaiting_approval', 'unknown', 'none']);
+    assert.deepEqual(ctx.world.effects(), effects);
 
     const statusRefusals = [
       { label: 'malformed purchaseId', args: { purchaseId: 'bad' }, expectedCode: 'purchase_id_invalid' },

@@ -941,6 +941,43 @@ test('a lock file that is replaced during the last node read before a signature 
   });
 });
 
+test('a lock file that is replaced during the last node read before a signature of a continued purchase stops that signature', async t => {
+  const signed = ({ sigs, logins }) => sigs.messages - logins.count + sigs.transactions, FIRST = 5;
+  /** Continue a purchase by its ID in the process that recorded its order. `onRequest` runs before each answer of the node from then on. */
+  async function goOn(t, onRequest) {
+    let isContinued = false, requests = 0;
+    const w = await createFactoryWorld(t, { onNodeRequest(body) { if (isContinued) onRequest(w, ++requests, body && JSON.parse(body).params[0].message); } });
+    const { purchaseId } = await buyUpToPayment(w), { adapter } = await w.factory.get();
+    assert.deepEqual([signed(w), w.sigs.transactions, w.node.broadcasts], [FIRST, 1, 1], 'the order is recorded and nothing of the payment is signed');
+    isContinued = true;
+    const answer = await settle(adapter.resume({ purchaseId }));
+    await Promise.allSettled(w.visits);
+    return { w, purchaseId, answer };
+  }
+  // The proof of the second approval and the payment, each with the last node request before it.
+  const last = {};
+  await t.test('with its own lock it makes both signatures and pays once', async t => {
+    const { w, answer } = await goOn(t, (world, number, message) => { last[signed(world)] = [number, message]; });
+    assert.equal(answer.value?.status, 'settled_verified', inspect(answer));
+    assert.deepEqual([signed(w), w.sigs.transactions, w.node.broadcasts], [FIRST + 2, 2, 2]);
+  });
+  for (const [name, count, code, status] of [['the proof of the second approval', FIRST, 'bad_signature', 'awaiting_approval'], ['the payment', FIRST + 1, 'purchase_lane_owner_required', 'payment_handoff']]) await t.test(`the lock file is replaced before ${name}`, async t => {
+    let lock = null;
+    const { w, purchaseId, answer } = await goOn(t, (world, number, message) => {
+      if (number !== last[count][0]) return;
+      assert.deepEqual([message, signed(world)], [last[count][1], count], 'this is the last read before the signature');
+      lock = `${world.keystorePath}.purchase-lock`;
+      rmSync(lock);
+      putFile(lock, '{"pid":1}');
+    });
+    assert.ok(lock, 'the lock file was replaced');
+    assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts, readFileSync(lock, 'utf8')], [count, 1, 1, '{"pid":1}'], inspect(answer));
+    assert.deepEqual(w.budgetLedger().keyedAll().filter(record => !record.released).map(record => record.stage).sort(), ['anchor', 'payment'], 'the amount stays reserved');
+    const view = answer.value ?? assert.fail(inspect(answer));
+    assert.deepEqual([view.purchaseId, view.outcome.class, view.outcome.code, view.status, view.message], [purchaseId, 'unknown', code, status, KEPT], inspect(view));
+  });
+});
+
 /** A purchase whose seller says that it is not ready, from the first request on. */
 async function buyFromSellerThatStops(t) {
   const w = await createFactoryWorld(t);
@@ -1381,11 +1418,13 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     const { value: { structuredContent: later }, looks } = await afterStopLook(t, w, () => {}, () => call('dacs_buy', w.request));
     assert.deepEqual([later.purchaseId, later.status, later.verified, later.labels.verification, looks > 1, w.asked() > requests], [purchaseId, 'awaiting_approval', undefined, undefined, true, true]);
     assert.deepEqual(effects(), done);
-    // From then on an error of the call itself is answered as such, also when the limit changes behind the check of the server.
+    // From then on the call for a purchase ID shows that purchase, also when the limit changes behind the check of the server.
     for (const [name, [, file, text]] of Object.entries(faults)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
-      try { expectResult((await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value, { code: 'buyer_operation_refused' }, true); } finally { put(file, kept); }
-      assert.deepEqual([output.stderr.slice(written).split('\n')[0], effects()], ['dacs-buyer dacs_buy: resume_unbuilt at call', done], name);
+      let own;
+      try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value; } finally { put(file, kept); }
+      const { isError = false, structuredContent: { purchaseId: id, status, verified } } = own;
+      assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', done], name);
     }
   });
 });
