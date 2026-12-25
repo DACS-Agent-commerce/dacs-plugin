@@ -1,4 +1,4 @@
-// Usage: node scripts/run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--events <file>] [--browser] [file...]
+// Usage: node scripts/run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--events <file>] [--shard <index>/<count>] [--browser] [file...]
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, appendFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +38,20 @@ export function discover(dir, prefix, browser = false) {
 function discoverTests(dir, browser) {
   if (!existsSync(join(dir, TEST_ROOT))) throw new Error(`Test root not found: ${TEST_ROOT}`);
   return discover(dir, TEST_ROOT, browser);
+}
+
+/** Reads a shard written <index>/<count>, for example 1/2; throws for anything else. */
+export function readShard(value) {
+  const [, index, count] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value ?? '')?.map(Number) ?? [];
+  if (!index || index > count) throw new Error('--shard requires <index>/<count>, with an index from 1 to the count');
+  return { index, count };
+}
+
+/** The files of one shard. The sorted list is cut into `count` runs of neighbouring files, so the list alone decides where a file runs. */
+export function shareOf(files, { index, count }) {
+  const sorted = [...files].sort();
+  const end = (shards) => Math.ceil(shards * sorted.length / count);
+  return sorted.slice(end(index - 1), end(index));
 }
 
 // A plain relative path in the form posix.normalize gives, on one line, that stays inside the run directory.
@@ -264,25 +278,33 @@ export const annotation = (value) => String(value).replace(/%/g, '%25').replace(
 
 async function main() {
   const args = process.argv.slice(2);
-  const optionFile = (option) => {
+  const optionFile = (option, value = 'a file') => {
     const index = args.indexOf(option);
     if (index === -1) return undefined;
-    if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error(`${option} requires a file`);
+    if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error(`${option} requires ${value}`);
     return args.splice(index, 2)[1];
   };
   const eventsPath = optionFile('--events');
+  const shardArg = optionFile('--shard', '<index>/<count>'), shard = shardArg === undefined ? undefined : readShard(shardArg);
   const knownArg = optionFile('--known'), expectedArg = optionFile('--expected');
   const browserIndex = args.indexOf('--browser'), browser = browserIndex !== -1;
   if (browser) args.splice(browserIndex, 1);
   const [dir, out, timeoutArg = '600', ...only] = args;
   const timeoutMs = Number(timeoutArg) * 1000;
   if (!dir || !out || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || only.some((file) => file.startsWith('--'))) {
-    throw new Error('Usage: run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--events <file>] [--browser] [file...]');
+    throw new Error('Usage: run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--events <file>] [--shard <index>/<count>] [--browser] [file...]');
   }
   const known = readKnown(knownArg && resolve(dir, knownArg));
   const expected = readExpected(expectedArg && resolve(dir, expectedArg), known);
-  const files = (only.length ? only.map((file) => posix.normalize(file)) : discoverTests(dir, browser)).sort();
-  if (!files.length || new Set(files).size !== files.length || files.some((file) => file.startsWith('/') || file.startsWith('../'))) throw new Error('Expected unique relative test files');
+  const all = (only.length ? only.map((file) => posix.normalize(file)) : discoverTests(dir, browser)).sort();
+  if (!all.length || new Set(all).size !== all.length || all.some((file) => file.startsWith('/') || file.startsWith('../'))) throw new Error('Expected unique relative test files');
+  const files = shard ? shareOf(all, shard) : all;
+  if (shard) {
+    if (!files.length) throw new Error(`Shard ${shardArg} holds none of the ${all.length} test files`);
+    const missing = files.filter((file) => !existsSync(join(dir, file)));
+    if (missing.length) throw new Error(`Test file not found: ${missing.join(', ')}`);
+    console.log(`Shard ${shardArg}: ${files.length} of ${all.length} test files`);
+  }
   // docs/TESTING.md: the suites run with TMPDIR set to a fresh directory you own.
   // GitHub sets none, which leaves the shared /tmp, so such a run makes a private
   // one under the system temp directory and every file gets it; it is removed at the end.
@@ -334,9 +356,10 @@ async function main() {
     }
     for (const test of result.staleExpected) reportExpectedStale(file, test);
   }
-  // A discovery run covers every test file, so an entry for any other file is stale too.
-  if (!only.length) for (const entry of known.values()) if (!files.includes(entry.file)) reportStale(entry.file, entry.test);
-  if (!only.length) for (const entry of expected.values()) if (!files.includes(entry.file)) reportExpectedStale(entry.file, entry.test);
+  // A discovery run covers every test file, so an entry for any other file is stale too. With --shard the given
+  // list is the whole one: an entry for a file outside it is stale in each shard, and an entry for a file of another shard is judged there.
+  if (!only.length || shard) for (const entry of known.values()) if (!all.includes(entry.file)) reportStale(entry.file, entry.test);
+  if (!only.length || shard) for (const entry of expected.values()) if (!all.includes(entry.file)) reportExpectedStale(entry.file, entry.test);
   const total = (field) => results.reduce((sum, result) => sum + (result[field] ?? 0), 0);
   const knownCount = results.reduce((sum, result) => sum + result.knownFailures.length, 0);
   const expectedCount = results.reduce((sum, result) => sum + result.expectedUntilCard.length, 0);

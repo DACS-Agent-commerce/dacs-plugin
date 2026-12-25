@@ -303,12 +303,23 @@ test('removing a marker never resumes a suspension without a new authorized requ
 
 test('an observed stop during signing holds the result and an unseen pulse creates no suspension', async t => {
   await t.test('a stop that ended before any check saw it changes nothing', async t => {
-    const w = await createFactoryWorld(t, { onSigned(_kind, _count, world) { world.raise(STOP); world.clear(STOP); } });
-    const { adapter, readers } = await w.factory.get(), { code, value } = await settle(adapter.buy(w.request));
-    await Promise.allSettled(w.visits);
-    assert.deepEqual([code, value.status, value.outcome.class], [null, 'settled_verified', 'unknown']);
-    assert.deepEqual(w.effects(), { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 13 });
-    assert.deepEqual(readers.history(value.purchaseId).filter(({ type }) => type.includes('suspend')), []);
+    /** What one whole purchase leaves. Each has a test of its own, so that the hooks of its world end with it. */
+    const bought = async (name, options) => {
+      let left;
+      await t.test(name, async t => {
+        const w = await createFactoryWorld(t, options), { adapter, readers } = await w.factory.get(), { code, value } = await settle(adapter.buy(w.request));
+        await Promise.allSettled(w.visits);
+        left = { code, status: value?.status, stage: value?.stage, outcome: value?.outcome, effects: w.effects(), history: readers.history(value.purchaseId).map(({ type }) => type) };
+      });
+      return left;
+    };
+    let pulses = 0;
+    const pulsed = await bought('with a stop that ended during each signature', { onSigned(_kind, _count, world) { pulses++; world.raise(STOP); world.clear(STOP); } }), plain = await bought('without a stop');
+    assert.deepEqual(pulsed, plain, 'the purchase is the same as one without a stop');
+    assert.ok(pulses > 0);
+    assert.deepEqual([pulsed.code, pulsed.status], [null, 'settled_verified']);
+    assert.deepEqual(pulsed.effects, { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 13 }, 'the order record and the payment, once each');
+    assert.deepEqual(pulsed.history.filter(type => type.includes('suspend')), []);
   });
   await t.test('a signature that a seen stop meets stays with the wallet, also after a restart', async t => {
     const { w, effects, left } = await runIntoStop(t, 'during the first signature for the seller', STOP);

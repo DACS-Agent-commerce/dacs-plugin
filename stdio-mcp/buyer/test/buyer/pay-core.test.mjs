@@ -562,8 +562,9 @@ test('Commit 4: buy() automatically continues from finished Start into Pay to se
   assert.equal(world.node.broadcasts, 2, 'CREATE plus one DEM payment broadcast');
   const saved = await world.saved(res.value.purchaseId);
   assert.equal(saved.approval1.closed, true);
-  assert.equal(saved.approval2.closed, true, 'the confirmed payment closes its approval');
-  assert.equal(saved.slots['2:payment'].writeState, 'issued');
+  // The readback settles the payment and closes its approval. The slot stays as it was claimed.
+  assert.equal(saved.approval2.closed, true);
+  assert.deepEqual([saved.slots['2:payment'].writeState, saved.entry.payment], ['issued', 'done']);
 });
 
 test('33w-14: lane.checkBudget verifies savedPurchases store row and refuses missing, divergent, malformed or unavailable store', async t => {
