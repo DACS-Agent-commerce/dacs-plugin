@@ -34,6 +34,11 @@ const commands = {
   callHandler: ({ name, args }) => live.callbacks.get(name)(args, {}),
   notifyClose() { live.transport.onclose(); return true; },
   async closeTransport() { await live.transport.close(); return true; },
+  async agreement({ jobId, logicalAddress, saved }) {
+    const { doubles } = await import('../purchase-doubles.mjs');
+    doubles.agreements.set(jobId, saved).set(logicalAddress, saved);
+    return true;
+  },
 };
 /** Run one command and answer it. An unknown one gets no answer, so the test ends by its time limit. */
 export async function onCommand({ id, command, input }) {

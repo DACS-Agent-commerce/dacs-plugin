@@ -35,9 +35,9 @@ const programOf = ({ signed: { hash, content } }) => {
   return { success: true, storageAddress, programName, owner: content.from, data, metadata, createdByTx: hash, interactionTxs: [hash] };
 };
 
-/** `[name, answer]` for a request to the node, or null. */
-function nodeAnswer({ method, url, body, headers }, state) {
-  if (method === 'GET' && url.pathname === `/storage-program/${LOCATOR}`) return ['storage program', { success: true, data: listing, owner: addressForClaim(claim) }];
+/** `[name, answer, txType]` for a request to the node, or null. */
+function nodeAnswer({ method, url, body, headers }, state, target) {
+  if (method === 'GET' && url.pathname === `/storage-program/${target.locator}`) return ['storage program', { success: true, storageAddress: target.locator, data: target.listing, owner: target.sellerAddress }];
   if (method === 'GET' && url.pathname.startsWith('/storage-program/')) {
     const storageAddress = url.pathname.slice('/storage-program/'.length);
     const prog = state.blocks.map(programOf).find(item => item.storageAddress === storageAddress);
@@ -46,12 +46,13 @@ function nodeAnswer({ method, url, body, headers }, state) {
   if (method !== 'POST' || url.pathname !== '/') return null;
   const { method: kind, params } = JSON.parse(body), { message, extra, data } = params?.[0] ?? {};
   if (kind === 'execute') {
+    const txType = txOf(data)?.content?.type ?? null;
     if (extra === 'confirmTx') {
       const key = txKey(data);
       if (state.seenConfirms.has(key)) return null;
       state.seenConfirms.add(key);
       state.confirms++;
-      return ['confirmTx', accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: data } })];
+      return ['confirmTx', accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: data } }), txType];
     }
     if (extra === 'broadcastTx') {
       const key = txKey(data);
@@ -62,7 +63,7 @@ function nodeAnswer({ method, url, body, headers }, state) {
       const number = Math.max(state.height + 1, FIRST_BLOCK);
       state.blocks.push({ signed: structuredClone(txOf(data)), number, timestamp: Math.floor(Date.now() / 1000) });
       state.height = number;
-      return ['broadcastTx', accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: data } })];
+      return ['broadcastTx', accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: data } }), txType];
     }
     return null;
   }
@@ -89,7 +90,10 @@ function nodeAnswer({ method, url, body, headers }, state) {
   if (message === 'getAddressInfo') return ['getAddressInfo', accepted({ balance: String(10n ** 20n) })];
   if (message === 'getNetworkParameters') return ['getNetworkParameters', accepted({ networkFee: state.networkFee, rpcFee: state.rpcFee, additionalFee: 0 })];
   if (message === 'getNetworkInfo') return ['getNetworkInfo', accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } })];
-  if (message === 'getStorageProgram' && data.storageAddress === LOCATOR) return ['getStorageProgram', { result: 200, response: record(listing) }];
+  if (message === 'getStorageProgram' && data.storageAddress === target.locator) {
+    const bodyValue = target.custom ? accepted({ storageAddress: target.locator, owner: target.sellerAddress, data: target.listing }) : { result: 200, response: record(target.listing) };
+    return ['getStorageProgram', bodyValue];
+  }
   if (message === 'getStorageProgram') {
     const prog = state.blocks.map(programOf).find(item => item.storageAddress === data?.storageAddress);
     return prog ? ['getStorageProgram accepted', accepted(prog)] : null;
@@ -118,21 +122,32 @@ function nodeAnswer({ method, url, body, headers }, state) {
 }
 
 /** The same for the Directory. */
-function directoryAnswer({ method, url }) {
+function directoryAnswer({ method, url }, _state, target) {
   if (method !== 'GET') return null;
-  const summary = row(listing, { catalogObservedAt: Date.now() - 60_000 }), { pathname, searchParams: query } = url;
-  if (pathname === `/api/dacs/sellers/${encodeURIComponent(claim)}`) {
-    return ['seller', { identity: { bundleVersion: 1, presentedBy: claim, claims: [{ ref: claim }], presentation: {} }, reputation: {}, deals: [], listings: [summary] }];
+  const targetListing = target.listing, targetClaim = target.claim;
+  const summary = row(targetListing, {
+    anchor: { kind: 'storage-program', locator: target.locator },
+    catalogObservedAt: Date.now() - 60_000,
+    ...(target.custom && { offering: { title: targetListing.offering.title }, pricing: { kind: 'fixed' } }),
+  });
+  const { pathname, searchParams: query } = url;
+  if (pathname === `/api/dacs/sellers/${encodeURIComponent(targetClaim)}`) {
+    const identity = target.custom ? targetListing.seller.identity : { bundleVersion: 1, presentedBy: targetClaim, claims: [{ ref: targetClaim }], presentation: {} };
+    return ['seller', { identity, reputation: {}, deals: [], listings: [summary] }];
   }
-  if (pathname === '/api/dacs/listings' && query.get('primaryClaim') === claim && query.get('profile') === 'dacs-v0.1') {
-    return ['listings', { listings: [{ ...summary, offering: listing.offering, pricing: listing.pricing }] }];
+  if (pathname === '/api/dacs/listings' && query.get('primaryClaim') === targetClaim && query.get('profile') === 'dacs-v0.1') {
+    const item = target.custom ? summary : { ...summary, offering: targetListing.offering, pricing: targetListing.pricing };
+    return ['listings', { listings: [item] }];
   }
-  if (pathname === `/api/dacs/listings/${listing.listingId}/${listing.listingVersion}` && query.get('seller') === claim) return ['listing', listing];
+  if (pathname === `/api/dacs/listings/${targetListing.listingId}/${targetListing.listingVersion}` && query.get('seller') === targetClaim) return ['listing', targetListing];
   return null;
 }
 
 /** Starts both doubles for the length of the test. `counts` and `unexpected` are live. */
-export async function startDoubles(t, { enrollBlock = ENROLL_BLOCK, beforeNodeAnswer = null } = {}) {
+export async function startDoubles(t, { enrollBlock = ENROLL_BLOCK, beforeNodeAnswer = null, customListing = null } = {}) {
+  const target = customListing
+    ? { custom: true, listing: customListing.listing, locator: customListing.locator, sellerAddress: customListing.sellerAddress, claim: customListing.listing.seller.identity.presentedBy }
+    : { custom: false, listing, locator: LOCATOR, sellerAddress: addressForClaim(claim), claim };
   const counts = {}, unexpected = [];
   const state = { nonce: 7, height: FIRST_BLOCK, networkFee: 1, rpcFee: 0, confirms: 0, broadcasts: 0, blocks: [], proofs: [], seenConfirms: new Set(), seenBroadcasts: new Set(), enrollBlock };
   async function start(name, answerFor) {
@@ -140,10 +155,10 @@ export async function startDoubles(t, { enrollBlock = ENROLL_BLOCK, beforeNodeAn
       const url = new URL(request.url, 'http://127.0.0.1');
       let body = '', found;
       for await (const chunk of request) if ((body += chunk).length > MAX_BODY) break;
-      try { found = answerFor({ method: request.method, url, body, headers: request.headers }, state); } catch { found = null; }
+      try { found = answerFor({ method: request.method, url, body, headers: request.headers }, state, target); } catch { found = null; }
       const label = found ? `${name}: ${found[0]}` : `${name}: ${request.method} ${url.pathname}${url.search} ${body.slice(0, 200)}`;
       if (found) counts[label] = (counts[label] ?? 0) + 1; else unexpected.push(label);
-      if (found && name === 'node' && beforeNodeAnswer) await beforeNodeAnswer(found[0], { counts, state });
+      if (found && name === 'node' && beforeNodeAnswer) await beforeNodeAnswer(found[0], { counts, state, txType: found[2] ?? null });
       response.writeHead(found || name === 'node' ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(found ? found[1] : name === 'node' ? NODE_ERROR : { error: 'not_found' }));
     });
     server.listen(0, '127.0.0.1');

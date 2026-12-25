@@ -20,6 +20,8 @@ const allowed = {
     names: ['../../src/activation.mjs', '../fixtures/activation-*.mjs'], preloads: []},
   'test/helpers/client-hold-hook.mjs': {replaces: "the installed client's purchase switch",
     names: ['../fixtures/client-hold-open.mjs'], preloads: []},
+  'test/helpers/seller-connector-hook.mjs': {replaces: "the network under the client's seller connector, which runs itself",
+    names: ['./dacs/seller-https-connector.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/helpers/fee-ceiling-hook.mjs': {replaces: 'the client package in the fee test',
     names: ['../fixtures/fee-ceiling-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   // The test that imports it holds one test and runs in a process of its own.
@@ -101,8 +103,8 @@ const allowed = {
       './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs', './state.mjs', './wallet/paid-approval.mjs',
       '@kynesyslabs/dacs-client', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js', 'module', 'paid-approval is not an ES module',
       "record.state = 'inFlight';"], preloads: []},
-  'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook and the observer',
-    names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', './hook.mjs', './network.mjs']},
+  'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook, the seller hooks and the observer',
+    names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', '../seller-connector-hook.mjs', '../purchase-doubles.mjs', './hook.mjs', './network.mjs']},
   // It wraps one export of eight modules that runtime.mjs imports for a purchase. The real one runs unless a test sets a change.
   'test/helpers/factory-observer.mjs': {replaces: 'one observed part in each of eight modules of the purchase factory',
     names: ['*?part=*', '../../src/runtime.mjs', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',

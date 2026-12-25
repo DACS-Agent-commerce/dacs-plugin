@@ -2,10 +2,14 @@
 // Run by hand on a Unix host with python3:
 //   from stdio-mcp:       node --test --test-concurrency=1 buyer/test/buyer/entry-shutdown-paid.mjs
 //   from stdio-mcp/buyer: node --test --test-concurrency=1 test/buyer/entry-shutdown-paid.mjs
-// Covers the status-read checks (32c: plain HTTP, HTTPS open, HTTPS ended) and the open-approval shutdown leg (30e approval leg plus decline control).
+// Covers the status-read checks (32c: plain HTTP, HTTPS open, HTTPS ended), the open-approval shutdown leg (30e approval leg plus decline control),
+// and the payment-confirm shutdown leg (30e payment leg).
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,18 +19,24 @@ import { promisify } from 'node:util';
 import { coords, startDoubles } from '../helpers/entry-observation/doubles.mjs';
 import { startEntry } from '../helpers/entry-observation/entry-child.mjs';
 import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
+import { createStartSeller, signedListing } from '../helpers/start-seller.mjs';
+import { party } from './purchase-world.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
 const ORDER = ['factory-close-start', 'factory-close-settled', 'transport-close-start', 'transport-close-settled', 'done'];
 const APPROVAL_ORIGIN = 'https://buyer.invalid';
+const SELLER_ORIGIN = 'https://seller.example.com';
+const LISTING_ID = 'fixture-report';
 const PASSPHRASE = 'TEST-entry-shutdown-passphrase';
 const DEM = 1_000_000_000n;
 const UNKNOWN_PURCHASE_ID = 'pur_' + 'f'.repeat(16);
-const LINK_RE = /^http:\/\/127\.0\.0\.1:\d+\/a\/([\w-]{43})$/;
+const LINK_RE = /http:\/\/127\.0\.0\.1:\d+\/a\/([\w-]{43})/;
+const EXACT_LINK_RE = /^http:\/\/127\.0\.0\.1:\d+\/a\/([\w-]{43})$/;
 const SAVED_ONLY = 'Saved record only. Not verified.';
 const NOT_HTTPS = 'Saved record only. Not verified, because the node address is not HTTPS.';
 const ordered = events => events.filter(name => ORDER.includes(name));
+const sha256Hex = text => createHash('sha256').update(text).digest('hex');
 
 function makeScope() {
   const cleanups = [];
@@ -74,14 +84,27 @@ async function createBuyerKeystore(rootDir, fetchImpl, keystorePath) {
   }
 }
 
-function readLink(masterFd, timeoutMs = 10_000) {
+function readLink(masterFd, timeoutMs = 15_000, readerState = null) {
   const deadline = Date.now() + timeoutMs;
-  const buf = Buffer.alloc(256);
+  const buf = Buffer.alloc(512);
+  const state = readerState ?? { text: '' };
   return new Promise((resolve, reject) => {
     const step = () => {
+      const existing = LINK_RE.exec(state.text);
+      if (existing) {
+        state.text = state.text.slice(existing.index + existing[0].length);
+        return resolve(existing[0]);
+      }
       try {
         const n = readSync(masterFd, buf, 0, buf.length, null);
-        if (n > 0) return resolve(buf.toString('utf8', 0, n));
+        if (n > 0) {
+          state.text += buf.toString('utf8', 0, n);
+          const found = LINK_RE.exec(state.text);
+          if (found) {
+            state.text = state.text.slice(found.index + found[0].length);
+            return resolve(found[0]);
+          }
+        }
       } catch (error) {
         if (error?.code !== 'EAGAIN') return reject(error);
       }
@@ -400,7 +423,7 @@ async function runApprovalLeg(scope, { decline = false } = {}) {
   assert.ok(!JSON.stringify(linkSnap).includes('/a/'), 'snapshot must never contain an approval link');
 
   const rawLink = await readLink(masterFd);
-  const match = LINK_RE.exec(rawLink);
+  const match = EXACT_LINK_RE.exec(rawLink);
   assert.ok(match, `expected valid approval URL, got ${rawLink.length} bytes`);
   const url = match[0], token = match[1];
   const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) });
@@ -459,6 +482,378 @@ async function runApprovalLeg(scope, { decline = false } = {}) {
   return result;
 }
 
+function makeDoubleFetch(doubles) {
+  return (input, init) => {
+    const asked = new URL(input?.url ?? input);
+    const origin = asked.origin;
+    const base = origin === 'https://rpc.invalid' ? doubles.node : origin === 'https://directory.invalid' ? doubles.directory : null;
+    if (!base) throw new Error(`unexpected fetch origin: ${origin}`);
+    const headers = new Headers(init?.headers);
+    if (init?.method === 'POST' || init?.body !== undefined) {
+      const isEnrollment = /verified-enrollment-reader/.test(new Error().stack ?? '');
+      headers.set('x-dacs-test-reader', isEnrollment ? 'enrollment' : Object.keys(init?.headers ?? {})[0] === 'content-type' ? 'admission' : 'authority');
+    }
+    return fetch(base + asked.pathname + asked.search, { ...init, headers }).then(res => Object.defineProperty(res, 'url', { value: asked.href }));
+  };
+}
+
+function readBudgetReservations(keystoreRealPath) {
+  const file = `${keystoreRealPath}.purchase-budget/spend-ledger.json`;
+  const data = readJsonIfExists(file);
+  if (!data) return [];
+  const entries = Array.isArray(data.keyedReservations) ? data.keyedReservations : [];
+  return entries.map(row => ({ purchaseId: row.purchaseId, stage: row.stage, released: row.released, remaining: row.remaining, parts: row.parts }));
+}
+
+function readWalletJournalRecords(keystoreRealPath) {
+  const file = `${keystoreRealPath}.wallet-journal.sqlite`;
+  const tables = readSqliteTables(file, {
+    records: 'SELECT key, seq, digest, bytes FROM records ORDER BY seq',
+  });
+  return tables?.records ?? [];
+}
+
+function readOperationState(keystoreRealPath) {
+  const storePath = `${keystoreRealPath}.purchases.sqlite`;
+  const tables = readSqliteTables(storePath, {
+    ops: 'SELECT id, kind, status, terms, state FROM operations ORDER BY id',
+  });
+  return (tables?.ops ?? []).map(row => ({
+    id: row.id,
+    kind: row.kind,
+    status: row.status,
+    terms: row.terms ? JSON.parse(row.terms) : null,
+    state: row.state ? JSON.parse(row.state) : null,
+  }));
+}
+
+async function waitWithTimeout(promise, label, timeoutMs = 60_000) {
+  let timer;
+  const late = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs); });
+  try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
+}
+
+async function runPurchaseLeg(scope, { leg }) {
+  const masterFd = Number(process.env.DEMO_MASTER);
+  assert.ok(Number.isInteger(masterFd) && masterFd >= 0, 'DEMO_MASTER fd required');
+  const { fixedPriceAgreementLogicalAddress } = await import('@kynesyslabs/dacs');
+  const { PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await import('@kynesyslabs/dacs-client');
+  const { createNodeAuthorityCapability, createNodeTransportOwner } = await import('@kynesyslabs/dacs-client/node-wallet');
+  const { TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD, TP1_BASE_REVISION, TP1_PROFILE_ID, TP1_PROFILE_REVISION } = await import('@kynesyslabs/dacs/wire');
+  const { osToDem } = await import('../../../dist/amount.js');
+  const { bindStdioTestnet } = await import('../../src/guards.mjs');
+  const { claimForAddress } = await import('../../src/listing-terms.mjs');
+
+  const sellerParty = party('entry shutdown seller');
+  const listing = signedListing(sellerParty, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: Date.now() });
+  const locator = `stor-${sha256Hex(`${sellerParty.claim} ${LISTING_ID} entry`).slice(0, 40)}`;
+  const buyCoords = { listingId: LISTING_ID, version: 1, seller: sellerParty.claim };
+
+  const payConfirmReached = Promise.withResolvers();
+  const payConfirmRelease = Promise.withResolvers();
+  let payConfirmHeld = false;
+
+  const doubles = await startDoubles(scope, {
+    customListing: { listing, locator, sellerAddress: sellerParty.address },
+    async beforeNodeAnswer(label, { txType }) {
+      if (leg === 'pay' && !payConfirmHeld && label === 'confirmTx' && txType !== 'storageProgram') {
+        payConfirmHeld = true;
+        payConfirmReached.resolve();
+        await payConfirmRelease.promise;
+      }
+    },
+  });
+
+  const doubleFetch = makeDoubleFetch(doubles);
+  let activeBuyerAddress = null;
+  let activeBuyerClaim = null;
+  const sellerProfile = {
+    id: TP1_PROFILE_ID,
+    revision: TP1_PROFILE_REVISION,
+    base: TP1_BASE_REVISION,
+    chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
+    pinVersion: TP1_APPROVED_IDENTITY_RECORD.pinVersion,
+  };
+  const sellerOwner = createNodeTransportOwner({
+    endpoint: 'https://rpc.invalid/',
+    transportAuthority: 'dacs-stdio-buyer',
+    fetchImpl: doubleFetch,
+    chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
+  });
+  scope.after(() => sellerOwner.close());
+  const sellerAuthority = createNodeAuthorityCapability({ owner: sellerOwner, claim: () => activeBuyerClaim });
+  const { createAuthorityReader } = await import('@kynesyslabs/dacs-client');
+  const sellerReadAuthority = createAuthorityReader({
+    authority: sellerAuthority,
+    identityRecord: TP1_APPROVED_IDENTITY_RECORD,
+    claim: () => activeBuyerClaim,
+    listings: { isRegistered: () => true },
+    purchases: {
+      findByJobId: jobId => (activeBuyerAddress
+        ? { terms: { protocol: { jobId }, buyer: { wallet: activeBuyerAddress } }, state: { protocol: { listing: { seller: { identity: { presentedBy: sellerParty.claim } } } } } }
+        : null),
+    },
+    participantImplementations: {
+      entriesFor: peer => (peer === sellerParty.claim
+        ? [{ claim: peer, revoked: false, evidence: 'seller-double', profile: sellerProfile, modules: { ...TESTNET_PROFILE_TP1.tuple } }]
+        : []),
+    },
+  });
+  const binding = await bindStdioTestnet({ local: sellerOwner.currentLocal(), readAuthority: sellerReadAuthority });
+
+  let child = null;
+  let committedCount = 0;
+  const pendingAgreements = [];
+  const seller = createStartSeller({
+    party: sellerParty,
+    listings: new Map([[LISTING_ID, listing]]),
+    binding,
+    currentLocal: sellerOwner.currentLocal,
+    clock: { now: Date.now },
+    origin: SELLER_ORIGIN,
+    committed(jobId, anchored) {
+      committedCount++;
+      const { data, storageAddress, metadata } = anchored.content.data[1];
+      const saved = {
+        hash: metadata.contentHash,
+        nativeAddress: storageAddress,
+        createHash: anchored.hash,
+        calls: {},
+        unread: false,
+        commitment: {
+          address: `dacs2:commitment:${jobId}`,
+          contentHash: sha256Hex(`commitment ${data.jobId}`),
+          signer: sellerParty.claim,
+          committedAt: new Date().toISOString(),
+          anchored: { jobId, by: sellerParty.claim },
+        },
+      };
+      pendingAgreements.push(child.agreement({ jobId, logicalAddress: fixedPriceAgreementLogicalAddress(jobId), saved }));
+    },
+  });
+
+  const sellerErrors = [];
+  const sellerServer = createServer(async (request, response) => {
+    try {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const { origin, method, path, headers, body } = JSON.parse(raw);
+      const route = `${method} ${path}`;
+      const handler = seller.routes[route];
+      assert.equal(typeof handler, 'function', `seller double has no route ${route}`);
+      const out = await handler({ origin, method, path, headers, body: body ? Buffer.from(body, 'base64') : new Uint8Array() });
+      if (pendingAgreements.length > 0) await Promise.all(pendingAgreements.splice(0));
+      if (out.hold || out.close) {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        status: out.status,
+        headers: out.headers,
+        body: out.body ? Buffer.from(out.body).toString('base64') : '',
+        rest: out.rest ?? 'end',
+      }));
+    } catch (error) {
+      sellerErrors.push(error?.message ?? String(error));
+      response.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ close: true }));
+    }
+  });
+  sellerServer.listen(0, '127.0.0.1');
+  await once(sellerServer, 'listening');
+  scope.after(() => { sellerServer.closeAllConnections(); sellerServer.close(); });
+  const sellerDouble = `http://127.0.0.1:${sellerServer.address().port}`;
+
+  let keystoreRealPath = null;
+  let stateDirPath = null;
+  const prepare = async dir => {
+    const stateDir = join(dir, 'state');
+    stateDirPath = stateDir;
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const keystorePath = join(dir, 'buyer.keystore');
+    const created = await createBuyerKeystore(dir, doubleFetch, keystorePath);
+    activeBuyerAddress = created.address;
+    activeBuyerClaim = claimForAddress(created.address);
+    keystoreRealPath = realpathSync(keystorePath);
+    writeFileSync(join(stateDir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1000n * DEM), setAt: '2023-11-14T22:13:20.000Z' }) + '\n', { mode: 0o600 });
+    return {
+      DEMOS_STATE_DIR: stateDir,
+      DEMOS_KEYSTORE: keystorePath,
+      DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE,
+      DEMOS_DAILY_CAP_DEM: '1000',
+    };
+  };
+
+  const purchaseConfig = { trustedNode, approvalOrigin: APPROVAL_ORIGIN };
+  child = await startEntry(scope, doubles, {
+    activation: 'testnet-tp1',
+    prepare,
+    withSeller: true,
+    sellerDouble,
+    sellerOrigin: SELLER_ORIGIN,
+    flags: { DACS_TEST_ENTRY_PURCHASE_CONFIG: JSON.stringify(purchaseConfig) },
+  });
+  await started(child);
+
+  const readerState = { text: '' };
+  const seenUrls = [];
+  const seenTokens = [];
+  const pageHtmls = [];
+  let afterStartPermitEntries = null;
+
+  let buyOutcome = null;
+  const buyCall = child.call('dacs_buy', buyCoords, { timeout: 180_000 }).then(
+    res => { buyOutcome = { ok: true, res }; },
+    err => { buyOutcome = { ok: false, err: err?.message ?? String(err) }; },
+  );
+
+  const diag = () => JSON.stringify({
+    linksWritten: child.linksWritten(),
+    sellerRequests: seller.requests,
+    sellerErrors,
+    unexpected: doubles.unexpected,
+    counts: doubles.counts,
+    buyOutcome,
+  });
+
+  const waitForLink = async count => {
+    await waitWithTimeout(new Promise((resolve, reject) => {
+      const check = () => {
+        if (child.linksWritten() >= count) return resolve();
+        if (buyOutcome) return reject(new Error(`dacs_buy ended before link ${count}: ${diag()}`));
+        setTimeout(check, 20);
+      };
+      check();
+    }), `link ${count}`).catch(async error => {
+      const snap = await child.snapshot().catch(() => null);
+      const ops = keystoreRealPath ? readOperationState(keystoreRealPath).map(op => ({ id: op.id, status: op.status, stage: op.state?.stage })) : [];
+      const saved = keystoreRealPath ? readSavedRecords(keystoreRealPath) : null;
+      const opEvents = saved?.store?.events ?? [];
+      throw new Error(`${error.message} buyRefusals=${JSON.stringify(snap?.buyRefusals)} ops=${JSON.stringify(ops)} opEvents=${JSON.stringify(opEvents)} ${diag()}`, { cause: error });
+    });
+    const url = await readLink(masterFd, 15_000, readerState);
+    const match = EXACT_LINK_RE.exec(url);
+    assert.ok(match, `expected valid approval URL for link ${count}`);
+    assert.ok(!seenUrls.includes(url), `link ${count} must be fresh`);
+    seenUrls.push(url);
+    seenTokens.push(match[1]);
+    const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) });
+    assert.equal(pageResponse.status, 200);
+    const html = await pageResponse.text();
+    pageHtmls.push(html);
+    return url;
+  };
+
+  // Page 1: Approval 1; Page 2: CREATE order record; Page 3: payment step; Page 4: exact payment pass.
+  const url1 = await waitForLink(1);
+  assert.equal(await postDecision(url1, 'approve'), 200);
+  const url2 = await waitForLink(2);
+  assert.equal(await postDecision(url2, 'approve'), 200);
+  const url3 = await waitForLink(3);
+  afterStartPermitEntries = (await child.snapshot()).permitEntries;
+  assert.equal(await postDecision(url3, 'approve'), 200);
+  const url4 = await waitForLink(4);
+  assert.equal(await postDecision(url4, 'approve'), 200);
+
+  await waitWithTimeout(payConfirmReached.promise, 'payment confirmTx hold');
+
+  const barrierSnap = await child.snapshot();
+  const barrierCounts = {
+    permitEntries: barrierSnap.permitEntries,
+    afterStartPermitEntries,
+    confirms: doubles.state.confirms,
+    broadcasts: doubles.state.broadcasts,
+    sellerRequests: seller.requests.length,
+    committedCount,
+  };
+  const opsAtBarrier = readOperationState(keystoreRealPath);
+  const savedLimitOs = opsAtBarrier[0]?.state ? paymentFeeCeilingOs(opsAtBarrier[0], PAID_WRITE_FEE_CEILING_OS) : null;
+  const savedLimitDem = savedLimitOs ? osToDem(BigInt(savedLimitOs)) : null;
+  const escapedLimit = savedLimitDem ? savedLimitDem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+  const writeLimitShows18 = [pageHtmls[2], pageHtmls[3]].map(html => /Fee limit for this write[\s\S]{0,160}\b18(?:\.0+)?\s*DEM\b/i.test(html));
+  const pageMatchesSavedLimit = escapedLimit
+    ? [pageHtmls[2], pageHtmls[3]].map(html => new RegExp(`Fee limit for this write[\\s\\S]{0,160}${escapedLimit}`).test(html))
+    : [false, false];
+  const recordsAtBarrier = readSavedRecords(keystoreRealPath);
+  const reservationsAtBarrier = readBudgetReservations(keystoreRealPath);
+  const walletRecordsAtBarrier = readWalletJournalRecords(keystoreRealPath);
+
+  child.signal('SIGTERM');
+  const heldSnap = await child.waitFor('factory-close-start');
+  const whileHeld = {
+    factoryCloseCalls: heldSnap.factories[0]?.closeCalls ?? 0,
+    factoryCloseState: heldSnap.factories[0]?.closeState ?? null,
+    transportCloseCalls: heldSnap.transports[0]?.closeCalls ?? 0,
+    closeIsFactoryClose: heldSnap.wiring[0]?.closeIsFactoryClose ?? null,
+  };
+
+  payConfirmRelease.resolve();
+  await buyCall.catch(() => {});
+  const end = await child.end();
+
+  const linkStatusesAfterClose = await Promise.all(seenUrls.map(url => postDecision(url, 'approve')));
+  const recordsAfter = readSavedRecords(keystoreRealPath);
+  const reservationsAfter = readBudgetReservations(keystoreRealPath);
+  const walletRecordsAfter = readWalletJournalRecords(keystoreRealPath);
+  const keystoreDir = realpathSync(join(keystoreRealPath, '..'));
+  const locksAfter = [
+    ...readdirSync(keystoreDir).filter(name => name.endsWith('.purchase-lock')),
+    ...readdirSync(stateDirPath).filter(name => name.endsWith('.purchase-lock')),
+  ];
+
+  const result = {
+    leg,
+    linksCount: seenUrls.length,
+    linkStatusesAfterClose,
+    savedLimitOs,
+    savedLimitDem,
+    installedCeilingOs: PAID_WRITE_FEE_CEILING_OS,
+    writeLimitShows18,
+    pageMatchesSavedLimit,
+    barrierFactories: barrierSnap.factories,
+    barrierCounts,
+    whileHeld,
+    afterCounts: {
+      permitEntries: end.snapshot.permitEntries,
+      confirms: doubles.state.confirms,
+      broadcasts: doubles.state.broadcasts,
+      sellerRequests: seller.requests.length,
+      committedCount,
+    },
+    sellerRequestsList: seller.requests,
+    blocksCount: doubles.state.blocks.length,
+    blockTxTypes: doubles.state.blocks.map(b => b.signed?.content?.type ?? null),
+    locksAfter,
+    reservationsAtBarrier,
+    reservationsAfter,
+    opCountBefore: recordsAtBarrier.store?.operations?.length ?? 0,
+    opCountAfter: recordsAfter.store?.operations?.length ?? 0,
+    eventsBefore: recordsAtBarrier.store?.events?.length ?? 0,
+    eventsAfter: recordsAfter.store?.events?.length ?? 0,
+    walletJournalBefore: recordsAtBarrier.walletJournal,
+    walletJournalAfter: recordsAfter.walletJournal,
+    walletRecordKeysBefore: walletRecordsAtBarrier.map(row => row.key),
+    walletRecordKeysAfter: walletRecordsAfter.map(row => row.key),
+    walletRemovedKeys: walletRecordsAtBarrier.filter(before => !walletRecordsAfter.some(after => after.key === before.key)).map(row => row.key),
+    walletChangedKeys: walletRecordsAtBarrier.filter(before => walletRecordsAfter.some(after => after.key === before.key && after.digest !== before.digest)).map(row => row.key),
+    journalBeforeKeys: Object.keys(recordsAtBarrier.journal?.useIntents ?? {}).length,
+    journalAfterKeys: Object.keys(recordsAfter.journal?.useIntents ?? {}).length,
+    unexpected: doubles.unexpected,
+    foreignRequests: end.snapshot.foreignRequests,
+    factories: end.snapshot.factories,
+    wiring: end.snapshot.wiring,
+    transports: end.snapshot.transports,
+    events: ordered(end.snapshot.events),
+    code: end.code,
+    signal: end.signal,
+    stderr: end.stderr,
+  };
+  for (const token of seenTokens) {
+    assert.ok(!end.stderr.includes(token), 'stderr must not contain approval link token');
+    assert.ok(!JSON.stringify(result).includes(token), 'result must not contain approval link token');
+  }
+  return result;
+}
+
 async function controller(leg) {
   const scope = makeScope();
   try {
@@ -467,6 +862,7 @@ async function controller(leg) {
     else if (leg.kind === 'status-https') result = await runStatusHttps(scope, { ended: leg.ended });
     else if (leg.kind === 'approval-stop') result = await runApprovalLeg(scope, { decline: false });
     else if (leg.kind === 'approval-decline') result = await runApprovalLeg(scope, { decline: true });
+    else if (leg.kind === 'pay-stop') result = await runPurchaseLeg(scope, { leg: 'pay' });
     else throw new Error(`unknown leg: ${leg.kind}`);
     process.stdout.write(JSON.stringify(result) + '\n');
   } finally {
@@ -478,7 +874,7 @@ async function runInPty(leg) {
   const { stdout, stderr } = await promisify(execFile)(
     'python3',
     [launcher, process.execPath, '--disable-warning=ExperimentalWarning', self, JSON.stringify(leg)],
-    { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+    { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: 240_000, maxBuffer: 4 * 1024 * 1024 },
   );
   assert.equal(stderr, '');
   return JSON.parse(stdout);
@@ -561,6 +957,55 @@ if (process.argv[1] === self) {
         assert.deepEqual(r.events, ORDER);
         assert.equal(r.recordsEqual, false, 'declining the page changes the saved records');
         assert.deepEqual(r.nodeState, { confirms: 0, broadcasts: 0 });
+        assert.deepEqual([r.unexpected, r.foreignRequests], [[], 0]);
+      });
+    });
+
+    test('shutdown drains the active purchase before transport close', async t => {
+      await t.test('payment leg', async () => {
+        const r = await runInPty({ kind: 'pay-stop' });
+        assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
+        assert.equal(r.linksCount, 4);
+        assert.deepEqual(r.linkStatusesAfterClose, [0, 0, 0, 0], 'every approval page link is closed after shutdown');
+        assert.equal(r.barrierFactories.length, 1);
+        assert.ok(r.barrierFactories[0].getCalls >= 1);
+        assert.equal(r.barrierFactories[0].built, true);
+        assert.deepEqual(
+          [r.barrierCounts.permitEntries - r.barrierCounts.afterStartPermitEntries, r.barrierCounts.confirms, r.barrierCounts.broadcasts],
+          [1, 2, 1],
+          'one payment permit, one payment confirmTx held, and no payment broadcast at the barrier',
+        );
+        assert.deepEqual(r.whileHeld, {
+          factoryCloseCalls: 1,
+          factoryCloseState: 'pending',
+          transportCloseCalls: 0,
+          closeIsFactoryClose: true,
+        });
+        assert.deepEqual(r.afterCounts, {
+          permitEntries: r.barrierCounts.permitEntries,
+          confirms: r.barrierCounts.confirms,
+          broadcasts: r.barrierCounts.broadcasts,
+          sellerRequests: r.barrierCounts.sellerRequests,
+          committedCount: r.barrierCounts.committedCount,
+        }, 'no further permit, confirm, broadcast, seller command or effect after the barrier');
+        assert.deepEqual(r.blockTxTypes, ['storageProgram'], 'payment bytes are never included on the node');
+        assert.deepEqual(r.locksAfter, [], 'wallet lock is released on shutdown');
+        assert.deepEqual(r.events, ORDER);
+        assert.deepEqual(r.wiring.map(({ closeCalls, closeIsFactoryClose, doneCalls }) => [closeCalls, closeIsFactoryClose, doneCalls]), [[1, true, 1]]);
+        assert.equal(r.transports[0].closeCalls, 1);
+        assert.equal(r.transports[0].mcpCloseCallbackCalls, 1);
+        assert.ok(r.opCountAfter >= 1 && r.eventsAfter >= r.eventsBefore, 'purchase history is kept');
+        assert.ok(r.savedLimitOs && BigInt(r.savedLimitOs) > 0n && BigInt(r.savedLimitOs) < BigInt(r.installedCeilingOs), 'payment limit comes from saved purchase below 18 DEM');
+        assert.deepEqual(r.writeLimitShows18, [false, false], 'payment write fee limit is not flat 18 DEM');
+        assert.deepEqual(r.pageMatchesSavedLimit, [true, true], 'payment pages show the saved payment fee ceiling');
+        assert.ok(r.reservationsAfter.some(row => row.stage === 'payment'), 'payment reservation exists');
+        assert.deepEqual(r.reservationsAfter.map(row => [row.stage, row.released, row.remaining]), r.reservationsAtBarrier.map(row => [row.stage, row.released, row.remaining]));
+        const paymentRow = r.reservationsAfter.find(row => row.stage === 'payment');
+        assert.deepEqual([paymentRow.released, paymentRow.remaining], [false, paymentRow.parts], 'payment reservation stays fully held');
+        assert.ok(r.walletRecordKeysAfter.length >= r.walletRecordKeysBefore.length && r.walletRecordKeysBefore.length > 0, 'wallet journal records are kept');
+        assert.deepEqual(r.walletRemovedKeys, [], 'no wallet journal record is removed after shutdown');
+        const removedOrCleared = r.walletChangedKeys.filter(key => /hold|intent|debit|reservation/i.test(key));
+        assert.deepEqual(removedOrCleared, [], `hold/intent records unchanged: ${JSON.stringify(r.walletChangedKeys)}`);
         assert.deepEqual([r.unexpected, r.foreignRequests], [[], 0]);
       });
     });
