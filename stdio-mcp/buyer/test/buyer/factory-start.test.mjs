@@ -1193,11 +1193,13 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     const { value: { structuredContent: later }, looks } = await afterStopLook(t, w, () => {}, () => call('dacs_buy', w.request));
     assert.deepEqual([later.purchaseId, later.status, later.verified, later.labels.verification, looks > 1, w.asked() > requests], [purchaseId, 'awaiting_approval', undefined, undefined, true, true]);
     assert.deepEqual(effects(), done);
-    // From then on an error of the call itself is answered as such, also when the limit changes behind the check of the server.
+    // From then on the call for a purchase ID shows that purchase, also when the limit changes behind the check of the server.
     for (const [name, [, file, text]] of Object.entries(faults)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
-      try { expectResult((await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value, { code: 'buyer_operation_refused' }, true); } finally { put(file, kept); }
-      assert.deepEqual([output.stderr.slice(written).split('\n')[0], effects()], ['dacs-buyer dacs_buy: resume_unbuilt at call', done], name);
+      let own;
+      try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value; } finally { put(file, kept); }
+      const { isError = false, structuredContent: { purchaseId: id, status, verified } } = own;
+      assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', done], name);
     }
   });
 });
