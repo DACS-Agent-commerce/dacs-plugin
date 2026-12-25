@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { accepted, createFactoryWorld, LISTING_ID, observed, SELLER, SELLER_ORIGIN } from '../helpers/factory-world.mjs';
+import { accepted, createFactoryWorld, LISTING_ID, observed, press, SELLER, SELLER_ORIGIN, settle } from '../helpers/factory-world.mjs';
 
 const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { SpendLedger } = await import('../../dist/spend.js');
@@ -274,4 +274,143 @@ for (const [when, isNextDay] of [['on the same day', false], ['on the next day',
   await w.closeServer();
   assert.deepEqual(allSaved(w), all, 'another start changes nothing saved');
   assert.deepEqual([w.links, w.effects()], [[], effects]);
+});
+
+/** The code that refused `work`, also one that the wallet answers with, or 'passed'. */
+const codeOf = async work => { try { const answer = await work(); return answer?.success === false ? answer.error.code : 'passed'; } catch (error) { return error.code ?? error.message; } };
+const NO_STEP = 'approval_step_required', SPENT = 'approval_write_spent';
+/** What refuses each use of the dropped record, by its state and by whether the clock is back within the purchase's time. */
+const REFUSALS = {
+  [DROPPED]: [
+    { submit: 'not_found', begin: 'approval_expired', claim: NO_STEP, record: NO_STEP, refresh: NO_STEP, wallet: 'approval_expired' },
+    { submit: 'not_found', begin: 'passed', claim: SPENT, record: SPENT, refresh: SPENT, wallet: 'passed', preview: 'passed', step: 'anchor_request_changed',
+      permit: 'passed', signature: 'approval_write_unclaimed', bare: 'paid_approval_required' }],
+  [FREED]: [
+    { submit: 'not_found', begin: 'approval_binding_closed', claim: NO_STEP, record: NO_STEP, refresh: NO_STEP, wallet: 'approval_binding_closed' },
+    { submit: 'not_found', begin: 'approval_binding_closed', claim: NO_STEP, record: NO_STEP, refresh: NO_STEP, wallet: 'approval_binding_closed' }],
+};
+for (const [name, when] of [[DROPPED, 'before the release'], [FREED, 'after the release']]) for (const isBack of [false, true]) {
+  test(`a dropped order record is not claimed and not signed ${when}, ${isBack ? 'also with the clock back within its time' : 'with its kept bytes and its approval'}`, async t => {
+    const first = await filesOf(APPROVED), p = await openWorld(t, await filesOf(name)), { w, id, end } = p, saved = savedOf(p), effects = w.effects(), refusals = {};
+    // The bytes and the approval as the first process saved them. A closed approval keeps only their hashes.
+    const slot = JSON.parse(readFileSync(join(first.dir, 'keys', 'buyer.keystore.purchases.json'), 'utf8')).useIntents[id]['1:anchor-create'];
+    const { content } = JSON.parse(slot.request), originalRequest = JSON.parse(slot.originalRequest), { feeCeilingOs } = content.content;
+    if (isBack) p.turnBack();
+    assert.equal(w.clock.now() < end, isBack);
+    const { factory } = w.openFactory();
+    await factory.get();
+    const newest = part => observed.calls[part].at(-1).made, guard = newest('createApprovalGuard'), walletFor = newest('createWalletFor'), { journal, lane } = await newest('createKeystoreWalletActions'), { service, readers } = newest('buildPurchaseService');
+    const attempt = async (use, work) => { let made; refusals[use] = await codeOf(async () => made = await work()); return made; };
+    const write = { purchaseId: id, operationId: id, approval: 1, kind: 'anchor-create' }, whole = { ...write, content, originalRequest, material: { createPreimage: originalRequest.params[0].transaction.content.data[1], feeCeilingOs } };
+
+    await attempt('submit', () => service.agreementSubmit({ operationId: id, token: readers.token(id) }));
+    await journal.withLock(async owner => {
+      const registration = name === DROPPED ? lane.registerStep(owner, { operationId: id, purchaseId: id, stages: ['anchor'] }) : null;
+      const given = { purchaseId: id, operationId: id, deadlineAt: end, approval: 1, stillCovers: stage => registration?.stillCovers(stage) };
+      const step = await attempt('begin', () => guard.beginStep(owner, given));
+      await attempt('claim', () => guard.claimPreparedWrite(owner, write));
+      await attempt('record', () => guard.recordPreparedWrite(owner, whole));
+      await attempt('refresh', () => guard.refreshPreparedWrite(owner, whole));
+      const wallet = await attempt('wallet', () => walletFor(owner, { ...given, priceOs: 1n, stages: ['anchor'] }));
+      if (wallet) {
+        const preview = await attempt('preview', () => wallet.preparePaidWrite(originalRequest, { feeCeilingOs }));
+        // The wallet step of a Start, as the purchase itself uses it.
+        const { anchorPermit } = observed.calls.createBuyerAdapter.at(-1).args[0], { preparePaidWrite, authorizePaidWrite } = wallet, members = { preparePaidWrite, authorizePaidWrite, feeCeilingOs };
+        await anchorPermit.withStep({ owner, purchaseId: id, operationId: id, approval: 1, stage: 'anchor', wallet, guard, readOperation: () => readers.operation(id), readCharge: async () => content.content.debit.totalOs }, async step => {
+          assert.equal(await codeOf(() => step.runPass(1, () => anchorPermit.obtainPaidWritePermit(originalRequest, members))), 'anchor_content_approval_required');
+          step.arm({ prepared: preview.prepared, content: preview.content });
+          await attempt('step', () => step.runPass(2, () => anchorPermit.obtainPaidWritePermit(originalRequest, members)));
+        });
+        assert.deepEqual(w.effects(), effects);
+        // The wallet alone, one check further in.
+        await wallet.runStep(async () => {
+          const paidApproval = await attempt('permit', () => wallet.authorizePaidWrite(preview.prepared, preview.content));
+          await attempt('signature', () => wallet.request(originalRequest, { paidApproval }));
+          await attempt('bare', () => wallet.request(originalRequest));
+        });
+        await wallet.close();
+      }
+      step?.end();
+      registration?.release();
+    });
+    await factory.close();
+    assert.deepEqual(refusals, REFUSALS[name][Number(isBack)]);
+    // The page of the killed process is gone with it.
+    assert.equal((await settle(press(first.links.at(-1), 'approve'))).error?.cause?.code, 'ECONNREFUSED');
+    // Before the last check the wallet reads the node twice, and signs its own login for each read. It signs nothing of the order record.
+    assert.deepEqual([w.links, w.effects(), savedOf(p)], [[], { ...effects, messages: refusals.signature ? 2 : 0 }, saved]);
+  });
+}
+
+const refusalOf = ({ isError = false, structuredContent: { code } }) => ({ isError, code });
+test('while the process of the approved record is only paused, no other one drops or frees it, and its own late claim is refused', async t => {
+  const run = startProcess(PAUSED);
+  t.after(() => run.child.kill('SIGKILL'));
+  await Promise.race([once(run.child.stdout, 'data'), run.ended.then(ending => assert.fail(`${ending} ${run.log()}`))]);
+  const p = await openWorld(t, run.saved()), { w, id } = p, saved = savedOf(p);
+  p.passEnd();
+  const call = await w.serverTools();
+  for (const ask of [p.nextOrder, { purchaseId: id }]) assert.deepEqual(refusalOf(await call('dacs_buy', ask)), { isError: true, code: 'journal_locked' });
+  // Also when somebody takes its lock file away too early: the client's own lock of the wallet is still held by the living process.
+  rmSync(lockOf(p.w));
+  const { structuredContent: next } = await call('dacs_buy', p.nextOrder);
+  assert.deepEqual([next.status, next.outcome.code], ['agreement_pending', 'buyer_operation_refused']);
+  await call('dacs_buy', { purchaseId: id });
+  await w.closeServer();
+  assert.deepEqual(savedOf(p), saved);
+  assert.deepEqual([w.sigs.transactions, w.node.confirms, w.node.broadcasts], [0, 0, 0]);
+
+  // The time of the paused process has not moved on, so for it the purchase is still open.
+  run.child.kill('SIGCONT');
+  assert.equal(await run.ended, 0, run.log());
+  const { isError, answer, effects, links } = run.saved(), { amounts, journal, client } = savedOf(p);
+  assert.deepEqual([isError, answer.status, links.length, effects.transactions, effects.confirms, effects.broadcasts], [false, 'agreement_pending', 2, 0, 0, 0]);
+  assert.match(JSON.stringify(answer.outcome.code), /purchase_lane_owner_required/);
+  assert.deepEqual([amounts, journal, client.protocol.walletAnchorClaimed], [saved.amounts, saved.journal, undefined]);
+});
+
+for (const [when, isPageOpen] of [['its page is open', true], ['the claim is next', false]]) test(`in the same process, an order record whose time ends while ${when} is not sent, and both amounts are freed once`, async t => {
+  const realNow = performance.now.bind(performance);
+  let shift = 0, saved = null, late = null, p = null;
+  t.mock.method(performance, 'now', () => realNow() + shift);
+  const passEnd = () => {
+    p = { w, id: Object.keys(journalFile(w).approvals)[0] };
+    saved = savedOf(p);
+    shift += Date.parse(saved.client.expires_at) - w.clock.now() + 1;
+  };
+  if (!isPageOpen) {
+    t.after(() => { delete observed.change.createApprovalGuard; });
+    observed.change.createApprovalGuard = (real, given) => { const guard = real(given); return Object.freeze({ ...guard, claimPreparedWrite(...args) { passEnd(); return guard.claimPreparedWrite(...args); } }); };
+  }
+  const w = await createFactoryWorld(t, { async answer({ number, link }) {
+    if (!isPageOpen || number !== 2) return 'approve';
+    passEnd();
+    const answered = await press(link, 'approve');
+    late = [answered.status, await answered.text()];
+    return 'none';
+  } });
+  const call = await w.serverTools(), { structuredContent: { purchaseId, status } } = await call('dacs_buy', w.request);
+  await Promise.allSettled(w.visits);
+  assert.deepEqual([purchaseId, status, late], [p.id, 'expired', isPageOpen ? [404, 'Approval expired; run prepare again'] : null]);
+  assert.equal(saved.journal.slots['1:anchor-create']?.writeState, isPageOpen ? undefined : 'approved');
+  assertFreedOnce(p, saved);
+  const freed = savedOf(p);
+  assert.equal(freed.client.protocol.walletAnchor, null);
+  assert.equal((await settle(press(w.links[1], 'approve'))).error?.cause?.code, 'ECONNREFUSED');
+  for (const ask of Object.values(QUESTIONS)) await call(...ask(p));
+  await w.closeServer();
+  assert.deepEqual([savedOf(p), w.links.length, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [freed, 2, 0, 0, 0]);
+});
+
+const ID = 'a call with the ID', AGAIN = 'the same order again';
+for (const [title, name, asks] of [['the same order again frees both amounts of a dropped record once', DROPPED, [AGAIN]], ['calls at the same time free both amounts of a dropped record once', DROPPED, [ID, ID, AGAIN, ID, AGAIN]],
+  ['orders and calls after the release free nothing more', FREED, [AGAIN, ID, AGAIN, ID]]]) test(`${title}, and nothing is sent`, async t => {
+  const p = await openWorld(t, await filesOf(name)), { w } = p, saved = savedOf(p), effects = w.effects();
+  // Two servers over the same files take turns.
+  const servers = [await w.serverTools(), await w.serverTools()], answers = await Promise.all(asks.map((ask, n) => servers[n % 2](...QUESTIONS[ask](p))));
+  for (const server of servers) await server.close();
+  assert.deepEqual(answers.map(({ structuredContent: { purchaseId, status } }) => [purchaseId, status]), asks.map(() => [p.id, 'expired']));
+  if (name === DROPPED) assertFreedOnce(p, saved);
+  else assert.deepEqual(savedOf(p), saved);
+  assert.deepEqual([savedPurchase(w, p.id), w.links, w.effects()], [saved.client, [], effects]);
 });
