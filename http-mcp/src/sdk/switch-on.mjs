@@ -1067,10 +1067,11 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     }
     beforeAdmittedEffect = gate.beforeAdmittedEffect;
   }
-  // The gate is installed after this composition returns, so it is looked up at each call.
-  function admitEffect({ operationId, accountId, wallet, effect }) {
+  // The gate is installed after this composition returns, so it is looked up at each call. `plain` marks a recheck that ends no
+  // pause and attaches nothing, the only one that passes a new wallet link.
+  function admitEffect({ operationId, accountId, wallet, effect, plain = false }) {
     if (!beforeAdmittedEffect) throw new OperationError('recovery_gate_missing', 'purchase admission is not ready');
-    return beforeAdmittedEffect({ operationId, accountId, wallet, effect });
+    return beforeAdmittedEffect({ operationId, accountId, wallet, effect, ...(plain ? { plain } : {}) });
   }
   const tokens = new WeakMap();
   const off = createPurchasesOff();
@@ -1109,7 +1110,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     // Behind the hold, so a held server reserves nothing.
     if (name !== 'prepare') {
       if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
-      decision = admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
+      decision = admitEffect({ operationId: args.operationId, accountId, wallet, effect: name,
+        plain: name === 'protocolRecheck' && args.resume === undefined && args.resumeSuspensionId === undefined });
     }
     return { accountId, wallet, ...(name === 'cancel' && decision?.relinkCancel ? { relinkCancel: decision.relinkCancel } : {}) };
   }

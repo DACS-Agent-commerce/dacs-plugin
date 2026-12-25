@@ -3,6 +3,7 @@
 //
 // Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
+import { pageWallet } from './page-wallet.mjs';
 
 /** The refusal of a purchase action after a new link of the same wallet, and the one of a hold after a restart. */
 export const CHANGED = 'recovery_generation_changed', HELD = 'recovery_held';
@@ -35,6 +36,13 @@ export async function committedOrder(w, key, status) {
   await w.sendFetched(order.fetched, order.content);
   w.saveCommitment(order, status);
   return order;
+}
+/** A purchase that the page's wallet `p` paid and whose payment is verified, with the seller's commitment saved: `{ p, order, hash }`. */
+export async function paidOrder(w) {
+  const order = await w.handedOut('first'), p = await pageWallet(w), answer = await p.pay(order);
+  assert.equal((await p.report(order, answer)).status, 'settled_verified');
+  w.saveCommitment(order, 'settled_verified', { nativePaymentLaneIssued: true });
+  return { p, order, hash: answer.data.hash };
 }
 /** Links the wallet again, with a restart `after` or `before` that when named. Returns the code a refused action then gives. */
 export async function newLink(w, restart) {

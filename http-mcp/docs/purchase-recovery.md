@@ -76,7 +76,14 @@ held purchase, and every other action refuses with `recovery_generation_changed`
   the purchase, in the tick in which the client saves the end (`src/sdk/unissued-purchase.mjs`). In between, the open
   mark of a payment handout is closed, as in every cancel that goes to the client, so a handout that is still on its
   way gets no grant.
-- the check of the delivery (`protocol/recheck`) of a paid purchase, whose payment is verified.
+- the plain check of the delivery (`protocol/recheck` without `resume`) of a paid purchase, whose payment is verified.
+
+A resume (`resume: true`, with or without a suspension id) and an attach (`verifyDeal` with `attachOnly`, which the page's
+automatic check and the delivery start after a restart use) are refused like every other action. They change nothing, and a
+saved pause stays. The plain check waits for a saved pause as always, so a paused purchase under a new link is only read. On a
+held purchase an attach goes to the passive reader instead of the gate: it reads the payment, writes and sends nothing and ends
+no pause. When the readback after a restart ends the hold of a purchase whose wallet was linked again since, it leaves the
+delivery to the plain check of the page and logs the refusal once, at level info.
 
 Neither changes the recovery row or a hold. A purchase whose payment was handed out stays as it is and is only read.
 

@@ -401,15 +401,19 @@ async function assembleApp(options, cleanup) {
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
     if (sdk?.restartParts) {
+      // After a new link of the wallet only the plain check of the page goes on with the delivery, so that refusal is no warning.
       const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
-        .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
-      restartCheck = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
+        .catch((error) => logger[error?.code === 'recovery_generation_changed' ? 'info' : 'warn']('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
+      const check = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
         paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
         stopped: (id) => {
           if (!stopGuard.stoppedNow()) return false;
           stopGuard.commitObservation({ operationId: id, route: 'restart-readback', cause: 'stopped' });
           return true;
         } });
+      // A resume under a new link reads nothing back here, so it goes on to the recovery gate, which decides it.
+      const { linkCurrent } = createRecoveryRows({ db, now });
+      restartCheck = { ...check, recheck: (operation, options) => (options?.resume && !linkCurrent(operation.id, accounts) ? null : check.recheck(operation, options)) };
       cleanup.closeRestartSource = () => restartCheck.close();
     }
     const createDelivery = intents ? delivery : null;

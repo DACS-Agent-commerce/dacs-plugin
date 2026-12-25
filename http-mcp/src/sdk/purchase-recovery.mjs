@@ -145,8 +145,9 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
  * Returns an admission callback that refuses startup holds and otherwise reads both reserved ids. A held purchase with a
  * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true. After a new link of the same
  * wallet the descriptor's `relinkDecision(args)` may answer for a `cancel` with an object, which the gate returns, and its
- * `mayRecheckRelinked(args)` lets the `protocolRecheck` of a paid purchase pass, each also after a restart. Neither reserves
- * anything.
+ * `mayRecheckRelinked(args)` lets the `protocolRecheck` of a paid purchase pass when `plain` is true, each also after a restart.
+ * Neither reserves anything. A `protocolRecheck` that resumes or attaches comes without `plain` and is decided like every other
+ * effect.
  */
 export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
   return args => {
@@ -156,7 +157,7 @@ export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
       const decision = descriptor.relinkDecision?.(args);
       if (decision) return decision;
     }
-    if (args?.effect === 'protocolRecheck' && descriptor.mayRecheckRelinked?.(args) === true) return undefined;
+    if (args?.effect === 'protocolRecheck' && args.plain === true && descriptor.mayRecheckRelinked?.(args) === true) return undefined;
     if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) throw new OperationError('recovery_held', RESTART_HELD_TEXT, { cause });
     return descriptor.reserveEffectIds(args);
   };
