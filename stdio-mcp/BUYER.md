@@ -169,6 +169,10 @@ with the reason `listing_read_unavailable`. When it already gives no answer whil
 check is being set up, the call answers `buyer_operation_refused`. Ask again later in
 both cases.
 
+What `dacs_get_listing` shows is never a permission to buy: `dacs_buy` reads and checks
+the Listing again itself. Starting the server, showing a Listing and reading a status
+open no wallet and write no purchase records.
+
 ## Two approvals
 
 `dacs_buy` takes `listingId`, `version`, `seller`, and an optional boolean

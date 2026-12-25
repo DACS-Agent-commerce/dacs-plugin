@@ -1,12 +1,16 @@
 // Watches the client's keystore entry as the step wallet calls it. The real one runs. Import this before the step wallet.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { registerHooks } from 'node:module';
+
+const scope = new AsyncLocalStorage();
 
 /**
  * `calls` has the options of each opening, `compositions` what the client answered, `passes` the options of each effect pass and `closed` each
  * session that finished closing. A test may set `opened()` and `closing()`, which are awaited once the client has opened and before a session closes,
- * and `asking(phase)`, which runs right before a pass asks its authority for the signature or a send.
+ * and `asking(phase)`, which runs right before a pass asks its authority for the signature or a send. `running` is the number of the pass in
+ * whose work the caller is, counted in `passes`, or 0 for a caller outside of that work or after its end. `view(view, options)` may give back another wallet view for one that `walletFactory(options)` made.
  */
-export const entry = { calls: [], compositions: [], passes: [], closed: [], opened: null, closing: null, asking: null, wallet: null };
+export const entry = { calls: [], compositions: [], passes: [], closed: [], get running() { const pass = scope.getStore(); return pass?.isLive ? pass.number : 0; }, opened: null, closing: null, asking: null, wallet: null, view: null };
 
 /** Calls the client's entry and answers its own composition, with the same wallet object, around which passes and closes are noted. */
 export async function observed(open, options) {
@@ -16,6 +20,11 @@ export async function observed(open, options) {
   await entry.opened?.();
   return Object.freeze({ ...composition,
     wallet: entry.wallet ? entry.wallet(composition.wallet) : composition.wallet,
+    walletFactory(options) { const view = composition.walletFactory(options); return entry.view ? entry.view(view, options) : view; },
+    runInEffectPass(pass, work) {
+      const own = { number: entry.passes.length, isLive: true };
+      return composition.runInEffectPass(pass, () => scope.run(own, async () => { try { return await work(); } finally { own.isLive = false; } }));
+    },
     effectPass(pass) {
       entry.passes.push(pass);
       return composition.effectPass({ ...pass, refreshAuthority(asked) { entry.asking?.(asked.phase); return pass.refreshAuthority(asked); } });
