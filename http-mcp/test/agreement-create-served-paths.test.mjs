@@ -38,12 +38,13 @@ function handOut(d, p) {
   const { terms, termsHash } = ops.get(d.accountId, id), { payee } = terms.seller, { amountOs } = terms.price, nonceFence = d.node.nonce, expectedNonce = nonceFence + 1;
   const payload = buildNativeTransferPayload({ from: d.address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: d.h.config.demAmountEncoding });
   const { challengeId } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: d.address, accountId: d.accountId, binding: { operation: id } });
+  const proof = signedAdmission.preparePaymentGrant({ operationId: id });
   const relay = transaction(db, () => {
     db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, d.address, termsHash, 'TEST', new Date().toISOString());
     const { payloadHash } = coordinates.save({ operationId: id, kind: 'dem-transfer', network: terms.network, from: d.address, nonceFence, expectedNonce, target: payee, amountOs, payload });
     ops.transition(id, 'agreement_pending', 'payment_handoff', { data: { nonceFence, expectedNonce, payloadHash } });
     const minted = relayAccess.mint({ operationId: id, phases: RELAY_PHASES });
-    signedAdmission.grantPayment({ operationId: id, relay: minted });
+    signedAdmission.grantPayment({ operationId: id, relay: minted, proof });
     return minted;
   });
   return async (session) => {

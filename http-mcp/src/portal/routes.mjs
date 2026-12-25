@@ -465,7 +465,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',recheckWork),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
     // Both routes can join the same poll. Check this caller before showing even a retained result.
     purchases.portalOperation(operation.id, req.body?.token);
-    return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000}});
+    const unsent = notSent(polled.result.operation);
+    return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000},...unsent});
   }));
   // Ends a purchase and answers what that did, as the page shows it; nothing when it changed nothing worth telling.
   const endBy = async ({ accountId, id: operationId }, why) => {
@@ -750,7 +751,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // The client still works on the click's call, so it took it, except for a purchase that is held for readback.
     if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) resume?.taken();
     purchases.portalOperation(id(req), token(req));
-    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
+    const unsent = notSent(polled.result.operation);
+    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result),...unsent});
   }));
 
   // ---- identity add/remove (offline candidate; held unless fixture-only) ----

@@ -1,5 +1,5 @@
-// Keeps, per purchase, the claimed Agreement request with its journal and relay capabilities until the anchored Agreement was
-// read back. The record stays in this browser's own database; URLs and logs never hold any part of it.
+// Keeps, per purchase, the claimed Agreement request with its journal and relay capabilities. Nothing removes it yet: `remove` is
+// for the step that reads the anchored Agreement back. The record stays in this browser's own database; URLs and logs never hold any part of it.
 import { utf8Length } from './embedded-wallet/canonical-value.mjs';
 
 export const CREATE_DESCRIPTOR_DB_NAME = 'dacs-create-descriptors-v1';

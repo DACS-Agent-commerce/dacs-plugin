@@ -44,7 +44,7 @@ test('a payment handed off without signed admission is never answered as not sen
   assert.deepEqual([admitted(), shown(report), await read(w, order)], [false, 'absent', 'absent']);
   assert.equal(w.events(order, 'wallet_error').length, 1);
   await restart(true);
-  assert.deepEqual([admitted(), w.laneOfApp(order)], [true, 'unsigned'], 'the reader alone cannot tell');
+  assert.deepEqual([admitted(), w.laneOfApp(order)], [true, 'unknown'], 'nothing saved tells who got this payment');
   assert.ok(['payment_handoff', 'payment_uncertain'].includes(w.status(order)), w.status(order));
   assert.equal(await read(w, order), 'absent');
 });
@@ -56,6 +56,27 @@ test('once the relay took a signed step the answers never say that the payment w
     const report = await w.report(order, 'user_rejected');
     assert.deepEqual([report.status, shown(report), await read(w, order)], ['payment_uncertain', 'absent', 'absent']);
   });
+});
+
+test('a handoff that was marked and never got its grant is not answered as not sent, although the lane is unsigned', async (t) => {
+  const w = await declinedPaymentWorld(t), order = await w.handedOut('first');
+  await w.pay(order, DECLINED);
+  assert.equal(shown(await w.report(order, 'user_rejected')), true);
+  w.h.app.db.exec("DELETE FROM signed_relay_grants WHERE kind = 'pay'");
+  assert.deepEqual([w.laneOfApp(order), await read(w, order)], ['unsigned', 'absent']);
+});
+
+test('each re-check answers the member as the read of the purchase does', async (t) => {
+  const w = await declinedPaymentWorld(t, { settings: { portalAutoAdvance: 'on' } }), order = await w.handedOut('first');
+  const recheck = async (route) => {
+    const { status, body } = await postJson(w.h, `/portal/api/purchase/${order.id}/${route}`, { token: order.token });
+    assert.equal(status, 200, JSON.stringify(body));
+    return shown(body);
+  };
+  await w.pay(order, DECLINED);
+  for (const route of ['protocol/recheck', 'auto/recheck']) assert.equal(await recheck(route), 'absent', `${route} before a report`);
+  await w.report(order, 'user_rejected');
+  for (const route of ['protocol/recheck', 'auto/recheck']) assert.deepEqual([await recheck(route), await read(w, order)], [true, true], route);
 });
 
 test('a reported hash that the client does not know keeps the member away', async (t) => {

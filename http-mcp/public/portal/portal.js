@@ -1056,7 +1056,7 @@ async function purchaseFlow(id) {
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (keptPayment && (note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
     const noteAt = nodes.length;
-    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : 'Nothing was paid. The payment was refused before it was sent, and it will not be sent later.'));
+    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : `Nothing was paid. The payment was refused before it was sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: ${id}.`));
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
     // asked for, or that is proven not sent, is not unknown and offers it only while paused.
     const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
