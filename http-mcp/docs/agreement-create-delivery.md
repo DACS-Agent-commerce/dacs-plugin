@@ -109,24 +109,43 @@ the transaction absent. A history opens with `signed`, or with `signing-started`
 `signed` of the same pass. One that holds only `signing-started` comes with a null hash and
 stays pending too. For a never-signed request send a null hash and empty
 history. With no browser stage, pass or stored wallet result, the app reads the
-wallet nonce on the retained request's pinned testnet. Any stored wallet result,
+request's own chain. Any stored wallet result,
 missing recorder or unreadable journal refuses retirement with `readback_only`
 and writes no event; if the result lock cannot be taken in time, the route
-answers `journal_locked` (503). Only a nonce above the planned value closes
-the delivery. A failed read leaves it pending. Retry the same request to check again.
+answers `journal_locked` (503). Two things read from the chain close the delivery, and
+only both together: an included transaction with the request's account number that the
+wallet's own key signed and that is not the request, and the request's address read as
+empty at that transaction's block or a later one. The transaction may be of any kind.
+A higher account number alone, an empty address without a block, and a read that fails,
+is partial or lags behind leave it pending. With purchases off there is no reader for
+this and every request stays pending.
+
+The saved `retired` names the transaction's hash and block and the block of the address
+read. It is written in one transaction with the end of the purchase, `expired` once its
+time is over and `cancelled` before, and frees what every other end frees. A `retired`
+without the whole of this counts as pending. A purchase that ended this way never comes
+back, and a record of its request that lands later leads to no payment.
+
+The server also tries this by itself, without the journal capability and without a new
+signature: when the buyer says No on the purchase's page or checks it again, and when the
+same wallet prepares its next purchase. It then reads its own records first and tries
+nothing while one names a signature: a relay lease that was given or can still come, a
+stored browser stage, pass or wallet result, a started retirement, or signed bytes in the
+wallet journal. One try of a purchase runs at a time, and the pause before the next one
+grows from two seconds to one minute. Under the stop file nothing is read or saved.
 
 The response gives `retirement.state`. Retirement is refused with `readback_only`
 when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
 the signed relay lane is `signed` or cannot be read, also with purchases off. One signed
 lane is closed all the same: the relay admitted only its bind and gave no signature lease,
-the purchase is withdrawn or closed, so that no lease can follow, the hash is null, the
-history is empty or holds only `signing-started`, and the wallet nonce is above the planned
-value. The lane, the purchase and the lease are read in the transaction that saves
+the purchase is withdrawn, closed or out of time, so that no lease can follow, the hash is null, the
+history is empty or holds only `signing-started`, and the chain proves the request spent as
+above. The lane, the purchase and the lease are read in the transaction that saves
 `retired`. While one of these is missing the refusal stays and nothing is saved. No route
 writes a `result` event: `/result` reports go to the client journal, where the retire
 route reads them before it asks for the retirement. Both `pending-retirement` and
 `retired` block effect authority (new browser stages, recovery passes, signed relay
 grants, admissions, leases and sends). Reads and result reports remain available.
-A retry after `retired` returns that state without another nonce read or result check,
+A retry after `retired` returns that state without another chain read or result check,
 even after a late result report.
 The client wallet fence remains. A new CREATE on that wallet can still be refused.

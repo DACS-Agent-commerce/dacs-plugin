@@ -113,6 +113,16 @@ export function retainedRetirementBinding(row) {
   } catch { return null; }
 }
 
+// Whether `proofs` name the included transaction that used the account number of the request in `row`, its block, and a block from
+// there on at which the request's address was read as empty.
+function provesSpent(proofs, row) {
+  try {
+    const { nonce: { planned, transaction }, absence } = proofs, { content } = JSON.parse(Buffer.from(row.request_bytes).toString('utf8')).transaction;
+    return planned === content.nonce && typeof content.to === 'string' && absence.storageAddress === content.to && validHash(transaction.hash)
+      && [transaction.blockNumber, absence.blockNumber].every(block => Number.isSafeInteger(block) && block >= 0) && absence.blockNumber >= transaction.blockNumber;
+  } catch { return false; }
+}
+
 /**
  * Creates the synchronous app store and the client's immediate wallet handoff. Store errors propagate. `signedLane` is
  * the signed relay's lane reader; without one the call throws TypeError. A recovery pass on a lane it reports signed is refused.
@@ -179,10 +189,27 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   }
   // Whether the signed CREATE lane has no signature lease: after a withdrawal the relay refuses its every later step. False when unreadable.
   function onlyBound(operationId) { try { return Boolean(unleased.get(operationId)); } catch { return false; } }
-  // Whether the relay admitted only the bind of the CREATE lane and can give no lease any more: the purchase is withdrawn or closed.
+  // Whether the relay admitted only the bind of the CREATE lane and can give no lease any more: the purchase is withdrawn, closed or
+  // out of time, and no grant outlives it.
   function neverLeased(operationId) {
     const operation = purchase.get(operationId);
-    return Boolean(operation) && signedCreate(operationId).provenSigned && onlyBound(operationId) && (isWithdrawn(operation) || closed(operation));
+    return Boolean(operation) && signedCreate(operationId).provenSigned && onlyBound(operationId)
+      && (isWithdrawn(operation) || closed(operation) || Date.parse(operation.expires_at) <= now());
+  }
+  /**
+   * The saved request of a purchase that a wallet fetched while no record here names a signature: `{ row, jobId, request, wallet }`, or
+   * null. A lease that was given or can still come, a browser stage, a result, a pass, a started retirement, a hold, a closed gate
+   * and a record that cannot be read each answer null, and so does a request that is retired.
+   */
+  function unsignedRequest(operationId) {
+    try {
+      const row = stored.get(operationId), operation = purchase.get(operationId), retained = row ? events(row.delivery_id) : [];
+      if (row?.state !== 'claimed' || gate() || gates.recoveryHeld?.(operationId) || !releaseRecord({ accountId: operation.account_id, operationId }).complete
+        || JSON.parse(operation.state).protocol?.agreement || provesSpent(latestRetirement(retained)?.proofs, row)
+        || retained.some(({ kind }) => kind !== 'retirement') || retirementStarted(retained)
+        || (signedCreate(operationId).mayBeSigned && !neverLeased(operationId))) return null;
+      return { row, jobId: operation.job_id, request: JSON.parse(Buffer.from(row.request_bytes).toString('utf8')), wallet: row.wallet };
+    } catch { return null; }
   }
   function effectAuthority(operationId) {
     const refusal = gate();
@@ -293,10 +320,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   }
 
   function forOperation(operationId) {
-    const delivery = view(stored.get(operationId));
+    const row = stored.get(operationId), delivery = view(row);
     if (!delivery) return null;
-    const state = latestRetirement(events(delivery.id))?.state;
-    return { ...delivery, retirement: state === 'pending' ? 'pending-retirement' : state === 'retired' ? state : null };
+    const retained = events(delivery.id);
+    // A mark that does not name its whole proof counts as pending.
+    return { ...delivery, retirement: provesSpent(latestRetirement(retained)?.proofs, row) ? 'retired' : retirementBlocks(retained) ? 'pending-retirement' : null };
   }
 
   // The client's `readAgreementDelivery`: `delivery` is null only when the store was read and holds no request for the purchase.
@@ -352,6 +380,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (!gates.endPurchase || !isWithdrawn(operation) || operation.status !== 'agreement_pending' || wasFetched(operationId) || gate() || gates.recoveryHeld?.(operationId)) return false;
     return (await gates.endPurchase({ accountId: operation.account_id, operationId, why: 'withdrawn' })).ended.state === 'ended';
   }
+  // Ends a purchase whose fetched request is proven spent, and frees its wallet. A refusal or a failure leaves it as it is.
+  async function endFetched(operationId) {
+    if (!gates.endPurchase || !unsignedRequest(operationId)) return false;
+    try { return (await gates.endPurchase({ accountId: purchase.get(operationId).account_id, operationId, why: 'fetched' })).ended.state === 'ended'; } catch { return false; }
+  }
   // Whether `earlier`, which never rejects, is over within the limit of a wait.
   const isOver = earlier => new Promise(resolve => {
     const timer = setTimeout(resolve, askWaitMs, false);
@@ -365,8 +398,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   }
   /**
    * Resolves `ask()`, the client's own step for the purchase, or `readBack()` while its request is with the wallet or once a
-   * withdrawal ended it. The calls for one purchase run in the order they came, and each decides from what the one before it
-   * saved, whether that one failed or not. No wallet fetches the request before the last of them is over. `check()` throws what
+   * withdrawal or the proof of a spent request ended it. The calls for one purchase run in the order they came, and each decides
+   * from what the one before it saved, whether that one failed or not. No wallet fetches the request before the last of them is over. `check()` throws what
    * refuses the call: it runs after the wait, before anything ends, and again right before the client is asked. A call that waited
    * longer than the limit is refused and changes nothing, and the calls after it go on waiting for the ones before it.
    */
@@ -381,7 +414,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       }
       check();
       if (earlier) requireStillOpen(operationId);
-      if (await endWithdrawn(operationId) || awaitsFetch(operationId) || await fetchedUnproven(operationId, journal)) return await readBack();
+      if (await endWithdrawn(operationId) || await endFetched(operationId) || awaitsFetch(operationId) || await fetchedUnproven(operationId, journal)) return await readBack();
       check();
       return await ask();
     } finally { asking.delete(call); call.resolve(left); }
@@ -394,7 +427,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     return complete && (delivery === null || delivery.state === 'issued');
   }
 
-  function retire({ operationId, hash, history, lane, nonceProof }) {
+  /**
+   * Saves that the fetched request can never be included, and the end of its purchase, in one transaction. `proof` is the answer of
+   * `proveRequestSpent`; without the whole of it, under a stop, or while the purchase cannot end unpaid, the request stays pending.
+   */
+  function retire({ operationId, hash, history, lane, proof }) {
     return transaction(db, () => {
       const row = stored.get(operationId);
       if (row?.state !== 'claimed') fail('not_found');
@@ -403,11 +440,10 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       if (!historyShapeValid(history)) fail('history_invalid');
       const retained = events(row.delivery_id), latest = latestRetirement(retained);
       // A concurrent request can finish while this one waits for the node.
-      if (latest?.state === 'retired') return { state: 'retired' };
-      const { planned } = binding;
-      const nonceUsed = nonceProof?.planned === planned && Number.isSafeInteger(nonceProof.observed) && nonceProof.observed > planned;
-      // A signed lane passes only without a signature: its lease never came and cannot come, and the planned nonce is used.
-      const unsigned = nonceUsed && hash === null && (history.length === 0 || onlySigningStarted(history)) && neverLeased(operationId);
+      if (provesSpent(latest?.proofs, row)) return { state: 'retired' };
+      const { planned } = binding, proven = !gates.stopped() && provesSpent(proof, row);
+      // A signed lane passes only without a signature: its lease never came and cannot come, and the request is proven spent.
+      const unsigned = proven && hash === null && (history.length === 0 || onlySigningStarted(history)) && neverLeased(operationId);
       if (!unsigned && signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');
       if (retained.some(({ kind, body }) => kind === 'result' || (kind === 'browser-stage' && body.stage === 'broadcast-accepted'))
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
@@ -418,10 +454,12 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
 
       const pending = { state: 'pending', hash, lane, nonce: planned, historyDigest: sha256Hex(canonicalize(history)) };
       if (latest?.state !== 'pending' || canonicalize(latest) !== canonicalize(pending)) append(row.delivery_id, 'retirement', pending);
-      // A signed request also needs proof of absence, which the public reader cannot supply.
-      if (hash !== null || (history.length && !unsigned) || !nonceUsed) return { state: 'pending-retirement' };
-      append(row.delivery_id, 'retirement', { state: 'retired', hash: null,
-        proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned, observed: nonceProof.observed } } });
+      // A named signature stays pending: this proof is only for a request that no record says was signed.
+      if (hash !== null || (history.length && !unsigned) || !proven
+        || gates.endRetired?.({ accountId: row.account_id, operationId }) !== true) return { state: 'pending-retirement' };
+      const { nonce: { transaction: { hash: usedBy, blockNumber } }, absence } = proof;
+      append(row.delivery_id, 'retirement', { state: 'retired', hash: null, proofs: { lane: { browserStages: 0 },
+        nonce: { planned, transaction: { hash: usedBy, blockNumber } }, absence: { storageAddress: absence.storageAddress, blockNumber: absence.blockNumber } } });
       return { state: 'retired' };
     });
   }
@@ -461,7 +499,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
+    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, unsignedRequest, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

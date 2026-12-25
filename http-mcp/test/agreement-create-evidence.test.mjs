@@ -16,6 +16,7 @@ const { opsHealth } = await import('../src/ops/health.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
+const { spentProof } = await import('./helpers/spent-proof.mjs');
 const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, openStopGuard, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
@@ -686,7 +687,8 @@ test("the largest supported Agreement record, with a long schemaUrl and worst-ca
 
 const neverSigned = { token: 'purchase', hash: null, history: [] };
 const signed = { ...neverSigned, hash: SIGNED_HASH, history: signedHistory };
-const observed = nonce => ({ status: 'observed', nonce });
+// The whole proof for the saved request of the world that reads it.
+const SPENT = 'spent';
 const unavailable = { status: 'unavailable' };
 const retirement = state => ({ status: 200, retirement: { state } });
 const pendingRetirement = retirement('pending-retirement'), retired = retirement('retired');
@@ -713,7 +715,7 @@ async function retirementWorld(t, answers = [], options = {}) {
       ? createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal })
       : typeof options.recorder === 'function' ? options.recorder(journal) : options.recorder;
     const routerJournal = options.routerJournal ? options.routerJournal(journal) : journal;
-    origin = await mountEvidence(t, { delivery, accounts, journal: routerJournal, recorder, now: clock.now, readRetirementNonce: spy,
+    origin = await mountEvidence(t, { delivery, accounts, journal: routerJournal, recorder, now: clock.now, readRequestProof: spy && (async id => { const answer = await spy(id); return answer === SPENT ? spentProof(w.db, id) : answer; }),
       readPurchase: (id, token) => token === seed.token ? { ...purchases.portalOperation(id, token), kind: 'purchase' } : null });
   }
   await mount();
@@ -735,7 +737,7 @@ async function retirementWorld(t, answers = [], options = {}) {
   const { contentHash, envelopeHash, logicalAddress } = w.request;
   const record = { lane, nonce, hash: SIGNED_HASH, stage: 'broadcast-started', signedTransaction: { hash: SIGNED_HASH },
     approved: { contentHash, envelopeHash, logicalAddress, nonce } };
-  return { ...seed, jobId, journalPath: path, spy, get reads() { return reads; }, get db() { return w.db; }, unchanged,
+  return { ...seed, operationId, jobId, journalPath: path, spy, get reads() { return reads; }, get db() { return w.db; }, unchanged,
     retire: (body = neverSigned, header) => send('retire', body, header),
     result: (fields = {}) => send('result', { token: seed.token, hash: SIGNED_HASH, nonce, state: 'submitted', ...fields }),
     events: () => w.delivery.events(deliveryId).map(({ seq, kind, body }) => ({ seq, kind, body })),
@@ -769,25 +771,25 @@ function expectedEvents(w, state, { hash, history } = neverSigned) {
   const events = [{ seq: 1, kind: 'retirement', body: { state: 'pending', lane: w.lane, nonce: w.planned, hash,
     historyDigest: hashOf(canonicalize(history)) } }];
   if (state === 'retired') events.push({ seq: 2, kind: 'retirement', body: { state, hash: null,
-    proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned: w.planned, observed: w.planned + 1 } } } });
+    proofs: { lane: { browserStages: 0 }, ...spentProof(w.db, w.operationId) } } });
   return events;
 }
 
 test('a never-dispatched CREATE is kept as a durable pending retirement, released only after the exact lane, absence and nonce proofs, retried without any signature, and a history with a possible dispatch is refused readback_only', async t => {
-  const s = await retirementWorld(t, [observed(8)]);
+  const s = await retirementWorld(t, [SPENT]);
   for (let i = 0; i < 2; i++) {
     assert.deepEqual(await s.retire(signed), pendingRetirement);
     assert.deepEqual(s.events(), expectedEvents(s, 'pending', signed));
     assert.deepEqual(s.spy.calls, []);
   }
-  for (const [answers, answer] of [[null, pendingRetirement], [[observed(7)], pendingRetirement], [[observed(8)], retired]]) {
+  for (const [answers, answer] of [[null, pendingRetirement], [[null], pendingRetirement], [[SPENT], retired]]) {
     const w = await retirementWorld(t, answers);
     assert.deepEqual(await w.retire(), answer);
-    if (answers) assert.deepEqual(w.spy.calls, [{ network: 'testnet', chainIdentity: 'c1'.repeat(32), wallet: w.wallet }]);
+    if (answers) assert.deepEqual(w.spy.calls, [w.operationId]);
     await refused(w.put(), 'evidence_conflict');
     assert.deepEqual(await w.get(), { status: 200, record: null });
     const pass = await w.pass();
-    assert.deepEqual([pass.status, pass.body.error, pass.body.relayAccess], [409, 'readback_only', undefined]);
+    assert.deepEqual([pass.status, pass.body.error, pass.body.relayAccess], [409, answer === retired ? 'closed' : 'readback_only', undefined]);
     assert.deepEqual(w.events(), expectedEvents(w, answer.retirement.state));
   }
   const w = await retirementWorld(t);
@@ -825,8 +827,8 @@ function heldRead() {
 }
 
 test('a retire request after retirement answers retired from the stored event and appends nothing, whether its nonce proof holds, is unavailable or completes after another request retired the delivery', async t => {
-  for (const retry of [observed(9), unavailable]) {
-    const w = await retirementWorld(t, [observed(8), retry]);
+  for (const retry of [SPENT, unavailable]) {
+    const w = await retirementWorld(t, [SPENT, retry]);
     assert.deepEqual(await w.retire(), retired);
     await assertLatest(w, retired);
     assert.deepEqual(await w.retire(), retired);
@@ -835,7 +837,7 @@ test('a retire request after retirement answers retired from the stored event an
     assert.equal(w.spy.calls.length, 1);
     await assertLatest(w, retired);
   }
-  for (const [first, second] of [[unavailable, observed(8)], [observed(8), observed(8)], [unavailable, unavailable]]) {
+  for (const [first, second] of [[unavailable, SPENT], [SPENT, SPENT], [unavailable, unavailable]]) {
     const a = heldRead(), b = heldRead(), w = await retirementWorld(t, [a.read, b.read, unavailable]);
     const early = w.retire();
     await a.started;
@@ -857,13 +859,13 @@ test('a retire request after retirement answers retired from the stored event an
 test('a retire request whose history opens with signing-started is saved as pending without a nonce read, and stays pending when it is sent again', async t => {
   for (const body of [{ ...neverSigned, history: startedHistory }, { ...signed, history: openedHistory }]) {
     // The nonce would prove the transaction absent, which only a request that never started signing may use.
-    const w = await retirementWorld(t, [observed(8), observed(8)]);
+    const w = await retirementWorld(t, [SPENT, SPENT]);
     assert.deepEqual(await w.retire(body), pendingRetirement);
     assert.deepEqual(await w.retire(body), pendingRetirement);
     assert.deepEqual([w.spy.calls, w.events()], [[], expectedEvents(w, 'pending', body)]);
     assert.deepEqual([w.health(), (await w.view()).retirement], ['pending-retirement', 'pending-retirement']);
   }
-  const w = await retirementWorld(t, [observed(8)]);
+  const w = await retirementWorld(t, [SPENT]);
   for (const history of MISORDERED_HISTORIES) await refused(w.retire({ ...signed, history }), 'history_invalid');
   await refused(w.retire({ ...neverSigned, history: openedHistory }), 'invalid_request', 400);
   assert.deepEqual([w.spy.calls, w.events()], [[], []]);
@@ -871,7 +873,7 @@ test('a retire request whose history opens with signing-started is saved as pend
 
 test('an earlier retirement note that names a signature or non-empty history blocks a nonce proof and refuses readback_only, also during a read', async t => {
   for (const body of [{ ...neverSigned, history: startedHistory }, signed, { ...signed, history: openedHistory }]) {
-    const w = await retirementWorld(t, [observed(8)]);
+    const w = await retirementWorld(t, [SPENT]);
     assert.deepEqual(await w.retire(body), pendingRetirement);
     await refused(w.retire(), 'readback_only');
     if (body.hash !== null) {
@@ -886,14 +888,14 @@ test('an earlier retirement note that names a signature or non-empty history blo
     const empty = w.retire();
     await Promise.race([read.started, empty]);
     assert.deepEqual(await w.retire(body), pendingRetirement);
-    read.resolve(observed(8));
+    read.resolve(SPENT);
     await refused(empty, 'readback_only');
     assert.deepEqual(w.events(), expectedEvents(w, 'pending', body));
   }
 });
 
 test('a retire request with a malformed history, a null hash beside a history, an unusable retained request or the wrong authority is refused before any nonce read or write', async t => {
-  const w = await retirementWorld(t, [observed(8)]);
+  const w = await retirementWorld(t, [SPENT]);
   const held = { kind: 'signed-held', stage: 'dispatch', passId: 'approval' };
   const entry = signedHistory[0];
   for (const history of [[{ ...entry, seq: 2 }], [{ ...entry, kind: 'other' }], [{ ...held, seq: 1 }, { ...entry, seq: 2 }],
@@ -926,7 +928,7 @@ test('a retire request with a malformed history, a null hash beside a history, a
 });
 
 test("the purchase view reports a CREATE delivery's retirement as null, pending-retirement or retired from its latest retirement event, and keeps it after a restart", async t => {
-  const w = await retirementWorld(t, [observed(7), observed(8)]);
+  const w = await retirementWorld(t, [null, SPENT]);
   const delivery = await w.view();
   assert.deepEqual(Object.keys(delivery), ['id', 'state', 'feeCeilingOs', 'retirement']);
   assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', ...TEST_FEE_LIMIT, retirement: null });
@@ -958,7 +960,7 @@ test('the retire route accepts a 65,536-byte body and refuses a 65,537-byte body
 });
 
 test("ops health reports the retire route's own events as pending-retirement and retired, and a malformed retirement event as malformed", async t => {
-  const w = await retirementWorld(t, [unavailable, observed(8), unavailable]);
+  const w = await retirementWorld(t, [unavailable, SPENT, unavailable]);
   assert.equal(w.health(), 'none');
   for (const answer of [pendingRetirement, retired, retired]) {
     assert.deepEqual(await w.retire(), answer);
@@ -970,7 +972,7 @@ test("ops health reports the retire route's own events as pending-retirement and
 });
 
 test('a failed nonce read stays pending across restart and a later proof closes the delivery', async t => {
-  const w = await retirementWorld(t, [new Error('read failed'), observed('8'), observed(8.5), observed(8)]);
+  const w = await retirementWorld(t, [new Error('read failed'), { nonce: { planned: 7, observed: 8 } }, unavailable, SPENT]);
   assert.deepEqual(await w.retire(), pendingRetirement);
   await w.restart();
   for (let i = 0; i < 2; i++) {
@@ -982,7 +984,7 @@ test('a failed nonce read stays pending across restart and a later proof closes 
 });
 
 async function interruptedInsert(t, state) {
-  const w = await retirementWorld(t, [observed(8), observed(8)]);
+  const w = await retirementWorld(t, [SPENT, SPENT]);
   w.db.exec(`CREATE TEMP TRIGGER interrupt_retirement BEFORE INSERT ON agreement_create_events
     WHEN json_extract(NEW.body, '$.state') = '${state}' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
   await refused(w.retire(), 'server_error', 500);
@@ -999,7 +1001,7 @@ test('an interrupted retirement before its first event leaves a fresh proof to r
 test('a failure between pending and retired rolls back both events before restart', t => interruptedInsert(t, 'retired'));
 
 test('a lost retirement response replays after restart without another nonce read or write', async t => {
-  const w = await retirementWorld(t, [observed(8)]);
+  const w = await retirementWorld(t, [SPENT]);
   await w.retire();
   await w.restart();
   assert.deepEqual(w.events(), expectedEvents(w, 'retired'));
@@ -1013,14 +1015,14 @@ test('a dispatch recorded during the nonce read prevents retirement', async t =>
   const response = w.retire();
   await Promise.race([read.started, response]);
   w.append('browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH });
-  read.resolve(observed(8));
+  read.resolve(SPENT);
   await refused(response, 'readback_only');
   assert.deepEqual(w.events().map(event => event.kind), ['browser-stage']);
 });
 
 test('a retire request without a hash stays refused readback_only after a restart when an earlier retirement note named a hash or non-empty history', async t => {
   for (const body of [signed, { ...neverSigned, history: startedHistory }, { ...signed, history: openedHistory }]) {
-    const w = await retirementWorld(t, [observed(8)]);
+    const w = await retirementWorld(t, [SPENT]);
     assert.deepEqual(await w.retire(body), pendingRetirement);
     await w.restart();
     await refused(w.retire(), 'readback_only');
@@ -1034,7 +1036,7 @@ test('a retire request without a hash stays refused readback_only after a restar
 });
 
 test('a stored wallet result with a hash refuses retirement readback_only before and after restart while readback and recheck keep working', async t => {
-  const w = await retirementWorld(t, [observed(8)], { expectJournalUnchanged: false });
+  const w = await retirementWorld(t, [SPENT], { expectJournalUnchanged: false });
   assert.deepEqual(await w.result(), { status: 200, recorded: true, count: 1 });
   for (const round of ['before', 'after']) {
     if (round === 'after') await w.restart();
@@ -1074,7 +1076,7 @@ test('retirement refuses readback_only when a stored result has no hash, when no
     { recorder: { resultHistory: async () => null } },
   ];
   for (const { recorder } of cases) {
-    const w = await retirementWorld(t, [observed(8)], { jobId, recorder });
+    const w = await retirementWorld(t, [SPENT], { jobId, recorder });
     for (const round of ['before', 'after']) {
       if (round === 'after') await w.restart();
       await refused(w.retire(), 'readback_only');
@@ -1084,7 +1086,7 @@ test('retirement refuses readback_only when a stored result has no hash, when no
       assert.deepEqual(await w.get(), { status: 200, record: null });
     }
   }
-  const ordinary = await retirementWorld(t, [observed(8)]);
+  const ordinary = await retirementWorld(t, [SPENT]);
   assert.deepEqual(await ordinary.retire(), retired);
   await ordinary.restart();
   assert.deepEqual(await ordinary.retire(), retired);
@@ -1096,14 +1098,14 @@ test('a wallet result recorded during the nonce read or under the result lock pr
   const pending = w.retire();
   await Promise.race([read.started, pending]);
   assert.deepEqual(await w.result(), { status: 200, recorded: true, count: 1 });
-  read.resolve(observed(8));
+  read.resolve(SPENT);
   await refused(pending, 'readback_only');
   assert.deepEqual(w.events(), []);
 
   const nonceCalled = Promise.withResolvers(), lockAsked = Promise.withResolvers();
   let nonceReadCalled = false, lockAskedFor = false;
   const lane = `purchase-evidence/${'1'.repeat(26)}`;
-  const locked = await retirementWorld(t, [{ then(resolve) { nonceReadCalled = true; nonceCalled.resolve(); resolve(observed(8)); } }], {
+  const locked = await retirementWorld(t, [{ then(resolve) { nonceReadCalled = true; nonceCalled.resolve(); resolve(SPENT); } }], {
     expectJournalUnchanged: false,
     routerJournal: j => ({
       ...j,
@@ -1134,7 +1136,7 @@ test('a wallet result recorded during the nonce read or under the result lock pr
 });
 
 test('retirement answers journal_locked and writes nothing when another holder keeps the result lock past its limit', async t => {
-  const w = await retirementWorld(t, [observed(8)], { journalOptions: { lockTimeoutMs: 80, pollMs: 10 } });
+  const w = await retirementWorld(t, [SPENT], { journalOptions: { lockTimeoutMs: 80, pollMs: 10 } });
   const lane = `purchase-evidence/${w.jobId}`;
   const other = openDurableWalletJournal({ path: w.journalPath, mode: 'open' });
   const heldLock = Promise.withResolvers(), release = Promise.withResolvers();
@@ -1153,7 +1155,7 @@ test('retirement answers journal_locked and writes nothing when another holder k
 });
 
 test('a repeated retire request after retired answers retired and writes nothing, also after a late wallet result is saved', async t => {
-  const w = await retirementWorld(t, [observed(8), observed(9)], { expectJournalUnchanged: false });
+  const w = await retirementWorld(t, [SPENT, SPENT], { expectJournalUnchanged: false });
   assert.deepEqual(await w.retire(), retired);
   assert.deepEqual(await w.retire(), retired);
   assert.deepEqual(await w.retire(signed), retired);
@@ -1174,19 +1176,19 @@ test('a repeated retire request after retired answers retired and writes nothing
   assert.equal(w.spy.calls.length, 1);
   assert.deepEqual(w.events(), expectedEvents(w, 'retired'));
 
-  const read = heldRead(), race = await retirementWorld(t, [read.read, observed(8)], { expectJournalUnchanged: false });
+  const read = heldRead(), race = await retirementWorld(t, [read.read, SPENT], { expectJournalUnchanged: false });
   const slow = race.retire();
   await Promise.race([read.started, slow]);
   assert.deepEqual(await race.retire(), retired);
   assert.deepEqual(await race.result(), { status: 200, recorded: true, count: 1 });
-  read.resolve(observed(8));
+  read.resolve(SPENT);
   assert.deepEqual(await slow, retired);
   assert.deepEqual(race.events(), expectedEvents(race, 'retired'));
 });
 
 test('retirement refuses readback_only and writes nothing when the configured journal has no withWalletLock', async t => {
   for (const routerJournal of [j => ({ get: j.get, put: j.put, entries: j.entries }), () => null]) {
-    const w = await retirementWorld(t, [observed(8)], { routerJournal });
+    const w = await retirementWorld(t, [SPENT], { routerJournal });
     await refused(w.retire(), 'readback_only');
     await refused(w.retire(signed), 'readback_only');
     assert.deepEqual(w.events(), []);

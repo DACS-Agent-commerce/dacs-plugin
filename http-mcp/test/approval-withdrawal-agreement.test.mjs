@@ -126,7 +126,7 @@ test('withdrawal before request, bind, claim, pass and grant refuses with approv
       assert.deepEqual(w.delivery.releaseRecord({ accountId, operationId: 'purchase' }).delivery?.state, 'claimed');
       assert.equal(w.delivery.admitJournal({ operationId: 'purchase', presented: journalCapability }).state, 'claimed');
       assert.equal(w.delivery.provenUnfetched('purchase'), false);
-      assert.deepEqual(w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: 'lane', nonceProof: null }), { state: 'pending-retirement' });
+      assert.deepEqual(w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: 'lane', proof: null }), { state: 'pending-retirement' });
       assert.equal(await w.delivery.hasReadbackHash({ operationId: 'purchase', wallet: w.wallet.address, hash: SIGNED_HASH }), false);
       assert.equal(Array.isArray(w.ops.history('purchase')), true);
       // Evidence routes (journal get and retire) stay open for a delivery claimed before withdrawal.

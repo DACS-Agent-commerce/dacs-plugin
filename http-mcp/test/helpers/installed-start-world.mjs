@@ -24,7 +24,7 @@ import { canonicalWithPreserved } from '../../src/portal/agreement-create-lane.m
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
-import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
+import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
 import { createStopFileCheckSync } from '../../src/stop-file.mjs';
 import { createStopGuard } from '../../src/stop-guard.mjs';
 import { createLogger } from '../../src/util/log.mjs';
@@ -98,7 +98,9 @@ export async function installedStart(t, { askWaitMs } = {}) {
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();
-  delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase } });
+  const signedLane = createSignedLaneReader({ db });
+  delivery = createAgreementCreateDelivery({ db, starts, signedLane, now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase,
+    endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
   const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts,

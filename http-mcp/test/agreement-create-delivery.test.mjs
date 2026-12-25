@@ -18,6 +18,7 @@ import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, 
 import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 import { READABLE_FEE_LIMITS, TEST_FEE_LIMIT, UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
+import { spentProof } from './helpers/spent-proof.mjs';
 
 let held, journalDir;
 before(async () => {
@@ -779,7 +780,7 @@ async function checkRetiredWriter(t, w, { token, capability, planned, wallet }) 
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
   const origin = await mountEvidence(t, { ...w, journal, recorder,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
-    readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
+    readRequestProof: async () => spentProof(w.db) });
   const before = await journal.entries();
   const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
     headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
@@ -816,7 +817,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
   const origin = await mountEvidence(t, { ...w, journal, recorder,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
-    readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
+    readRequestProof: async () => spentProof(w.db) });
   const before = await journal.entries();
   const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
     headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
@@ -890,11 +891,11 @@ test("binding a Start moves the row's Start id with the delivery in one transact
   }
 });
 
-test('delivery.retire called directly with a started history and a nonce proof stays pending-retirement', async t => {
+test('delivery.retire called directly with a started history and the whole proof stays pending-retirement', async t => {
   const w = worldFor(t);
   const { lane, planned, deliveryId } = await seedNeverSigned(w);
   const result = w.delivery.retire({ operationId: 'purchase', hash: null, history: startedHistory, lane,
-    nonceProof: { planned, observed: planned + 1 } });
+    proof: spentProof(w.db) });
   assert.deepEqual(result, { state: 'pending-retirement' });
   const events = w.delivery.events(deliveryId);
   assert.equal(events.length, 1);

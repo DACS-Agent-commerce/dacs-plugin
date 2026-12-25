@@ -8,6 +8,7 @@ import { canonicalize } from '@kynesyslabs/dacs';
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored } = await import('./helpers/sign-repeat-matrix.mjs');
 const { signingNode } = await import('./helpers/create-evidence-world.mjs');
+const { spentProof } = await import('./helpers/spent-proof.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { START_INTENT_TTL_MS } = await import('../src/portal/start-intent.mjs');
@@ -255,13 +256,13 @@ test('a purchase whose CREATE is settled goes on after a later CREATE of the wal
   assert.equal((await w.recheck({ resume: true })).status, 'awaiting_approval', w.attempt());
 });
 
-test('a request that is proven never signed may end as rejected', async t => {
-  const w = await installedStart(t), claim = await fetched(w), request = requestOf(claim), { nonce: planned } = request.transaction.content;
-  assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), nonceProof: { planned, observed: planned } }), { state: 'pending-retirement' });
+test('a request that is proven spent ends its purchase', async t => {
+  const w = await installedStart(t), claim = await fetched(w), request = requestOf(claim);
+  assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), proof: null }), { state: 'pending-retirement' });
   const before = await facts(w);
   await assertReadOnly(w, before, await w.recheck({ resume: true }), 'without the proof');
-  assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), nonceProof: { planned, observed: planned + 1 } }), { state: 'retired' });
-  assert.equal((await w.recheck({ resume: true })).status, 'agreement_rejected');
+  assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), proof: spentProof(w.db, w.purchase.id) }), { state: 'retired' });
+  assert.equal((await w.recheck({ resume: true })).status, 'cancelled');
   assert.deepEqual([w.saved()[0].state, w.sent()], ['claimed', [0, 0]]);
 });
 

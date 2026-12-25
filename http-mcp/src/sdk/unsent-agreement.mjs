@@ -110,7 +110,7 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
     if (fetched === 'fetched' || fetched === 'unreadable') return answer(fetched === 'fetched' ? 'already-started' : 'record-unreadable', 'agreement');
     if (!pending) return answer('ended');
     if (why === 'start' && protocol?.signatures) return answer('already-started');
-    if (why === 'expired' && !elapsed(operation, now)) return answer('not-pending');
+    if (why === 'fetched' || (why === 'expired' && !elapsed(operation, now))) return answer('not-pending');
     ops.transition(operationId, 'agreement_pending', why === 'expired' ? 'expired' : 'cancelled',
       { data: { reason: why === 'expired' ? 'approval window elapsed' : `the buyer ${why === 'withdrawn' ? 'withdrew the approval' : 'declined'}; no wallet fetched the Agreement request` } });
     return answer('ended');
@@ -118,23 +118,40 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
 }
 
 /**
+ * Ends an open purchase whose fetched request is proven spent, inside the caller's own write transaction. Returns whether the purchase
+ * is over unpaid; one with an Agreement, a payment lane or any other status stays as it is.
+ */
+export function endRetired({ ops, signedLane, accountId, operationId, now }) {
+  const operation = ops.get(accountId, operationId);
+  if (!operation || isAnchored(operation) || payLaneState(signedLane, operationId) !== 'unsigned') return false;
+  if (operation.status === 'agreement_pending') {
+    ops.transition(operationId, 'agreement_pending', elapsed(operation, now) ? 'expired' : 'cancelled',
+      { data: { reason: 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address' } });
+    return true;
+  }
+  return ENDED.has(operation.status);
+}
+
+/**
  * Asks the client to free the wallet from the newest ended purchase that may hold it, and goes on to the next older one while the
- * answer is that a purchase holds nothing. `act` runs a purchase action through the facade's own steps, and `end` saves the expiry
+ * answer is that a purchase holds nothing. A fetched request is first tried with `retireFetched`, which resolves true once its purchase
+ * is over on proof. `act` runs a purchase action through the facade's own steps, and `end` saves the expiry
  * of a purchase nobody opened again. A stop that comes up in the waits of this loop is met before each write: `act` asks for it
  * itself, and `stopped` is asked before `end`, so that purchase stays as it was for a later pass. Returns null, or a frozen
  * `{ state, purchaseId }`. A refusal never throws.
  */
-export async function releaseUnsentAgreement({ act, end, delivery, ops, accountId, wallet, now, pathHeld, stopped }) {
+export async function releaseUnsentAgreement({ act, end, retireFetched = async () => false, delivery, ops, accountId, wallet, now, pathHeld, stopped }) {
   if (pathHeld()) return null;
   let unread = null, purchaseId = null;
   const tell = state => Object.freeze({ state, purchaseId });
   try {
     for (const { operation } of plannedPurchases({ ops, accountId, wallet })) {
       if (isAnchored(operation)) return unread;
-      const ended = ENDED.has(operation.status), args = { accountId, operationId: operation.id };
+      const args = { accountId, operationId: operation.id };
+      let ended = ENDED.has(operation.status), fetched = fetchState(delivery, args);
+      if (fetched === 'fetched' && await retireFetched(operation.id)) [ended, fetched] = [true, fetchState(delivery, args)];
       if (!ended && !elapsed(operation, now)) continue;
       purchaseId = operation.id;
-      const fetched = fetchState(delivery, args);
       if (fetched === 'fetched') return tell('may-have-been-sent');
       if (fetched === 'unreadable') { unread ??= tell('record-unreadable'); continue; }
       if (!ended) {

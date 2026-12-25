@@ -176,7 +176,9 @@ Once a wallet has fetched the request, it is only read back. “Re-check DACS
 steps” asks the purchase client when the wallet's signed CREATE is stored here
 in the form that client takes, and answers the saved purchase otherwise: whether
 the wallet signed is then not known, so the purchase stays open until its time is
-over and the wallet stays held. While the purchase client works on a purchase,
+over and the wallet stays held. It ends, and the wallet is free, once the chain shows
+that the request can no longer be included: see "Retirement" in
+`agreement-create-delivery.md`. While the purchase client works on a purchase,
 no wallet gets its request, and the claim is refused with `claim_conflict`. A
 re-check or a sign step asked meanwhile for the same purchase waits for it, and
 is then answered from what it saved, or asks the purchase client itself. After

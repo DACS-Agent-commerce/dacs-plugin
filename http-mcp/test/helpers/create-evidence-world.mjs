@@ -360,7 +360,7 @@ export function finishedRecord(record) {
 /** Claims a retained request without invoking a signer. Fails if the delivery was not queued. */
 export async function seedNeverSigned(world, { planned = 7, chainIdentity = 'c1'.repeat(32), network = 'testnet' } = {}) {
   const wallet = world.wallet.address, operationId = world.operationId ?? 'purchase';
-  const request = { ...world.request, network, transaction: { content: { chainIdentity, nonce: planned } } };
+  const request = { ...world.request, network, transaction: { content: { chainIdentity, nonce: planned, to: 'stor-' + 'a'.repeat(40) } } };
   const handoff = world.delivery.walletFactoryFor(operationId)();
   assert.equal((await handoff.request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');
   const start = world.starts.issue(world.load(operationId), wallet);
@@ -370,11 +370,11 @@ export async function seedNeverSigned(world, { planned = 7, chainIdentity = 'c1'
     planned, deliveryId: claim.delivery.id };
 }
 
-/** Returns a queued nonce reader. Each call consumes one value, promise or error. */
+/** Returns a queued proof reader. Each call consumes one value, promise or error. */
 export function retireSpy(answers) {
   const calls = [];
-  return Object.assign(async binding => {
-    calls.push(binding);
+  return Object.assign(async operationId => {
+    calls.push(operationId);
     const answer = answers.shift();
     if (answer instanceof Error) throw answer;
     return answer;

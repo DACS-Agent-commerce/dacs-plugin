@@ -74,7 +74,8 @@ import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from '.
 import { SIMULATED, SIMULATION_HEADER, createDemosChainReader, readNode } from './chain-reader.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
-import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
+import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
+import { createFetchedRequestCheck } from './fetched-request.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
 import { alreadyCancelledText, createRepeatedCancel } from './repeated-cancel.mjs';
@@ -1128,7 +1129,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, retireFetched: fetchedRequest.retireFetched, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
   // When this cannot be read or saved the cancel ends here with that error, and the client is not asked.
   const unclosed = new WeakSet();
@@ -1147,12 +1148,14 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
   }
   /**
-   * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`) and then frees its wallet. Resolves
-   * `{ ended, walletRelease }`, the release being null when there was none to make. It opens no session of its own, and rejects
-   * with the refusal of a purchase action before it writes.
+   * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent, and then
+   * frees its wallet. A plain view (`expired`) reads no chain. Resolves `{ ended, walletRelease }`, the release being null when there
+   * was none to make. It opens no session of its own, and rejects with the refusal of a purchase action before it writes.
    */
   async function endPurchase({ accountId, operationId, why }) {
-    const buyer = admitBuyer('cancel', { accountId, operationId }), ended = end({ accountId, operationId, why });
+    const buyer = admitBuyer('cancel', { accountId, operationId });
+    let ended = end({ accountId, operationId, why });
+    if (why !== 'expired' && ended.state === 'already-started' && await fetchedRequest.retireFetched(operationId)) ended = { state: 'ended', page: 'agreement', retired: true };
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
   // The answer to a cancel of a payment that the store has no proof for: the payment is held. The purchase stays open, saved as
@@ -1251,12 +1254,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
     recoveryHeld, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
+    endRetired: purchase => endRetired({ ...purchase, ops, signedLane, now }), readRequestProof: id => fetchedRequest.readRequestProof(id),
     deliveryIdFor(id) {
       const row = rows.get(id);
       if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
       return row.delivery_id;
     },
   } });
+  const openCreateSource = keylessPurchaseSource && (async (targetJournal = boundJournal) => (await keylessPurchaseSource({ admission: atStartup.admission, owner, journal: targetJournal, stopped, feeCeilingOs })).sourceCapability);
+  const fetchedRequest = createFetchedRequestCheck({ delivery, journalOf: () => boundJournal, recorderOf: () => ports?.recorder ?? null,
+    openSource: atStartup && openCreateSource, stopped: () => (stoppedNow ?? stopped)?.(), now });
   // The admission handed to the evidence recorder after a failed startup binding. The plugin establishes only this: the
   // admission and its binding are frozen, binding.state is 'refused' with the startup failure code, and currentLocal
   // throws the startup refusal. The admission goes to the recorder factory alone, never to a purchase factory. What
@@ -1421,8 +1428,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         chainReads: { ...chain, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } } }),
       pathHeld: purchasePathHeld,
       openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
-      openCreateSource: keylessPurchaseSource && (async (targetJournal = boundJournal) => (await keylessPurchaseSource({ admission: atStartup.admission, owner, journal: targetJournal, stopped, feeCeilingOs })).sourceCapability),
-      createPurchaseWalletBridge,
+      openCreateSource, createPurchaseWalletBridge,
       verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
