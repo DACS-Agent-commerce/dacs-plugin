@@ -164,6 +164,14 @@ test('Start uses seller-held begin and context calls with exactly four readers a
   });
 });
 
+test('a whole Start reads the history directly before each of its calls to the client', async t => {
+  const { world, view } = await wholeStart(t), names = world.names(), since = names.indexOf('guard.beginStep');
+  assert.equal(view?.status, 'awaiting_approval');
+  const calls = names.map((name, i) => [name, names[i - 1]]).slice(since).filter(([name]) => name.startsWith('service.agreement'));
+  // The seven calls of the exchange, then the request for the order record before its page and after the yes.
+  assert.deepEqual(calls, ['BeginRequest', 'BeginAccept', 'Identity', 'Delegation', 'IdentityAccept', 'ContextAccept', 'Plan', 'Submit', 'Submit'].map(name => ['service.agreement' + name, 'readers.history']));
+});
+
 test('a stop before Start or during the Agreement exchange leaves no new wallet effect', async t => {
   const touched = ({ keystoreEntries, messages, sellerRequests, signatures, confirms, broadcasts }) => ({ keystoreEntries, messages, sellerRequests, signatures, confirms, broadcasts });
   /** Stop at the named point and compare what was touched then with what was touched in the end. */
