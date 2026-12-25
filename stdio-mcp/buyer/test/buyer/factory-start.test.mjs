@@ -971,7 +971,8 @@ test('a lock file that is replaced during the last node read before a signature 
       putFile(lock, '{"pid":1}');
     });
     assert.ok(lock, 'the lock file was replaced');
-    assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts, readFileSync(lock, 'utf8')], [count, 1, 1, '{"pid":1}'], inspect(answer));
+    assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts], [count, 1, 1], inspect(answer));
+    assert.equal(readFileSync(lock, 'utf8'), '{"pid":1}', 'the other lock file stays');
     assert.deepEqual(w.budgetLedger().keyedAll().filter(record => !record.released).map(record => record.stage).sort(), ['anchor', 'payment'], 'the amount stays reserved');
     const view = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([view.purchaseId, view.outcome.class, view.outcome.code, view.status, view.message], [purchaseId, 'unknown', 'purchase_lane_owner_required', status, KEPT], inspect(view));
