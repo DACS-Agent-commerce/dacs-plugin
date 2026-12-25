@@ -113,3 +113,31 @@ test('keystore create names --passphrase-file when the file is missing, empty, o
     assert.equal(existsSync(ksPath), false, label);
   }
 });
+
+test('keystore create prefers --passphrase-file over DEMOS_KEYSTORE_PASSPHRASE and requires a file argument', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ks-create-pf-rules-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pf = join(dir, 'wallet.passphrase');
+  const ksPath = join(dir, 'wallet.keystore.json');
+  const filePass = 'throwaway-file-pass';
+  const envPass = ' throwaway-env-other ';
+  writeFileSync(pf, `${filePass}\n`, { mode: 0o600 });
+  chmodSync(pf, 0o600);
+
+  const missingArg = await runCli(['keystore', 'create', '--out', ksPath, '--passphrase-file'], MNEMONIC, {
+    PATH: process.env.PATH ?? '',
+    DEMOS_KEYSTORE_PASSPHRASE: 'throwaway-valid-env',
+  });
+  assert.notEqual(missingArg.code, 0);
+  assert.match(missingArg.stderr, /--passphrase-file FILE is required/);
+  assert.equal(existsSync(ksPath), false);
+
+  const res = await runCli(['keystore', 'create', '--out', ksPath, '--passphrase-file', pf], MNEMONIC, {
+    PATH: process.env.PATH ?? '',
+    DEMOS_KEYSTORE_PASSPHRASE: envPass,
+  });
+  assert.equal(res.code, 0, res.stderr);
+  const ks = JSON.parse(readFileSync(ksPath, 'utf8')) as KeystoreFile;
+  assert.equal(decryptKeystore(ks, filePass), MNEMONIC);
+  assert.throws(() => decryptKeystore(ks, envPass), /keystore decryption failed/);
+});

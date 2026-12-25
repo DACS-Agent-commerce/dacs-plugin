@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 
 type Failure = 'server' | 'transport' | 'connect' | 'request' | 'request-after-headers' | undefined;
-type CloseFailure = 'transport-sync' | 'transport-async' | 'server-non-error' | undefined;
+type CloseFailure = 'transport-sync' | 'transport-async' | 'server-non-error' | 'server-bad-name' | undefined;
 
 class Response extends EventEmitter {
   headersSent = false;
@@ -76,6 +76,11 @@ async function requestWithFailure(failure: Failure, closeFailure?: CloseFailure)
           close() {
             calls.serverClosed += 1;
             if (closeFailure === 'server-non-error') return Promise.reject('secret-close-detail');
+            if (closeFailure === 'server-bad-name') {
+              const err = new Error('secret-bad-name-detail');
+              err.name = 'Bad-Name\nforged';
+              return Promise.reject(err);
+            }
             return Promise.resolve();
           },
         };
@@ -177,6 +182,7 @@ for (const [closeFailure, expectedKind, secret] of [
   ['transport-sync', 'TypeError', 'secret-sync-detail'],
   ['transport-async', 'RangeError', 'secret-async-detail'],
   ['server-non-error', 'string', 'secret-close-detail'],
+  ['server-bad-name', 'object', 'Bad-Name'],
 ] as const) {
   test(`keyless http catches ${closeFailure} close failure and logs only its kind`, async () => {
     const rejections: unknown[] = [];

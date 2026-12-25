@@ -137,3 +137,34 @@ test('withLock removes the lock file only when ino and dev still match', (t) => 
   );
   assert.equal(readFileSync(lockPath, 'utf8'), 'keep-me');
 });
+
+test('withLock preserves the lock file when ino matches but dev differs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'spend-lock-dev-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = join(dir, 'spend-ledger.json.lock');
+  const realLstatSync = fs.lstatSync;
+  let lstatCalls = 0;
+  let fakedDev: number | bigint | undefined;
+  t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof fs.lstatSync>) => {
+    const st = realLstatSync(...args);
+    if (args[0] === lockPath) {
+      lstatCalls += 1;
+      fakedDev = typeof st.dev === 'bigint' ? st.dev + 1n : st.dev + 1;
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev: fakedDev });
+    }
+    return st;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const ledger = new SpendLedger(dir, CAP, NOW);
+  const result = (ledger as unknown as { withLock<T>(fn: () => T): T }).withLock(() => 'done');
+  assert.equal(result, 'done');
+  assert.equal(lstatCalls, 1);
+  assert.notEqual(fakedDev, undefined);
+  assert.equal(existsSync(lockPath), true);
+  unlinkSync(lockPath);
+});
