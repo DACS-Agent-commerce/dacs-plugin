@@ -267,7 +267,7 @@ export async function createPaymentWorld(t) {
     return request;
   } });
   doubles.sellers.set(SELLER_ORIGIN, { calls: opened.calls, routes: { ...opened.routes,
-    [COMMANDS]: ({ prepareTransmit, beforeTransmit, ...options }) => connector.send(options) } });
+    [COMMANDS]: options => connector.send(Object.fromEntries(Object.entries(options).filter(([name]) => !['prepareTransmit', 'beforeTransmit'].includes(name)))) } });
   let registered = null;
   const { change } = doubles, optionsOf = () => doubles.factories.createProtocolPurchases.options;
   doubles.change = (name, made) => {
