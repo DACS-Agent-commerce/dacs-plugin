@@ -6,7 +6,7 @@
 import { transaction } from '../store/database.mjs';
 
 const ANCHOR_INTENT = 'protocol_wallet_anchor_intent', ANCHOR_NOT_ISSUED = 'protocol_wallet_anchor_not_issued', FENCED = 'wallet-fenced';
-const NEWEST = 100, NOTHING_HELD = 'agreement_plan_missing';
+const NOTHING_HELD = 'agreement_plan_missing';
 const ENDED = new Set(['cancelled', 'expired', 'agreement_rejected']);
 const PAYMENT_OPEN = new Set(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
 const TERMINAL = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'cancelled', 'agreement_rejected', 'terms_changed', 'superseded']);
@@ -38,8 +38,7 @@ export const anchorStands = event => event?.type === ANCHOR_INTENT;
 // The wallet's purchases that may hold it, newest anchor event first (unanchored first on a tie). One the lock itself stopped made no plan.
 function plannedPurchases({ ops, accountId, wallet }) {
   const planned = [];
-  for (const operation of ops.list(accountId, NEWEST)) {
-    if (operation.kind !== 'purchase' || operation.terms.buyer?.wallet !== wallet) continue;
+  for (const operation of ops.listPurchasesOfWallet(accountId, wallet)) {
     const event = lastAnchorEvent(ops, operation.id);
     if (event && !stoppedByLock(event)) planned.push({ operation, event });
   }

@@ -332,7 +332,7 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
         assert.equal(endAgreement({ db: w.db, ops: w.ops, delivery: w.delivery, accountId, operationId: 'purchase', why: 'agreement', now: world.clock.now }).state, isRetired ? 'ended' : 'already-started');
         // Set up an ended anchor intent so releaseUnsentAgreement walks this purchase; a pending one stays locked without calling act().
         const fakeOps = {
-          list: () => [{ id: 'purchase', kind: 'purchase', status: 'cancelled', expiresAt: new Date(world.clock.now() - 1000).toISOString(),
+          listPurchasesOfWallet: () => [{ id: 'purchase', kind: 'purchase', status: 'cancelled', expiresAt: new Date(world.clock.now() - 1000).toISOString(),
             terms: { buyer: { wallet: world.wallet.address } }, state: { protocol: {} } }],
           history: () => [{ seq: 1, at: new Date(world.clock.now()).toISOString(), type: 'protocol_wallet_anchor_intent', data: {} }],
         };

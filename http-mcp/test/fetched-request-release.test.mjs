@@ -2,11 +2,13 @@
 // record state `retired` frees it for the next purchase. Over the enabled app, its routes, its tools and its database.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import './helpers/lift-purchase-hold.mjs';
 
 const { releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { TRIES, chainOver, fetchedPurchase, marks, post, signedTransfer, takesRetired, wait } = await import('./helpers/spent-request.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
 
 const PROVEN = 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
 const keptText = id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`;
@@ -102,5 +104,40 @@ test('a mark without its whole proof frees no wallet, and a signed copy that tur
     const release = await w.nextPrepare(buyer);
     assert.notEqual(release.state, 'free', JSON.stringify(release));
     assert.equal((await purchase.plan()).stage, 'handoff-issued');
+  });
+});
+
+test('the purchase that holds a wallet is found behind 100 newer purchases of another wallet of the account', async t => {
+  const { w, chain } = await world(t, { base: takesRetired }), { db, services: { ops } } = w.h.app, other = '0x' + '5'.repeat(64);
+  // Copies the saved row of a purchase 100 times as newer, ended purchases that name another wallet.
+  function crowd({ operationId }) {
+    const row = db.prepare('SELECT * FROM operations WHERE id = ?').get(operationId), names = Object.keys(row), terms = JSON.parse(row.terms);
+    const insert = db.prepare(`INSERT INTO operations (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`);
+    for (let at = 1; at <= 100; at += 1) {
+      const copy = { ...row, id: `${row.id}-${at}`, idempotency_key: `copy-${row.id}-${at}`, job_id: `${row.job_id}-${at}`, handoff_token_hash: randomBytes(32).toString('hex'), status: 'cancelled',
+        terms: JSON.stringify({ ...terms, buyer: { ...terms.buyer, wallet: other } }), created_at: new Date(Date.parse(row.created_at) + at * 1000).toISOString() };
+      insert.run(...names.map(name => copy[name]));
+    }
+  }
+  const holderOf = buyer => walletHolder({ ops, accountId: buyer.accountId, wallet: buyer.wallet });
+  await t.test('an ended purchase whose request no wallet fetched', async () => {
+    const buyer = await w.linkBuyer(), holder = await strandedAgreement(w, buyer);
+    w.end(buyer, holder, 'cancelled');
+    crowd(holder);
+    assert.equal(ops.list(buyer.accountId, 1000).some(({ id }) => id === holder.operationId), false, 'the list of the account keeps its limit');
+    assert.equal(holderOf(buyer), holder.operationId);
+    assert.deepEqual(await w.nextPrepare(buyer), { state: 'free', purchaseId: holder.operationId });
+  });
+  await t.test('an open purchase whose fetched request is spent', async () => {
+    const buyer = await w.linkBuyer(), holder = await fetchedPurchase(w, buyer);
+    crowd(holder);
+    chain.include(signedTransfer(buyer.user.wallet, holder.planned));
+    wait(w);
+    assert.deepEqual(await w.nextPrepare(buyer), { state: 'free', purchaseId: holder.operationId });
+    assert.equal(ops.get(buyer.accountId, holder.operationId).status, 'cancelled');
+  });
+  await t.test('another account never sees it', async () => {
+    const buyer = await w.linkBuyer(), stranger = await w.linkBuyer(), holder = await strandedAgreement(w, buyer);
+    assert.deepEqual([walletHolder({ ops, accountId: stranger.accountId, wallet: buyer.wallet }), holderOf(buyer)], [null, holder.operationId]);
   });
 });
