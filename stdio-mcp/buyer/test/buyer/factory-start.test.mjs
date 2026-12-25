@@ -46,7 +46,7 @@ const RPC_URL = 'https://rpc.example.invalid/';
 const DIRECTORY_ORIGIN = 'https://directory.example.invalid';
 const APPROVAL_ORIGIN = 'https://buyer.example.invalid';
 const SELLER_ORIGIN = 'https://seller.example.com';
-const LISTING_ID = 'fixture-report';
+const LISTING_ID = 'fixture-report', OTHER_LISTING_ID = 'fixture-second-report';
 const PASSPHRASE = 'TEST-factory-passphrase';
 const BLOCK_TWO_HASH = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
 const ENROLL_BLOCK = { height: 1200, blockHash: 'c'.repeat(64) };
@@ -141,10 +141,9 @@ async function createFactoryWorld(t, {
   t.mock.method(Date, 'now', clock.now);
   new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
 
-  const listing = signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now: START });
-  const locator = `stor-${sha256Hex(`${SELLER.claim} ${LISTING_ID} factory`).slice(0, 40)}`;
-  const listingAnchor = { kind: 'storage-program', locator };
-  const listings = new Map([[LISTING_ID, listing]]);
+  const listings = new Map([LISTING_ID, OTHER_LISTING_ID].map(listingId => [listingId, signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START })]));
+  const locatorOf = listingId => `stor-${sha256Hex(`${SELLER.claim} ${listingId} factory`).slice(0, 40)}`;
+  const listingAt = address => listings.get([...listings.keys()].find(id => locatorOf(id) === address));
   const blocks = [];
   const node = {
     nonce: 7,
@@ -156,6 +155,12 @@ async function createFactoryWorld(t, {
     broadcasts: 0,
     applied: [],
     proofs: [],
+    /** Puts the last transaction that the node took and did not show into a block, as `change` leaves it. */
+    include(change = signed => signed) {
+      const number = Math.max(node.height + 1, FIRST_BLOCK);
+      blocks.push({ signed: change(structuredClone(broadcastOf(node.applied.at(-1)))), number, timestamp: Math.floor(clock.now() / 1000) });
+      node.height = number;
+    },
   };
 
   const broadcastOf = data => data?.response?.data?.transaction ?? data;
@@ -169,7 +174,8 @@ async function createFactoryWorld(t, {
     const url = new URL(input?.url ?? input);
     const progLocator = url.pathname.split('/storage-program/')[1];
     if (progLocator) {
-      if (progLocator === locator) return reply(url, { success: true, storageAddress: locator, owner: SELLER.address, data: listing });
+      const listing = listingAt(progLocator);
+      if (listing) return reply(url, { success: true, storageAddress: progLocator, owner: SELLER.address, data: listing });
       const prog = blocks.map(programOf).find(({ storageAddress }) => storageAddress === progLocator);
       return reply(url, prog ?? { success: false }, prog ? 200 : 404);
     }
@@ -182,7 +188,7 @@ async function createFactoryWorld(t, {
         node.applied.push(data);
         node.nonce++;
         const number = Math.max(node.height + 1, FIRST_BLOCK);
-        if (node.mode !== 'lost') {
+        if (!['lost', 'hidden'].includes(node.mode)) {
           blocks.push({ signed: structuredClone(broadcastOf(data)), number, timestamp: Math.floor(clock.now() / 1000) });
           node.height = number;
         }
@@ -218,7 +224,8 @@ async function createFactoryWorld(t, {
         return reply(url, accepted({
           number: blk.number, status: 'confirmed', hash: sha256Hex('block-' + blk.number),
           content: { timestamp: blk.timestamp, ordered_transactions: [blk.signed.hash] },
-          validation_data: { chainIdentity: blk.signed.content.chainIdentity },
+          // Only a CREATE names its chain. A block has its chain either way.
+          validation_data: { chainIdentity: blk.signed.content.chainIdentity ?? TP1_APPROVED_IDENTITY_RECORD.chainIdentity },
         }));
       }
       return reply(url, { result: 400, response: 'error', require_reply: false, extra: 'unknown block' });
@@ -229,7 +236,8 @@ async function createFactoryWorld(t, {
     if (message === 'getNetworkParameters') return reply(url, accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }));
     if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
     if (message === 'getStorageProgram') {
-      if (data?.storageAddress === locator) return reply(url, accepted({ storageAddress: locator, owner: SELLER.address, data: listing }));
+      const listing = listingAt(data?.storageAddress);
+      if (listing) return reply(url, accepted({ storageAddress: data.storageAddress, owner: SELLER.address, data: listing }));
       return reply(url, accepted(null));
     }
     if (message === 'getParticipantEnrollmentProof') {
@@ -256,29 +264,27 @@ async function createFactoryWorld(t, {
     throw new Error(`unexpected node message: ${message}`);
   }
 
+  /** The same node over the connection that carries the wallet's own reads. Its answers are marked while `isMarked`. */
+  const ownerFetch = async (input, init) => {
+    const answer = await nodeFetch(input, init);
+    if (node.isMarked) answer.headers.set('x-dacs-simulation', 'fixture');
+    return answer;
+  };
+
   async function directoryFetch(input) {
     const url = new URL(input?.url ?? input);
+    const summaries = () => [...listings].map(([id, listing]) => listingRow(listing, {
+      anchor: { kind: 'storage-program', locator: locatorOf(id) },
+      catalogObservedAt: START - 3_600_000,
+      offering: { title: listing.offering.title },
+      pricing: { kind: 'fixed' },
+    }));
     if (url.pathname === `/api/dacs/sellers/${encodeURIComponent(SELLER.claim)}`) {
-      const summary = listingRow(listing, {
-        anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
-        offering: { title: listing.offering.title },
-        pricing: { kind: 'fixed' },
-      });
-      return reply(url, { identity: listing.seller.identity, reputation: {}, deals: [], listings: [summary] });
+      return reply(url, { identity: listings.get(LISTING_ID).seller.identity, reputation: {}, deals: [], listings: summaries() });
     }
-    if (url.pathname === `/api/dacs/listings/${LISTING_ID}/1` && url.searchParams.get('seller') === SELLER.claim) {
-      return reply(url, listing);
-    }
-    if (url.pathname === '/api/dacs/listings') {
-      const summary = listingRow(listing, {
-        anchor: listingAnchor,
-        catalogObservedAt: START - 3_600_000,
-        offering: { title: listing.offering.title },
-        pricing: { kind: 'fixed' },
-      });
-      return reply(url, { listings: [summary] });
-    }
+    const named = listings.get(/^\/api\/dacs\/listings\/([^/]+)\/1$/.exec(url.pathname)?.[1]);
+    if (named && url.searchParams.get('seller') === SELLER.claim) return reply(url, named);
+    if (url.pathname === '/api/dacs/listings') return reply(url, { listings: summaries() });
     return reply(url, { error: 'not_found' }, 404);
   }
 
@@ -363,8 +369,8 @@ async function createFactoryWorld(t, {
         }
       : stopWithClient;
 
-  const factory = createPurchaseFactory(purchaseConfig, {
-    fetchImpl: nodeFetch,
+  const seams = {
+    fetchImpl: ownerFetch,
     directoryFetchImpl: directoryFetch,
     chainFetchImpl: nodeFetch,
     clock,
@@ -373,39 +379,49 @@ async function createFactoryWorld(t, {
     disconnect,
     stopWithClient: stopFn,
     exit: () => assert.fail('unexpected exit'),
-  });
+  };
+  const factory = createPurchaseFactory(purchaseConfig, seams);
   t.after(() => factory.close());
+  /** A further factory over the same files, node and Directory, with a client that is there. The seller answers over its connection from now on. */
+  async function anotherFactory() {
+    const settings = Object.freeze({ ...purchaseConfig }), next = createPurchaseFactory(settings, { ...seams, disconnect: new AbortController() });
+    t.after(() => next.close());
+    world.seller = await openSeller(portOf(settings));
+    return next;
+  }
 
-  const port = listingPortFor(purchaseConfig, { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock });
-  const { binding, owner: transportOwner } = await port.ready();
-
-  const seller = createStartSeller({
-    party: SELLER,
-    listings,
-    binding,
-    currentLocal: transportOwner.currentLocal,
-    clock,
-    origin: SELLER_ORIGIN,
-    committed(jobId, anchored) {
-      const { data, storageAddress, metadata } = anchored.content.data[1];
-      const saved = {
-        hash: metadata.contentHash,
-        nativeAddress: storageAddress,
-        createHash: anchored.hash,
-        calls: {},
-        unread: false,
-        commitment: {
-          address: `dacs2:commitment:${jobId}`,
-          contentHash: sha256Hex(`commitment ${data.jobId}`),
-          signer: SELLER.claim,
-          committedAt: new Date(clock.now()).toISOString(),
-          anchored: { jobId, by: SELLER.claim },
-        },
-      };
-      doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
-    },
-  });
-  doubles.sellers.set(SELLER_ORIGIN, seller);
+  const portOf = settings => listingPortFor(settings, { fetchImpl: ownerFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock }), port = portOf(purchaseConfig);
+  async function openSeller(from) {
+    const { binding, owner: transportOwner } = await from.ready(), opened = createStartSeller({
+      party: SELLER,
+      listings,
+      binding,
+      currentLocal: transportOwner.currentLocal,
+      clock,
+      origin: SELLER_ORIGIN,
+      committed(jobId, anchored) {
+        const { data, storageAddress, metadata } = anchored.content.data[1];
+        const saved = {
+          hash: metadata.contentHash,
+          nativeAddress: storageAddress,
+          createHash: anchored.hash,
+          calls: {},
+          unread: false,
+          commitment: {
+            address: `dacs2:commitment:${jobId}`,
+            contentHash: sha256Hex(`commitment ${data.jobId}`),
+            signer: SELLER.claim,
+            committedAt: new Date(clock.now()).toISOString(),
+            anchored: { jobId, by: SELLER.claim },
+          },
+        };
+        doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
+      },
+    });
+    doubles.sellers.set(SELLER_ORIGIN, opened);
+    return opened;
+  }
+  const seller = await openSeller(port);
   t.after(() => {
     doubles.sellers.delete(SELLER_ORIGIN);
     doubles.agreements.clear();
@@ -413,9 +429,15 @@ async function createFactoryWorld(t, {
 
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
-  return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild, asked: () => asked };
+  const world = { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, env, purchaseConfig, budgetLedger, serverTools, inChild, anotherFactory, asked: () => asked, advance(ms) { offset += ms; } };
+  return world;
 }
 
+/** Once the seller has the recorded order, the node names no network fee. So the payment step stops before its page, and the purchase stays open. */
+async function buyUpToPayment(w) {
+  w.node.onMessage = message => { if (message === 'getNetworkParameters' && w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.commitments)) throw new TypeError('fetch failed'); };
+  try { return await (await w.factory.get()).adapter.buy(w.request); } finally { w.node.onMessage = null; }
+}
 const NO_PASSWORD = {
   code: 'keystore_passphrase_unavailable',
   message: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
@@ -436,9 +458,14 @@ function watchOutput(t) {
   return seen;
 }
 
-test('a real purchase runs through createPurchaseFactory up to the recorded Agreement with no test-supplied dacsProtocol members', async t => {
-  const w = await createFactoryWorld(t);
-  const built = await w.factory.get();
+test('a real purchase runs through createPurchaseFactory up to the confirmed payment with no test-supplied dacsProtocol members', async t => {
+  let built = null, atPay = null;
+  const w = await createFactoryWorld(t, { answer({ number, node }) {
+    // The third page asks for the payment. The order is recorded by then.
+    if (number === 3) atPay = { op: built.readers.operation(w.budgetLedger().keyedAll()[0].purchaseId), effects: [w.sigs.transactions, node.confirms, node.broadcasts] };
+    return 'approve';
+  } });
+  built = await w.factory.get();
   assert.equal(w.factory.built(), true);
   assert.deepEqual(Object.keys(built), ['adapter', 'reconciliation', 'readers']);
 
@@ -446,20 +473,19 @@ test('a real purchase runs through createPurchaseFactory up to the recorded Agre
   await Promise.allSettled(w.visits);
 
   assert.equal(answer.code, null, answer.message);
-  const view = answer.value;
-  const op = built.readers.operation(view.purchaseId);
-  assert.equal(view.status, 'awaiting_approval', JSON.stringify(view));
-  assert.equal(view.outcome.class, 'progress', JSON.stringify(view));
+  const view = answer.value, { op, effects } = atPay;
+  assert.equal(op.id, view.purchaseId);
   assert.equal(op.status, 'awaiting_approval');
   assert.ok(op.state.protocol.agreement?.anchorReceipt, 'Agreement CREATE receipt is recorded');
   assert.ok(op.state.protocol.sellerReceipt, 'seller commitment receipt is recorded');
-  assert.equal(w.sigs.transactions, 1, 'exactly one CREATE transaction signed');
-  assert.equal(w.node.confirms, 1);
-  assert.equal(w.node.broadcasts, 1);
+  assert.deepEqual(effects, [1, 1, 1], 'exactly one CREATE transaction signed and sent before the payment is asked');
   assert.ok(w.seller.requests.includes(DACS_SELLER_HTTP_PATHS.context), 'seller context step succeeded');
   assert.ok(w.node.proofs.length >= 1, 'enrollment proof was verified through the factory');
-  // Continuation point for Approval 2 and payment once wired:
-  // resume from view.purchaseId through Approval 2 and payment settlement.
+  assert.deepEqual([view.status, view.outcome.code, view.outcome.retry, view.next], ['settled_verified', 'settled_verified', 'none', 'none'], JSON.stringify(view));
+  const paid = w.budgetLedger().keyedAll().find(row => row.stage === 'payment');
+  assert.deepEqual(paid.settlements.at(-1)?.retained ?? paid.remaining, paid.parts, 'the whole amount stays counted');
+  assert.deepEqual([w.links.length, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [4, 2, 2, 2], 'four pages, and exactly one payment signed and sent');
+  assert.equal(journalOf(w).approvals[view.purchaseId][2].closed, true, 'the approval of a confirmed payment is closed');
 
   await w.factory.close();
   assert.equal(w.factory.built(), false);
@@ -473,8 +499,185 @@ test('a new block right after the claim of an order record ends that purchase in
   const first = await settle(adapter.buy(w.request));
   assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'agreement_rejected', 'none', ['unsent'], [0, 0, 0], null], first.message);
   const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
-  assert.deepEqual([next.code, next.value?.status, claims().sort(), sent()], [null, 'awaiting_approval', ['issued', 'unsent'], [1, 1, 1]], next.message);
+  assert.deepEqual([next.code, next.value?.status, claims().sort(), sent()], [null, 'settled_verified', ['issued', 'unsent'], [2, 2, 2]], next.message);
   await Promise.allSettled(w.visits);
+});
+
+/** Change the node on the page with this number. The fourth page asks about the exact payment, right before it is sent. */
+const onPage = (page, change) => ({ answer({ number, node }) { if (number === page) change(node); return 'approve'; } });
+for (const [name, options] of Object.entries({
+  'the node takes and never shows': onPage(4, node => { node.mode = 'hidden'; }),
+  'is sent without an answer of the node': onPage(4, node => { node.mode = 'lost'; }),
+  // The answer to the send is the first one with the mark.
+  'the node shows only in answers marked as simulated': { onBroadcast(node) { node.isMarked = node.broadcasts === 2; } },
+})) {
+  test(`a payment that ${name} stays unknown, keeps its whole amount and refuses the next purchase`, async t => {
+    const w = await createFactoryWorld(t, options);
+    const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.equal(code, null);
+    assert.ok(['broadcast_reported', 'payment_uncertain'].includes(view.status), JSON.stringify(view));
+    assert.deepEqual([view.outcome.class, view.outcome.retry, view.next, view.message], ['unknown', 'none', 'none', KEPT], JSON.stringify(view));
+    assert.deepEqual([w.links.length, w.sigs.transactions, w.node.broadcasts], [4, 2, 2]);
+    const amounts = () => w.budgetLedger().keyedAll().map(({ purchaseId, stage, released, remaining, parts }) => [purchaseId, stage, released, remaining, parts]);
+    const kept = amounts().find(([, stage]) => stage === 'payment');
+    assert.deepEqual([kept[2], kept[3]], [false, kept[4]], 'the whole amount stays reserved');
+
+    const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
+    assert.deepEqual([next.code, next.error?.details?.blockingPurchaseId], ['purchase_wallet_blocked', view.purchaseId], inspect(next));
+    assert.deepEqual([w.links.length, w.sigs.transactions, w.node.broadcasts, amounts().length], [4, 2, 2, 2], 'nobody was asked, and nothing was signed, sent or reserved');
+    assert.deepEqual(amounts().find(([, stage]) => stage === 'payment'), kept);
+  });
+}
+
+for (const [page, name, isKept] of [[1, 'the purchase', false], [2, 'the order record', true], [3, 'the payment', true], [4, 'the exact payment', true]]) {
+  test(`a connection whose answers are marked as simulated from the page of ${name} on signs and sends nothing more`, async t => {
+    let sent;
+    const w = await createFactoryWorld(t, onPage(page, node => { node.isMarked = true; sent = leftWallet(w); }));
+    const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([w.links.length, leftWallet(w)], [page, sent], inspect({ code, view }));
+    const [id] = Object.keys(journalOf(w).approvals), rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === id && row.stage === 'payment');
+    assert.deepEqual([rows.length, rows[0]?.released, journalOf(w).useIntents[id]?.['2:payment']?.writeState], [1, !isKept, page === 4 ? 'approved' : undefined]);
+    assert.equal((await savedStatus(w, id)).message?.endsWith(KEPT) ?? false, isKept);
+    assert.doesNotMatch(JSON.stringify(view ?? null), /settled|broadcast/);
+  });
+}
+
+const UNKNOWN_PAYMENT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
+/** The view of `dacs_purchase_status` on the real server, which reads the saved records alone. */
+const savedStatus = async (w, purchaseId) => (await (await w.serverTools())('dacs_purchase_status', { purchaseId })).structuredContent;
+/** Everything that left this wallet: message signatures, transaction signatures, confirm requests and broadcasts. */
+const leftWallet = w => [w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts];
+const journalOf = w => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8'));
+const paymentMarkOf = (w, purchaseId) => journalOf(w).entries[purchaseId].payment;
+/** A purchase whose payment was sent once and has no result. `change` runs on the page of the exact payment, `onSent` right after the send. */
+async function buyUnconfirmed(t, { change = node => { node.mode = 'hidden'; }, onSent = () => {} } = {}) {
+  const w = await createFactoryWorld(t, { answer({ number, node }) { if (number === 4) change(node); return 'approve'; }, onBroadcast(node) { if (node.broadcasts === 2) onSent(w); } });
+  const { adapter } = await w.factory.get(), first = await settle(adapter.buy(w.request)), purchaseId = first.value?.purchaseId;
+  await Promise.allSettled(w.visits);
+  assert.ok(UNKNOWN_PAYMENT.includes(first.value?.status), inspect(first));
+  assert.deepEqual([w.sigs.transactions, w.node.broadcasts, paymentMarkOf(w, purchaseId)], [2, 2, 'issued']);
+  return { w, adapter, purchaseId, sent: leftWallet(w) };
+}
+/** The purchase is shown as paid, its amount counts once and its wallet is free, with nothing signed or sent for it since `sent`. */
+async function assertPaidOnce({ w, purchaseId, sent }, adapter) {
+  const view = await adapter.status(purchaseId), rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === purchaseId && row.stage === 'payment');
+  assert.deepEqual([view.status, view.outcome.code, paymentMarkOf(w, purchaseId)], ['settled_verified', 'settled_verified', 'done'], JSON.stringify(view));
+  assert.equal((await savedStatus(w, purchaseId)).message, null, 'the amount of a paid purchase is not reserved any more');
+  assert.deepEqual([rows.length, rows[0].settlements.length, rows[0].settlements[0].retained], [1, 1, rows[0].parts], 'the whole amount stays counted, once');
+  assert.equal(journalOf(w).approvals[purchaseId][2].closed, true, 'the approval of the payment is closed');
+  assert.deepEqual(leftWallet(w), sent, 'nothing was signed or sent again');
+}
+/** The purchase stays unknown with its whole amount, nothing is signed or sent, and no other purchase starts. */
+async function assertStaysHeld({ w, purchaseId, sent }, adapter) {
+  assert.equal(journalOf(w).approvals[purchaseId][2].closed, false);
+  const view = await adapter.status(purchaseId), pages = w.links.length, kept = w.budgetLedger().keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment');
+  assert.ok(UNKNOWN_PAYMENT.includes(view.status), JSON.stringify(view));
+  assert.deepEqual([view.outcome.class, paymentMarkOf(w, purchaseId), kept.released, kept.remaining], ['unknown', 'issued', false, kept.parts]);
+  assert.equal((await savedStatus(w, purchaseId)).message, KEPT);
+  const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
+  assert.deepEqual([next.code, next.error?.details?.blockingPurchaseId], ['purchase_wallet_blocked', purchaseId], inspect(next));
+  assert.deepEqual([leftWallet(w), w.links.length], [sent, pages], 'nobody was asked, and nothing was signed or sent');
+}
+async function assertNextIsPaid({ w, sent }, adapter) {
+  w.node.mode = 'answer';
+  const next = await settle(adapter.buy({ ...w.request, listingId: OTHER_LISTING_ID }));
+  await Promise.allSettled(w.visits);
+  assert.deepEqual([next.code, next.value?.status], [null, 'settled_verified'], inspect(next));
+  assert.deepEqual(leftWallet(w).slice(1), sent.slice(1).map(count => count + 2), 'one order record and one payment more');
+}
+
+for (const [name, setup] of Object.entries({
+  'the node shows late': {},
+  'was sent without an answer of the node': { change: node => { node.mode = 'lost'; } },
+  'was sent right before the client left': { onSent: w => w.disconnect.abort() },
+})) {
+  test(`a payment that ${name} is confirmed at the next start, and the next purchase goes through`, async t => {
+    const bought = await buyUnconfirmed(t, setup), { w } = bought;
+    await w.factory.close();
+    w.node.include();
+    const { adapter } = await (await w.anotherFactory()).get();
+    await assertPaidOnce(bought, adapter);
+    assert.deepEqual(w.seller.requests, [], 'the start sent the seller nothing');
+    await assertNextIsPaid(bought, adapter);
+  });
+}
+
+test('a payment that the node shows after the approved time is still confirmed at the next start, and the seller is sent nothing', async t => {
+  const bought = await buyUnconfirmed(t), { w } = bought;
+  await w.factory.close();
+  w.advance(25 * 3_600_000);
+  w.node.include();
+  const { adapter } = await (await w.anotherFactory()).get();
+  await assertPaidOnce(bought, adapter);
+  assert.deepEqual(w.seller.requests, []);
+});
+
+test('a repeat while the payment is being sent answers at once and signs and sends nothing', async t => {
+  let repeat = null, isOpen = true;
+  const { w, purchaseId } = await buyUnconfirmed(t, { onSent(world) { repeat = settle(world.factory.get().then(({ adapter }) => adapter.buy(world.request))).then(answer => ({ ...answer, isFirstOpen: isOpen })); } });
+  isOpen = false;
+  const { value, isFirstOpen } = await repeat;
+  assert.deepEqual([value?.purchaseId, value?.outcome.class, isFirstOpen], [purchaseId, 'unknown', true]);
+  assert.deepEqual(leftWallet(w).slice(1), [2, 2, 2]);
+});
+
+for (const [name, setup] of Object.entries({
+  'the node shows late': {},
+  'was sent without an answer of the node': { change: node => { node.mode = 'lost'; } },
+})) {
+  test(`a payment that ${name} is confirmed by a repeat of its purchase, and the next purchase goes through`, async t => {
+    const bought = await buyUnconfirmed(t, setup), { w, adapter } = bought, early = await adapter.buy(w.request);
+    assert.deepEqual([early.purchaseId, early.outcome.class], [bought.purchaseId, 'unknown'], JSON.stringify(early));
+    await assertStaysHeld(bought, adapter);
+    w.node.include();
+    const requests = w.seller.requests.length, view = await adapter.buy(w.request);
+    assert.deepEqual([view.purchaseId, view.status], [bought.purchaseId, 'settled_verified'], JSON.stringify(view));
+    // The client tells the seller of a proven payment, as after a payment that is confirmed in its own call. The wallet signs nothing for that.
+    assert.deepEqual(w.seller.requests.slice(requests), [DACS_SELLER_HTTP_PATHS.payments]);
+    await assertPaidOnce(bought, adapter);
+    await assertNextIsPaid(bought, adapter);
+  });
+}
+
+test('a payment that is still not in a block, or cannot be read, stays held at a start, and a later start confirms it', async t => {
+  const bought = await buyUnconfirmed(t), { w } = bought;
+  await w.factory.close();
+  const early = await w.anotherFactory();
+  await assertStaysHeld(bought, (await early.get()).adapter);
+  await early.close();
+  w.node.include();
+  w.node.onMessage = message => { if (['getTransactionStatus', 'getTxByHash'].includes(message)) throw new TypeError('fetch failed'); };
+  const unread = await w.anotherFactory();
+  await assertStaysHeld(bought, (await unread.get()).adapter);
+  await unread.close();
+  w.node.onMessage = null;
+  const { adapter } = await (await w.anotherFactory()).get();
+  await assertPaidOnce(bought, adapter);
+  await assertNextIsPaid(bought, adapter);
+});
+
+test('another transaction at the nonce of an unconfirmed payment proves nothing: the purchase is not shown as paid and its wallet stays held', async t => {
+  const bought = await buyUnconfirmed(t), { w, purchaseId } = bought, other = 'ab'.repeat(32);
+  w.node.include(signed => ({ ...signed, hash: other }));
+  assert.equal((await bought.adapter.buy(w.request)).outcome.class, 'unknown');
+  await assertStaysHeld(bought, bought.adapter);
+  await w.factory.close();
+  const { adapter, readers } = await (await w.anotherFactory()).get();
+  await assertStaysHeld(bought, adapter);
+  assert.equal(JSON.stringify([readers.operation(purchaseId), readers.history(purchaseId)]).includes(other), false, 'the other hash is saved nowhere');
+});
+
+test('two processes that start at once confirm a late payment once', async t => {
+  const bought = await buyUnconfirmed(t), { w } = bought;
+  await w.factory.close();
+  w.node.include();
+  const start = () => w.inChild({ jobs: [{ direct: true }] }), answers = (await Promise.all([start(), start()])).map(([[{ answer }]]) => answer.code);
+  assert.ok(answers.includes(null) && answers.every(code => [null, 'journal_locked'].includes(code)), inspect(answers));
+  const { adapter } = await (await w.anotherFactory()).get();
+  await assertPaidOnce(bought, adapter);
+  await assertNextIsPaid(bought, adapter);
 });
 
 test('factory.get() builds to completion and factory.close() closes every opened resource so a fresh factory can reopen', async t => {
@@ -623,8 +826,8 @@ for (const [name, { isDefaultKeystore = false, fileOf, settings }] of Object.ent
     const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.equal(answer.code, null, answer.message);
-    assert.equal(answer.value.status, 'awaiting_approval', JSON.stringify(answer.value));
-    assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [1, 1], 'the wallet opened and signed one CREATE');
+    assert.equal(answer.value.status, 'settled_verified', JSON.stringify(answer.value));
+    assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [2, 2], 'the wallet opened for the CREATE and for the payment, and signed each once');
     await w.factory.close();
     const everything = output.stdout + output.stderr + inspect(answer, { depth: Infinity });
     for (const secret of [PASSPHRASE, EARLIER]) assert.ok(!everything.includes(secret), 'the password is nowhere');
@@ -655,6 +858,27 @@ test('a factory keeps no password: when the file goes away during the approval, 
   assert.deepEqual([w.links.length, w.sigs.messages, w.sigs.transactions], [3, signed, 0], 'the second purchase was approved and signed nothing');
 });
 
+for (const [name, [status, stopAt]] of Object.entries({
+  'whose wallet does not open': ['awaiting_approval', (node, file) => rmSync(file)],
+  'whose approval the node cannot answer': ['approved', node => { node.onMessage = message => { if (message === 'getAddressNonce') throw new TypeError('fetch failed'); }; }],
+})) {
+  test(`a payment step ${name} after a yes names the amount that stays reserved, and so do a repeat and the saved status`, async t => {
+    let file;
+    const w = await createFactoryWorld(t, {
+      password: folders => { putFile(file = named.fileOf(folders), PASSPHRASE); return named.settings(file); },
+      // The third page asks for the payment. The order is recorded by then.
+      answer({ number, node }) { if (number === 3) stopAt(node, file); return 'approve'; },
+    });
+    const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request)), sent = leftWallet(w);
+    await Promise.allSettled(w.visits);
+    w.node.onMessage = null;
+    assert.deepEqual([code, view?.status, view?.message?.endsWith(KEPT), sent.slice(1), w.links.length], [null, status, true, [1, 1, 1], 3], inspect(view));
+    assert.equal(w.budgetLedger().keyedAll().find(row => row.stage === 'payment').released, false);
+    for (const shown of [await adapter.buy(w.request), await savedStatus(w, view.purchaseId)]) assert.deepEqual([shown.purchaseId, shown.message], [view.purchaseId, KEPT]);
+    assert.deepEqual(leftWallet(w), sent);
+  });
+}
+
 test('with both sources set the setting is used, right or wrong, as the other server does', async t => {
   const both = (setting, inFile) => ({ dir }) => {
     putFile(join(dir, 'unlock'), inFile);
@@ -668,7 +892,7 @@ test('with both sources set the setting is used, right or wrong, as the other se
     return { w, answer, code: answer.code, signed: w.sigs.transactions, text: inspect(answer, { depth: Infinity }) };
   };
   const right = await buy(both(PASSPHRASE, 'TEST-another-password'));
-  assert.deepEqual([right.code, right.signed], [null, 1]);
+  assert.deepEqual([right.code, right.signed], [null, 2]);
   const wrong = await buy(both('TEST-another-password', PASSPHRASE));
   assertEndedUnopened(wrong.w, wrong.answer, 'keystore_unlock_failed');
   assert.deepEqual([wrong.w.links.length, wrong.signed, wrong.w.sigs.messages, wrong.w.seller.requests], [1, 0, 0, []], 'one approval, and nothing was signed or sent');
@@ -750,14 +974,14 @@ test('only a new purchase needs the password, and a stop file is answered first'
   const w = await createFactoryWorld(t, { password: folders => { putFile(file = named.fileOf(folders), PASSPHRASE); return named.settings(file); } });
   const { adapter } = await w.factory.get(), first = await settle(adapter.buy(w.request)), another = { ...w.request, newPurchase: true };
   await Promise.allSettled(w.visits);
-  assert.equal(first.value?.status, 'awaiting_approval', inspect(first));
+  assert.equal(first.value?.status, 'settled_verified', inspect(first));
   rmSync(file);
   const repeat = await settle(adapter.buy(w.request));
-  assert.deepEqual([repeat.code, repeat.value?.purchaseId, repeat.value?.status], [null, first.value.purchaseId, 'awaiting_approval'], 'the saved purchase is only read');
+  assert.deepEqual([repeat.code, repeat.value?.purchaseId, repeat.value?.status], [null, first.value.purchaseId, 'settled_verified'], 'the saved purchase is only read');
   assert.equal((await settle(adapter.buy(another))).code, NO_PASSWORD.code);
   writeFileSync(join(w.stateDir, 'STOP'), '');
   assert.equal((await settle(adapter.buy(another))).code, 'writes_stopped');
-  assert.equal(w.links.length, 2, 'nobody was asked again');
+  assert.equal(w.links.length, 4, 'nobody was asked again');
 });
 
 test('runtime wires stopWithClient onto the approval page so a client disconnect ends an open page without approval', async t => {
@@ -836,7 +1060,7 @@ test('through the real server a limit of 4000 DEM lets a purchase reach its firs
 });
 
 test('while the daily limit refuses, a repeated dacs_buy answers the saved view of a started purchase and changes nothing', async t => {
-  const w = await createFactoryWorld(t), { purchaseId } = await (await w.factory.get()).adapter.buy(w.request), limitsFile = join(w.stateDir, 'limits.json');
+  const w = await createFactoryWorld(t), { purchaseId } = await buyUpToPayment(w), limitsFile = join(w.stateDir, 'limits.json');
   await Promise.allSettled(w.visits);
   await w.factory.close();
   assert.ok(w.budgetLedger().spentToday() > 10n * DEM, 'the Start is debited');
@@ -975,7 +1199,7 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
 });
 
 test('while the daily limit refuses, a repeated dacs_buy shows the hold of the running factory', async t => {
-  const w = await createFactoryWorld(t), { purchaseId } = await (await w.factory.get()).adapter.buy(w.request), limitsFile = join(w.stateDir, 'limits.json');
+  const w = await createFactoryWorld(t), { purchaseId } = await buyUpToPayment(w), limitsFile = join(w.stateDir, 'limits.json');
   await Promise.allSettled(w.visits);
   await w.factory.close();
   // The ledger gets an event that the purchase journal does not know. It frees nothing, and the next factory holds the purchase.
@@ -1016,7 +1240,7 @@ test('with a count of zero purchases a day nobody is asked, and a count that bec
 });
 
 test('under a Node version below the floor buy and status open no journal, database, spend file or keystore, and under the running one they do', async t => {
-  const w = await createFactoryWorld(t), saved = (await (await w.factory.get()).adapter.buy(w.request));
+  const w = await createFactoryWorld(t), saved = await buyUpToPayment(w);
   await Promise.allSettled(w.visits);
   await w.factory.close();
   assert.equal(saved.status, 'awaiting_approval');
