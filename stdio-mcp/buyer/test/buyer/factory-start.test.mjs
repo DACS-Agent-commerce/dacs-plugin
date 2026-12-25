@@ -2,7 +2,7 @@
 // the authenticated seller exchange, the CREATE approval page, broadcast/readback and seller commitment, with every
 // member of dacsProtocol built by the factory itself. Also covers client disconnect and stopWithClient wiring.
 import assert from 'node:assert/strict';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import fs, { chmodSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -264,10 +264,10 @@ async function createFactoryWorld(t, {
     throw new Error(`unexpected node message: ${message}`);
   }
 
-  /** The same node over the connection that carries the wallet's own reads. Its answers are marked while `isMarked`. */
+  /** The same node over the connection that carries the wallet's own reads. Its answers are marked with `mark` while there is one. */
   const ownerFetch = async (input, init) => {
     const answer = await nodeFetch(input, init);
-    if (node.isMarked) answer.headers.set('x-dacs-simulation', 'fixture');
+    if (node.mark !== undefined) answer.headers.set('x-dacs-simulation', node.mark);
     return answer;
   };
 
@@ -509,7 +509,8 @@ for (const [name, options] of Object.entries({
   'the node takes and never shows': onPage(4, node => { node.mode = 'hidden'; }),
   'is sent without an answer of the node': onPage(4, node => { node.mode = 'lost'; }),
   // The answer to the send is the first one with the mark.
-  'the node shows only in answers marked as simulated': { onBroadcast(node) { node.isMarked = node.broadcasts === 2; } },
+  'the node shows only in answers marked as simulated': { onBroadcast(node) { if (node.broadcasts === 2) node.mark = 'fixture'; } },
+  'the node shows only in answers with an empty mark': { onBroadcast(node) { if (node.broadcasts === 2) node.mark = ''; } },
 })) {
   test(`a payment that ${name} stays unknown, keeps its whole amount and refuses the next purchase`, async t => {
     const w = await createFactoryWorld(t, options);
@@ -530,10 +531,11 @@ for (const [name, options] of Object.entries({
   });
 }
 
-for (const [page, name, isKept] of [[1, 'the purchase', false], [2, 'the order record', true], [3, 'the payment', true], [4, 'the exact payment', true]]) {
+// Up to the page of the order record nothing was given out for sending, so both amounts are free again. From the recorded order on they stay.
+for (const [page, name, isKept] of [[1, 'the purchase', false], [2, 'the order record', false], [3, 'the payment', true], [4, 'the exact payment', true]]) {
   test(`a connection whose answers are marked as simulated from the page of ${name} on signs and sends nothing more`, async t => {
     let sent;
-    const w = await createFactoryWorld(t, onPage(page, node => { node.isMarked = true; sent = leftWallet(w); }));
+    const w = await createFactoryWorld(t, onPage(page, node => { node.mark = 'fixture'; sent = leftWallet(w); }));
     const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.deepEqual([w.links.length, leftWallet(w)], [page, sent], inspect({ code, view }));
@@ -616,7 +618,9 @@ test('a payment that the node shows after the approved time is still confirmed a
 
 test('a repeat while the payment is being sent answers at once and signs and sends nothing', async t => {
   let repeat = null, isOpen = true;
-  const { w, purchaseId } = await buyUnconfirmed(t, { onSent(world) { repeat = settle(world.factory.get().then(({ adapter }) => adapter.buy(world.request))).then(answer => ({ ...answer, isFirstOpen: isOpen })); } });
+  // Bound here, so the repeat is a call of its own as another tool call is, and not one from inside the payment.
+  const ask = AsyncResource.bind(world => settle(world.factory.get().then(({ adapter }) => adapter.buy(world.request))).then(answer => ({ ...answer, isFirstOpen: isOpen })));
+  const { w, purchaseId } = await buyUnconfirmed(t, { onSent(world) { repeat = ask(world); } });
   isOpen = false;
   const { value, isFirstOpen } = await repeat;
   assert.deepEqual([value?.purchaseId, value?.outcome.class, isFirstOpen], [purchaseId, 'unknown', true]);

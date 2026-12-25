@@ -12,6 +12,7 @@ import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-re
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { createEnabledApp } from '../src/sdk/enabled-bin-startup.mjs';
 import { prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
@@ -58,6 +59,7 @@ test('the raw stop callback reaches delivery, the pinned SDK factories, guard an
         routerFactories: {
           portal: (opts) => { captured.portal = opts; return createPortalRouter(opts); },
           agreementCreate: (opts) => { captured.agreementCreate = opts; return createAgreementCreateRouter(opts); },
+          evidence: createAgreementCreateEvidenceRouter,
         },
       });
     },
@@ -211,6 +213,7 @@ test('admitAction and dispatchBuyerBegin check stopGuard.stoppedNow between buye
     import { createApp } from './src/app.mjs';
     import { loadConfig } from './src/config.mjs';
     import { createPortalRouter } from './src/portal/routes.mjs';
+    import { createAgreementCreateEvidenceRouter } from './src/portal/agreement-create-evidence.mjs';
     import { createAgreementCreateRouter } from './src/portal/agreement-create-routes.mjs';
     import { invokeBuyerBegin } from './src/sdk/switch-on.mjs';
     import { createLogger } from './src/util/log.mjs';
@@ -239,6 +242,7 @@ test('admitAction and dispatchBuyerBegin check stopGuard.stoppedNow between buye
       routerFactories: {
         portal: (opts) => { capturedPortal = opts; return createPortalRouter(opts); },
         agreementCreate: (opts) => createAgreementCreateRouter(opts),
+        evidence: createAgreementCreateEvidenceRouter,
       },
     });
     try {

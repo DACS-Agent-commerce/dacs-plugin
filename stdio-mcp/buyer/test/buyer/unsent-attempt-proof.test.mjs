@@ -110,6 +110,7 @@ test('an ended Start keeps both stages reserved while anything saved leaves open
     'an unreadable order record': proof => { proof.operation.state.protocol.walletAnchor = undefined; },
     'no order record after a request for one': proof => { delete proof.operation.state.protocol.walletAnchor; },
     'an expiry whose history only shows a cancel': proof => { proof.operation.status = 'expired'; },
+    'an order record that the client marked as claimed': proof => { proof.operation.state.protocol.walletAnchorClaimed = true; },
     'a stage that alone names a recorded Agreement': proof => { proof.operation.state.protocol.stage = 'agreement-anchored'; },
     'a recorded Agreement': proof => { proof.operation.state.protocol.agreement = {}; },
     'a purchase that is not over': proof => { proof.operation.status = 'agreement_pending'; },
@@ -147,6 +148,25 @@ test('an ended Start keeps both stages reserved while anything saved leaves open
     const bound = await ended(t, STAGES), bytes = bound.bytes();
     await assert.rejects(bound.release(), unproven);
     assert.deepEqual([bound.bytes(), bound.spent()], [bytes, HELD]);
+  });
+  /** Save an entry of the purchase in which only `change` differs from two approved writes. */
+  const withEntry = async (t, change) => {
+    const entered = await ended(t);
+    await run(entered, owner => entered.journal.updateUnderOwner(owner, doc => {
+      doc.entries[PURCHASE] = {agreementAnchor: 'approved', payment: 'approved', ...change};
+      if (Object.values(change).includes('issued')) doc.active = PURCHASE;
+    }));
+    return entered;
+  };
+  for (const write of ['agreementAnchor', 'payment']) for (const state of ['issued', 'done']) await t.test(`a journal entry with ${write} ${state}`, async t => {
+    const entered = await withEntry(t, {[write]: state}), bytes = entered.bytes();
+    await assert.rejects(entered.release(), unproven);
+    assert.deepEqual([entered.bytes(), entered.settles, entered.spent()], [bytes, 0, HELD]);
+  });
+  await t.test('a journal entry with two approved writes does not hold it', async t => {
+    const entered = await withEntry(t, {});
+    await entered.release();
+    assert.deepEqual([entered.spent(), entered.settles], [0n, 2]);
   });
   await t.test('the same purchase without any of these changes is freed', async () => {
     w.give(answeredOnce);

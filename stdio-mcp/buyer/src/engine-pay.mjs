@@ -130,14 +130,14 @@ function resumedId(input) {
 
 /** Create the Pay driver over the adapter's injected ports. `resuming` holds what only `resume` needs. */
 export function createPayDriver({
-  runStepFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases,
+  runStepFrame, resumeStartStage, mapPurchaseView, service, readback = service, protocol, readers, savedPurchases,
   lane, guard, gates, journal, page, clock, outcomeOf, countsToday, resuming,
 }) {
   void outcomeOf;
   const { reconciliation, isCreator, requireRunning, isStopped, whilePaying } = resuming;
   const asked = new Set();
   const requireOwner = owner => { demand(journal.isLive(owner), 'purchase_lane_owner_required'); };
-  const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT];
+  const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.['2:payment'];
   /** Whether the guard took this claim back on its proof that nothing was signed. Without the proof, or if anything fails here, the claim stays. */
   const claimWithdrawn = (owner, claim) => guard.withdrawPreparedWrite(owner, claim).then(() => true, () => false);
   const requireLive = (owner, purchaseId, deadlineAt, isStopped) => {
@@ -242,12 +242,13 @@ export function createPayDriver({
     };
     let lastView = mapPurchaseView(readers.operation(purchaseId));
     if (!canCallActive()) return lastView;
-    lastView = await callSdk(() => service.reportWalletResult(txHash ? { operationId, token, txHash } : {
+    lastView = await callSdk(() => readback.reportWalletResult(txHash ? { operationId, token, txHash } : {
       operationId, token,
       walletError: sendError?.message ?? sendAnswer?.error?.message ?? 'wallet returned no payment hash',
       walletErrorCode: sendError?.code ?? sendAnswer?.error?.code,
     }));
-    if (canCallActive()) lastView = await callSdk(() => service.protocolRecheck({ operationId, token }));
+    // A report that proved the payment has tried to ask the seller for the delivery already.
+    if (readers.operation(purchaseId)?.status !== 'settled_verified' && canCallActive()) lastView = await callSdk(() => readback.protocolRecheck({ operationId, token }));
     if (verifiedView(readers.operation(purchaseId))) await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
     return lastView;
   }

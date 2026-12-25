@@ -231,9 +231,11 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  * - readAgreementDelivery(request) is what that client asks before it gives up a plan. It names a request only while `release` ends it.
  * - recheckPayments(owner, purchaseId?) lets the client read the chain again for each payment, or that one, that was claimed and has no result.
  *   The client looks only for the hash that it or the wallet's own journal saved, and signs and sends no transaction. A read that fails
- *   changes nothing here. It resolves nothing: `run` then decides from what the client saved. It needs `service` and `tokenOf(purchaseId)`.
+ *   changes nothing here. While effects are stopped no payment is read, and the next opening or repeat after the stop reads it. It resolves nothing: `run` then decides from what the client saved. It needs `service` and `tokenOf(purchaseId)`.
+ *   It starts one time limit for all payment reads under this owner, those of `run` too. A payment that is not reached stays as it is saved.
+ * - `paymentReads` runs each of these reads, `read(work, owner)`, and starts that time limit, `startRound(owner)`. Without it there is none.
  */
-export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, tokenOf, walletRecords, stopped} = {}) {
+export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, tokenOf, walletRecords, stopped, paymentReads = {startRound() {}, read: work => work()}} = {}) {
   requirePorts({journal, ledger, lane, readers});
   const parts = evidenceParts.get(settlementEvidence);
   if (parts?.journal !== journal || parts.ledger !== ledger) throw invalidPorts();
@@ -310,10 +312,12 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
 
   async function recheckPayments(owner, purchaseId) {
     const {useIntents} = journal.approvalView(owner);
+    paymentReads.startRound(owner);
     for (const id of purchaseId === undefined ? Object.keys(useIntents) : [purchaseId]) {
+      if (stopped && stopped() !== false) return;
       try {
         if (useIntents[id]?.['2:payment']?.writeState !== 'issued' || !PAYMENT_OUT.includes(readers.operation(id)?.status)) continue;
-        await service.protocolRecheck({operationId: id, token: tokenOf(id)});
+        await paymentReads.read(() => service.protocolRecheck({operationId: id, token: tokenOf(id)}), owner);
       } catch { /* The payment stays as it was saved. The next start or repeat asks again. */ }
     }
   }
@@ -334,7 +338,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     // Nothing can prove yet what became of an anchor that may have been sent.
     if (!matched || unsent || !record || binding?.operationId !== operation.id || step === ANCHOR_OPEN || (!sent && operation.status !== 'cancelled')) return step;
     let answer = null, outcome;
-    if (sent) try { answer = await readers.passiveVerification(purchaseId, stage); } catch { /* A read that failed is a missing answer. */ }
+    if (sent) try { answer = await paymentReads.read(() => readers.passiveVerification(purchaseId, stage), owner); } catch { /* A read that failed is a missing answer. */ }
     const latest = await readChecked();
     if (!journal.isLive(owner)) throw refusal(OWNER_REQUIRED);
     if (!isDeepStrictEqual(latest, records)) return EXHAUSTED;

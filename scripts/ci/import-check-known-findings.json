@@ -812,7 +812,7 @@
       "file": "src/sdk/switch-on.mjs",
       "kind": "computed-member-call",
       "detail": "service[action](args)",
-      "count": 3,
+      "count": 1,
       "reason": "passes a call on to the member of the SDK client service that the caller named, after the checks of that action"
     },
     {
@@ -1051,6 +1051,14 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/approval-guard.mjs",
       "kind": "computed-member-read",
+      "detail": "journal.liveView().entries?.[purchaseId]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-guard.mjs",
+      "kind": "computed-member-read",
       "detail": "open.slots[slot]",
       "count": 1,
       "reason": "saved approval, renewal or slot of one purchase, looked up by its id; the value is data read from the journal"
@@ -1086,6 +1094,14 @@
       "detail": "WRITES[kind]",
       "count": 1,
       "reason": "check or limits of the fixed tables TERMS and WRITES for the kind of write"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "computed-member-read",
+      "detail": "scope.slots[scope.slot]",
+      "count": 1,
+      "reason": "saved slot of one purchase, looked up by the approval and the kind of its own write; the value is data read from the journal"
     },
     {
       "plugin": "stdio-mcp",
@@ -1465,6 +1481,14 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/fee-ceilings.mjs",
       "kind": "unresolved-import",
       "detail": "../dist/amount.js",
@@ -1508,7 +1532,7 @@
       "file": "buyer/src/journal.mjs",
       "kind": "computed-member-read",
       "detail": "document.entries[purchaseId]",
-      "count": 1,
+      "count": 2,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
     },
     {

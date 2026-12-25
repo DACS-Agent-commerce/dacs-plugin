@@ -346,8 +346,11 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
     },
     async 'a page for the order record that is declined, runs out or closes'() {
       const unsent = 'It was not sent to the network. Nothing was paid.';
-      await assertOwn((await runStart(t, { onAnchor: () => 'deny' })).view, 'approval_declined', `You declined the order record. ${unsent} ${KEPT}`);
-      await assertOwn((await runStart(t, { onAnchor(world) { world.advance(300_001); return 'leave'; } })).view, 'approval_expired', `The time to answer ran out, so the order record was not sent to the network. Nothing was paid. ${KEPT}`);
+      // The release frees both amounts, and only one that is not saved leaves the sentence about them.
+      for (const [before, more] of [[undefined, ''], [isUnfreed, ` ${KEPT}`]]) {
+        await assertOwn((await runStart(t, { onAnchor: () => 'deny', before })).view, 'approval_declined', `You declined the order record. ${unsent}${more}`);
+        await assertOwn((await runStart(t, { onAnchor(world) { world.advance(300_001); return 'leave'; }, before })).view, 'approval_expired', `The time to answer ran out, so the order record was not sent to the network. Nothing was paid.${more}`);
+      }
       const closed = await runStart(t, { onAnchor(world, page) { page.handle.cancel(); return 'leave'; } });
       await assertOwn(closed.view, 'buyer_operation_refused', `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${KEPT}`);
     },

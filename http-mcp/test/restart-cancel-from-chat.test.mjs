@@ -225,9 +225,52 @@ test('cancel from the chat after a restart refuses and says why whenever any sig
     assert.equal(databaseRows(c.db()), rows);
     unlinkSync(kill);
     c.db().prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')").run(c.id, new Date().toISOString());
-    assert.equal((await CANCEL(c.w.h, c.buyer, c.id)).error, 'writes_suspended');
+    const pausedRows = databaseRows(c.db());
+    const paused = await CANCEL(c.w.h, c.buyer, c.id);
+    assert.equal(paused.error, 'writes_suspended');
+    assert.match(paused.message, /purchase page/);
+    assert.match(paused.message, /No there ends it only while that button is shown and no wallet has fetched the Agreement request/);
+    assert.equal(databaseRows(c.db()), pausedRows);
     assert.equal(c.services().ops.get(c.accountId, c.id).status, 'agreement_pending');
   });
+});
+
+test('a general pause saved at a start under the stop file does not block cancelling a later prepared purchase after the file is removed', async (t) => {
+  const w = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
+  const buyer = await w.linkBuyer();
+  const kill = join(w.h.config.dataDir, 'KILL');
+  writeFileSync(kill, '');
+  await w.restart();
+  assert.ok(w.h.app.db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id = '*'").get(), 'start under stop file saves the general pause');
+
+  unlinkSync(kill);
+  await w.restart();
+  assert.ok(w.h.app.db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id = '*'").get(), 'general pause row remains present');
+
+  const { prepared } = await w.openSession(buyer);
+  await w.restart();
+
+  const cancelled = await cancelText(w.h, buyer, prepared.id);
+  assert.deepEqual(cancelled, { operationId: prepared.id, status: 'cancelled', cancelled: true, text: `Cancelled ${prepared.id}. Nothing was signed, claimed, issued or sent.` });
+  assert.equal(w.h.app.db.prepare('SELECT status FROM operations WHERE id = ?').get(prepared.id).status, 'cancelled');
+
+  // A purchase with its own pause is still refused, its message names the purchase page, and nothing changes.
+  const { operation: ownPaused } = await w.h.app.services.purchases.prepare({ ...w.prepareArgs(buyer), idempotencyKey: 'own-pause-after-general' });
+  await w.restart();
+  w.h.app.db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')").run(ownPaused.id, new Date().toISOString());
+  const before = databaseRows(w.h.app.db);
+  const refused = await CANCEL(w.h, buyer, ownPaused.id);
+  assert.equal(refused.error, 'writes_suspended');
+  assert.match(refused.message, /purchase page/);
+  assert.match(refused.message, /No there ends it only while that button is shown and no wallet has fetched the Agreement request/);
+  assert.equal(databaseRows(w.h.app.db), before);
+
+  // While a stop file is present every cancel is still refused and nothing changes.
+  writeFileSync(kill, '');
+  const stopped = await CANCEL(w.h, buyer, ownPaused.id);
+  assert.equal(stopped.error, 'writes_stopped');
+  assert.equal(databaseRows(w.h.app.db), before);
+  unlinkSync(kill);
 });
 
 // Writes the recovery row again with `changes`; the row itself allows no such update.

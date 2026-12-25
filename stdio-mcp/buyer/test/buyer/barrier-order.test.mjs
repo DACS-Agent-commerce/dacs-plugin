@@ -142,7 +142,7 @@ describe('order and Start barrier checks', () => {
     }
   });
 
-  test('direct effect boundary ignores late stop and authority answers after deadline', async () => {
+  test('direct effect boundary ignores a stop answer that comes after its deadline', async () => {
     const pendingStop = deferred();
     const stopHarness = await directBoundary({ stopped: () => pendingStop.promise });
     let signs = 0;
@@ -160,7 +160,7 @@ describe('order and Start barrier checks', () => {
   test('stdio passes reach service, opener and transport barriers, and a stale completion changes nothing', async t => {
     const { world, events } = await barrierWorld(t, { from: 'yes' });
     const { answer } = await buy(world);
-    assert.equal(answer.status, 'awaiting_approval');
+    assert.equal(answer.status, 'settled_verified');
     assert.ok(observed.calls.buildPurchaseService.length >= 1);
     assert.ok(observed.calls.createStepSessionOpener.length >= 1);
     assert.ok(events.includes('stop?'));

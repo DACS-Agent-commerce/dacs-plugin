@@ -12,7 +12,7 @@ import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLi
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
 import { PAYMENT_OUT, PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
-import { noneGivenOut } from './reservation-lane.mjs';
+import { isEntryIssued, noneGivenOut } from './reservation-lane.mjs';
 import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 import { createStartResume } from './start-resume.mjs';
 
@@ -415,9 +415,9 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
 
   /** Throw unless everything saved proves that no CREATE of this purchase was issued and that nothing of its payment began. */
   function requireUnsent(owner, purchaseId) {
-    const { walletAnchor, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId);
-    demand(!walletAnchor && !agreement && (!slot || slot.writeState === 'approved') && !journal.approvalView(owner).approvals[purchaseId]?.[2]
-      && !journal.liveView().reservations.some(row => row.purchaseId === purchaseId && row.stage === 'payment' && row.binding), UNPROVEN);
+    const { walletAnchor, walletAnchorClaimed, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId), view = journal.liveView();
+    demand(!walletAnchor && walletAnchorClaimed !== true && !agreement && (!slot || slot.writeState === 'approved') && !journal.approvalView(owner).approvals[purchaseId]?.[2]
+      && !isEntryIssued(view, purchaseId) && !view.reservations.some(row => row.purchaseId === purchaseId && row.stage === 'payment' && row.binding), UNPROVEN);
     demand(noneGivenOut(historyOf(readers, purchaseId)), UNPROVEN);
   }
   /**
@@ -649,10 +649,11 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
  * approved network record. An approved `buy` records the Agreement on the network and then continues into the payment step.
  * `purchasesOf({listingId, version, seller})` answers `{id, status, expiresAt}` of each saved purchase of a Listing.
+ * `readback` has the two calls of the service that read the result of a sent payment, `reportWalletResult` and `protocolRecheck`.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  */
-export function createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
+export function createBuyerAdapter({ accountId, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
   needFunctions(requirePassword, purchasesOf, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
@@ -700,7 +701,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     async whilePaying(purchaseId, run) { paying.add(purchaseId); try { return await run(); } finally { paying.delete(purchaseId); } },
     requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
   });
-  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday, resuming });
+  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, readback, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday, resuming });
 
   /** The client starts no purchase while an earlier payment is handed out. End that purchase if no claim of its payment stands and its records match.
    * Otherwise throw the refusal. */
@@ -793,6 +794,8 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     if (['settled_verified', 'payment_failed', 'payment_mismatch'].includes(status)) return mapPurchaseView(operation);
     return unansweredView(operation, code, isSettled && PURCHASE_FINISHED_STATUSES.includes(status) ? 'explicit-new' : 'none') ?? mapPurchaseView(operation, { clientResult: new OperationError(code, code) });
   }
+  /** Whether the journal has the first approval of a purchase as open. It takes no lock. */
+  const isFirstOpen = async purchaseId => (await journal.read()).approvals?.[purchaseId]?.[1]?.closed === false;
   /**
    * End a purchase whose saved time is over, each only on saved proof: a Start that sent nothing with its cleanup, which frees its amounts,
    * and one that was never approved or whose recorded order was never paid with a cancel, which frees none. Every other one stays as it is,
@@ -802,16 +805,20 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     const isRecorded = Boolean(protocol.agreement?.anchorReceipt);
     if (isRecorded && isUnmatched(id)) return;
     if (!isRecorded && (await resumeStartStage({ purchaseId: id, operationId: id, stage: 'cleanup' })).diagnostics) return;
-    if (UNPAID.includes(readers.operation(id).status)) await journal.withLock(async owner => {
+    // An order that has ended needs the lock only while its first approval is open.
+    if (UNPAID.includes(readers.operation(id).status) || await isFirstOpen(id)) await journal.withLock(async owner => {
       const { approvals, useIntents } = journal.approvalView(owner), operation = readers.operation(id);
       const end = endingOf({ ...operation, status: 'cancelled' }, historyOf(readers, id))?.code;
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
-      if (!isPayStarted && ['cancelled_unpaid', 'order_recorded_never_paid'].includes(end)) await service.cancel({ accountId, operationId: id });
+      // When the time is over, the client saves the expiry and then refuses the cancel. The saved status decides.
+      if (!isPayStarted && ['cancelled_unpaid', 'order_recorded_never_paid'].includes(end)) await service.cancel({ accountId, operationId: id }).catch(error => { if (error?.code !== 'invalid_state') throw error; });
+      // An unconfirmed order still has its first approval open. A close that fails changes no outcome: the callers go on, and the next call repeats it.
+      if (approvals[id]?.[1]?.closed === false && ENDED.includes(readers.operation(id).status)) await guard.closeBinding(owner, { purchaseId: id, approval: 1 });
     });
   }
 
   /** Read the chain again for the payment of a repeated purchase, then its journal and ledger. A failure changes nothing, and the view shows what is
-   * saved. While this process still pays for it, that step holds the lock and reads the result itself. */
+   * saved. While this process still pays for it, that step holds the lock and reads the result itself, so this doesn't wait for it. */
   async function recheckPayment(purchaseId) {
     if (!paying.has(purchaseId)) await journal.withLock(async owner => {
       await reconciliation.recheckPayments(owner, purchaseId);

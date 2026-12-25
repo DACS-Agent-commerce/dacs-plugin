@@ -277,7 +277,7 @@ const NOT_DISPATCHED = is(false);
 // in purchases.mjs, protocol-purchases.mjs and delivery-deadline-watch.mjs).
 const HISTORY_DATA = {
   reason: seller(), stage: member(STAGES), savedStage: nullOr(member(STAGES)), outcome: seller(member(OUTCOMES)), status: member(STATUSES), event: member(PROTOCOL_EVENTS),
-  txHash: sha256Hex, agreementHash: sha256Hex, payloadHash: sha256Hex, commitment: sha256Hex, blockNumber: uint, nonce: uint, nonceFence: uint,
+  txHash: sha256Hex, confirmedHash: sha256Hex, agreementHash: sha256Hex, payloadHash: sha256Hex, commitment: sha256Hex, blockNumber: uint, nonce: uint, nonceFence: uint,
   expectedNonce: uint, fence: uint, revision: uint, savedRevision: uint, deadline: uint, checkedAt: uint, chainMode: member(CHAIN_MODES),
   recheck: member(CHAIN_MODES), source: oneOf('portal', 'portal-wallet-error', 'verify_deal'), signer: address, challengeId: matches(/^chl_[A-Za-z0-9_-]{16}$/),
   supersededBy: operationRef, mismatches: each(member(MISMATCHES)), checks: each(CHECK),
