@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { contentHash } from '@kynesyslabs/dacs';
 import './helpers/lift-purchase-hold.mjs';
 
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
@@ -10,7 +11,7 @@ const { linkedUser } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { accountOf, passiveReads, purchaseArgs, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
 const { agreementParts } = await import('./helpers/installed-purchases.mjs');
-const { SELLER, sellerVerifier } = await import('./helpers/admitted-session.mjs');
+const { SELLER, admittedSessionWorld, sellerVerifier } = await import('./helpers/admitted-session.mjs');
 const { noncedNode } = await import('./helpers/purchase-hold-world.mjs');
 
 const readbacks = h => h.logs.map(line => JSON.parse(line)).filter(e => e.event === 'purchase_recovery_readback');
@@ -127,6 +128,23 @@ test("a purchase with no recovery row at startup is read-back-only: every action
   for (const read of Object.values(readers)) await read();
   assert.deepEqual(effects(), sent);
   assert.equal(databaseRows(h.app.db), before);
+});
+
+test('a purchase that a restart held stays held when the server without the purchase hold opens the same files', async t => {
+  const world = await admittedSessionWorld(t), { h, captured, counters } = world, buyer = await world.linkBuyer(), { accountId } = buyer, { prepared } = await world.openSession(buyer);
+  // The files of a server that answered its hold first: a purchase with the terms of a real prepare and no recovery row.
+  const jobId = 'job-without-a-row', terms = { ...prepared.terms, protocol: { ...prepared.terms.protocol, jobId } };
+  const { operation: { id: operationId }, handoffToken: token } = h.app.services.ops.createIdempotent({ ...purchaseArgs(h, buyer.user, { key: 'held', jobId }), terms, termsHash: contentHash(terms), state: prepared.state });
+  assert.deepEqual([recoveryRow(h, operationId), recoveryRow(h, prepared.id).state], [undefined, 'active']);
+  await h.restart();
+  const { purchases } = h.app.services, opened = () => [captured.serviceOptions.filter(({ passiveOnly }) => !passiveOnly).length, captured.sources.length];
+  const seen = () => [databaseRows(h.app.db), opened(), counters.walletRequests, counters.writes, counters.sellerRequests], before = seen();
+  const isHeld = id => { const { operation, recoveryHeld } = purchases.status(accountId, id); return [operation.status, recoveryHeld]; };
+  assert.deepEqual([isHeld(operationId), isHeld(prepared.id)], [['agreement_pending', true], ['agreement_pending', true]]);
+  for (const action of PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare')) {
+    await assert.rejects(purchases[action]({ accountId, operationId, token }), held('recovery_row_missing'), action);
+  }
+  assert.deepEqual([isHeld(operationId), seen()], [['agreement_pending', true], before], 'no session is opened, and nothing is signed, asked, sent or saved');
 });
 
 async function restartReservation(t, interrupted) {
