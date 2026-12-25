@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
+import { disableUsedStorages } from '../helpers/async-storages.mjs';
 import { runEntry } from '../helpers/entry-child.mjs';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 
@@ -128,6 +129,8 @@ async function createFactoryWorld(t, {
   wrapStopWithClient = null,
   nodeMode = 'answer',
 } = {}) {
+  // The world before this one is done.
+  disableUsedStorages();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-')));
   chmodSync(dir, 0o700);
   const stateDir = join(dir, 'state');
