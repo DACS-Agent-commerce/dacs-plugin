@@ -113,6 +113,38 @@ test('a payment in a block whose result is not recorded yet stays held after a r
   assert.deepEqual([status, verified, blocked, p.node.sent], ['settled_verified', true, false, []]);
 });
 
+test('one restart check over a saved copy asks the status through readNode once', async (t) => {
+  const p = await paidPurchase(t, { retained: false });
+  seedConfirmedCopy(p);
+  const { db, services } = p.w.h.app;
+  const baseParts = services.switchOn.restartParts;
+  const statusCalls = [];
+  const holds = new Map([[p.operationId, 'recovery_readback_only']]);
+  const { check, due, close } = createRestartCheck({
+    parts: {
+      ...baseParts,
+      openSource: async () => {
+        const real = await baseParts.openSource();
+        return {
+          ...real,
+          chainReader: () => real.chainReader(),
+          readRpc: async (path, body, opts) => {
+            if (body?.params?.[0]?.message === 'getTransactionStatus') statusCalls.push(body.params[0].data.hash);
+            return real.readRpc(path, body, opts);
+          },
+          close: () => real.close(),
+        };
+      },
+    },
+    db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
+    held: holds, deliver: async () => {}, now: Date.now,
+  });
+  const outcome = await check(due()[0], new AbortController().signal);
+  await close();
+  assert.equal(outcome, 'verified');
+  assert.deepEqual(statusCalls, [p.signed.hash]);
+});
+
 test('while the payment records cannot be read, the page says that the purchase stays held and must not be paid a second time', async (t) => {
   for (const restarted of [false, true]) await t.test(restarted ? 'after a restart' : 'in the running server', async (t) => {
     const p = await paidPurchase(t, { retained: false }), { status } = p.node;
