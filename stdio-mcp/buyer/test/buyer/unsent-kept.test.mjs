@@ -18,12 +18,16 @@ const { doubles } = await import('../helpers/purchase-doubles.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 
-const PAGE = 'the page of the order record is open', OTHER_ID = 'second-report', DAY = 86_400_000;
+const PAGE = 'the page of the order record is open', CLAIMED = 'after the claim', OTHER_ID = 'second-report', DAY = 86_400_000;
 
 const [, , moment, savedFile] = process.argv;
 if (moment) {
   let world;
   const leave = () => { writeFileSync(savedFile, JSON.stringify(world.saved())); process.kill(process.pid, 'SIGKILL'); };
+  if (moment === CLAIMED) observed.change.createApprovalGuard = (real, given) => {
+    const guard = real(given);
+    return Object.freeze({ ...guard, async claimPreparedWrite(...args) { await guard.claimPreparedWrite(...args); leave(); } });
+  };
   // The client writes the real time into its locks and refuses a clock behind it. Noon of the next UTC day is after it, and the day of the reservation
   // does not end within the purchase's time. The first page asks for the purchase and the second one for its order record.
   world = await createFactoryWorld({ mock, after() {} }, { startAt: Math.ceil(Date.now() / DAY) * DAY + DAY / 2,
@@ -38,8 +42,9 @@ const amountsOf = (w, id) => w.reserved().filter(({ purchaseId }) => purchaseId 
 const savedJournal = w => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8'));
 const today = w => new Date(w.clock.now()).toISOString().slice(0, 10);
 const ledgerOf = (w, dir, ...common) => new SpendLedger(dir, 1n << 62n, () => new Date(w.clock.now()), ...common);
+const walletLedger = w => ledgerOf(w, `${w.keystorePath}.purchase-budget`, w.stateDir);
 /** What the ledger of the wallet counts for the day of the clock. */
-const countedToday = w => ledgerOf(w, `${w.keystorePath}.purchase-budget`, w.stateDir).spentToday();
+const countedToday = w => walletLedger(w).spentToday();
 const setLimit = (w, os) => ledgerOf(w, w.stateDir).setUserLimit(os);
 /** The client's saved purchase. */
 function savedPurchase(w, id) {
@@ -178,5 +183,42 @@ test('a purchase that stops at the open page of its order record leaves the dail
   await t.test('a limit that is one unit lower', async t => {
     const stopped = await ended(t);
     await assertRefusesOther(stopped, stopped.need - 1n);
+  });
+});
+
+const createsOf = async w => (await w.records()).filter(({ kind }) => kind === 'create').map(({ state }) => state);
+/** Both amounts are reserved in full on the day of the first start, and no answer calls one of them freed. */
+function assertKept({ w, id, reserved }, answers, status) {
+  assert.deepEqual(answers.map(answer => answer.status), answers.map(() => status));
+  for (const answer of answers) assert.doesNotMatch(JSON.stringify(answer), /\b(freed|released)\b|available again|no longer counts?/i);
+  assert.deepEqual(amountsOf(w, id), reserved);
+}
+for (const [when, records] of [[CLAIMED, []]]) test(`a purchase that stops ${when} of its order record is cancelled by the next start and counts for its day, and the next purchase works at once`, async t => {
+  async function ended(t) {
+    const stopped = await stoppedWorld(t, when);
+    assert.deepEqual(await createsOf(stopped.w), records);
+    assertKept(stopped, await stopped.restart(), 'cancelled');
+    assert.equal(countedToday(stopped.w), stopped.need);
+    return stopped;
+  }
+  await t.test('a limit that just fits', async t => {
+    const stopped = await ended(t), { w, reserved, need, day } = stopped;
+    await assertBuysOther(stopped, totalOf(reserved, 'remaining') + need);
+    stopped.passEnd();
+    assertKept(stopped, await stopped.restart(), 'cancelled');
+    assert.equal(today(w), day);
+
+    stopped.passDay();
+    assertKept(stopped, await stopped.restart(), 'cancelled');
+    assert.notEqual(today(w), day);
+    assert.equal(countedToday(w), 0n, 'nothing counts for the next day');
+    setLimit(w, need);
+    walletLedger(w).checkPurchase(need, 'purchase');
+    assert.throws(() => walletLedger(w).checkPurchase(need + 1n, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
+  });
+  await t.test('a limit that is one unit lower', async t => {
+    const stopped = await ended(t), { reserved, need } = stopped;
+    await assertRefusesOther(stopped, totalOf(reserved, 'remaining') + need - 1n);
+    assertKept(stopped, await stopped.restart(), 'cancelled');
   });
 });
