@@ -1,0 +1,100 @@
+// A clicked Start (intent/start with buyerClick: true) and a No (decline) whose client call meets a short stop
+// save the pause row even when the stop is gone before the route checks again; a seller refusal does not.
+import { refused, stagedWorld } from './helpers/staged-start-world.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { OperationError, SellerRefusedError } from '@kynesyslabs/dacs-client';
+const { createStopGuard } = await import('../src/stop-guard.mjs');
+const { createLogger } = await import('../src/util/log.mjs');
+
+const STOP_CODES = ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
+const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
+
+async function startWorldWithGuard(t, { endWithdrawn, endPurchase } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dacs-short-stop-start-'));
+  let guard = null;
+  const guardProxy = {
+    stoppedNow: (...a) => guard.stoppedNow(...a),
+    rawStopped: (...a) => guard.rawStopped(...a),
+    isSuspended: (...a) => guard.isSuspended(...a),
+    afterAuthorization: (...a) => guard.afterAuthorization(...a),
+    beginResume: (...a) => guard.beginResume(...a),
+    checkEffect: (...a) => guard.checkEffect(...a),
+    commitObservation: (...a) => guard.commitObservation(...a),
+    noteObserved: (...a) => guard.noteObserved(...a),
+    status: (...a) => guard.status(...a),
+    start: (...a) => guard.start(...a),
+    middleware: (opts) => (req, res, next) => guard.middleware(opts)(req, res, next),
+  };
+  const world = await stagedWorld(t, {
+    routerOptions: { stopGuard: guardProxy, ...(endPurchase ? { endPurchase } : {}) },
+    ...(endWithdrawn ? { options: { endWithdrawn } } : {}),
+  });
+  guard = createStopGuard({ stopped: () => false, db: world.db, dataDir, now: () => world.clock.at, logger: SILENT_LOGGER });
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const rows = () => world.db.prepare('SELECT operation_id, route, cause FROM stop_suspensions').all().map((row) => ({ ...row }));
+  const clear = () => world.db.prepare('DELETE FROM stop_suspensions').run();
+  return { world, rows, clear };
+}
+
+test('a clicked Start whose client call meets a short stop saves the pause row, and a seller refusal does not', async (t) => {
+  const { world, rows, clear } = await startWorldWithGuard(t);
+  for (const code of STOP_CODES) {
+    clear();
+    world.fail('agreementBeginRequest:entry', new OperationError(code, 'TEST short stop'));
+    const answer = await world.start({ buyerClick: true });
+    assert.deepEqual(refused(answer), [409, code], code);
+    assert.deepEqual(rows(), [{ operation_id: world.id, route: 'intent/start', cause: code }], code);
+  }
+  clear();
+  world.fail('agreementBeginRequest:entry', new SellerRefusedError('writes_stopped', 'TEST seller', 409));
+  assert.deepEqual(refused(await world.start({ buyerClick: true })), [409, 'seller_refused']);
+  assert.deepEqual(rows(), []);
+});
+
+test('a clicked Start whose endWithdrawn meets a short stop saves the pause row', async (t) => {
+  let thrown = null;
+  const { world, rows, clear } = await startWorldWithGuard(t, {
+    endWithdrawn: async () => { throw thrown; },
+  });
+  for (const code of STOP_CODES) {
+    clear();
+    thrown = new OperationError(code, 'TEST short stop');
+    const answer = await world.start({ buyerClick: true });
+    assert.deepEqual(refused(answer), [409, code], code);
+    assert.deepEqual(rows(), [{ operation_id: world.id, route: 'intent/start', cause: code }], code);
+  }
+});
+
+test('a clicked Start whose client call writes sellerSuspension and throws a stop code still saves the pause row', async (t) => {
+  const { world, rows } = await startWorldWithGuard(t);
+  world.points['agreementBeginRequest:entry'] = () => {
+    world.write({ protocol: { sellerSuspension: { id: '5d1f0f5e-0000-4000-8000-000000000002', cause: 'writes_stopped', path: '/dacs/v1/sessions/begin', at: new Date(world.clock.at).toISOString() } } });
+    throw new OperationError('writes_stopped', 'TEST short stop');
+  };
+  const answer = await world.start({ buyerClick: true });
+  assert.deepEqual(refused(answer), [409, 'seller_suspended']);
+  assert.deepEqual(rows(), [{ operation_id: world.id, route: 'intent/start', cause: 'writes_stopped' }]);
+});
+
+test('a No whose endPurchase call meets a short stop saves the pause row, and a seller refusal does not', async (t) => {
+  let thrown = null;
+  const { world, rows, clear } = await startWorldWithGuard(t, {
+    endPurchase: async () => { throw thrown; },
+  });
+  for (const code of STOP_CODES) {
+    clear();
+    thrown = new OperationError(code, 'TEST short stop');
+    const res = await world.send('decline', { token: world.token, page: 'start' });
+    assert.deepEqual([res.status, res.body.error], [409, code], code);
+    assert.deepEqual(rows(), [{ operation_id: world.id, route: 'decline', cause: code }], code);
+  }
+  clear();
+  thrown = new SellerRefusedError('writes_stopped', 'TEST seller', 409);
+  const refusedRes = await world.send('decline', { token: world.token, page: 'start' });
+  assert.deepEqual([refusedRes.status, refusedRes.body.error], [409, 'seller_refused']);
+  assert.deepEqual(rows(), []);
+});

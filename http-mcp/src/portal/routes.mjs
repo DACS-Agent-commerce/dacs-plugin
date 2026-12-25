@@ -494,7 +494,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', stopMiddleware, json, api(async (req) => {
     const read = () => purchases.portalOperation(req.params.id, req.body?.token), operation = read(), page = req.body?.page;
     if (page !== 'start' && page !== 'agreement') throw new OperationError('invalid_request', 'page is start or agreement');
-    const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'decline' });
+    const clicked = { operationId: operation.id, route: 'decline' }, resume = stopGuard?.beginResume(clicked);
+    if (stopGuard) req.clicked = clicked;
     const answer = await endBy(operation, page), after = read();
     // The saved purchase decides, not the answer: a No that ended nothing or whose outcome is unknown leaves the pause.
     if (isEnded(after)) resume?.taken();

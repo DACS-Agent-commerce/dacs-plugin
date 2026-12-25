@@ -30,6 +30,7 @@
 // The records are in memory only. After a restart a purchase whose seller
 // session had begun gets no new Start here.
 import { randomBytes } from 'node:crypto';
+import { SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../../public/portal/tp1-profile.mjs';
@@ -52,6 +53,7 @@ const STAGED_ACTIONS = ['agreementIdentity', 'agreementDelegation', 'agreementId
 const OPENS = { begin: 'begin', 'reuse-delegation': 'delegation', accepted: 'sign', signed: 'sign', failed: 'failed', 'create-recovery': 'recovery' };
 // The client's codes for a plan that is still running or waits for the seller's context, and what the page is told.
 const UNFINISHED = { plan_in_progress: 'plan_in_progress', agreement_context_held: 'context_attempt_pending' };
+const SDK_STOP_CODES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
 // No Start goes on with a purchase at one of these.
 const CLOSED_STATUSES = new Set([...CLOSED_PURCHASE_STATUSES, 'declined', 'failed']);
 
@@ -236,7 +238,16 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (!binding) throw notConfigured('an admitted buyer session');
       if (!stepsSaved(saved(checked))) {
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet }))
-          .catch((error) => { fresh(); unpaused(); throw error; });
+          .catch((error) => {
+            try { fresh(); } catch (afterError) {
+              if (!automatic && SDK_STOP_CODES.has(error?.code) && !(error instanceof SellerRefusedError)) {
+                stopGuard?.commitObservation({ operationId: first.operationId, route: 'intent/start', cause: error.code });
+              }
+              throw afterError;
+            }
+            unpaused();
+            throw error;
+          });
         const afterBegin = fresh();
         unpaused();
         if (result.message !== saved(afterBegin).sessionBegin?.buyerProofMessage) throw refused('the begin message is not the saved one');
@@ -314,7 +325,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const missing = missingPart();
       if (missing) throw notConfigured(missing);
       if (!over && stepsSaved(saved(operation)) && !arrivals.has(id)) throw new OperationError('intent_refused', 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.');
-      const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
+      const clicked = { operationId: operation.id, route: 'intent/start' };
+      const resume = buyerClick === true ? stopGuard?.beginResume(clicked) : (guard(operation.id, 'start'), null);
+      if (buyerClick === true && stopGuard) req.clicked = clicked;
       if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
       // The older request may still save its signature, and until it ends the server takes no other one. So this Start asks the wallet for nothing and replaces no Start.
