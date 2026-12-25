@@ -59,7 +59,9 @@ A journal failure gives `recovery_readback_failed`. A stale revision gives
 
 ## Cancel after a restart
 
-The cancel reads the saved state in the transaction that cancels. It passes only when
+The cancel ends two kinds of purchase: one that is only prepared, and one whose handed-out payment
+stopped before signing (below). For the first it reads the saved state in the transaction that cancels.
+It passes only when
 
 - the hold cause is `recovery_readback_only`, and the recovery row is there, `recovered`, with the
   same account, wallet, wallet link and startup binding;
@@ -86,6 +88,32 @@ that nothing was signed. Asked again, the cancel answers that the purchase is al
 writes nothing. After another restart the cancelled purchase is held again; repeating the cancel lifts
 that hold when the saved record is the one this cancel writes. For a purchase that was cancelled in
 another way it refuses, says that it is already cancelled, and the hold stays.
+
+### A payment that stopped before signing
+
+A purchase at `payment_handoff` or `payment_uncertain` is cancelled after a restart only when, under the
+purchase's Agreement lock and the payer's lane lock of the wallet journal, all of this holds
+(`src/sdk/restart-payment-cancel.mjs`):
+
+- the hold cause, the recovery row, the account, the wallet link and the startup binding are as above, and
+  neither the stop file nor a pause is set;
+- the chain answers the payer nonce that was saved with the payment;
+- the wallet journal is readable. It holds no claim on this nonce, also none that has ended, no retained
+  transaction of this wallet at this nonce or a later one, no earlier one that is not resolved, and no
+  signed bytes at this nonce or a later one in the dispatch history;
+- the purchase has exactly one payment grant. A wallet request signed it, it has no lease and no
+  confirmation, and every other rule of the closing action holds (`createPaymentClose` in
+  `src/wallet/signed-relay-admission.mjs`). A grant that is closed already passes too.
+
+It then takes two steps, each in a transaction of its own. The first closes the grant for good and deletes
+its relay capability; from then on the database refuses a lease. The second reads all of the saved state
+again, checks the close, and cancels the purchase, which frees the wallet. When the server stops or a write
+fails in between, the payment is closed and the wallet still held, and the next cancel finishes. A lease is
+saved before the signature answer leaves the server, so a payment without one was never released for signing.
+
+Anything else refuses with `recovery_held` and frees nothing: a grant that no request signed, no grant, a
+second grant, a lease, a hash in the history, a claim, or a record that cannot be read. `GAPS.md` lists the
+cases that stay held.
 
 ## Purchases without a recovery row
 

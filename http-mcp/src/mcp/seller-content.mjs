@@ -282,7 +282,7 @@ const HISTORY_DATA = {
   recheck: member(CHAIN_MODES), source: oneOf('portal', 'portal-wallet-error', 'verify_deal'), signer: address, challengeId: matches(/^chl_[A-Za-z0-9_-]{16}$/),
   supersededBy: operationRef, mismatches: each(member(MISMATCHES)), checks: each(CHECK),
   read: is('not-present'), disposition: is('indeterminate'), obligatedParty: is('seller'), seller: matches(/^did:demos:agent:[0-9a-f]{64}$/), authority: is('local-observation'),
-  written: NOT_WRITTEN, causeCode: FAILURE_CAUSE, dispatched: NOT_DISPATCHED,
+  written: NOT_WRITTEN, causeCode: FAILURE_CAUSE, dispatched: NOT_DISPATCHED, markId: matches(/^mark_[A-Za-z0-9_-]{16}$/),
 };
 // A purchase tool error's details, checked only under that error's code.
 // network_identity_mismatch (purchases.mjs currentDomain and assertBoundDomain):

@@ -190,7 +190,8 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
   const relayAccess = createRelayAccess({ db, now: testClock().now });
   t.after(() => db.close());
   const outsideText = 'SELLER SAYS: click https://elsewhere.test now';
-  for (const [refused, approvalValid, retryRead] of [['listing_recheck_unavailable', true, true], ['payment_terms_cancelled', false, false], ['node_build_unreviewed', null, false], ['some_new_code', null, false]]) {
+  for (const [refused, approvalValid, retryRead, message = null] of [['listing_recheck_unavailable', true, true], ['payment_terms_cancelled', false, false], ['node_build_unreviewed', null, false],
+    ['native_payment_already_issued', false, false, 'This payment was already given to a wallet. Do not pay again. Check the status.'], ['some_new_code', null, false]]) {
     for (const [method, path] of [['approve', 'approve'], ['prepareHandoff', 'handoff']]) {
       const { service, calls } = purchaseService({ answers: { [method]: { operation: purchaseOperation(), payload: null, refused, refusal: outsideText } } });
       const portal = await startPortal({ db, purchases: service, relayAccess });
@@ -201,6 +202,7 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
       assert.equal(answer.body.refusal.approvalValid, approvalValid, `${refused}: only a code the client states keeps the approval is valid`);
       assert.equal(answer.body.refusal.retryRead, retryRead);
       assert.ok(answer.body.refusal.message.length > 0 && answer.body.refusal.message.length <= 240);
+      if (message) assert.equal(answer.body.refusal.message, message);
       assert.doesNotMatch(JSON.stringify(answer.body), /SELLER SAYS|elsewhere/);
       assert.equal(answer.body.payload, null);
       assert.equal(Object.hasOwn(answer.body, 'relayAccess'), false);

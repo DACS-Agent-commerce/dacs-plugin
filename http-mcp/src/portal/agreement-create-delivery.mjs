@@ -154,6 +154,16 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (held()) fail('purchase_path_held');
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
   }
+  // The purchase keeps the wallet link it was prepared under, so a wallet linked again gets no request, capability or pass
+  // for it. Asked first inside each transaction below. A delivery built without this gate does not ask.
+  function requireLink(operationId) {
+    if (gates.linkCurrent && gates.linkCurrent(operationId) !== true) fail('recovery_generation_changed');
+  }
+  // Asked before a claim challenge is issued, for a request that is claimed too: a held purchase, then a changed link.
+  function checkChallenge(operationId) {
+    if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
+    requireLink(operationId);
+  }
   // The switch, the write stop, any binding cause and the purchase hold refuse, in that order; the stop is reported before
   // a binding cause so it is never hidden.
   function gate() {
@@ -189,6 +199,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function bindStart({ operationId, start, beforeBind = null }) {
     try {
       return transaction(db, () => {
+        requireLink(operationId);
         const row = stored.get(operationId), operation = purchase.get(operationId);
         if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
         if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
@@ -238,6 +249,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function claim({ operationId, start, consume, mintRelay }) {
     requireOpen(operationId);
     return transaction(db, () => {
+      requireLink(operationId);
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       if (!row) fail('delivery_missing');
@@ -417,6 +429,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function appendPass({ operationId, start, hash, history, mintRelay, beforeAppend = null }) {
     requireOpen(operationId);
     return transaction(db, () => {
+      requireLink(operationId);
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       // A lane that signed through the relay is read back only: no pass, no capability.
@@ -448,7 +461,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
+    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

@@ -144,10 +144,11 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     fPay.leaseId = await fPay.steps.lease();
     await finish(fPay);
     storeRecord(sPay, fPay);
+    const proof = sPay.w.admission.preparePaymentGrant({ operationId: 'purchase' });
     approvePayment(sPay.w);
     sPay.w.db.prepare("UPDATE operations SET withdrawn_at = ? WHERE id = 'purchase'").run(new Date(sPay.clock.now()).toISOString());
     const payRelay = sPay.w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES });
-    assert.throws(() => sPay.w.admission.grantPayment({ operationId: 'purchase', relay: payRelay }),
+    assert.throws(() => sPay.w.admission.grantPayment({ operationId: 'purchase', relay: payRelay, proof }),
       error => error instanceof RelayAccessError && error.causeCode === 'approval_withdrawn');
     assert.equal(count(sPay.w.db, 'signed_relay_grants', "kind='pay'"), 0);
   });

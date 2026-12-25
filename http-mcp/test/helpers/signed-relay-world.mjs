@@ -146,7 +146,7 @@ export async function signedWorld(t, { signed = true, wallet, stopFile = false }
     ...buyerRequests({ wallet: () => wallet, clock, origin: () => w.origin, publicOrigin: PUBLIC_ORIGIN, sent: state.headers }) };
 }
 
-/** Saves the payment handoff the admission compares against: terms, approval and the unsigned transfer at `nonce`. */
+/** Saves the payment handoff the admission compares against: terms, approval, the unsigned transfer at `nonce` and the client's handoff event. */
 export function approvePayment(w, { nonce = 2 } = {}) {
   const address = w.wallet.address, at = new Date(START).toISOString(), terms = { ...w.load().terms, network: NETWORK, seller: { payee: PAYEE }, price: { amountOs: AMOUNT_OS } };
   const payload = JSON.stringify({ content: paymentContent(address, { nonce, unsigned: true }), signature: null, hash: '', status: '', blockNumber: null });
@@ -155,6 +155,18 @@ export function approvePayment(w, { nonce = 2 } = {}) {
   w.db.prepare("INSERT INTO approvals VALUES ('approval','purchase','approve',?,'terms','fixture',?)").run(address, at);
   w.db.prepare(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
     VALUES ('purchase','dem-transfer',?,?,?,?,?,?,?,?,?)`).run(NETWORK, address, nonce - 1, nonce, PAYEE, AMOUNT_OS, payload, sha256Hex(canonicalize(JSON.parse(payload))), at);
+  w.db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data) SELECT 'purchase', COALESCE(MAX(seq), 0) + 1, ?, 'payment_handoff', ?
+    FROM operation_events WHERE operation_id = 'purchase'`).run(at, JSON.stringify({ nonceFence: nonce - 1, expectedNonce: nonce, payloadHash: sha256Hex(canonicalize(JSON.parse(payload))) }));
+}
+
+/** A second capability with a pay grant of the same payment, as another writer of the store could save them. The admission grants a payment once. */
+export function secondGrant({ db, relayAccess }, operationId = 'purchase') {
+  return transaction(db, () => {
+    const relay = relayAccess.mint({ operationId, phases: RELAY_PHASES }), kept = 'operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at';
+    assert.equal(db.prepare(`INSERT INTO signed_relay_grants (capability_hash, ${kept}) SELECT ?, ${kept} FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay'`)
+      .run(relay.capabilityHash, operationId).changes, 1);
+    return relay;
+  });
 }
 
 /** The content of a native payment of AMOUNT_OS to PAYEE: the `unsigned` payload with zero fees, else the signed content with `fees` and its edits. */
@@ -180,10 +192,10 @@ export function createRequest({ w, wallet: { address } }, { jobId = JOB, nonce =
 }
 
 /** Mints a capability for the purchase and its grant of `kind` in one transaction. */
-export function issue(w, kind, expiresAt) {
+export function issue(w, kind, expiresAt, proof) {
   return transaction(w.db, () => {
     const relay = w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES, expiresAt });
-    if (kind === 'pay') w.admission.grantPayment({ operationId: 'purchase', relay });
+    if (kind === 'pay') w.admission.grantPayment({ operationId: 'purchase', relay, proof: proof ?? w.admission.preparePaymentGrant({ operationId: 'purchase' }) });
     else w.admission.grantCreate({ operationId: 'purchase', relay, issuer: 'claim' });
     return relay;
   });
@@ -257,8 +269,9 @@ export async function readCreate(s, create) {
 export async function payable(s, create, { record = true, fees } = {}) {
   await readCreate(s, create);
   if (record) storeRecord(s, create);
+  const proof = s.w.admission.preparePaymentGrant({ operationId: 'purchase' });
   approvePayment(s.w);
-  const relay = issue(s.w, 'pay'), content = paymentContent(s.wallet.address, { fees });
+  const relay = issue(s.w, 'pay', undefined, proof), content = paymentContent(s.wallet.address, { fees });
   const transfer = { nonce: content.nonce, to: content.to, amountOs: content.amount, payloadDigest: await nativePayloadDigest(content) };
   return { relay, steps: lane(s, relay), content, tx: s.signTx(content), transfer };
 }

@@ -785,6 +785,14 @@
     },
     {
       "plugin": "http-mcp",
+      "file": "src/sdk/restart-payment-cancel.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[list]",
+      "count": 2,
+      "reason": "list of a wallet journal record, read by one of its two fixed names after a check of its form"
+    },
+    {
+      "plugin": "http-mcp",
       "file": "src/sdk/switch-on.mjs",
       "kind": "computed-export",
       "detail": "facade[name] = async (args) => { if (SESSION_RENEWALS.includes(name)) { admitAction(name, args); throw new OperationError('session_gone_reapprove', 'a seller se… sha256:2bc49182abec29afc36b58d05c50d60ce2908c0c9576b00207c08f99c341e18f",
@@ -910,6 +918,14 @@
       "detail": "binding[key]",
       "count": 1,
       "reason": "member of the challenge binding, by its own names; only a one-line text is accepted"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/signed-relay-admission.mjs",
+      "kind": "computed-member-read",
+      "detail": "input[key]",
+      "count": 1,
+      "reason": "field of the closing question, read by a name from a fixed list and checked to be a text"
     },
     {
       "plugin": "stdio-mcp",

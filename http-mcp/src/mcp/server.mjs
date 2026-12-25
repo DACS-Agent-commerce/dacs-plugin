@@ -16,7 +16,7 @@ import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkProofCode, linkToken } from '../portal/routes.mjs';
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
-import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
@@ -433,7 +433,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
     const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => ({ status, ...shown,
-      told: shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held: purchasePathHeld() })} ` : ''}${outcomeUnknownText(id, 'The purchase page')}` }
+      told: shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held: purchasePathHeld() })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id, 'The purchase page')}` }
         : shown?.earlierVersion ? { next: earlierVersionText({ held: purchasePathHeld() }) } : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held: purchasePathHeld() }) } : null });
     const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation)) => ({
       operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
