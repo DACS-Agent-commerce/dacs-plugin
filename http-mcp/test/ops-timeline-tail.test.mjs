@@ -408,3 +408,38 @@ test('too-long, damaged, and incomplete purchase lines are counted and reported 
   assert.equal(lines[2], '1 damaged or incomplete purchase line was left out');
   assert.ok(lines[3].startsWith('pur_keep'));
 });
+
+test('dropping older purchase lines does not shift the kept array and preserves exact tail across compaction', (t) => {
+  const dir = tempDir(t);
+  const logPath = join(dir, 'many-short.log');
+  const total = 3000;
+  const rows = [];
+  for (let i = 0; i < total; i += 1) {
+    rows.push(stepLine(`pur_s_${String(i).padStart(4, '0')}`, 1770000000000 + i, { step: 'sign' }));
+  }
+  const keepCount = 500;
+  const expected = rows.slice(total - keepCount);
+  const maxBytes = Buffer.byteLength(expected.join('\n'), 'utf8');
+  writeFileSync(logPath, `${rows.join('\n')}\n`);
+
+  const originalShift = Array.prototype.shift;
+  let shifts = 0;
+  Array.prototype.shift = function shiftSpy() {
+    shifts += 1;
+    return originalShift.apply(this, arguments);
+  };
+  let tail;
+  try {
+    tail = timeline.readLogTail(logPath, { maxBytes });
+  } finally {
+    Array.prototype.shift = originalShift;
+  }
+  assert.equal(shifts, 0, `expected no Array.prototype.shift calls, got ${shifts}`);
+  assert.equal(tail.truncated, true);
+  assert.equal(tail.olderOmitted, true);
+  const parsed = timeline.purchaseTimeline(tail.text, tail);
+  assert.equal(parsed.size, keepCount);
+  assert.equal(parsed.has('pur_s_0000'), false);
+  assert.equal(parsed.has(`pur_s_${String(total - keepCount).padStart(4, '0')}`), true);
+  assert.equal(parsed.has(`pur_s_${String(total - 1).padStart(4, '0')}`), true);
+});

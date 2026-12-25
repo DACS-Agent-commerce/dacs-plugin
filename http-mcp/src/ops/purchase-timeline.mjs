@@ -31,7 +31,8 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
     if (!isFile && !isPipe) throw new Error('log path is not a regular file');
     if (isFile && before.size === 0) return { text: '', truncated: false };
     const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, maxBytes));
-    const kept = [], keptCounts = new Map(), cutPurchases = new Set(), recentEvicted = new Set();
+    let kept = [], keptHead = 0;
+    const keptCounts = new Map(), cutPurchases = new Set(), recentEvicted = new Set();
     let carry = Buffer.alloc(0), skipLong = false, keptBytes = 0, olderOmitted = false, tooLongLines = 0, damagedPurchaseLines = 0, pos = 0;
     const markCut = (id) => {
       olderOmitted = true;
@@ -52,12 +53,18 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
       const entry = parsePurchaseLine(line);
       if (!entry) return;
       if (entry === DAMAGED) { damagedPurchaseLines += 1; return; }
-      while (kept.length && keptBytes + 1 + buf.length > maxBytes) {
-        const old = kept.shift();
-        keptBytes = kept.length ? keptBytes - old.bytes - 1 : 0;
+      while (kept.length > keptHead && keptBytes + 1 + buf.length > maxBytes) {
+        const old = kept[keptHead];
+        kept[keptHead] = undefined;
+        keptHead += 1;
+        keptBytes = kept.length > keptHead ? keptBytes - old.bytes - 1 : 0;
         markCut(old.id);
       }
-      keptBytes += (kept.length ? 1 : 0) + buf.length;
+      if (keptHead >= 1024 && keptHead * 2 >= kept.length) {
+        kept = kept.slice(keptHead);
+        keptHead = 0;
+      }
+      keptBytes += (kept.length > keptHead ? 1 : 0) + buf.length;
       kept.push({ id: entry.purchaseId, line, bytes: buf.length });
       keptCounts.set(entry.purchaseId, (keptCounts.get(entry.purchaseId) ?? 0) + 1);
       if (recentEvicted.delete(entry.purchaseId)) cutPurchases.add(entry.purchaseId);
@@ -91,7 +98,9 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
     }
     if (!skipLong && carry.length) handleLine(carry);
     const truncated = olderOmitted || tooLongLines > 0 || damagedPurchaseLines > 0;
-    const result = { text: kept.map((item) => item.line).join('\n'), truncated };
+    const lines = [];
+    for (let i = keptHead; i < kept.length; i += 1) lines.push(kept[i].line);
+    const result = { text: lines.join('\n'), truncated };
     if (olderOmitted) result.olderOmitted = true;
     if (tooLongLines > 0) result.tooLongLines = tooLongLines;
     if (damagedPurchaseLines > 0) result.damagedPurchaseLines = damagedPurchaseLines;
