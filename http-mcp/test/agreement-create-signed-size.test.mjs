@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transactionWallet } from './helpers/tp1-transaction-wallet.mjs';
-import { widestSignedAnchor } from '../public/portal/embedded-wallet/sdk-provider.mjs';
+import { widestAnchorForm } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 // The kind of every value and every key, in place of the value.
@@ -25,7 +25,7 @@ for (const activated of [false, true]) for (const largest of [false, true]) for 
     const { approved, signedTransaction } = new Map(w.journal.snapshot()).get(w.nonceLane);
     assert.equal(typeof signedTransaction.content.gcr_edits[0].amount, activated ? 'string' : 'number');
     const debit = Object.fromEntries(Object.entries(approved.debit).map(([key, os]) => [key, BigInt(os)]));
-    const measured = widestSignedAnchor({ ...approved, storageFeeOs: BigInt(approved.storageFeeOs) }, debit, approved.transaction.content.from, activated);
+    const measured = widestAnchorForm({ ...approved, storageFeeOs: BigInt(approved.storageFeeOs) }, debit, approved.transaction.content.from, activated);
     assert.deepEqual(shape(measured), shape(signedTransaction));
     const over = bytes(measured) - bytes(signedTransaction);
     assert.ok(over >= 0 && over <= 64, `the copy is ${over} bytes larger than the signed transaction`);

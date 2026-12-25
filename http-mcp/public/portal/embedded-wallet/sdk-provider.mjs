@@ -956,8 +956,8 @@ function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
 }
 
 const signatureShape = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
-/** The form in which the SDK signs `plan`, with the widest value of each field that only the signature settles, to measure it before it is signed. */
-export function widestSignedAnchor(plan, debit, address, postFork) {
+/** An unsigned copy of `plan` to measure before it is signed: every field of the signed form, with the widest value where only the signature settles it. */
+export function widestAnchorForm(plan, debit, address, postFork) {
   const amt = (os) => (postFork ? os.toString() : Number(os / OS_PER_DEM)), { content } = plan.transaction;
   const gcr_edits = [
     { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(plan.storageFeeOs) },
@@ -1830,7 +1830,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       // Read before the wallet saves that signing starts, so a failed read leaves the purchase usable.
       if (pin) await checkNonceLane();
       if (usingBound) {
-        const fit = checkEnvelope(widestSignedAnchor(plan, debit, address, postFork));
+        const fit = checkEnvelope(widestAnchorForm(plan, debit, address, postFork));
         if (fit !== true) throw new EmbeddedWalletError(fit, fit === 'agreement_too_large'
           ? 'This Agreement is too large to send. Nothing was signed or sent.'
           : 'The wallet has no room to save this order. Nothing was signed or sent.');
