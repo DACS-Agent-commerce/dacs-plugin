@@ -71,3 +71,21 @@ test('keystore create refuses a passphrase file that is a link or readable by ot
   assert.match(modeRes.stderr, /chmod 600/);
   assert.equal(existsSync(ksPath), false);
 });
+
+test('keystore create refuses DEMOS_KEYSTORE_PASSPHRASE with edge whitespace without printing it or writing a file', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ks-create-env-ws-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ksPath = join(dir, 'wallet.keystore.json');
+  const secret = 'throwaway-env-edge';
+  for (const value of [` ${secret}`, `${secret} `, `${secret}\r`, `${secret}\n`, '   ']) {
+    const res = await runCli(['keystore', 'create', '--out', ksPath], MNEMONIC, {
+      PATH: process.env.PATH ?? '',
+      DEMOS_KEYSTORE_PASSPHRASE: value,
+    });
+    assert.notEqual(res.code, 0);
+    assert.match(res.stderr, /DEMOS_KEYSTORE_PASSPHRASE/);
+    assert.equal(res.stderr.includes(secret), false);
+    assert.equal(res.stderr.includes(value), false);
+    assert.equal(existsSync(ksPath), false);
+  }
+});

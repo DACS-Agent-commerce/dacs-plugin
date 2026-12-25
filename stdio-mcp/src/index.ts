@@ -50,7 +50,11 @@ async function keystoreCreate(args: string[]): Promise<void> {
     if (!passphraseFile) throw new Error('--passphrase-file FILE is required');
     pass = readPassphrase({ keystorePassphraseFile: passphraseFile });
   } else {
-    pass = readPassphrase({ keystorePassphrase: process.env.DEMOS_KEYSTORE_PASSPHRASE });
+    const envPass = process.env.DEMOS_KEYSTORE_PASSPHRASE;
+    if (envPass !== undefined && envPass !== envPass.trim()) {
+      throw new Error('DEMOS_KEYSTORE_PASSPHRASE must not start or end with whitespace');
+    }
+    pass = readPassphrase({ keystorePassphrase: envPass });
   }
   const guard = processGuard;
   installConsoleGuard(guard, { quiet: true });
