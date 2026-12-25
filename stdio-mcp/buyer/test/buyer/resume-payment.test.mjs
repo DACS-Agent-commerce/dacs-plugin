@@ -158,6 +158,22 @@ test('continuing a paid purchase asks for a delivery that a stop held back, once
   assert.deepEqual({ ...await money(world, id), effects: { ...world.effects(), sellerRequests: 0 } }, { ...settled, effects: { ...settled.effects, sellerRequests: 0 } });
 });
 
+test('a call that has just opened the purchase part leaves out the read for a delivery that a stop held back, and reads a payment without a result', async t => {
+  const { world, id } = await payUntil(t, 'sent, the answer was lost'), opened = () => settle(world.payDriver.resume({ purchaseId: id }, { isJustOpened: true }));
+  unread(world);
+  const reads = readsOf(world), { value: open } = await opened();
+  assert.deepEqual([open.status, readsOf(world).map((count, at) => count - reads[at])], ['payment_handoff', [1, 1, 1]]);
+  world.on('service.protocolRecheck');
+  await resume(world, id);
+  world.ops.record(id, 'seller_suspended', { cause: 'writes_stopped', path: null });
+  world.db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.sellerSuspension', json(?)) WHERE id = ?").run(JSON.stringify({ id: 'TEST-stop', cause: 'writes_stopped', path: null, at: new Date(START).toISOString() }), id);
+  const settled = await money(world, id), from = readsOf(world), { code, value } = await opened();
+  assert.deepEqual([code, value.status, value.outcome.class, value.outcome.code, readsOf(world)], [null, 'settled_verified', 'suspended', 'writes_stopped', from]);
+  assert.deepEqual(await money(world, id), settled);
+  await resume(world, id);
+  assert.deepEqual(readsOf(world).map((count, at) => count - from[at]), [1, 1, 1]);
+});
+
 test('the read is the same whatever else would refuse a step of the purchase, and after a stop nothing more is read, asked or closed', async t => {
   const { world, id } = await payUntil(t, 'sent, the answer was lost'), before = await money(world, id), from = countsOf(world);
   const changed = more => world.on('readers.operation', run => more(structuredClone(run())));

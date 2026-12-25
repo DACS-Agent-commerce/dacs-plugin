@@ -216,7 +216,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     try { ({ adapter } = await factory.get()); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
     return call(adapter, isJustOpened);
   };
-  const buyer = Object.freeze({ buy: coords => runPurchase((a, isJustOpened) => a.buy(coords, { isJustOpened }), coords), resume: input => runPurchase(a => a.resume(input), input),
+  const buyer = Object.freeze({ buy: coords => runPurchase((a, isJustOpened) => a.buy(coords, { isJustOpened }), coords), resume: input => runPurchase((a, isJustOpened) => a.resume(input, { isJustOpened }), input),
     status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, heldStep))(id) });
   const projectListing = async (result, request) => {
     const [{ projectBuyerListing }, { STDIO_PURCHASE_ACTIVATION }] = await Promise.all([import('./listing.mjs'), import('./activation.mjs')]);

@@ -455,9 +455,10 @@ export function createPayDriver({
       const isOut = MAY_BE_OUT.includes(status) || state.protocol.nativePaymentLaneIssued === true || (slots[PAY_SLOT] && slots[PAY_SLOT].writeState !== 'approved')
         || ['issued', 'done'].includes(entry?.payment) || (status === 'payment_handoff' && !hasHandoff)
         || (isAnchored ? endingOf({ ...operation, status: 'cancelled' }, history) === null : hasHandoff);
-      const isFinished = Object.values(records).every(({ closed }) => closed) && !stoppedDelivery(operation, () => history)
+      const isDeliveryHeld = stoppedDelivery(operation, () => history) !== null;
+      const isFinished = Object.values(records).every(({ closed }) => closed) && !isDeliveryHeld
         && (status === 'settled_verified' ? entry?.payment === 'done' : PROVEN_ENDINGS.includes(status) && !isReserved && !['approved', 'issued'].includes(entry?.payment));
-      return { operation, isAnchored, isOut, isFinished, records, slots, entry, history };
+      return { operation, isAnchored, isOut, isFinished, isDeliveryHeld, records, slots, entry, history };
     } catch { return { operation, isAnchored, isOut: true }; }
   }
 
@@ -542,8 +543,9 @@ export function createPayDriver({
     return Boolean(record) && canonicalize(record) === canonicalize(entry);
   }
 
-  /** Continue one saved purchase, as far as its saved state allows. It signs and sends nothing that the first call was not allowed to. */
-  async function resume(input) {
+  /** Continue one saved purchase, as far as its saved state allows. It signs and sends nothing that the first call was not allowed to.
+   * `isJustOpened` says that the same call opened this part, which has asked for every held delivery already. */
+  async function resume(input, { isJustOpened = false } = {}) {
     const purchaseId = resumedId(input);
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') refuse('funded_purchase_unavailable');
     requireRunning();
@@ -551,8 +553,8 @@ export function createPayDriver({
     gates.agreement(operation);
     // The step that still pays holds the lock and reads the result itself, so this doesn't wait for it.
     if (isPaying(purchaseId)) return mapPurchaseView(operation);
-    const { isAnchored, isOut, isFinished, operation: { status } } = await journal.withLock(async owner => savedState(owner, purchaseId));
-    if (isFinished) return mapPurchaseView(readers.operation(purchaseId));
+    const { isAnchored, isOut, isFinished, isDeliveryHeld, operation: { status } } = await journal.withLock(async owner => savedState(owner, purchaseId));
+    if (isFinished || (isJustOpened && isDeliveryHeld)) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
     if (!isAnchored) return endUnfinishedStart(purchaseId);
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);

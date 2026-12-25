@@ -128,19 +128,33 @@ test('a further stop asks nothing and keeps the mark, before the start and while
   assertPaidOnce(left);
 });
 
-test('one purchase call that opens the purchase part and repeats the purchase asks the seller once, and a later call asks once more', async () => {
-  const left = await heldBack(), [{ listingId, version, seller: party }] = world.requests, server = await world.server();
-  for (const asked of [1, 2]) {
-    const { isError, structuredContent: view } = await server.call('dacs_buy', { listingId, version, seller: party });
-    assert.deepEqual([isError ?? false, view.purchaseId, view.status, view.outcome, seller.asked.length], [false, id, 'settled_verified', STOPPED, asked]);
-    assert.deepEqual((await server.call('dacs_purchase_status', { purchaseId: id })).structuredContent.outcome, STOPPED, 'also before a purchase part is open');
-    assert.equal(seller.asked.length, asked, 'reading the status asks nobody');
+const [{ listingId, version, seller: party }] = world.requests;
+for (const [form, args] of [['repeats the purchase', { listingId, version, seller: party }], ['continues it by its ID', { purchaseId: id }]]) {
+  test(`one purchase call that opens the purchase part and ${form} asks the seller once, and a later call asks once more`, async () => {
+    const left = await heldBack(), server = await world.server();
+    for (const asked of [1, 2]) {
+      const { isError, structuredContent: view } = await server.call('dacs_buy', args);
+      assert.deepEqual([isError ?? false, view.purchaseId, view.status, view.outcome, seller.asked.length], [false, id, 'settled_verified', STOPPED, asked]);
+      assert.deepEqual((await server.call('dacs_purchase_status', { purchaseId: id })).structuredContent.outcome, STOPPED, 'also before a purchase part is open');
+      assert.equal(seller.asked.length, asked, 'reading the status asks nobody');
+    }
+    sellerSays(DELIVERED);
+    assert.deepEqual((await server.call('dacs_buy', args)).structuredContent.outcome, OPEN);
+    assert.equal(seller.asked.length, 3);
+    await server.close();
+    assertPaidOnce(left);
+  });
+}
+
+test('a purchase call by the ID that opens the purchase part shows what this opening saved: the delivery, or the refusal of the seller', async () => {
+  for (const [says, stage] of [[DELIVERED, 'native-payment-evidence-held'], [REFUSED, 'payment-observed']]) {
+    const left = await heldBack(), server = await world.server();
+    sellerSays(says);
+    const { structuredContent: view } = await server.call('dacs_buy', { purchaseId: id });
+    assert.deepEqual([view.status, view.stage, view.outcome, seller.asked], ['settled_verified', stage, OPEN, [PAYMENTS]]);
+    await server.close();
+    assertPaidOnce(left);
   }
-  sellerSays(DELIVERED);
-  assert.deepEqual((await server.call('dacs_buy', { listingId, version, seller: party })).structuredContent.outcome, OPEN);
-  assert.equal(seller.asked.length, 3);
-  await server.close();
-  assertPaidOnce(left);
 });
 
 test('a seller that never answers holds the start up only as long as the one limit for all payment reads', async t => {

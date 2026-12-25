@@ -936,9 +936,9 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
         throw error;
       } finally { paying.delete(id); }
     },
-    /** Continue one saved purchase by its ID, as far as its saved state allows. An amount that stays reserved is named as in the views of `buy`. */
-    async resume(input) {
-      const view = await payDriver.resume(input), { purchaseId } = view;
+    /** Continue one saved purchase by its ID, as far as its saved state allows. An amount that stays reserved is named, and `isJustOpened` used, as in `buy`. */
+    async resume(input, { isJustOpened = false } = {}) {
+      const view = await payDriver.resume(input, { isJustOpened }), { purchaseId } = view;
       return paidViews.has(view) ? paidView(purchaseId, view) : nameKept(view, isKept(purchaseId, await mayBeReserved(readers.operation(purchaseId))));
     },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */

@@ -107,9 +107,9 @@ test('orders of both forms at the same time share one purchase factory, and a st
     // A later order of each form uses the same factory again and gets the same answer.
     for (const each of order) assert.deepEqual(await call(...each), given[byForm.get(each)]);
     assert.deepEqual([added('createKeystoreWalletActions'), added('createBuyerAdapter')], [1, 1]);
-    // Only the first order for the Listing hears that its own call opened the factory.
-    const buy = isJustOpened => ['buy', { ...w.request, newPurchase: false }, { isJustOpened }], resume = ['resume', { purchaseId }];
-    assert.deepEqual(asked.toSorted(([a], [b]) => a.localeCompare(b)), [buy(true), buy(false), resume, resume]);
+    // Only the first order of each form hears that its own call opened the factory.
+    const buy = isJustOpened => ['buy', { ...w.request, newPurchase: false }, { isJustOpened }], resume = isJustOpened => ['resume', { purchaseId }, { isJustOpened }];
+    assert.deepEqual(asked.toSorted(([a], [b]) => a.localeCompare(b)), [buy(true), buy(false), resume(true), resume(false)]);
     assert.deepEqual(effects(), done);
     await w.closeServer();
   });
