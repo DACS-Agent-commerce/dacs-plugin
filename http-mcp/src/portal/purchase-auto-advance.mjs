@@ -72,7 +72,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     return true;
   }
   // The page's hash only stands in for a lost report. Once the server holds a
-  // pointer (the page's, or one corrected through verify_deal), or refuses the
+  // pointer (this page's, or one that another page reported), or refuses the
   // page's as a conflict, reads stop supplying it.
   function retire(next){if(next?.evidence?.reportedTxHash)txHash=null;}
   const conflict=error=>{if(error?.code==='hash_conflict')txHash=null;};
@@ -136,7 +136,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     markWrite(){return claim('payment');},
     claim,asked,signatureAsked,live,
     get disposed(){return disposed;},
-    rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash;},
+    rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash.toLowerCase().replace(/^0x/,'');},
     readbackOnly,
     // Teardown is final: no late action, read or failure restarts polling.
     destroy(){disposed=stopped=true;clear();},

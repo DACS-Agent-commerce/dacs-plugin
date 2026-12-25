@@ -484,11 +484,12 @@ test('removing KILL leaves automatic routes suspended across restart until expli
   assert.equal((await postRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token, resume: true, resumeSuspensionId: 'wrong' })).status, 409);
   assert.equal(world.stopGuard.isSuspended(p.id), true);
 
-  // Explicit resume with exact id clears row before polling settles, so a pending follow-up poll joins the running work.
+  // Explicit resume with exact id lets the polls pass while the client works, so a pending follow-up poll joins the running work. The row itself stays until then.
   const firstClick = await postRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token, resume: true, resumeSuspensionId: 'pending-id' });
   assert.equal(firstClick.status, 200);
   assert.equal(firstClick.body.poll.pending, true);
-  assert.equal(world.stopGuard.isSuspended(p.id), false, 'row cleared after admission before polling settled');
+  assert.equal(world.stopGuard.isSuspended(p.id), false, 'the pause holds up no poll while the client works');
+  assert.equal(world.db.prepare('SELECT count(*) AS n FROM stop_suspensions WHERE operation_id = ?').get(p.id).n, 1, 'the row stays saved until the client is done');
   releaseRecheck();
   const followUp = await postRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token });
   assert.equal(followUp.status, 200);

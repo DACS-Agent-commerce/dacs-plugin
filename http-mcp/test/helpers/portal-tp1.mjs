@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../../public/portal/tp1-identity-record.mjs';
+import { PURPOSES } from '../../src/wallet/challenges.mjs';
+import { portalAuthChallenge } from './portal-auth-challenges.mjs';
 import { approvalMessage, matchingPayment, saveApproval } from './approved-record.mjs';
 import { createCleanupStack, freshPassword, launchTestChrome, openRecordedPage, uiCreate } from './embedded-wallet-fixtures.mjs';
 import { tabStorage } from './portal-auto-harness.mjs';
@@ -286,7 +288,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
       address,
       expiresAt: new Date(8640000000000000).toISOString(),
       message: flow === 'authorize'
-        ? url.host + ' requests a DACS wallet signature\n\nLogin\n\norigin: ' + origin + '\npurpose: account-login\naddress: ' + address
+        ? portalAuthChallenge({ purpose: PURPOSES.LOGIN, origin, address })
         : approvalMessage({ id: 'example', terms, termsHash: view.termsHash, address }),
     }));
     if (name.endsWith('/complete')) return json({ redirectTo: '#done' });
@@ -331,14 +333,14 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
   assert.equal(requests.some(({ url }) => url.includes('offline-agreement-broker')), false);
   return { page, scope, password, headers, requests, consoleErrors, extCalls,
     /**
-     * Waits until `count` payments have ended. The relay here refuses every call but the connection probe, so a payment that matches ends at the wallet's first node read.
+     * Waits until `count` payments have ended. The relay here refuses its access to every call but the connection probe, so a payment that matches ends at the wallet's first node read, which names that refusal.
      * Each relay call carried exactly `access`. The page made `signatures` signatures, none of them for a payment, and asked for no binding,
      * which the wallet needs before it signs or sends a payment.
      */
     async paymentStopped({ access, count = 1, signatures = 0 }) {
       await page.waitForFunction((n) => window.results.filter((r) => r.error).length === n, count);
       const codes = await page.evaluate(() => window.results.filter((r) => r.error).map((r) => r.error.code));
-      assert.deepEqual(codes, Array(count).fill('upstream_unavailable'));
+      assert.deepEqual(codes, Array(count).fill('relay_access_denied'));
       assert.ok(headers.length > 0);
       assert.deepEqual([...new Set(headers)], [access]);
       assert.equal(await page.evaluate(() => window.primitives), signatures);
