@@ -5,7 +5,7 @@ import test from 'node:test';
 import { NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
-import { appendRecord, assertBlocksNext, assertBuysNext, copyHome, FAULTS, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { appendRecord, assertBlocksNext, assertBuysNext, copyHome, FAULTS, fileRecords, newHome, orderRecords, OTHER_LISTING, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const reopen = (t, home, more) => createStartWorld(t, { home, startAt: START + HOUR / 60, ...REAL, ...more });
 const HELD_CLAIM = { writeState: 'claimed', heldStep: 'anchor-readback-unavailable' };
@@ -48,6 +48,7 @@ test('a start judges a claimed order record by the records of its address and of
     ['another address at the same nonce', false, STARTED, { change: elsewhere }],
     ['the same address at another nonce', false, STARTED, { change: content => { content.nonce += 1; } }],
     ['another address at another nonce', true, ACKNOWLEDGED, { change: content => { elsewhere(content); content.nonce += 1; } }],
+    ['a payment that was sent for another purchase', true, ACKNOWLEDGED, { kind: 'native', change: content => { content.data = ['native', {}]; content.nonce -= 1; } }],
     ['bytes that nobody can read', false, STARTED, { bytes: 'bm90IGEgd3JpdGU=' }],
     ['a request without its signed bytes', false, ['p1:confirm-started']],
   ]) await t.test(name, async t => {
@@ -55,6 +56,29 @@ test('a start judges a claimed order record by the records of its address and of
     await fileRecords(world, id, states, more);
     await world.journal.withLock(owner => world.reconciliation.run(owner));
     assert.deepEqual([await standing(world, id), sentOf(world.effects())], [isFree ? released() : stillHeld(HELD_CLAIM), NOTHING]);
+    await world.close();
+  });
+});
+
+test('a closed order record that was never sent does not hold the claimed one of the next purchase at the same nonce', async t => {
+  const seed = newHome(t), { code, result: first, log: firstLog } = await startChild(t, { home: seed, ...REAL, fault: 'signed' }).ended;
+  assert.deepEqual([code, first?.saved?.writeState], [0, 'unsent'], firstLog);
+  const { signal, log } = await startChild(t, { home: seed, startAt: START + HOUR / 120, ...REAL, buy: { listingId: OTHER_LISTING, more: { newPurchase: true } }, killAt: { name: 'guard.claimPreparedWrite', when: 'after' } }).ended;
+  assert.equal(signal, 'SIGKILL', log);
+  await unlockKilled(seed);
+  const nonceOf = async (world, id) => JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction.content.nonce;
+  for (const [name, isFree, change] of [
+    ['the journal has it as closed and unsent', true, () => {}],
+    ['but its request was answered', false, async world => { const { bytes, ...signed } = (await orderRecords(world))[0]; await appendRecord(world, { ...signed, state: 'confirm-acknowledged' }); }],
+  ]) await t.test(name, async t => {
+    const world = await reopen(t, copyHome(t, seed), { skipReconcileRun: true }), { id } = world.newest(), records = await orderRecords(world);
+    assert.notEqual(id, first.id);
+    assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-unknown']);
+    assert.equal(await nonceOf(world, id), JSON.parse(Buffer.from(records[0].bytes, 'base64').toString('utf8')).content.nonce);
+    await change(world);
+    await world.journal.withLock(owner => world.reconciliation.run(owner));
+    assert.deepEqual([await standing(world, id), sentOf(world.effects())], [isFree ? released() : stillHeld(HELD_CLAIM), NOTHING]);
+    if (isFree) assert.deepEqual(await standing(world, first.id), released('agreement_rejected'));
     await world.close();
   });
 });
