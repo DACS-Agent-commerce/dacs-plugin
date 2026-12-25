@@ -348,7 +348,8 @@ test('every row deadline in test-all.mjs is at least its Actions job timeout-min
   const [text, texts] = [readme(), workflowTexts()];
   assert.deepEqual(deadlineProblems(text, texts, ROW_DEADLINES_MS), []);
   assert.ok(ROW_DEADLINES_MS['http-mcp, browser files included'] >= 180 * 60_000);
-  assert.equal(ROW_DEADLINES_MS[BUYER], 45 * 60_000, 'the buyer tests get the time limit of stdio-buyer.yml');
+  assert.equal(ROW_DEADLINES_MS[BUYER], 45 * 60_000, 'the buyer row gets the time limit that each shard of stdio-buyer.yml has');
+  assert.match(jobsOf(texts['stdio-buyer.yml'])['buyer-tests'], /^ {4}timeout-minutes: 45$/m);
   for (const row of matrixRows(text)) {
     const [file, job] = spans(row.job);
     const jobText = job === undefined ? texts[file] : jobsOf(texts[file])[job];
@@ -621,6 +622,18 @@ test('W-6 probes capability with the committed probe files and the real checker,
 
 /** The delivered form of the buyer row. Until its own delivery the committed runner holds it only as pending. */
 const BUYER_ROW = { suite: BUYER, directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer:expected', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
+/** The buyer test commands of the jobs in `workflow`, in their order. */
+const buyerCommands = (workflow) => Object.values(jobsOf(workflow)).flatMap(stepsOf).map((step) => /^(?: {8})?run: (npm run test:buyer:(?:expected|installed)\b.*)$/m.exec(step)?.[1]).filter(Boolean);
+
+test('the local buyer row runs the whole list of buyer tests: the shards of stdio-buyer.yml use its commands and add only the shard option', () => {
+  const texts = workflowTexts();
+  const [suite, installed] = BUYER_ROW.commands;
+  assert.deepEqual(buyerCommands(texts['stdio-buyer.yml']), [`${suite} -- --shard \${{ matrix.shard }}/2`, installed]);
+  assert.deepEqual(buyerCommands(texts['buyer-archives.yml']), BUYER_ROW.commands, 'the job that the row names runs the whole list too');
+  const scripts = JSON.parse(readFileSync(path.join(REPO_ROOT, 'stdio-mcp', 'package.json'), 'utf8')).scripts;
+  for (const text of [...BUYER_ROW.commands, ...BUYER_ROW.commands.map((command) => scripts[command.slice('npm run '.length)])]) assert.ok(text && !text.includes('--shard'), `no shard in: ${text}`);
+});
+
 const BUYER_STEPS = ['verify', 'sdk-input', 'cache:core', 'cache:client', 'cache:node', 'cache:demosdk', 'install:stdio', 'install:buyer', 'build:stdio', 'buyer:test', 'buyer:installed'];
 const SELLER = '@kynesyslabs/dacs-seller';
 const LABELS = { [CORE]: 'core', [CLIENT]: 'client', [NODE]: 'node', [DEMOSDK]: 'demosdk', [SELLER]: 'seller' };

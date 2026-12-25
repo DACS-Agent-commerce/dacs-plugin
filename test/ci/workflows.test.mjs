@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { readShard, shareOf } from '../../http-mcp/scripts/run-test-files.mjs';
 import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle, makeTgz, withOneByteChanged } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, git, makeTempDir, makeTempRoot, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
@@ -402,16 +403,18 @@ const BUYER_WORKFLOW = 'stdio-buyer.yml';
 const ARCHIVE_COMMAND = packInto('stdio', '');
 const BUYER_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
 
-/** Asserts that one job prepares the archives, and that the buyer job checks the shared files against the locks before its first install, builds stdio and then runs both suites. */
-function assertBuyerSetup(text) {
-  const split = text.indexOf('\n  buyer:\n');
-  assert.ok(split > 0, 'the buyer job follows the archive job');
-  const [archiveSteps, steps] = [stepsOf(text.slice(0, split)), stepsOf(text.slice(split))];
-  assert.match(text.slice(split), /^ {4}needs: sdk$/m, 'the buyer job waits for the archives');
+/** The two jobs of stdio-buyer.yml that install and test, and the condition of the last job, which reads their results. */
+const BUYER_INSTALL_JOBS = ['buyer-tests', 'buyer-installed'];
+const LAST_JOB_CONDITION = '    if: always()\n';
+const setting = (step, name) => step?.match(new RegExp(`^ {10}${name}: (.+)$`, 'm'))?.[1];
+
+/** Asserts that a job checks the shared files against the locks before its first install, installs both roots and builds stdio. Returns its steps after the build. */
+function assertBuyerPreparation(archiveSteps, job) {
+  const steps = stepsOf(job);
+  assert.match(job, /^ {4}needs: sdk$/m, 'the job waits for the archives');
   assert.equal(commandOf(archiveSteps.at(-1)), ARCHIVE_COMMAND);
 
   const caches = [archiveSteps.at(-2), steps.find((step) => step.includes('actions/cache@'))];
-  const setting = (step, name) => step?.match(new RegExp(`^ {10}${name}: (.+)$`, 'm'))?.[1];
   assert.ok(caches.every((step) => step?.includes('actions/cache@')), 'both jobs use the cache');
   assert.equal(setting(caches[0], 'key'), setting(caches[1], 'key'));
   assert.equal(setting(caches[0], 'path'), setting(caches[1], 'path'));
@@ -425,27 +428,83 @@ function assertBuyerSetup(text) {
   for (const index of [restore + 3, restore + 4]) assert.equal(commandOf(steps[index]), cachedInstall('stdio-buyer-npm-cache'));
   assert.match(steps[restore + 4], /working-directory: stdio-mcp\/buyer/);
   assert.equal(commandOf(steps[restore + 5]), 'npm run build', 'the suite gets the compiled stdio files');
-  assert.equal(commandOf(steps[restore + 6]), 'npm run test:buyer:expected');
-  assert.equal(setting(steps[restore + 6], 'TMPDIR'), '${{ runner.temp }}', 'the results file has a folder');
-  assert.match(steps[restore + 7], /^ {8}run: npm run test:buyer:installed$/m);
-  assert.equal(setting(steps[restore + 8], 'node-version'), '"20.19.0"');
-  assert.deepEqual(steps.slice(restore + 9).map(commandOf), ['node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs', 'npm run test:buyer:floor'], 'the floor tests run last, on Node 20.19.0');
-  assert.doesNotMatch(text, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m, 'nothing is skipped, tolerated or restored under another key');
+  return steps.slice(restore + 6);
 }
+
+/** Asserts that the buyer tests run once for each shard from 1 to the count that their command names. Returns the arguments of the shards. */
+function assertBuyerShards(text) {
+  const job = jobsOf(text)['buyer-tests'];
+  const [, count] = /^ {6}- run: npm run test:buyer:expected -- --shard \$\{\{ matrix\.shard \}\}\/(\d+)$/m.exec(job) ?? [];
+  assert.ok(count, 'the command gets its shard from the matrix and names the count');
+  const [, listed] = /^ {4}strategy:\n {6}fail-fast: false\n {6}matrix:\n {8}shard: \[(.+)\]\n {4}\S/m.exec(job) ?? [];
+  assert.deepEqual(listed?.split(', '), Array.from({ length: Number(count) }, (_, index) => String(index + 1)), 'the matrix holds each shard once and nothing else');
+  return listed.split(', ').map((index) => readShard(`${index}/${count}`));
+}
+
+/** Asserts that the last job is called `buyer`, always runs, waits for every other job, checks nothing out, and passes only when each of them says success. */
+function assertBuyerResult(text) {
+  const jobs = jobsOf(text);
+  const others = Object.keys(jobs).slice(0, -1);
+  assert.equal(Object.keys(jobs).at(-1), 'buyer', 'the job that reads the results is the last one');
+  assert.ok(jobs.buyer.startsWith(`  buyer:\n    name: buyer\n    needs: [${others.join(', ')}]\n${LAST_JOB_CONDITION}    runs-on: ubuntu-24.04\n`), 'it needs every other job and always runs');
+  const steps = stepsOf(jobs.buyer).map(parseStep);
+  assert.deepEqual(steps.map((step) => Object.keys(step).sort()), [['env', 'run', 'with']], 'its one step is a command with an environment');
+  const [{ run, env }] = steps;
+  assert.doesNotMatch(run, /\$\{\{/, 'the results come through the environment');
+  const sources = Object.entries(env).map(([name, value]) => [name, /^\$\{\{ needs\.([\w-]+)\.result \}\}$/.exec(value)?.[1]]);
+  assert.deepEqual(sources.map(([, id]) => id), others, 'one variable for the result of each job');
+  const statusOf = (results) => spawnSync('/bin/bash', ['-e', '-c', run], { encoding: 'utf8', env: Object.fromEntries(sources.map(([name, id]) => [name, results[id] ?? 'success'])) }).status;
+  assert.equal(statusOf({}), 0, 'every job succeeded');
+  for (const id of others) for (const result of ['failure', 'cancelled', 'skipped', '']) assert.equal(statusOf({ [id]: result }), 1, `${id}: ${result || 'no result'}`);
+}
+
+/**
+ * Asserts that one job prepares the archives, that each job which installs checks the shared files against the locks before its first install and
+ * builds stdio, that the shards then run the buyer tests and the other job the installed and floor tests, and that the last job reads every result.
+ */
+function assertBuyerSetup(text) {
+  const jobs = jobsOf(text);
+  assert.deepEqual(Object.keys(jobs), ['sdk', ...BUYER_INSTALL_JOBS, 'buyer'], 'the archive job, the two jobs that wait for it, and the last job');
+  const [shard, installed] = BUYER_INSTALL_JOBS.map((id) => assertBuyerPreparation(stepsOf(jobs.sdk), jobs[id]));
+  assertBuyerShards(text);
+  assert.equal(shard.length, 1, 'a shard ends with the buyer tests');
+  assert.equal(setting(shard[0], 'TMPDIR'), '${{ runner.temp }}', 'the results file has a folder');
+  assert.match(installed[0], /^ {8}run: npm run test:buyer:installed$/m);
+  assert.equal(setting(installed[1], 'node-version'), '"20.19.0"');
+  assert.deepEqual(installed.slice(2).map(commandOf), ['node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs', 'npm run test:buyer:floor'], 'the floor tests run last, on Node 20.19.0');
+  assertBuyerResult(text);
+  // The condition of the last job is the one exception; assertBuyerResult fixes its place.
+  const conditional = text.replace(jobs.buyer, () => jobs.buyer.replace(LAST_JOB_CONDITION, ''));
+  assert.doesNotMatch(conditional, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m, 'nothing is skipped, tolerated or restored under another key, except that the last job always runs');
+}
+
+/** The workflow with `from`, which must be there, replaced by `to` in the job `id`. */
+const editJob = (text, id, from, to) => {
+  const job = jobsOf(text)[id];
+  assert.ok(job.includes(from), `${id} holds ${from}`);
+  return text.replace(job, () => job.replace(from, () => to));
+};
 
 test('stdio-buyer.yml shares the pinned SDK archives, checks them before any install, and runs both buyer suites without a skipped or tolerated step', () => {
   const text = readWorkflow(BUYER_WORKFLOW);
   assertBuyerSetup(text);
-  assert.throws(() => assertBuyerSetup(text.replace(`      - run: ${BUYER_VALIDATION}\n`, '')), 'no check of the shared files');
-  assert.throws(() => assertBuyerSetup(text.replace('          fail-on-cache-miss: true\n', '')), 'missing files are tolerated');
-  assert.throws(() => assertBuyerSetup(text.replace("'scripts/ci/sdk-archives.mjs', ", '')), 'a key without the pin');
-  assert.throws(() => assertBuyerSetup(text.replace('    needs: sdk\n', '')), 'no wait for the archives');
-  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run build\n', '')), 'no build before the suite');
-  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer:expected\n', '')), 'no buyer suite');
-  assert.throws(() => assertBuyerSetup(text.replace('npm run test:buyer:expected', 'npm run test:buyer')), 'a suite without the list of expected failures');
-  assert.throws(() => assertBuyerSetup(text.replace('        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true')), 'a tolerated failure');
-  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer:floor\n', '')), 'no floor tests');
-  assert.throws(() => assertBuyerSetup(text.replace('node-version: "20.19.0"', 'node-version: "22.23.3"')), 'floor tests on another Node');
+  const refused = (id, from, to, what) => assert.throws(() => assertBuyerSetup(editJob(text, id, from, to)), assert.AssertionError, `${id}: ${what}`);
+  for (const id of BUYER_INSTALL_JOBS) {
+    refused(id, `      - run: ${BUYER_VALIDATION}\n`, '', 'no check of the shared files');
+    refused(id, '          fail-on-cache-miss: true\n', '', 'missing files are tolerated');
+    refused(id, "'scripts/ci/sdk-archives.mjs', ", '', 'a key without the pin');
+    refused(id, '    needs: sdk\n', '', 'no wait for the archives');
+    refused(id, '      - run: npm run build\n', '', 'no build before the suite');
+    refused(id, '    runs-on: ubuntu-24.04\n', `    runs-on: ubuntu-24.04\n${LAST_JOB_CONDITION}`, 'a condition');
+  }
+  assert.throws(() => assertBuyerSetup(text.replaceAll("'scripts/ci/sdk-archives.mjs', ", '')), 'no key with the pin');
+  refused('buyer-tests', '      - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/2\n', '', 'no buyer suite');
+  refused('buyer-tests', 'npm run test:buyer:expected', 'npm run test:buyer', 'a suite without the list of expected failures');
+  refused('buyer-tests', '/2\n', '/2 || true\n', 'a tolerated failure');
+  refused('buyer-installed', '        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true', 'a tolerated failure');
+  refused('buyer-installed', '        run: npm run test:buyer:installed', '        if: always()\n        run: npm run test:buyer:installed', 'a conditional step');
+  refused('buyer-installed', '      - run: npm run test:buyer:floor\n', '', 'no floor tests');
+  refused('buyer-installed', 'node-version: "20.19.0"', 'node-version: "22.23.3"', 'floor tests on another Node');
   const expectedPaths = [
     '.github/workflows/stdio-buyer.yml', 'http-mcp/src/mcp/bounded-json.mjs', 'http-mcp/src/mcp/seller-content.mjs', 'stdio-mcp/**', ...SHARED_INPUT_PATHS,
   ].sort();
@@ -454,6 +513,48 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
   }
   assert.match(text, /^ {2}push:\n {4}branches: \[main, phase0-completion\]\n {4}paths:\n/m);
   assert.match(text, /^concurrency:\n {2}#[^\n]*\n {2}group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: true\n/m);
+});
+
+test('the matrix of stdio-buyer.yml holds the shards 1 to n of its command, and every buyer test file runs in exactly one of them', () => {
+  const text = readWorkflow(BUYER_WORKFLOW);
+  const shards = assertBuyerShards(text);
+  const stdio = path.join(REPO_ROOT, 'stdio-mcp');
+  const pattern = 'buyer/test/buyer/*.test.mjs';
+  const { 'test:buyer:expected': script } = readJson(path.join(stdio, 'package.json')).scripts;
+  assert.ok(script.endsWith(` ${pattern}`) && !script.includes('--shard'), 'the command itself names the whole folder');
+  const files = readdirSync(path.join(stdio, path.dirname(pattern))).filter((name) => name.endsWith('.test.mjs')).map((name) => `${path.dirname(pattern)}/${name}`);
+  const shares = shards.map((shard) => shareOf(files, shard));
+  assert.ok(shares.every((share) => share.length > 0));
+  assert.deepEqual(shares.flat().sort(), [...files].sort(), 'every file is in one shard, and in no second one');
+  const holderOf = (name) => shares.findIndex((share) => share.includes(`${path.dirname(pattern)}/${name}.test.mjs`));
+  assert.notEqual(holderOf('signer'), holderOf('factory-start'), 'the two longest files run side by side');
+
+  const matrix = '        shard: [1, 2]\n';
+  for (const [what, from, to] of [
+    ['a dropped shard', matrix, '        shard: [1]\n'], ['a shard twice', matrix, '        shard: [1, 1]\n'], ['a shard twice beside the others', matrix, '        shard: [1, 2, 2]\n'],
+    ['a shard too many', matrix, '        shard: [1, 2, 3]\n'], ['an excluded shard', matrix, `${matrix}        exclude: [{ shard: 2 }]\n`], ['another count in the command', '/2\n', '/3\n'],
+    ['a fixed shard', '${{ matrix.shard }}/2', '1/2'], ['no shard', ' -- --shard ${{ matrix.shard }}/2', ''], ['a shard that stops the other', 'fail-fast: false', 'fail-fast: true'],
+  ]) assert.throws(() => assertBuyerShards(editJob(text, 'buyer-tests', from, to)), assert.AssertionError, what);
+});
+
+test('the last job of stdio-buyer.yml is called buyer, always runs, needs every other job and passes only when each says success', () => {
+  const text = readWorkflow(BUYER_WORKFLOW);
+  assertBuyerResult(text);
+  const command = 'test "$SDK $TESTS $INSTALLED" = "success success success"';
+  for (const [what, from, to] of [
+    ['skipped shards pass', command, 'test "$SDK $INSTALLED" = "success success" && [[ "$TESTS" = success || "$TESTS" = skipped ]]'],
+    ['cancelled shards pass', command, 'test "$SDK $INSTALLED" = "success success" && test "$TESTS" != failure && test "$TESTS" != skipped'],
+    ['a result that is not read', command, 'test "$SDK $TESTS" = "success success"'],
+    ['a job that is not needed', 'needs: [sdk, buyer-tests, buyer-installed]', 'needs: [sdk, buyer-tests]'],
+    ['one job read twice', 'needs.buyer-installed.result', 'needs.buyer-tests.result'],
+    ['no condition', LAST_JOB_CONDITION, ''],
+    ['another condition', LAST_JOB_CONDITION, '    if: success()\n'],
+    ['another name', '    name: buyer\n', '    name: buyer result\n'],
+    ['a result put into the command', '"$SDK $TESTS', '"$SDK ${{ needs.buyer-tests.result }}'],
+    ['a checkout', '    steps:\n', '    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n'],
+  ]) assert.throws(() => assertBuyerResult(editJob(text, 'buyer', from, to)), assert.AssertionError, what);
+  const added = editJob(text, 'buyer-installed', '  buyer-installed:\n', '  buyer-more:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: exit 1\n  buyer-installed:\n');
+  assert.throws(() => assertBuyerResult(added), assert.AssertionError, 'a new job that the last one does not need');
 });
 
 test('sdk-archives.mjs names one full SDK commit, and refuses restored files that do not match the locks instead of using or rebuilding them', () => {
@@ -506,7 +607,7 @@ test('every workflow packs with the one script, validates the archives, seeds a 
     { file: HTTP_WORKFLOW, up: '../', folder: 'http-mcp', cache: 'http-mcp-npm-cache', prepare: 'http-mcp' },
     { file: STDIO_WORKFLOW, up: '../', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
     { file: LINT_WORKFLOW, up: '', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
-    { file: BUYER_WORKFLOW, up: '../', packUp: '', folder: 'stdio', cache: 'stdio-buyer-npm-cache', prepare: 'buyer' },
+    { file: BUYER_WORKFLOW, installs: BUYER_INSTALL_JOBS, up: '../', packUp: '', folder: 'stdio', cache: 'stdio-buyer-npm-cache', prepare: 'buyer' },
   ];
   // The import checker validates the archives and seeds its own cache, so its job only packs them; its steps are fixed below.
   assert.deepEqual([...jobs.map(({ file }) => file), IMPORT_WORKFLOW].sort(), workflows().filter(({ text }) => text.includes('sdk-candidate')).map(({ file }) => file), 'every workflow that installs the SDK');
@@ -521,8 +622,15 @@ test('every workflow packs with the one script, validates the archives, seeds a 
     assert.deepEqual([...chain, install], [...chain, install].sort((first, second) => first - second), 'packed, validated, seeded, installed');
     assertOneRecipe(text);
   };
-  for (const job of jobs) {
-    const text = readWorkflow(job.file);
+  // A workflow with several jobs that install is read once for each of them, together with the job that packs the archives.
+  const textsOf = ({ file, installs }) => {
+    const whole = readWorkflow(file);
+    if (!installs) return [whole];
+    const parts = jobsOf(whole);
+    assert.deepEqual(Object.keys(parts).filter((id) => /\bnpm ci\b/.test(parts[id])), installs, `${file}: every job that installs`);
+    return installs.map((id) => parts.sdk + parts[id]);
+  };
+  for (const [job, text] of jobs.flatMap((entry) => textsOf(entry).map((part) => [entry, part]))) {
     assertJob(text, job);
     const planted = (line) => `${text}      - run: ${line}\n`;
     assert.throws(() => assertJob(planted('npm pack --pack-destination "$RUNNER_TEMP/other"'), job), `${job.file}: a second recipe`);
@@ -750,12 +858,13 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     }
   });
 
-  subtest('the buyer job runs the buyer tests with the command, the results folder and the time limit of the buyer job in stdio-buyer.yml', () => {
+  subtest('the buyer job runs the whole list of buyer tests with the command, the results folder and the time limit that each shard in stdio-buyer.yml has', () => {
     const suiteOf = (job) => stepsOf(job).filter((step) => /\bnpm run test:buyer(?!:installed|:floor)/.test(step)).map(parseStep).map(({ run, env }) => ({ run, env }));
     const limitOf = (job) => /^ {4}timeout-minutes: (\d+)$/m.exec(job)?.[1];
-    const automatic = jobsOf(readWorkflow(BUYER_WORKFLOW)).buyer;
-    assert.deepEqual(suiteOf(automatic), [{ run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}' } }]);
-    assert.deepEqual(suiteOf(jobs.buyer), suiteOf(automatic));
+    const automatic = jobsOf(readWorkflow(BUYER_WORKFLOW))['buyer-tests'];
+    const whole = { run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}' } };
+    assert.deepEqual(suiteOf(automatic), [{ ...whole, run: `${whole.run} -- --shard \${{ matrix.shard }}/2` }]);
+    assert.deepEqual(suiteOf(jobs.buyer), [whole]);
     assert.equal(limitOf(automatic), '45');
     assert.equal(limitOf(jobs.buyer), limitOf(automatic));
   });

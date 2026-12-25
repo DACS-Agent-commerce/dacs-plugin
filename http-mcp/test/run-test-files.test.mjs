@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSy
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { carryOver, classify, discover, judge, matches, newState, readKnown, readExpected, normalizeExpectedMessage, record, CARRY_OVER, TIMEOUT, PROCESS, INCOMPLETE } from '../scripts/run-test-files.mjs';
+import { carryOver, classify, discover, judge, matches, newState, readKnown, readExpected, readShard, shareOf, normalizeExpectedMessage, record, CARRY_OVER, TIMEOUT, PROCESS, INCOMPLETE } from '../scripts/run-test-files.mjs';
 import fileReporter from '../scripts/test-file-reporter.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -711,6 +711,110 @@ test('invalid arguments fail before any test file starts', async (t) => {
     assert.equal(result.code, 1, String(timeout));
     assert.match(result.stderr, /Usage:/);
   }
+});
+
+// A run directory whose test/ folder holds a copy of a runner fixture under each name.
+function shardFolder(t, files) {
+  const dir = setup(t);
+  mkdirSync(join(dir, 'test'));
+  for (const [name, source] of Object.entries(files)) copyFileSync(join(root, fixture(source)), join(dir, `test/${name}.test.mjs`));
+  return dir;
+}
+
+test('the shards of a list hold each of its files once, in runs of neighbouring names whose lengths differ by at most one', () => {
+  for (let length = 1; length <= 9; length++) {
+    const files = Array.from({ length }, (_, index) => `test/${index}.test.mjs`);
+    for (let count = 1; count <= 4; count++) {
+      const shares = Array.from({ length: count }, (_, index) => shareOf([...files].reverse(), { index: index + 1, count }));
+      assert.deepEqual(shares.flat(), files, `${length} files in ${count} shards`);
+      const lengths = shares.map((share) => share.length);
+      assert.ok(Math.max(...lengths) - Math.min(...lengths) <= 1, `${length} files in ${count} shards: ${lengths}`);
+    }
+  }
+});
+
+test('a shard is written index/count, with whole numbers and an index from 1 to the count', () => {
+  assert.deepEqual([readShard('1/1'), readShard('2/2'), readShard('3/12')], [{ index: 1, count: 1 }, { index: 2, count: 2 }, { index: 3, count: 12 }]);
+  for (const value of [undefined, '', '1', '/2', '1/', '0/2', '3/2', '1/0', '01/2', '1/02', '-1/2', '1.5/2', '1/2/3', ' 1/2', '1/2\n', 'a/b']) {
+    assert.throws(() => readShard(value), /--shard requires <index>\/<count>/, JSON.stringify(value));
+  }
+});
+
+test('with --shard a run takes its share of the listed or discovered files and names the shard', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass', c: 'pass' });
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => `test/${name}.test.mjs`);
+  for (const [files, shard, share] of [[[c, a, b], '1/2', [a, b]], [[c, a, b], '2/2', [c]], [[], '2/2', [c]]]) {
+    const result = await run(dir, [...files, '--shard', shard], { cwd: dir });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(result.rows.map(({ file }) => file), share);
+    assert.ok(result.stdout.startsWith(`Shard ${shard}: ${share.length} of 3 test files\n`), result.stdout);
+  }
+  const whole = await run(dir, [c, a, b], { cwd: dir });
+  assert.deepEqual(whole.rows.map(({ file }) => file), [a, b, c], 'without the option every file runs');
+  assert.doesNotMatch(whole.stdout, /Shard/);
+});
+
+test('a wrong shard value, a shard without a file and a missing file of the share fail before any test file starts', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' });
+  const [a, b, gone] = ['a', 'b', 'gone'].map((name) => `test/${name}.test.mjs`);
+  for (const [args, message] of [
+    [[a, b, '--shard'], /--shard requires/], [[a, b, '--shard', '0/2'], /--shard requires <index>\/<count>/], [[a, b, '--shard', '3/2'], /--shard requires <index>\/<count>/],
+    [[a, b, '--shard', '1/2', '--shard', '2/2'], /Usage:/],
+    [[a, '--shard', '2/2'], /^Shard 2\/2 holds none of the 1 test files$/m],
+    [[a, gone, '--shard', '2/2'], /^Test file not found: test\/gone\.test\.mjs$/m],
+  ]) {
+    const result = await run(dir, args, { cwd: dir });
+    assert.equal(result.code, 1, args.join(' '));
+    assert.match(result.stderr, message, args.join(' '));
+    assert.equal(result.rows.length, 0, args.join(' '));
+  }
+});
+
+test('a listed failure counts in the shard that holds its file and is neither stale nor missing in the other one', async (t) => {
+  const dir = shardFolder(t, { a: 'fail', b: 'pass' }), listed = 'reads missing deploy contract';
+  // The expected-failure fixture reads a path relative to its own folder.
+  mkdirSync(join(dir, 'test/fixtures/ci-runner'), { recursive: true });
+  copyFileSync(join(root, fixture('expected-fail')), join(dir, fixture('expected-fail')));
+  const [a, b, expectedFile] = ['test/a.test.mjs', 'test/b.test.mjs', fixture('expected-fail')];
+  const lists = { known: [entry(a, failure)], expected: [expectedEntry(expectedFile, listed)] };
+  const holds = async (args) => {
+    const result = await run(dir, args, { cwd: dir, ...lists });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /; 0 stale known failures; 0 expected now passes; 0 stale expected$/m);
+    return result.rows.map(({ file, knownFailures, expectedUntilCard }) => [file, knownFailures, expectedUntilCard]);
+  };
+  const files = [a, b, expectedFile];
+  assert.deepEqual(await holds([...files, '--shard', '1/3']), [[a, [failure], []]]);
+  assert.deepEqual(await holds([...files, '--shard', '2/3']), [[b, [], []]]);
+  assert.deepEqual(await holds([...files, '--shard', '3/3']), [[expectedFile, [], [listed]]]);
+});
+
+test('in a discovery run with --shard an entry for a file of the other shard is not stale', async (t) => {
+  const dir = shardFolder(t, { a: 'fail', b: 'pass' });
+  const result = await run(dir, ['--shard', '2/2'], { cwd: dir, known: [entry('test/a.test.mjs', failure)] });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.rows.map(({ file }) => file), ['test/b.test.mjs']);
+});
+
+test('an entry for a file outside the whole list fails each shard, for listed and for discovered files', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' }), gone = 'test/gone.test.mjs';
+  for (const files of [['test/a.test.mjs', 'test/b.test.mjs'], []]) {
+    for (const shard of ['1/2', '2/2']) {
+      const known = await run(dir, [...files, '--shard', shard], { cwd: dir, known: [entry(gone, 'old failure')], expected: [] });
+      assert.equal(known.code, 1, shard);
+      assert.match(known.stderr, /^Stale known failure: Known failure matches no test: test\/gone\.test\.mjs: old failure$/m);
+      const expected = await run(dir, [...files, '--shard', shard], { cwd: dir, known: [], expected: [expectedEntry(gone, 'old failure')] });
+      assert.equal(expected.code, 1, shard);
+      assert.match(expected.stderr, /^Stale expected: Expected-until-card entry matches no test: test\/gone\.test\.mjs: old failure$/m);
+    }
+  }
+});
+
+test('an entry that names no test of its file fails the shard that holds the file', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' });
+  const codes = [];
+  for (const shard of ['1/2', '2/2']) codes.push((await run(dir, ['test/a.test.mjs', 'test/b.test.mjs', '--shard', shard], { cwd: dir, known: [entry('test/a.test.mjs', 'removed test')] })).code);
+  assert.deepEqual(codes, [1, 0]);
 });
 
 test('an interrupted run kills the running file\'s process group and removes its own TMPDIR', async (t) => {
