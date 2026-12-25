@@ -35,7 +35,7 @@ function isRevokedAnchorId(purchaseId, id) {
 
 /** Whether a settlement row frees its whole stage. */
 const zeroRetained = row => row.release === true && row.retained?.priceOs === '0' && row.retained?.networkFeeOs === '0' && row.retained?.storageFeeOs === '0';
-/** The close revision that an open row of an unsent Start's release names, or null for a row that `releaseUnsentStart` does not save like this. */
+/** The close revision that an open row of an unsent Start's release names, or null for a row that the lane does not save like this for one. */
 function openReleaseRev({ purchaseId, stage, state, key, intentId, settlementId, ...row }) {
   const closedRev = Number(/:(0|[1-9][0-9]*)$/.exec(settlementId ?? '')?.[1] ?? NaN);
   return Number.isSafeInteger(closedRev) && settlementId === `${UNSENT}${stage}:${closedRev}` && intentId === settlementId && state === 'open'
