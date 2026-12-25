@@ -89,7 +89,7 @@ function errorStatus(error) {
   if (error instanceof AccountError || error instanceof SellerRefusedError) return 409;
   if (error instanceof RelayAccessError) return error.httpStatus;
   // 202: a plan step still running past the page's wait (plan_in_progress).
-  if (error instanceof OperationError) return error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.code === 'invalid_report' ? 400 : error.httpStatus === 202 ? 202 : 409;
+  if (error instanceof OperationError) return error.httpStatus === 409 ? 409 : error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.code === 'invalid_report' ? 400 : error.httpStatus === 202 ? 202 : 409;
   return 500;
 }
 
