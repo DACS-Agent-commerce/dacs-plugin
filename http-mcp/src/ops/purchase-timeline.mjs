@@ -22,11 +22,12 @@ function parsePurchaseLine(line) {
 // purchase lines that fit within maxBytes so non-purchase traffic never hides purchases.
 export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('maxBytes must be a positive safe integer');
-  const fd = openSync(path, 'r');
+  const isStdin = path === '/dev/stdin';
+  const fd = isStdin ? 0 : openSync(path, 'r');
   try {
-    const before = fstatSync(fd);
-    if (!before.isFile()) throw new Error('log path is not a regular file');
-    if (before.size === 0) return { text: '', truncated: false };
+    const before = fstatSync(fd), isFile = before.isFile(), isPipe = before.isFIFO() || (isStdin && before.isSocket());
+    if (!isFile && !isPipe) throw new Error('log path is not a regular file');
+    if (isFile && before.size === 0) return { text: '', truncated: false };
     const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, maxBytes));
     const kept = [], cutPurchases = new Set();
     let carry = Buffer.alloc(0), skipLong = false, keptBytes = 0, truncated = false, pos = 0;
@@ -55,10 +56,10 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
       if (ended) { handleLine(carry.length ? Buffer.concat([carry, part]) : part); carry = Buffer.alloc(0); }
       else if (part.length) carry = carry.length ? Buffer.concat([carry, part]) : Buffer.from(part);
     };
-    while (pos < before.size) {
-      const read = readSync(fd, chunk, 0, Math.min(chunk.length, before.size - pos), pos);
+    while (isPipe || pos < before.size) {
+      const read = readSync(fd, chunk, 0, isPipe ? chunk.length : Math.min(chunk.length, before.size - pos), isPipe ? null : pos);
       if (read === 0) break;
-      pos += read;
+      if (isFile) pos += read;
       let start = 0;
       while (start < read) {
         const nl = chunk.indexOf(0x0a, start);
@@ -67,14 +68,16 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
         start = nl + 1;
       }
     }
-    const after = fstatSync(fd);
-    if (after.size < before.size || pos < before.size) throw new Error('log file changed while reading');
+    if (isFile) {
+      const after = fstatSync(fd);
+      if (after.size < before.size || pos < before.size) throw new Error('log file changed while reading');
+    }
     if (!skipLong && carry.length) handleLine(carry);
     const result = { text: kept.map((item) => item.line).join('\n'), truncated };
     if (truncated && cutPurchases.size) Object.defineProperty(result, 'cutPurchases', { value: cutPurchases });
     return result;
   } finally {
-    closeSync(fd);
+    if (!isStdin) closeSync(fd);
   }
 }
 

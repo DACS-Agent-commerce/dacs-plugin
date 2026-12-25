@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { mkdtempSync, renameSync, rmSync, truncateSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -238,4 +238,24 @@ test('when a log is truncated, the source with more steps is used for each purch
   assert.deepEqual(cut.get('pur_more').map((e) => e.step), ['sign', 'validate', 'broadcast']);
   const uncut = timeline.purchaseTimeline(log, { truncated: false });
   assert.deepEqual(uncut.get('pur_more').map((e) => e.step), ['broadcast']);
+});
+
+test('piped logs are read with the same purchase-line bound', () => {
+  const input = `${stepLine('pur_pipe', 1770000001000, { step: 'sign' })}\n`;
+  const ok = spawnSync(process.execPath, ['scripts/purchase-timeline.mjs', '/dev/stdin'], { input, encoding: 'utf8', timeout: 10000 });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(ok.stdout.includes('pur_pipe'));
+  assert.equal(ok.stdout.includes('older purchase lines were not read'), false);
+
+  const firstLine = `${stepLine('pur_pipe_first', 1769999999000, { step: 'sign' })}\n`;
+  const oldLine = `${stepLine('pur_pipe_old', 1770000000000, { step: 'sign', pad: 'x'.repeat(2000) })}\n`;
+  const count = Math.ceil((timeline.MAX_TIMELINE_LOG_BYTES + 4096) / oldLine.length);
+  const newLine = `${stepLine('pur_pipe_new', 1770000002000, { step: 'stage-change', stage: 'completed' })}\n`;
+  const big = spawnSync(process.execPath, ['scripts/purchase-timeline.mjs', '/dev/stdin'], { input: firstLine + oldLine.repeat(count) + newLine, encoding: 'utf8', timeout: 10000 });
+  assert.equal(big.status, 0, big.stderr);
+  assert.equal(big.stdout.split('\n')[0], 'older purchase lines were not read');
+  assert.equal(big.stdout.includes('pur_pipe_first'), false);
+  assert.match(big.stdout, /pur_pipe_old \(cut off: earlier lines omitted\)/);
+  assert.ok(big.stdout.includes('pur_pipe_new'));
+  assert.equal(big.stdout.includes('pur_pipe_new (cut off: earlier lines omitted)'), false);
 });
