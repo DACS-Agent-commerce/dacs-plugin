@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1416 (verbatim 364, edited 242, changed here 134, added 676).
+Files: 1417 (verbatim 364, edited 242, changed here 134, added 677).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -451,6 +451,7 @@ Files: 1416 (verbatim 364, edited 242, changed here 134, added 676).
 | `stdio-mcp/buyer/test/buyer/stop.test.mjs` | `5a789b2ebb5e455fc34079e4fc3653cbc9f84557` | added: tests of the stop callback of the purchase factory and of the stop at each step of a purchase; then changed here: compare a purchase with an unseen stop with the same one without a stop; then changed here: continue a stopped purchase by its ID, during the stop and after it |
 | `stdio-mcp/buyer/test/buyer/stopped-delivery.test.mjs` | `bf4e66dd14e5bb01f20b13479f8c96d55486215e` | added: tests of the delivery that a stop held back: when the seller is asked again, how often, and how long the purchase shows the stop. |
 | `stdio-mcp/buyer/test/buyer/tool-boundary.test.mjs` | `de51ccdde3be6c00718b291c493a6f533c77d425` | added: tool-boundary checks over the real buyer server for the four-form capability scan, single-payment buy, repeats, new_purchase, status views, seller receipt refusals, refusals that need no continuation, and cleanup on failure; then changed here: continue a saved purchase through the registered tool and scan its answer |
+| `stdio-mcp/buyer/test/buyer/unsent-approved.test.mjs` | `ebc262cb5f59036b5f292602f31cb67774ee1e03` | added: tests through the real purchase factory of a purchase whose order record was approved and never claimed: how long both reserved amounts stay |
 | `stdio-mcp/buyer/test/buyer/unsent-attempt-proof.test.mjs` | `9c570613a80a6937765b707c46d775d724cb853b` | added: tests of which client histories and approval slots free both stages of an unsent start, and which keep them; then changed here: each way that a Start ends, an order record that is absent after a request, and a history whose end is cut; then changed here: a stage that alone names a recorded Agreement; then changed here: the client's claim mark, and each issued, done or failed write of the journal's entry |
 | `stdio-mcp/buyer/test/buyer/unsent-kept.test.mjs` | `c88284260b2c89d37f153eb3ec3b7423e55d4dff` | added: tests through the real purchase factory of a purchase whose process stopped before its first request: what the daily limit counts for it, and when the next purchase fits |
 | `stdio-mcp/buyer/test/buyer/unsent-restart.test.mjs` | `c8a559a3925da3f7c265394d3004349f05837019` | added: tests through the real purchase factory of a purchase whose order record was declined or whose process stopped before its first request: when both reserved amounts are freed, and when they stay |
