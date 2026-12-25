@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createTestnetAdmission, DEC16_BLOCK_ONE_HASH, DEC16_TESTNET } from '../../src/admission.mjs';
+import { createTestnetAdmission, DEC16_TESTNET } from '../../src/admission.mjs';
+import { BLOCK_ONE_HASH } from '../helpers/block-one.mjs';
 
 const source = new URL('../../src/chain-reader.mjs', import.meta.url);
 const rpcUrl = 'https://rpc.invalid/node';
@@ -119,7 +120,7 @@ test('an admission for a different node is refused before any read', async () =>
 function testnetNode() {
   const messages = [], blocks = [
     { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false },
-    { result: 200, response: { id: 2, number: 1, hash: DEC16_BLOCK_ONE_HASH, status: 'confirmed', content: { previousHash: DEC16_TESTNET.chainIdentity } } },
+    { result: 200, response: { id: 2, number: 1, hash: BLOCK_ONE_HASH, status: 'confirmed', content: { previousHash: DEC16_TESTNET.chainIdentity } } },
   ];
   const node = { messages, hold: null };
   node.fetchImpl = async (url, request) => {

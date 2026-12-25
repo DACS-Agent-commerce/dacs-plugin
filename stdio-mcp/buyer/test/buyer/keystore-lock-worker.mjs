@@ -42,13 +42,13 @@ async function heldPurchaseStart(keystorePath, stateDir) {
 
 /** Loaded before the purchase server or purchase wallet worker: answers admission reads without a network. */
 async function admitWithoutNetwork() {
-  const {DEC16_TESTNET, DEC16_BLOCK_ONE_HASH} = await import('../../src/admission.mjs');
+  const {DEC16_TESTNET} = await import('../../src/admission.mjs'), {BLOCK_ONE_HASH} = await import('../helpers/block-one.mjs');
   const BLOCK_TWO_HASH = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5';
   globalThis.fetch = async (url, {body}) => {
     const {message, data} = JSON.parse(body).params[0];
     let payload;
     if (message === 'getBlockByNumber') {
-      const n = data.blockNumber, hashes = [DEC16_TESTNET.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+      const n = data.blockNumber, hashes = [DEC16_TESTNET.chainIdentity, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
       payload = n === 0 ? {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false}
         : n === '0' ? {result: 200, require_reply: false, extra: '', response: {number: 0, hash: DEC16_TESTNET.chainIdentity}}
         : {result: 200, require_reply: false, extra: '', response: {id: n + 1, number: n, hash: hashes[n], status: 'confirmed', proposer: '', next_proposer: '',
