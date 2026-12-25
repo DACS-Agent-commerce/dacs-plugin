@@ -256,7 +256,7 @@ const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio --can
  * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
  * A change to the file must update this value in the same PR.
  */
-const STDIO_WORKFLOW_SHA256 = '9e00d146ceac49055e6367ac9e303abf24e7ea56fffa8ed149e84c0c5bad67f3';
+const STDIO_WORKFLOW_SHA256 = '2b9c7d38408e66cdf0fc52f837d95317495123358e0c1706d51c6c0cdb2c619a';
 
 test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after the last setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
@@ -415,7 +415,7 @@ function assertBuyerSetup(text) {
   assert.ok(caches.every((step) => step?.includes('actions/cache@')), 'both jobs use the cache');
   assert.equal(setting(caches[0], 'key'), setting(caches[1], 'key'));
   assert.equal(setting(caches[0], 'path'), setting(caches[1], 'path'));
-  for (const input of [ARCHIVE_SCRIPT, 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json']) assert.ok(setting(caches[0], 'key').includes(`'${input}'`), `the key covers ${input}`);
+  for (const input of [ARCHIVE_SCRIPT, 'scripts/ci/sdk-required-commits.json', 'http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json']) assert.ok(setting(caches[0], 'key').includes(`'${input}'`), `the key covers ${input}`);
   assert.equal(setting(caches[1], 'fail-on-cache-miss'), 'true');
 
   const restore = steps.indexOf(caches[1]);
