@@ -179,10 +179,11 @@ export function createPaymentReads(closeSignal, limitMs = PAYMENT_READS_MS) {
     startRound(owner) { round = { owner, endsAt: performance.now() + limitMs }; },
     async read(work, owner) {
       if (closeSignal.aborted) throw closedNow();
-      const over = new AbortController(), leftMs = round !== null && round.owner === owner ? round.endsAt - performance.now() : null;
+      const over = new AbortController(), ownRound = round?.owner === owner ? round : null, leftMs = ownRound && ownRound.endsAt - performance.now();
       if (leftMs !== null && leftMs <= 0) over.abort();
       over.signal.throwIfAborted();
-      const timer = leftMs === null ? undefined : setTimeout(() => over.abort(), leftMs);
+      // A timer may fire a moment early, so it ends the round too, and no later read begins in what is left of it.
+      const timer = leftMs === null ? undefined : setTimeout(() => { ownRound.endsAt = 0; over.abort(); }, leftMs);
       try { return await paymentReadScope.run(AbortSignal.any([closeSignal, over.signal]), work); } finally { clearTimeout(timer); over.abort(); }
     },
   });
@@ -200,7 +201,8 @@ function manageEnrollments(source) {
       let r;
       try { r = await opening; } finally { pending.delete(opening); }
       if (!isFn(r?.entriesFor) || !isFn(r?.close)) throw invalid('enrollments');
-      if (closing) { await Promise.resolve(r.close()).catch(() => {}); throw closedNow(); }
+      // The close below waits for each reader that is still being opened, and closes it.
+      if (closing) throw closedNow();
       live.add(r);
       return Object.freeze({ entriesFor: (c, { signal } = {}) => r.entriesFor(c, { signal }), close: () => closeOne(r) });
     },
@@ -476,9 +478,12 @@ export function createPurchaseFactory(config, seams = {}) {
       const sources = createStdioAuthoritySources({ readOnlyVerifier, store: jobLookup, enrollments, clock }), internal = portInternals.get(port);
       attachment = { ownClaim, sources, jobLookup, matchingOpenJobs: makeMatchingOpenJobs(db, accountId, jobLookup, operationIsOver), closeSignal, open: true };
       internal.attach(attachment);
+      // The adapter asks this about the seller of a purchase that is not saved yet. A factory that closes ends the read with its reader and gives no answer.
+      const isSellerAdmitted = (pin, { signal }) => sources.isAdmitted(pin, { profile: binding.profile, signal })
+        .finally(() => { if (closeSignal.aborted) throw closedNow(); });
       const sdkAdmission = Object.freeze({ binding, currentLocal: owner.currentLocal }), authority = await nodeWallet.admitTp1Authority(sdkAdmission), feeCeilingOs = dacsClient.PAID_WRITE_FEE_CEILING_OS;
       if (!isText(feeCeilingOs) || !/^[1-9][0-9]*$/.test(feeCeilingOs) || BigInt(feeCeilingOs) !== OWNER_FEE_LIMIT_OS) throw invalid('feeCeilingOs');
-      const stopped = () => closer.closing() || guards.effectsStopped(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
+      const stopped = () => closer.closing() || guards.effectsStopped() || journal.isLockLost(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
       attemptStopped = stopped;
       const { nativeTransport } = await dacsClient.createKeylessSignedRelayTransport(sourceOptions);
       await ownResource(closer, 'nativeTransport', () => nativeTransport?.close?.());
@@ -530,7 +535,7 @@ export function createPurchaseFactory(config, seams = {}) {
         reportWalletResult: request => paymentReads.read(() => paymentService().reportWalletResult(request)),
         protocolRecheck: request => paymentReads.read(() => paymentService().protocolRecheck(request)),
       });
-      const { service, protocol, readers, purchasesOf } = builtService;
+      const { service, protocol, readers, purchasesOf, openStarts } = builtService;
       for (const name of ['operation', 'operationByKey', 'history', 'token']) if (!isFn(readers?.[name])) throw invalid(`readers.${name}`);
       const walletIdentity = { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address };
       const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
@@ -546,7 +551,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();
       const getListing = seams.getListing ?? (await Promise.all([import('./chain-reader.mjs'), import('./listing.mjs')]).then(([{ createChainReader }, { createListingVerifier }]) =>
         createListingVerifier({ directory: createDirectoryClient({ origin: config.directoryOrigin, fetchImpl: directoryFetchImpl }), chain: createChainReader({ admission: nodeAdmission, rpcUrl: endpoint, fetchImpl: chainFetchImpl }), now: () => clock.now(), walletMode: 'keystore' }).getListing));
-      const adapter = createBuyerAdapter({ accountId, service, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword: () => { passphraseOf(config); } });
+      const adapter = createBuyerAdapter({ accountId, service, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts, isSellerAdmitted, requirePassword: () => { passphraseOf(config); } });
       const resolution = Object.freeze({ journal, ledger, lane, settlementEvidence, readers: recoveryReaders, withSettlementHistory: (o, id, stage, work) => withSettlementHistory(settlementEvidence, o, id, stage, work) });
       if (closed || closer.closing()) throw closedNow();
       published = Object.freeze({ adapter, reconciliation, readers });

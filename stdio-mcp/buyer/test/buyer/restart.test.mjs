@@ -5,8 +5,10 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, createStartWorld, DEM, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
+import { CLAIMED_TEXT } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { REAL, released, standing } from '../helpers/unsent-anchor.mjs';
 
@@ -67,10 +69,11 @@ test('a process that stops between the signature of the CREATE and its answer ne
     assert.deepEqual([world.node.included.length, world.node.calls.filter(({ method }) => method === 'execute'), status, protocol.walletAnchor?.jobId], [taken, [], 'agreement_pending', world.newest().terms.protocol.jobId]);
     const saved = await world.saved(id);
     assert.deepEqual([saved.writeState, saved.held, saved.entry, saved.record, saved.approval1.closed === true], [writeState, BOTH, null, null, false]);
-    // The purchase is unknown to its buyer, and asking for it again starts nothing.
-    const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume(id))];
-    for (const { outcome, purchaseId } of [view, again.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
-    assert.equal(resumed.code, 'resume_unbuilt');
+    // The purchase is unknown to its buyer, and neither asking for it again nor continuing it by its ID starts anything.
+    const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume({ purchaseId: id }))];
+    assert.deepEqual([again.code, resumed.code], [null, null]);
+    for (const { outcome, purchaseId } of [view, again.value, resumed.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
+    assert.equal(resumed.value.message, CLAIMED_TEXT);
     await assertBlocked(world, id);
     assertNothingNew(world);
     const after = await world.saved(id);
@@ -236,30 +239,16 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
   }
   assert.deepEqual([calls, reads], [[], []]);
 
-  // 4. Same stops: shipped 'held' activation (in a clean child without the test activation hook), local stop, unbound ports, and missing resume member.
+  // 4. Same stops: shipped 'held' activation (the real buyer in a clean child without the test activation hook), local stop, unbound ports, and missing resume member.
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
-  const { stdout: heldOut } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
-    import { OperationError } from '@kynesyslabs/dacs-client';
-    import { STDIO_PURCHASE_ACTIVATION } from './src/activation.mjs';
-    import { createBuyerServer } from './src/server.mjs';
-    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-    let ports = 0;
-    const guard = () => { if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable'); ports++; };
-    const server = createBuyerServer({ buyer: { async buy() { guard(); }, async resume() { guard(); }, async status() { return {}; } }, directoryClient: { async search() { return { listings: [] }; } }, getListing: () => { ports++; }, projectListing: async r => r });
-    const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
-    await server.connect(a); await client.connect(b);
-    const idAns = await client.callTool({ name: 'dacs_buy', arguments: { purchaseId: ${JSON.stringify(validId)} } });
-    const listAns = await client.callTool({ name: 'dacs_buy', arguments: ${JSON.stringify(coords)} });
-    await client.close(); await server.close();
-    process.stdout.write(JSON.stringify({ activation: STDIO_PURCHASE_ACTIVATION, idAns, listAns, ports }));
-  `], { cwd: new URL('../..', import.meta.url), timeout: 30_000 });
-  const heldChild = JSON.parse(heldOut);
-  assert.equal(heldChild.activation, 'held');
-  assert.equal(heldChild.ports, 0);
-  expectResult(heldChild.idAns, { code: 'funded_purchase_unavailable' }, true);
-  expectResult(heldChild.listAns, { code: 'funded_purchase_unavailable' }, true);
+  const { stdout: heldOut } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../helpers/held-tools-child.mjs', import.meta.url)), JSON.stringify([{ purchaseId: validId }, coords, { purchaseId: 'x' }])], { timeout: 30_000 });
+  const { activation, answers: [idAns, listAns, badAns], calls: heldCalls } = JSON.parse(heldOut);
+  assert.deepEqual([activation, heldCalls], ['held', []]);
+  expectResult(idAns, { code: 'funded_purchase_unavailable' }, true);
+  expectResult(listAns, { code: 'funded_purchase_unavailable' }, true);
+  // The input is checked first.
+  expectResult(badAns, { code: 'purchase_id_invalid' }, true);
 
   // Local stop refuses both forms equally before any port opens.
   const stoppedCall = await connectTools(t, createBuyerServer({
@@ -275,18 +264,19 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
   expectResult(await stoppedCall('dacs_buy', { purchaseId: validId }), { code: 'writes_stopped' }, true);
   expectResult(await stoppedCall('dacs_buy', coords), { code: 'writes_stopped' }, true);
 
-  // Unbound adapter still refuses resume with resume_unbuilt (stand-in is only in tests; real resume stays unbuilt here).
-  const unbound = createBuyerAdapter({
-    ...unboundPurchasePorts(), getListing: () => assert.fail('getListing'),
-    page: { prepare: () => assert.fail('page') }, terminal: { acquire: () => assert.fail('terminal') },
-    guards: { effectsStopped: () => true, effectsStoppedReason: () => 'plugin_held' }, mode: 'keystore', clock: { now: () => 0 },
-  });
-  const unboundCall = await connectTools(t, createBuyerServer({
-    buyer: unbound, directoryClient: { async search() { return { listings: [] }; } },
-    getListing: () => assert.fail('getListing'), projectListing: async r => r,
-  }));
-  expectResult(await unboundCall('dacs_buy', { purchaseId: validId }), { code: 'buyer_operation_refused' }, true);
-  expectResult(await unboundCall('dacs_buy', coords), { code: 'writes_stopped' }, true);
+  // The real adapter without ports: a stop answers both forms alike, and without a stop both meet the missing purchase store.
+  for (const [isStopped, code] of [[true, 'writes_stopped'], [false, 'purchase_store_unavailable']]) {
+    const unbound = createBuyerAdapter({
+      ...unboundPurchasePorts(), getListing: () => assert.fail('getListing'),
+      page: { prepare: () => assert.fail('page') }, terminal: { acquire: () => assert.fail('terminal') },
+      guards: { effectsStopped: () => isStopped, effectsStoppedReason: () => isStopped ? 'plugin_held' : null }, mode: 'keystore', clock: { now: () => 0 },
+    });
+    const unboundCall = await connectTools(t, createBuyerServer({
+      buyer: unbound, directoryClient: { async search() { return { listings: [] }; } },
+      getListing: () => assert.fail('getListing'), projectListing: async r => r,
+    }));
+    for (const args of [{ purchaseId: validId }, coords]) expectResult(await unboundCall('dacs_buy', args), { code }, true);
+  }
 
   // Missing resume member on buyer refuses both dacs_buy and dacs_purchase_status with buyer_operation_refused.
   assert.throws(() => createPurchaseTools({ buy() {}, status() {} }), { code: 'buyer_operation_refused' });
