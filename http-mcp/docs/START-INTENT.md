@@ -169,8 +169,9 @@ Once the Agreement is signed and its CREATE request is saved, the request waits
 for the wallet to fetch it. Until then `sign` asked again and “Re-check DACS
 steps” only read the saved purchase and answer it: they sign, save and send
 nothing, and a pause stays. Both need a purchase that is open and in time and a
-saved request that is the one the purchase client claimed for it, held by no
-other Start.
+saved request that is the one the purchase client claimed for it. The Start that
+asked for the request may be over or replaced by a newer one: the newer one goes
+on to the claim.
 
 Once a wallet has fetched the request, it is only read back. “Re-check DACS
 steps” asks the purchase client when the wallet's signed CREATE is stored here

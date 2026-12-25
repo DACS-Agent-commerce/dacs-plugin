@@ -343,7 +343,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   /**
    * Whether the purchase only waits for its wallet to fetch the one saved request. The purchase, the claim the client saved for
    * this request and the request itself are read in the same tick and must agree: open and in time, not withdrawn, the Agreement
-   * signed, no seller-side suspension, and no other Start holding the request. False for anything else, a failed read included.
+   * signed and no seller-side suspension. The Start that asked for the request may be open, over or replaced: the next one takes the
+   * request over. False for anything else, a failed read included.
    */
   function awaitsFetch(operationId) {
     try {
@@ -355,8 +356,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         && !p.walletAnchorReceipt && !p.sellerSuspension && !p.bootstrapEnd
         && row.wallet === JSON.parse(operation.terms).buyer.wallet && row.terms_hash === operation.terms_hash
         && releaseRecord({ accountId: operation.account_id, operationId }).complete
-        && claims.length === 1 && JSON.parse(claims[0].data).requestHash === row.request_hash
-        && (row.start_record_id === null || (row.start_record_id === starts.current(operationId)?.id && row.claim_expires_at > now()));
+        && claims.length === 1 && JSON.parse(claims[0].data).requestHash === row.request_hash;
     } catch { return false; }
   }
   // Whether a wallet has the request and its lane in `journal` holds neither the signed CREATE as the client takes it nor a later

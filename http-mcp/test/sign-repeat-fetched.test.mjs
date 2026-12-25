@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { canonicalize } from '@kynesyslabs/dacs';
 
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
-const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored } = await import('./helpers/sign-repeat-matrix.mjs');
+const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
 const { signingNode } = await import('./helpers/create-evidence-world.mjs');
 const { spentProof } = await import('./helpers/spent-proof.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
@@ -25,8 +25,27 @@ async function assertReadOnly(w, before, view, what) {
   assert.deepEqual(await facts(w), { ...before, attempt: UNKNOWN }, what);
 }
 
-for (const action of Object.keys(ACTIONS)) test(`a request that no wallet fetched, held by an older Start: ${action}`, async t => {
+for (const action of Object.keys(ACTIONS).filter(name => name !== 'resuming re-check')) test(`a request that no wallet fetched, held by an older Start: ${action}`, async t => {
   const { w, before, answer, after, calls } = await runCell(t, 'a challenge of an older Start', action);
+  assert.deepEqual([answer.http, after, calls.client, calls.node, calls.seller], [200, before, 0, [], 0], 'only the saved purchase was read');
+  const claim = await w.fetchRequest();
+  assert.deepEqual([claim.http, claim.delivery.state, w.purchase.status()], [200, 'claimed', 'agreement_pending'], 'the newer Start goes on to the claim');
+});
+
+test('a request whose Start ran out before any wallet fetched it waits for the next Start', async t => {
+  const w = await installedStart(t), calls = asked(w) + 1;
+  await w.clickStart();
+  assert.equal((await w.post('agreement-create/challenge', { start: w.record().id })).http, 200);
+  w.clock.at += START_INTENT_TTL_MS;
+  const before = await facts(w);
+  assert.deepEqual([(await w.recheck()).status, await facts(w)], ['agreement_pending', before]);
+  assert.equal((await w.fetchRequest()).delivery?.state ?? 'refused', 'refused', 'the older Start gives the request to no wallet');
+  await w.clickStart();
+  assert.deepEqual([asked(w), await facts(w), (await w.fetchRequest()).delivery.state], [calls, before, 'claimed']);
+});
+
+test('a request that no wallet fetched, of a purchase with a saved suspension, is the client\'s to answer', async t => {
+  const action = 'resuming re-check', { w, before, answer, after, calls } = await runCell(t, 'a challenge of an older Start', action);
   assert.deepEqual([after, w.saved()[0].state], [{ ...before, status: 'agreement_rejected', attempt: 'agreement-anchor: authorization-required' }, 'issued'], 'nothing was signed, sent or paid');
   assert.deepEqual([calls.client, calls.node], [1, []]);
   if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, 'agreement_rejected', 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.']);
@@ -51,7 +70,7 @@ for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['re-check', w =
   test(`no wallet gets the request while a ${name} is with the purchase client`, async t => {
     const w = await installedStart(t);
     let fetch;
-    await challenged(w);
+    await undecided(w);
     w.beforeSellerAnswer = async () => { fetch = await w.fetchRequest(); };
     await ask(w);
     assert.deepEqual([fetch?.http, fetch?.error], [409, 'claim_conflict']);
@@ -59,15 +78,9 @@ for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['re-check', w =
   });
 }
 
-/** A saved request that a wallet may fetch while the seller steps are paused, so that every call is the purchase client's to answer. */
-async function clientDecides(w) {
-  await challenged(w);
-  await STATES['a challenge of an older Start'].suspend(w);
-}
-
 test('the wallet gets the request once the last call to the purchase client is over', async t => {
   const w = await installedStart(t), calls = [Promise.withResolvers(), Promise.withResolvers()], { id: operationId } = w.purchase;
-  await clientDecides(w);
+  await undecided(w);
   const running = calls.map(({ promise }) => w.delivery.askClient({ operationId, journal: w.opened.journal, ask: () => promise, readBack: () => assert.fail('the client is asked') }));
   assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'both run');
   calls[0].resolve('first');
@@ -80,7 +93,7 @@ test('the wallet gets the request once the last call to the purchase client is o
 
 test('calls for one purchase reach the purchase client one after the other, also after a failed one', async t => {
   const w = await installedStart(t), { id: operationId } = w.purchase, calls = [1, 2, 3].map(() => Promise.withResolvers()), order = [];
-  await clientDecides(w);
+  await undecided(w);
   const ask = (index, id = operationId) => w.delivery.askClient({ operationId: id, journal: w.opened.journal, ask: () => { order.push(index); return calls[index]?.promise ?? 'asked'; }, readBack: () => 'read' });
   const running = [0, 1, 2].map(index => ask(index));
   await turn();
@@ -102,7 +115,7 @@ test('calls for one purchase reach the purchase client one after the other, also
   assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
 });
 
-for (const [name, during, refusal, prepare = challenged] of [
+for (const [name, during, refusal, prepare = undecided] of [
   ['a pause', async w => { w.stopFile.create(); assert.equal((await w.post('protocol/recheck')).error, 'writes_stopped'); w.stopFile.remove(); }, ['writes_suspended', null]],
   ['the end of its Start', async w => { w.clock.at += START_INTENT_TTL_MS; }, ['intent_refused', 'this purchase start expired. Start again to go on from the saved steps.']],
   // The newer Start is refused and replaces nothing, so the sign step answers the saved purchase.

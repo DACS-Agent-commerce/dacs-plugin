@@ -1,5 +1,5 @@
 // The states of a purchase's one Agreement CREATE after the sign step, and the ways to ask the server about it again. Every state is
-// reached over the mounted routes with the installed purchase client; `savedByHand` names the two where only a suspension is written.
+// reached over the mounted routes with the installed purchase client; `savedByHand` names those where only a suspension is written.
 //
 // Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
@@ -35,6 +35,12 @@ export async function challenged(w) {
   await w.clickStart();
   await open(w, 'agreement-create/challenge', { start: w.record().id });
   await open(w, 'intent/start', { address: w.buyer.address, buyerClick: true });
+}
+/** As `challenged`, with the client's claim of the request on record twice, so that every later call is the purchase client's to answer. */
+export async function undecided(w) {
+  await challenged(w);
+  assert.equal(w.db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data) SELECT operation_id, 9999, at, type, data FROM operation_events
+    WHERE operation_id = ? AND type = 'protocol_wallet_anchor_claimed'`).run(w.purchase.id).changes, 1);
 }
 /** The wallet has the request. Resolves to the answer of its fetch. */
 export async function fetched(w) {
@@ -82,13 +88,12 @@ async function approvedOnly(w) {
 const paid = async w => w.pay((await approve(w)).payload);
 
 /**
- * Each state: `reach(world)`, the purchase's `status` there, how its suspension comes about, and `next`, what another purchase of
+ * Each state: `reach(world)`, the purchase's `status` there, how its suspension comes about after that, and `next`, what another purchase of
  * the same wallet meets there: the unresolved CREATE, the unresolved payment, or nothing once the CREATE is settled on the chain.
  */
 export const STATES = {
-  'a challenge of an older Start': { reach: challenged, suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
-  'fetched, nothing reported': { reach: fetched, status: 'agreement_pending', next: 'create',
-    async reachSuspended(w) { await challenged(w); await stopInRecheck(w); assert.equal((await w.fetchRequest()).http, 200); } },
+  'a challenge of an older Start': { reach: challenged, suspend: saveByHand, savedByHand: true, status: 'agreement_pending', next: 'create' },
+  'fetched, nothing reported': { reach: fetched, status: 'agreement_pending', next: 'create', suspend: saveByHand, savedByHand: true },
   'the signed record is stored': { reach: async w => stored(w, await fetched(w)), suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
   'broadcast, not visible': { reach: hidden, suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
   'broadcast and visible': { reach: visible, suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
@@ -124,10 +129,9 @@ export async function nextPurchase(w) {
  * Returns the world with the facts before and after, the answers and the calls that the action caused.
  */
 export async function runCell(t, state, action, { withdraw = false } = {}) {
-  const w = await installedStart(t), { reach, reachSuspended, suspend, status } = STATES[state];
-  if (action !== 'resuming re-check') await reach(w);
-  else if (reachSuspended) await reachSuspended(w);
-  else { await reach(w); await suspend(w); }
+  const w = await installedStart(t), { reach, suspend, status } = STATES[state];
+  await reach(w);
+  if (action === 'resuming re-check') await suspend(w);
   const withdrawal = withdraw ? await w.post('withdraw-approval') : null;
   const suspension = suspensionOf(w), before = await facts(w), marks = [w.node.reads.length, w.sellerRequests.length, w.submits.length + w.rechecks.length, w.calls.length];
   assert.deepEqual([before.status, suspension !== null], [status, action === 'resuming re-check'], `${state}: ${w.attempt()}`);

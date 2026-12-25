@@ -36,7 +36,7 @@ capability and a relay capability. Repeated claims return state only.
 
 The journal capability permits evidence access, independently of effect authority.
 Effect authority rechecks purchase admission, binding, stop input, purchase state and
-Start expiry. An issued delivery may follow a newer matching Start; a claim never moves.
+Start expiry. An issued delivery may follow a newer matching Start, also when the older one is over; a claim never moves.
 Once the purchase path is open, a recovery pass requires a purchase that is not
 recovery-held (else `recovery_held`), a CREATE lane that has not signed through the
 signed relay (else `signed_relay_recovery_unavailable`), a live recovery Start, the
