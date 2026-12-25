@@ -182,3 +182,57 @@ test('an approved order record that was never claimed keeps both amounts while t
   }
   assert.deepEqual([w.links, w.effects()], [[], NO_EFFECT]);
 });
+
+/** The functions of the client that lead to the end of an ended purchase's record, from the public call inwards. */
+const CLIENT_CALLS = ['agreementSubmit', 'releaseUnusedPlans', 'retireUnsentPlanOf'];
+test('the next purchase drops the approved order record of an ended purchase, and both amounts stay', async t => {
+  const p = await openWorld(t, await filesOf(APPROVED)), { w, id } = p, saved = savedOf(p), saves = [], { stackTraceLimit } = Error;
+  const { factory } = w.openFactory(), { adapter } = await factory.get();
+  await assert.rejects(adapter.buy({ ...w.request, listingId: OTHER_ID, newPurchase: true }), { code: 'unpaid_purchase_account_limit' }, 'no other purchase begins within the time');
+  await factory.close();
+  assert.deepEqual([w.links, w.effects(), savedOf(p)], [[], NO_EFFECT, saved]);
+
+  const call = await w.serverTools();
+  p.passEnd();
+  t.after(() => { Error.stackTraceLimit = stackTraceLimit; });
+  Error.stackTraceLimit = 60;
+  onSave(t.mock, p, (before, now) => { const { stack } = new Error(); saves.push({ before, now, by: CLIENT_CALLS.filter(name => stack.includes(name)), pages: w.links.length }); });
+  const { structuredContent: next } = await call('dacs_buy', p.nextOrder);
+  await w.closeServer();
+  assert.deepEqual([next.status, next.purchaseId === id], ['settled_verified', false], JSON.stringify(next));
+  // Two saves, both while the client submits the Agreement of the next purchase, before a page asks for the order record of that one.
+  const { logicalAddress, receiptContentHash } = saved.client.protocol.walletAnchor;
+  assert.deepEqual(saves.map(({ before, now, by, pages }) => ({ by, pages, status: [before.status, now.status], isRecordSaved: [before, now].map(({ protocol }) => protocol.walletAnchor !== null),
+    events: now.history.slice(before.history.length).map(({ type, data }) => [type, data]) })), [
+    { by: CLIENT_CALLS.slice(0, 2), pages: 1, status: ['agreement_pending', 'expired'], isRecordSaved: [true, true], events: [['expired', { reason: 'approval window elapsed' }]] },
+    { by: CLIENT_CALLS, pages: 1, status: ['expired', 'expired'], isRecordSaved: [true, false],
+      events: [['protocol_wallet_anchor_not_issued', { stage: 'agreement-signing', logicalAddress, agreementHash: receiptContentHash, reason: 'handoff-not-issued' }]] }]);
+  const { client: { protocol, ...client }, ...others } = savedOf(p);
+  assert.deepEqual(others, { amounts: saved.amounts, journal: saved.journal }, 'the ledger and the approval are as they were');
+  // Nothing else of the saved purchase changed, apart from the end of its session and what the client counts and times with each save.
+  const { updated_at, history, ...row } = client, { protocol: earlier, updated_at: earlierUpdate, history: earlierHistory, ...earlierRow } = saved.client;
+  assert.deepEqual([row, history.slice(0, earlierHistory.length), updated_at > earlierUpdate], [{ ...earlierRow, status: 'expired' }, earlierHistory, true]);
+  assert.deepEqual(protocol, { ...earlier, walletAnchor: null, sellerSessionFinalAt: p.end, revision: protocol.revision, progressGeneration: protocol.progressGeneration });
+});
+
+const NONE = { priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n };
+/** Both amounts are freed once, on the day of the reservation, by the release that names the close of the approval. */
+function assertFreedOnce(p, { amounts }) {
+  const { amounts: freed, journal: { approvals: { 1: { closed, closedRevision } }, settlements } } = savedOf(p);
+  assert.equal(closed, true);
+  assert.deepEqual(freed.map(row => ({ ...row, settlements: row.settlements.map(({ id, retained }) => ({ id, retained })) })),
+    amounts.map(row => ({ ...row, released: true, remaining: NONE, revision: freed[0].revision, settlements: [{ id: `unsent:${row.stage}:${closedRevision}`, retained: NONE }] })));
+  assert.deepEqual(settlements.map(({ stage, state: saved }) => [stage, saved]).sort(), [['anchor', 'done'], ['payment', 'done']]);
+}
+test('a process that stops between the two saves leaves the record and both amounts, and then a call with the ID drops the record and frees both once', async t => {
+  const p = await openWorld(t, await filesOf(EXPIRED)), { w } = p, saved = savedOf(p), call = await w.serverTools();
+  assert.deepEqual([saved.client.status, saved.client.protocol.walletAnchor === null, saved.client.history.at(-1).type], ['expired', false, 'expired']);
+  await call(...QUESTIONS['a question for the status'](p));
+  assert.deepEqual(savedOf(p), saved);
+  await call(...QUESTIONS['a call with the ID'](p));
+  await w.closeServer();
+  const { status, protocol: { walletAnchor }, history } = savedPurchase(w, p.id);
+  assert.deepEqual([status, walletAnchor, history.slice(saved.client.history.length).map(({ type }) => type)], ['expired', null, ['protocol_wallet_anchor_not_issued']]);
+  assertFreedOnce(p, saved);
+  assert.deepEqual([w.links, w.effects()], [[], NO_EFFECT]);
+});
