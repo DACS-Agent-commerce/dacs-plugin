@@ -1,7 +1,7 @@
 // Vault stores for the experimental embedded wallet. A store holds at most one
-// vault record: get() -> record | null, put(record), delete(). Every write goes
-// through assertVaultRecord, so only ciphertext and public fields are ever
-// stored. Neither store is durable across devices or ChatGPT sessions; the
+// vault record: get() -> record | null, create(record) refuses with vault_exists
+// when one is stored, put(record), delete(). Every write goes through
+// assertVaultRecord, so only ciphertext and public fields are ever stored. Neither store is durable across devices or ChatGPT sessions; the
 // exported encrypted backup file is the portable recovery path.
 import { assertVaultRecord, VaultError } from './vault.mjs';
 

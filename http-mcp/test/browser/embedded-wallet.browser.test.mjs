@@ -171,7 +171,7 @@ test('UI lifecycle: create, local backup view, password, lock/unlock, encrypted 
   assert.ok(statesA.some((s) => s?.locked === false && s?.address === address), 'an unlocked public state with the address was reported');
   for (const s of statesA) for (const key of Object.keys(s ?? {})) assert.ok(PUBLIC_STATE_KEYS.has(key), `public state key "${key}" is in the contract`);
   const vaultA = await a.page.evaluate(() => window.__ewVaultWrites);
-  assert.ok(vaultA.some((w) => w.op === 'put'), 'the encrypted vault was written to the injected store');
+  assert.ok(vaultA.some((w) => w.op === 'create'), 'the encrypted vault was written to the injected store');
 
   // Re-import into a fresh page and fresh memory store.
   const b = await openAsset();

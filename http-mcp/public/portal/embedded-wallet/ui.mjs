@@ -25,6 +25,7 @@ export { createMemoryVaultStore, createIndexedDbVaultStore } from './stores.mjs'
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const PUBLIC_KEY = /^[0-9a-f]{64}$/;
 const SESSION_METHODS = ['create', 'importMnemonic', 'exportMnemonicForUser', 'request', 'lock'];
+const STORE_METHODS = ['get', 'create', 'delete'];
 
 // Fixed local texts. Public state carries only the code. Raw SDK or storage
 // error messages are never shown or forwarded, because they could echo user
@@ -98,6 +99,8 @@ function passwordField(label, autocomplete, hint) {
 export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createMemoryVaultStore(), onPublicState, onProviderReady } = {}) {
   if (!root || typeof root.append !== 'function') throw new TypeError('mountEmbeddedWallet needs a root element');
   if (typeof sessionFactory !== 'function') throw new TypeError('sessionFactory must be an async function returning an SDK wallet session');
+  const lacking = STORE_METHODS.filter((name) => typeof vaultStore?.[name] !== 'function');
+  if (lacking.length) throw new TypeError(`vaultStore lacks ${lacking.join(', ')}: see "Vault store interface" in docs/EMBEDDED-WALLET-UI.md`);
 
   let status = 'loading';
   let hasVault = false;
