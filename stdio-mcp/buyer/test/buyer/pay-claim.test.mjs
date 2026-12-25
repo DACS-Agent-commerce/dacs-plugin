@@ -175,6 +175,16 @@ test('a new block between the claim and the signature takes a fresh permit under
     await assertBuysAgain(world, anchored.id);
   });
 
+  await t.test('a new block and other saved terms -> a new page before the second claim', async t => {
+    let claimsAtPage = null, blocks = 0;
+    const { world, anchored } = await open(t, { answer(page, w) { if (page.kind === 'payment' && page.number === 2) claimsAtPage = w.count('guard.claimPreparedWrite'); return 'approve'; } });
+    world.on('readers.operation', run => { const operation = run(); return blocks ? { ...operation, termsHash: 'b'.repeat(64) } : operation; });
+    inRequest(world, () => { if (blocks++ === 0) world.node.height++; });
+    const res = await world.pay(anchored);
+    assert.equal(res.value?.status, 'settled_verified', res.message);
+    assert.deepEqual([payPages(world).length, claimsAtPage, world.rig.counts().signatures, world.node.broadcasts], [2, 1, 1, 1]);
+  });
+
   await t.test('a new block and a higher fee -> a new page before the second claim', async t => {
     let claimsAtPage = null;
     const { world, anchored } = await open(t, { answer(page, w) { if (page.kind === 'payment' && page.number === 2) claimsAtPage = w.count('guard.claimPreparedWrite'); return 'approve'; } });

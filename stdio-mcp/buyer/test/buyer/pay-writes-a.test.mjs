@@ -80,6 +80,18 @@ test('33w-4: ordered payment flow, digest swap refusal, and lane/guard verificat
     assert.equal(world.node.broadcasts, 0);
   });
 
+  await t.test('other saved terms than the question showed refuse approval_prompt_mismatch before the second approval', async t => {
+    let isChanged = false;
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t), { answer(page) { isChanged ||= page.kind === 'pay-approval'; return 'approve'; } });
+    world.on('readers.operation', run => { const operation = run(); return isChanged ? { ...operation, termsHash: 'b'.repeat(64) } : operation; });
+    const res = await world.pay(anchored);
+    assert.equal(res.code, null, res.message);
+    assert.equal(res.value.outcome.cause ?? res.value.outcome.code, 'approval_prompt_mismatch');
+    assert.deepEqual(world.pages.map(({ kind }) => kind), ['pay-approval']);
+    assert.deepEqual(['service.issueApprovalChallenge', 'guard.recordApproval2', 'wallet.request'].map(name => world.count(name)), [0, 0, 0]);
+    assert.deepEqual([world.rig.counts().signatures, world.node.broadcasts], [0, 0]);
+  });
+
   await t.test('wrong retained CREATE guard refuses wallet_fenced with zero payment sends', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     world.on('service.nativePaymentLane', async run => ({ record: { ...(await run()).record, hash: '0'.repeat(64) } }));
