@@ -99,9 +99,9 @@ and keeps its wallet:
   `createConfirmedCopyReader` and compared against the chain observation and full confirmed
   transaction body before verifying and settling once. A hash reported before the restart that
   differs from the confirmed hash finds no saved copy and settles nothing from it.
-  `observeTransfer` always keeps `allowUnretained: false`; only `observePurchaseTransfer` sets
-  `allowUnretained: true` on the saved-copy path (the installed client settles native Agreement
-  payments through `observePurchaseTransfer`). In `sessionChainReader`, the saved copy is
+  In restart readback, `observeTransfer` always keeps `allowUnretained: false`; only
+  `observePurchaseTransfer` sets `allowUnretained: true` on the saved-copy path (the installed
+  client settles native Agreement payments through `observePurchaseTransfer`). In `sessionChainReader`, the saved copy is
   consulted only when the source omits `sourceDisposition`. When the source names its own
   `sourceDisposition` or the journal already holds the matching signed copy, the source keeps
   the first word. Missing, damaged, duplicated or mismatched copies stay held and unverified.
