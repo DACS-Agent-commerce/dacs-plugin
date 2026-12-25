@@ -244,7 +244,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const repeatBullet = bullets.get('Repeat calls of the same Listing.');
   assert.equal(
     repeatBullet,
-    'Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status, which is not checked on the network, and does not continue the purchase. A purchase that is not paid stays open for 30 minutes. After that, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them. That frees the amounts of such a purchase only if the records also prove that its Start sent nothing and never asked the wallet for the order record; all other amounts still count for their day. A purchase that may still be paid, or whose records do not match, stays as it is.',
+    'Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status and does not continue the purchase. Only while its payment may be out does a repeat read the saved transaction on the network again. A purchase that is not paid stays open for 30 minutes. After that, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them. That frees the amounts of such a purchase only if the records also prove that its Start sent nothing and never asked the wallet for the order record; all other amounts still count for their day. A purchase that may still be paid, or whose records do not match, stays as it is.',
   );
 
   const secondBullet = bullets.get('Starting a second purchase.');
@@ -286,6 +286,16 @@ test('buyer guide names the purchase that a repeated call returns and every clas
   ));
 });
 
+test('buyer guide says which status means paid and that no tool uses the purchase parts while buying is closed', () => {
+  const guide = read(GUIDE), flat = (heading: string) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' ');
+  assert.ok(flat('Check a purchase').includes(
+    "A purchase with the `status` `settled_verified` is paid, also while its `outcome.class` is `unknown`: that class then speaks about the steps after the payment. Do not buy it again.",
+  ));
+  assert.ok(flat('The record of what the wallet sent').startsWith('The package holds these parts, but no tool uses them while buying is closed.'));
+  assert.ok(flat('How a purchase step opens your wallet').startsWith('The package holds this part, but no tool uses it while buying is closed.'));
+  assert.doesNotMatch(guide, /no tool uses (?:it|them) yet/);
+});
+
 test('buyer guide states the seller receipt range rule, single Start reservation, and no obsolete claims or second spending cap', () => {
   const guide = read(GUIDE);
   const rawSection = sectionBody(guide, REPEAT_HEADING);
@@ -294,7 +304,7 @@ test('buyer guide states the seller receipt range rule, single Start reservation
   const receiptBullet = bullets.get('The seller receipt before Pay.');
   assert.equal(
     receiptBullet,
-    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay itself is not built in the buyer adapter yet (a Start ends once the order is recorded).",
+    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call never starts it.",
   );
 
   assert.doesNotMatch(guide, /\bbuyerMandateCapOs\b/);
