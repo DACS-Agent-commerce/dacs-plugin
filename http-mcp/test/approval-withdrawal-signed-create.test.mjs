@@ -22,7 +22,7 @@ const { approvePayment, broadcast, confirm, createFlow, createRequest, fee, fini
 
 const MAY_BE_WRITTEN = 'The order record may still be written and cost its storage and network fees; no payment follows.';
 const ONLY_LOCKED = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
-const STAYS_LOCKED = `${ONLY_LOCKED} If its order record is on the chain, cancel the purchase and check it again: that frees the wallet.`;
+const STAYS_LOCKED = `${ONLY_LOCKED} If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.`;
 const NOT_FETCHED = 'This purchase cannot go on. No wallet fetched its request. Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.';
 const EXPECTED_NOTE =`${MAY_BE_WRITTEN} ${STAYS_LOCKED}`;
 const count =(db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;

@@ -58,7 +58,7 @@ export const deliveryOpenText = (id, { place = 'on this page', held = false, sto
 /** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
 /** The text when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. `recordMayCome`: its order record can still be found by a check. */
-export const withdrawnFetchedText = ({ recordMayCome }) => `This purchase cannot go on, and the wallet that fetched its request stays locked for it.${recordMayCome ? ' If its order record is on the chain, cancel the purchase and check it again: that frees the wallet.' : ''}`;
+export const withdrawnFetchedText = ({ recordMayCome }) => `This purchase cannot go on, and the wallet that fetched its request stays locked for it.${recordMayCome ? ' If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.' : ''}`;
 /** The text when a withdrawal comes while no wallet fetched the saved Agreement request. It names only the steps that are open. */
 export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase cannot go on. No wallet fetched its request.${pathHeld ? '' : held ? ' Say No on its page: that ends it.'
   : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
