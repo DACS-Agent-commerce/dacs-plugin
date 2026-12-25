@@ -206,12 +206,13 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
     checkClosed();
     factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
+    const isJustOpened = !factory.built();
     let adapter;
     // The factory checks the limit again before it opens anything, and the limit may have changed since the check above.
     try { ({ adapter } = await factory.get()); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
-    return call(adapter);
+    return call(adapter, isJustOpened);
   };
-  const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords), coords), resume: input => runPurchase(a => a.resume(input), input),
+  const buyer = Object.freeze({ buy: coords => runPurchase((a, isJustOpened) => a.buy(coords, { isJustOpened }), coords), resume: input => runPurchase(a => a.resume(input), input),
     status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, heldStep))(id) });
   const projectListing = async (result, request) => {
     const [{ projectBuyerListing }, { STDIO_PURCHASE_ACTIVATION }] = await Promise.all([import('./listing.mjs'), import('./activation.mjs')]);

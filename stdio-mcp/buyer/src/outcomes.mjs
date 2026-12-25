@@ -2,6 +2,7 @@
 // of an error or a seller are passed on.
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { gateRefusalText } from './purchase-gates.mjs';
+import { HOST_STOPS as STOPS } from './purchase-store.mjs';
 import { carryRefusalProof, fixedRefusalText, isSellerAnswer, OUTWARD_REFUSALS } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
@@ -16,7 +17,6 @@ const ANSWERS = Object.freeze({
 export const isClientAnswer = given => typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass);
 const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove', HELD_UNMATCHED = 'purchase_held_unmatched';
 const isHeldUnmatched = given => given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation' && !isSellerAnswer(given);
-const STOPS = [STOPPED, 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
 const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
 // The client's own words for why an answer is missing or a purchase is suspended. No other word becomes a cause.
 const CAUSES = [...STOPS, 'seller_stopped', 'explicit_resume_required', 'operation_suspended', 'profile_not_admitted',

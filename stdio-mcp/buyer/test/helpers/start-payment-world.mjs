@@ -83,7 +83,7 @@ async function countKeyUses(t) {
  * - node: `mode` is what becomes of the next broadcast ('answer', 'hidden' or 'lost'), `include()` puts the last hidden one into a block,
  *   `silent(message)` says which reads never answer, `lag` is how many milliseconds each read takes and `onRead(message)` runs before each.
  * - seller: `mode` is 'answer', 'silent' or 'slow' (one byte each second), `asked` lists the inner route of each command that reached its
- *   socket, `sent` the commands themselves, and `refuse(name, answer)` is that of start-seller.mjs.
+ *   socket, `sent` the commands themselves, and `refuse(name, answer)` and `answer(name, fn)` are those of start-seller.mjs.
  * - pay(which, {mode, leaves}) buys `requests[which]` with `mode` for its payment and returns the purchase number. With `leaves` the client is
  *   gone right after the send, before the result is saved.
  * - reopen(ids) makes confirmed payments sent ones without a result again. A wallet with an open payment starts no further purchase, so this
@@ -241,7 +241,7 @@ export async function createPaymentWorld(t) {
       contentHash: sha256Hex(`commitment ${data.jobId}`), signer: SELLER.claim, committedAt: new Date(clock.now()).toISOString(), anchored: { jobId, by: SELLER.claim } } };
     doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
   } });
-  const seller = { mode: 'answer', asked: [], sent: [], refuse: opened.refuse };
+  const seller = { mode: 'answer', asked: [], sent: [], refuse: opened.refuse, answer: opened.answer };
   const stream = () => Object.assign(new EventEmitter(), { destroy() { held.delete(this); } });
   async function answerSocket(sent, onResponse) {
     const answered = await opened.routes[COMMANDS]({ body: sent }), response = Object.assign(stream(), { statusCode: answered.status, headers: answered.headers, complete: false });

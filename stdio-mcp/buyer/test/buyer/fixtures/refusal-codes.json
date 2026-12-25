@@ -504,6 +504,7 @@
     "response_invalid",
     "response_too_large",
     "rpc_fee",
+    "seller_suspended",
     "stdio_purchase_charges",
     "stdio_saved_purchases",
     "transaction_fee",

@@ -24,6 +24,23 @@ export const PURCHASE_FINISHED_STATUSES = Object.freeze(['settled_verified', 'pa
   'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 /** The statuses of a payment that may be out and has no result yet. With these the client's recheck only reads, until the payment is proven. */
 export const PAYMENT_OUT = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
+/** The causes that the client saves when a stop on this computer ends its work on a purchase. */
+export const HOST_STOPS = Object.freeze(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
+/** The stages of a proven payment before a result of the seller is saved, and the route of the question for it. */
+const UNANSWERED = ['seller-committed', 'payment-observed'], PAYMENT_ROUTE = '/dacs/v1/payments';
+/**
+ * The mark `{id, cause}` of a stop on this computer that held back the delivery of a paid purchase, or null. It stays until the seller's answer is
+ * saved, a result or a signed refusal. The client drops its own mark right before it asks the seller, so after a question without an answer only
+ * the history still has it, without an `id`. A suspension with another cause is not lifted here, and it takes the place of an earlier stop.
+ * `readHistory()` is called only when the client has no mark.
+ */
+export function stoppedDelivery(operation, readHistory) {
+  const {stage, sellerSuspension, delegatedCommandHandoffs} = operation?.state?.protocol ?? {};
+  if (operation?.status !== 'settled_verified' || !UNANSWERED.includes(stage)) return null;
+  const isRefused = () => Object.values(delegatedCommandHandoffs ?? {}).some(({route, refusal}) => route === PAYMENT_ROUTE && refusal);
+  const {id = null, cause} = sellerSuspension ?? (isRefused() ? null : readHistory()?.findLast(({type}) => type === 'seller_suspended')?.data) ?? {};
+  return HOST_STOPS.includes(cause) ? {id, cause} : null;
+}
 /** Every member of the client's service whose use of a handoff value after 24 hours was reviewed. */
 export const PURCHASE_SERVICE_MEMBERS = Object.freeze(['prepare', 'status', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
   'nativePaymentLaneRead', 'reportWalletResult', 'verifyDeal', 'verifyDealPassive', 'cancel', 'retireUnsentAgreementPlan', 'portalOperation', 'portalEvidence',

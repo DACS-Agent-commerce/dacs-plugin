@@ -34,6 +34,7 @@ const pinOf = listing => ({ listingId: listing.listingId, version: listing.listi
  * - before(name, fn) runs `fn` before the seller answers the named request.
  * - describe(members) puts these members into the seller's signed description of itself, in place of its own ones. An issue time gives it ten minutes.
  *   A function gets the time of each question and returns the members.
+ * - answer(name, fn) lets the seller answer the named command, signed, with what `fn(session, payload)` gives. It has no answer to a payment without it.
  * - committed(jobId, anchored) is called when the seller commits, with the signed CREATE that the buyer sent it.
  * - sessionSecrets(jobId) is what only the two ends of a session know, `capability` and the seller's key `seed`, with the key's `publicKey`.
  */
@@ -155,5 +156,6 @@ export function createStartSeller({ party, listings, binding, currentLocal, cloc
     const { privateKey, capability } = sessions.get(jobId);
     return { capability, seed: privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32), publicKey: createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(-32) };
   }
-  return { party, routes, calls: {}, requests, sessionSecrets, before: (name, fn) => hooks.set(name, fn), describe(members) { described = members; }, refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
+  return { party, routes, calls: {}, requests, sessionSecrets, answer: (name, fn) => { if (fn) commands[name] = fn; else delete commands[name]; }, before: (name, fn) => hooks.set(name, fn),
+    describe(members) { described = members; }, refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
 }
