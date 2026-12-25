@@ -796,11 +796,14 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     const isRecorded = Boolean(protocol.agreement?.anchorReceipt);
     if (isRecorded && isUnmatched(id)) return;
     if (!isRecorded && (await resumeStartStage({ purchaseId: id, operationId: id, stage: 'cleanup' })).diagnostics) return;
-    if (UNPAID.includes(readers.operation(id).status)) await journal.withLock(async owner => {
+    if (isRecorded || UNPAID.includes(readers.operation(id).status)) await journal.withLock(async owner => {
       const { approvals, useIntents } = journal.approvalView(owner), operation = readers.operation(id);
       const end = endingOf({ ...operation, status: 'cancelled' }, historyOf(readers, id))?.code;
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
-      if (!isPayStarted && ['cancelled_unpaid', 'order_recorded_never_paid'].includes(end)) await service.cancel({ accountId, operationId: id });
+      // When the time is over, the client saves the expiry and then refuses the cancel. The saved status decides.
+      if (!isPayStarted && ['cancelled_unpaid', 'order_recorded_never_paid'].includes(end)) await service.cancel({ accountId, operationId: id }).catch(error => { if (error?.code !== 'invalid_state') throw error; });
+      // An unconfirmed order still has its first approval open. A close that fails changes no outcome, and the next call repeats it.
+      if (isRecorded && approvals[id]?.[1]?.closed === false && ENDED.includes(readers.operation(id).status)) await guard.closeBinding(owner, { purchaseId: id, approval: 1 }).catch(() => {});
     });
   }
 
