@@ -113,8 +113,10 @@ for (const page of PAGES) {
       const h = await open(page, { status: 'approved', note: null, wallet: () => answer, report: [kept, kept] });
       await h.click('Send payment from wallet');
       assert.deepEqual(h.reports().map(({ txHash }) => txHash), [HASH]);
-      await h.connect();
-      assert.equal(h.reports().length, 1);
+      // With the wallet's error the hash was a note about that error. It then goes out alone, once.
+      const expected = answer.success ? [undefined] : ['TEST unknown', undefined];
+      for (let i = 0; i < 2; i++) await h.connect();
+      assert.deepEqual(h.reports().map(({ txHash, walletError }) => [txHash, walletError]), expected.map((error) => [HASH, error]));
     }
   });
 

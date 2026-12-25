@@ -378,7 +378,7 @@ test('teardown is final: a late action failure after pagehide cannot restart pol
 test('the page hash is retired once the server holds a pointer or reports a conflict',async()=>{
   const clock=fakeClock(),sent=[];let next=[{status:'broadcast_reported',evidence:{reportedTxHash:'b'.repeat(64)}},{status:'broadcast_reported',evidence:{reportedTxHash:'b'.repeat(64)}}];
   const auto=createPurchaseAutoAdvance({...clock,read:async hash=>{sent.push(hash);return next.shift();},render(){}});
-  auto.rememberHash('a'.repeat(64));auto.observe({status:'payment_uncertain'});await clock.advance(500);await clock.advance(1000);
+  auto.rememberHash('0x'+'A'.repeat(64));auto.observe({status:'payment_uncertain'});await clock.advance(500);await clock.advance(1000);
   assert.deepEqual(sent,['a'.repeat(64),null]);auto.destroy();
   const other=createPurchaseAutoAdvance({...clock,read:async hash=>{sent.push(hash);throw Object.assign(new Error('TEST conflict'),{code:'hash_conflict',status:409});},render(){}});
   sent.length=0;other.rememberHash('a'.repeat(64));other.observe({status:'payment_uncertain'});await clock.advance(500);await clock.advance(1000);

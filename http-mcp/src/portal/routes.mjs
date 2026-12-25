@@ -240,7 +240,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     }
   };
   const address = (value) => normalizeDemosAddress(value);
-  const latestRecordedHash = db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id = ? AND tx_hash IS NOT NULL ORDER BY seq DESC LIMIT 1');
+  // A hash that came with a wallet error can name another payment of that wallet, so only one that was reported alone is this payment's.
+  const latestRecordedHash = db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id = ? AND tx_hash IS NOT NULL AND wallet_error IS NULL ORDER BY seq DESC LIMIT 1');
   const formatError = (error) => {
     const status = errorStatus(error), body = errorBody(error, status);
     body.message = savedField(body.message);

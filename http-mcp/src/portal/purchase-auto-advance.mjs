@@ -136,7 +136,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     markWrite(){return claim('payment');},
     claim,asked,signatureAsked,live,
     get disposed(){return disposed;},
-    rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash;},
+    rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash.toLowerCase().replace(/^0x/,'');},
     readbackOnly,
     // Teardown is final: no late action, read or failure restarts polling.
     destroy(){disposed=stopped=true;clear();},

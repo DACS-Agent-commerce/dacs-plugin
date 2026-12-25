@@ -284,6 +284,28 @@ test('/report records passively for a suspended purchase after KILL removal and 
   assert.equal(world.calls[0][1].attachOnly, true);
 });
 
+test('a hash that was reported with a wallet error is not taken for this payment by the click after a stop', async (t) => {
+  const world = reportWorld(t), server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
+  t.after(() => server.close());
+  const post = (p, route, body) => postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body });
+  const withError = { txHash: HASH_2, walletError: 'TEST unknown', walletErrorCode: 'outcome_unknown' };
+  for (const [key, reports, expected] of [
+    ['error-only', [withError], ['protocolRecheck', undefined]],
+    ['alone-first', [{ txHash: HASH_1 }, withError], ['verifyDeal', HASH_1]],
+    ['alone-last', [withError, { txHash: HASH_1 }], ['verifyDeal', HASH_1]],
+    ['same-hash-again-alone', [withError, { txHash: HASH_2 }], ['verifyDeal', HASH_2]],
+  ]) {
+    const p = world.seed(key);
+    writeFileSync(kill, '');
+    for (const report of reports) assert.equal((await post(p, 'report', report)).status, 200, key);
+    assert.equal((await post(p, 'protocol/recheck', {})).body.error, 'writes_stopped', key);
+    rmSync(kill);
+    world.calls.length = 0;
+    assert.equal((await post(p, 'protocol/recheck', { resume: true })).status, 200, key);
+    assert.deepEqual(world.calls.map(([name, args]) => [name, args.txHash]), [expected], key);
+  }
+});
+
 const CHAIN = 'b'.repeat(64);
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'demos-testnet', chainIdentity: CHAIN, methods: ['sendTransaction'] };
 const LAYERS = { transfer: 'not-observed', dacsPurchase: 'not-evidenced', service: 'not-delivered', completedCopies: 'not-exchanged', humanAcceptance: 'not-recorded' };

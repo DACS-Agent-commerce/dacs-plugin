@@ -941,7 +941,8 @@ async function purchaseFlow(id) {
   let givenHash = null;
   const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
   async function sendReport(body) {
-    const answered = () => { if (body.txHash) givenHash = bareHash(body.txHash); };
+    // The server takes a hash that comes with the wallet's error as a note about that error, so the payment's own hash still goes out alone.
+    const answered = () => { if (body.txHash && !body.walletError) givenHash = bareHash(body.txHash); };
     let reported;
     // The report of a stopped server takes a hash only in its bare form.
     const given = body.txHash ? { ...body, txHash: bareHash(body.txHash) ?? body.txHash } : body;
