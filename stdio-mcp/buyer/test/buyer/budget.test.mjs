@@ -131,6 +131,7 @@ async function wallet(t, cap = 39n) {
 }
 
 const run = (w, fn) => w.journal.withLock(fn);
+const atOpen = w => run(w, owner => w.lane.reconcileAtOpen(owner));
 const reserve = (w, request = order) => run(w, owner => w.lane.reserveForPurchase(owner, request));
 const roll = w => run(w, owner => w.lane.rolloverIfDue(owner, move));
 function child(w, point, signal = null, status = null) {
@@ -1124,6 +1125,7 @@ test("A non-EEXIST lock failure at the debit closes both open rows without charg
       ['closed-refused', lockRefused.code],
       ['closed-refused', lockRefused.code],
     ]);
+    assert.deepEqual(await atOpen(fresh), {matched: [], unmatched: []}, 'the purchase is readable after a restart and holds nothing');
     await reserve(fresh);
     assert.equal(fresh.ledger.spentToday(), 39n * dem);
     const after = (await fresh.journal.read()).reservations;
@@ -1157,5 +1159,16 @@ test("A non-EEXIST lock failure at the debit closes both open rows without charg
     assert.equal(fresh.ledger.spentToday(), 0n);
     const open = (await fresh.journal.read()).reservations;
     assert.deepEqual(open.map(r => r.state), ['open', 'open']);
+
+    // After a restart the purchase is shown as held. The same reservation, made again, charges it once and uses the saved rows.
+    assert.deepEqual(await atOpen(fresh), {matched: [], unmatched: [{purchaseId: order.purchaseId, stage: 'anchor', reason: 'intent without record'}]});
+    assert.equal(fresh.ledger.spentToday(), 0n);
+    for (let i = 0; i < 2; i++) {
+      await reserve(fresh);
+      assert.equal(fresh.ledger.spentToday(), 39n * dem);
+    }
+    const linked = (await fresh.journal.read()).reservations;
+    assert.deepEqual(linked.map(r => [r.intentId, r.state]), open.map(r => [r.intentId, 'linked']));
+    assert.deepEqual((await atOpen(w.reopen())).unmatched, []);
   });
 });
