@@ -142,7 +142,7 @@ describe('order and Start barrier checks', () => {
     }
   });
 
-  test('direct effect boundary ignores late stop and authority answers after deadline', async () => {
+  test('direct effect boundary ignores a stop answer that comes after its deadline', async () => {
     const pendingStop = deferred();
     const stopHarness = await directBoundary({ stopped: () => pendingStop.promise });
     let signs = 0;

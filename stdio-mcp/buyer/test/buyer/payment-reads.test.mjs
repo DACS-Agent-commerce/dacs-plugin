@@ -1,5 +1,6 @@
 // The time limit that all open payments share when they are read again, over the real reconciliation and a node that never answers.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
 import { createPaymentReads, endsWithPaymentRead, PAYMENT_READS_MS, PAYMENT_SELLER_ANSWER_MS } from '../../src/runtime.mjs';
@@ -59,4 +60,9 @@ test('a request outside such a read keeps its own time limit, and one inside kee
 test('the reads of the node and one answer of a seller fit into a minute, and the seller\'s part into the time of a close', () => {
   assert.ok(PAYMENT_READS_MS + PAYMENT_SELLER_ANSWER_MS <= 58_000);
   assert.ok(PAYMENT_SELLER_ANSWER_MS >= 1_000 && PAYMENT_SELLER_ANSWER_MS <= 7_000);
+});
+
+test('the guide names the same time limits', () => {
+  const guide = readFileSync(new URL('../../../BUYER.md', import.meta.url), 'utf8');
+  for (const part of [`have ${PAYMENT_READS_MS / 1_000} seconds for the node together`, `The seller has ${PAYMENT_SELLER_ANSWER_MS / 1_000} seconds to answer`, `ends within its ${PAYMENT_SELLER_ANSWER_MS / 1_000} seconds`]) assert.ok(guide.includes(part), part);
 });
