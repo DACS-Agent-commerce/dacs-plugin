@@ -51,13 +51,14 @@ test('Start records Approval 1, then reserves both stages and binds the saved an
 
 test('a missing or invalid saved anchor ID refuses with purchase_reservation_unbound and sends no byte', async t => {
   for (const [name, anchorWrite, cause] of [['missing', undefined, 'anchor_write_unsaved'], ['malformed', { kind: 'agreement-create', reservedWriteId: 'short' }, 'anchor_write_invalid']]) await t.test(name, async t => {
-    let isChanged = false;
+    let isChanged = false, refused = null;
     const run = await runStart(t, { ports: ({ readers }) => ({ readers: { ...readers, operation(id) {
       const operation = readers.operation(id);
       if (isChanged) operation.state.protocol.anchorWrite = anchorWrite;
       return operation;
-    } } }), before(world) { world.on(ORDER[1], async run => { const saved = await run(); isChanged = true; return saved; }); } });
-    assert.deepEqual([run.answer.code, run.answer.cause], ['purchase_reservation_unbound', cause]);
+    } } }), before(world) { world.on(ORDER[1], async run => { const saved = await run(); isChanged = true; return saved; });
+      world.on('journal.withLock', run => run().catch(error => { refused ??= error; throw error; })); } });
+    assert.deepEqual([refused?.code, refused?.cause?.code, run.answer.code, run.view?.outcome.code, run.view?.next, run.view?.message], ['purchase_reservation_unbound', cause, null, 'purchase_reservation_unbound', 'none', KEPT]);
     assert.deepEqual([ran(run.world), run.saved.held, run.operation.status], [{ [ORDER[0]]: 1, [ORDER[1]]: 1, [ORDER[2]]: 1 }, BOTH, 'agreement_pending']);
     assertUntouched(run);
   });
@@ -139,7 +140,7 @@ test('Start signs the saved begin proof, delegation, identity presentation and A
   });
   await t.test('without a recorded Approval 1', async t => {
     const run = await runStart(t, { before(world) { world.on('guard.recordApproval1', async () => ({ revision: 1 })); } });
-    assert.equal(typeof run.answer.code, 'string');
+    assert.deepEqual([run.answer.code, run.view?.outcome.class, run.view?.outcome.code, run.view?.next, run.view?.message, run.saved.held], [null, 'unknown', 'approval_binding_missing', 'none', KEPT, BOTH]);
     assert.deepEqual([run.effects.messages, run.effects.sellerRequests, sentOf(run.effects)], [0, 0, NOTHING]);
   });
 });
@@ -181,7 +182,7 @@ test('a stop before Start or during the Agreement exchange leaves no new wallet 
   });
   await t.test('after Approval 1 is recorded', async t => {
     const run = await stopped(t, (world, stop) => world.on('guard.recordApproval1', async run => { const saved = await run(); stop(); return saved; }));
-    assert.equal(run.answer.code, 'writes_stopped');
+    assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.next, run.view?.message, run.saved.held], [null, 'writes_stopped', 'none', KEPT, BOTH]);
     assertUntouched(run);
   });
   for (const [at, kind] of Object.keys(KINDS).slice(1).entries()) await t.test(`before the ${kind} is signed`, async t => {

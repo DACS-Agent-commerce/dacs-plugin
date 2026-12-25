@@ -29,12 +29,21 @@ const ADAPTER_IMPORTS = new Map([
 // These buyer tests name the module of the same name in the pinned client package, not the portal's.
 // Require their exact lines, compared like the adapter imports.
 const PINNED_CLIENT_LINES = new Map([
+  ['stdio-mcp/buyer/test/buyer/barrier-pay.test.mjs', [
+    "const { createEffectBoundary } = await import(new URL('./effect-boundary.mjs', nodeWalletUrl));",
+  ]],
   ['stdio-mcp/buyer/test/buyer/counts-helper.test.mjs', [
     "  const installed = new URL('./effect-boundary.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')), source = readFileSync(installed, 'utf8');",
     "    writeFileSync(join(client, 'effect-boundary.mjs'), text);",
   ]],
   ['stdio-mcp/buyer/test/buyer/listing-real-protocol.test.mjs', [
     "    names: ['./effect-boundary.mjs', './test-counts.mjs', '@kynesyslabs/dacs-client/node-wallet', 'module',",
+  ]],
+  ['stdio-mcp/buyer/test/buyer/stop-client.test.mjs', [
+    "const { createEffectBoundary } = await import(new URL('./effect-boundary.mjs', nodeWalletUrl));",
+  ]],
+  ['stdio-mcp/buyer/test/helpers/barrier-world.mjs', [
+    "const { createEffectBoundary } = await import(new URL('./effect-boundary.mjs', nodeWalletUrl));",
   ]],
   ['stdio-mcp/buyer/test/helpers/counts-child.mjs', [
     "  const [{createEffectBoundary}, {createEffectFence}, {createEffectHistory}] = await Promise.all(['./effect-boundary.mjs', './effect-fence.mjs', './effect-history.mjs'].map(boundaryPart));",

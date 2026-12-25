@@ -25,7 +25,7 @@ const PHASES = ['sign', 'confirmTx', 'broadcastTx'];
 const LATE = NOW + 30 * MINUTE;
 const OTHER_CLAIM = 'did:demos:agent:' + '7'.repeat(64), OTHER_PAYEE = '0x' + '7'.repeat(64);
 const BAD_MATERIAL = 'approval_material_invalid', SPENT = 'approval_write_spent', UNKNOWN = 'approval_write_unknown';
-const UNCOVERED = 'purchase_reservation_invalid', CONFLICT = 'purchase_journal_conflict';
+const UNCOVERED = 'purchase_reservation_invalid', CONFLICT = 'purchase_journal_conflict', SIMULATED = 'network_identity_mismatch';
 const approvalOf = kind => kind === 'approval-proof' ? 2 : 1;
 
 const rows = {'testnet-tp1': [], held: []};
@@ -435,6 +435,14 @@ row('KILL created during the fence read refuses the message signature, because t
   await everyKind(w, async ({sign}) => {
     w.onFence = w.stop;
     await refuses(w, 'writes_stopped', sign);
+  });
+});
+
+row('a connection that is marked as simulated during the fence read refuses the message signature', async t => {
+  const w = await createWorld(t);
+  await everyKind(w, async ({sign}) => {
+    w.onFence = () => { w.isMarked = true; };
+    await refuses(w, SIMULATED, sign);
   });
 });
 
@@ -1892,6 +1900,7 @@ row('a renewed delegation step refuses when the two clocks move apart and signs 
 
 row('KILL created during the fence read refuses the paid write, because the stop check reruns after the await', t => savesRefuse(t, [
   ['writes_stopped', ({w}) => { w.onFence = w.stop; }],
+  [SIMULATED, ({w}) => { w.onFence = () => { w.isMarked = true; }; }],
   ['tp1_local_binding_changed', ({w}) => { w.onFence = () => { w.localReader = () => ({...w.owner.currentLocal(), connectionId: randomUUID()}); }; }],
 ]));
 
@@ -2392,7 +2401,7 @@ row("finalCheck in a fresh Start step checks the step's approval at every phase 
       }
       await refuses(w, UNKNOWN, () => w.guard.finalCheck({phase: 'other'}));
       for (const [code, change] of [['approval_expired', () => { w.now = NOW + 10 * MINUTE; }], ['writes_stopped', w.stop], ['unavailable', () => { w.elapsed = LATE - NOW; }],
-        ['purchase_reservation_day_changed', () => { w.now = MIDNIGHT; }], [NOT_ALLOWED, () => { w.allowed = new Set([OTHER_PAYEE]); }],
+        [SIMULATED, () => { w.isMarked = true; }], ['purchase_reservation_day_changed', () => { w.now = MIDNIGHT; }], [NOT_ALLOWED, () => { w.allowed = new Set([OTHER_PAYEE]); }],
         ['tp1_local_binding_changed', () => { w.localReader = () => { throw new Error('closed'); }; }]]) {
         change();
         await refusesPhases(w, code, input);
@@ -2483,6 +2492,35 @@ row('A changed network fee asks the buyer again and sends once', async t => {
     const permit = await w.permit(view);
     await w.claim(owner, shown);
     await sendsOnce(w, {shown, permit});
+  });
+});
+
+row('refreshPreparedWrite refuses a lower referenceBlock before saving while equal and higher heights pass', async t => {
+  await everyPaid(t, async ({w, owner, input}) => {
+    w.node({height: 5, networkFee: 1});
+    await w.runPaid(owner, input, 'record');
+    const before = w.journal.liveView().revision;
+    const beforeSlot = structuredClone(w.section(owner).useIntents[input.purchaseId][slotOf(input)]);
+    w.node({height: 4, networkFee: 2});
+    const lower = w.decide(await w.preview(input));
+    await refuses(w, BAD_RECORD, () => w.refresh(owner, lower));
+    assert.equal(w.journal.liveView().revision, before, 'nothing saved on lower height');
+    assert.deepEqual(w.section(owner).useIntents[input.purchaseId][slotOf(input)], beforeSlot);
+
+    // Equal height with changed network fee passes.
+    w.node({height: 5, networkFee: 2});
+    const equal = w.decide(await w.preview(input));
+    await w.refresh(owner, equal);
+    assert.equal(JSON.parse(w.section(owner).useIntents[input.purchaseId][slotOf(input)].request).content.content.referenceBlock, 5);
+
+    // Higher height passes.
+    w.node({height: 6, networkFee: 2});
+    const higherView = await w.preview(input), higher = w.decide(higherView);
+    await w.refresh(owner, higher);
+    assert.equal(JSON.parse(w.section(owner).useIntents[input.purchaseId][slotOf(input)].request).content.content.referenceBlock, 6);
+    const permit = await w.permit(higherView);
+    await w.claim(owner, higher);
+    await sendsOnce(w, {shown: higher, permit});
   });
 });
 

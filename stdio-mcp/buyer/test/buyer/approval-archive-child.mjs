@@ -121,7 +121,7 @@ export async function openWorld(dir, {fsImpl = fs, now = START, overrides = () =
   const guard = createApprovalGuard({
     journal: {...journal, ...overrides(journal)}, lane, guards: {effectsStoppedReason: () => null}, clock: {now: () => w.now}, monotonic: () => 0,
     admission: {bind: async () => {}, fences: {beforeSignature: async () => {}}},
-    binding: await bindStdioTestnet({local, readAuthority}), currentLocal: () => local,
+    binding: await bindStdioTestnet({local, readAuthority}), currentLocal: () => local, isSimulated: () => false,
     readOperation(id) {
       w.asked.push(id);
       const operation = w.operations.get(id);

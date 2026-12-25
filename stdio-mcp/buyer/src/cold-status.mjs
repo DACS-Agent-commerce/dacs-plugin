@@ -4,9 +4,9 @@
 import {realpathSync} from 'node:fs';
 import {OperationError} from '@kynesyslabs/dacs-client';
 import {createPurchaseViewMapper} from './buyer-adapter.mjs';
-import {createPurchaseJournal} from './journal.mjs';
+import {createPurchaseJournal, isReserved} from './journal.mjs';
 import {readKeystoreAddress} from './keystore-address.mjs';
-import {outcomeOf} from './outcomes.mjs';
+import {nameKept, outcomeOf} from './outcomes.mjs';
 import {firstPurchaseKey, isPurchaseId} from './purchase-id.mjs';
 import {assertPurchaseRuntime, openSavedPurchases, PURCHASE_HANDOFF_TTL_MS} from './purchase-store.mjs';
 
@@ -30,7 +30,7 @@ export function createColdStatus(config, heldStep) {
     assertPurchaseRuntime();
     if (!isPurchaseId(purchaseId)) refuse('purchase_id_invalid');
     const {keystorePath, chainRpcUrl} = config, accountId = `local:${readKeystoreAddress(keystorePath)}`, keystoreRealPath = realPathOf(keystorePath);
-    const saved = await openSavedPurchases({journal: createPurchaseJournal({keystorePath}), keystoreRealPath}) ?? refuse('purchase_not_found');
+    const journal = createPurchaseJournal({keystorePath}), saved = await openSavedPurchases({journal, keystoreRealPath}) ?? refuse('purchase_not_found');
     try {
       const operation = saved.operation(accountId, purchaseId) ?? refuse('purchase_not_found');
       // Read here, because the mapper takes an unreadable history for earlier work. The client writes the first entry with the purchase itself.
@@ -38,7 +38,7 @@ export function createColdStatus(config, heldStep) {
       if (!history.length) refuse('purchase_store_unavailable');
       const mapPurchaseView = createPurchaseViewMapper({readers: {operation: id => saved.operation(accountId, id), history: () => history}, guard: {},
         guards: {effectsStoppedReason: () => null}, clock: {now: () => Date.now()}, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep});
-      const view = mapPurchaseView(operation);
+      const view = nameKept(mapPurchaseView(operation), isReserved(await journal.read(), purchaseId));
       return Object.freeze({...view, verified: false, labels: Object.freeze({...view.labels, verification: isHttps(chainRpcUrl) ? SAVED_ONLY : NOT_HTTPS})});
     } finally { saved.close(); }
   };

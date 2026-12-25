@@ -17,7 +17,7 @@ const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
 const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
-const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
+const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {limitRefusal, outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
 const {createColdStatus} = isChild ? {} : await import('../../src/cold-status.mjs');
 const {stepFeeCeilings} = isChild ? {} : await import('../../src/fee-ceilings.mjs');
 const {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} = isChild ? {} : await import('../../src/runtime.mjs');
@@ -1198,7 +1198,8 @@ test('the command resolves mismatched purchases over the real purchase factory a
   const seams = {fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl, clock, stepFeeCeilings, ...recordsOnlySeams(), exit: assert.fail};
 
   // Seed one wallet through the real factory using a separate config object so its listing port is distinct from later runs.
-  const seed = createPurchaseFactory({...purchaseConfig}, seams), seeded = await seed.get(), ports0 = resolutionPortsOf(seeded);
+  const seed = createPurchaseFactory({...purchaseConfig}, seams), seeded = await seed.get();
+  let ports0 = resolutionPortsOf(seeded);
   const {openPurchaseStore} = await import('../../src/purchase-store.mjs');
   const saveOp = async idempotencyKey => {
     const domain = {network: 'testnet', rail: 'demos-native:DEM', mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity};
@@ -1233,8 +1234,8 @@ test('the command resolves mismatched purchases over the real purchase factory a
   assert.deepEqual([shipped.code, shipped.shown.trimEnd().split(/\r?\n/), shipped.stdout, shipped.stderr], [1, [NOTICE, NOT_YET], '', '']);
   assert.deepEqual(files(), kept);
 
-  const runFactoryCommand = async id => {
-    const waiting = [NAME, id], shown = [], cfgForRun = Object.freeze({...purchaseConfig});
+  const runFactoryCommand = async (id, settings = {}) => {
+    const waiting = [NAME, id], shown = [], cfgForRun = Object.freeze({...purchaseConfig, ...settings});
     const answer = await resolvePurchase({
       args: [id], clock,
       terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), discardTerminalInput() {}, readTerminalLine: () => waiting.shift() ?? null},
@@ -1268,6 +1269,36 @@ test('the command resolves mismatched purchases over the real purchase factory a
   const finalAudit = await finalPorts.journal.withLock(() => finalPorts.journal.liveView().resolutionAudit);
   assert.deepEqual(finalAudit.map(({purchaseId: pid, kind, state, operatorId, assertedAt}) => [pid, kind, state, operatorId, assertedAt]),
     [[linkedId, 'link-ledger-only', 'done', NAME, AT], [abandonId, 'abandoned-no-write', 'done', NAME, AT]]);
+  await verify.close();
+
+  // The daily limit is for new amounts. The command reserves none, so it repairs saved records whatever the limit is.
+  const limitsFile = join(stateDir, 'limits.json'), limit = readFileSync(limitsFile, 'utf8'), lowered = JSON.stringify({...JSON.parse(limit), dailyCapOs: '1'});
+  for (const [how, code, change, settings = {}] of [
+    ['missing', 'purchase_limit_missing', () => rmSync(limitsFile)],
+    ['damaged', 'purchase_limit_damaged', () => writeFileSync(limitsFile, '{broken')],
+    ['below what the day has used', 'purchase_budget_cap_exceeded', () => writeFileSync(limitsFile, lowered)],
+    ['zero in the setting', 'purchase_budget_cap_exceeded', () => {}, {dailyCapOs: 0n}],
+  ]) await t.test(`the daily limit is ${how}: the command repairs the records, and nothing new is reserved`, async () => {
+    const open = createPurchaseFactory({...purchaseConfig}, seams), config = () => ({...purchaseConfig, ...settings});
+    ports0 = resolutionPortsOf(await open.get());
+    const id = await saveOp(`factory-limit-${how}`);
+    ports0.ledger.reserveKeyed(keyOf(id, 'payment'), parts(PRICE, ceiling, 0n), 'payment');
+    await open.close();
+    change();
+    try {
+      await assert.rejects(createPurchaseFactory(config(), {...seams, recordsOnly: undefined}).get(), {code});
+      const run = await runFactoryCommand(id, settings);
+      assert.equal(run.answer, 'resolved', run.shown);
+      assert.ok(run.shown.includes(repaired('Payment to the seller', id)), run.shown);
+      const look = createPurchaseFactory(config(), seams), {ledger} = resolutionPortsOf(await look.get());
+      try {
+        const saved = ledger.keyedAll();
+        assert.equal(look.heldStep(id), null);
+        assert.throws(() => ledger.reserveKeyed(keyOf(id, 'anchor'), parts(0n, ceiling, STORAGE), 'purchase'), error => limitRefusal(error) === code);
+        assert.deepEqual(ledger.keyedAll(), saved);
+      } finally { await look.close(); }
+    } finally { writeFileSync(limitsFile, limit); }
+  });
 });
 
 test('only what is typed after each question counts on a real terminal, and the terminal mode is restored', async t => {

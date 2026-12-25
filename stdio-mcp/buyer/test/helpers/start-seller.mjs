@@ -16,8 +16,9 @@ const publicKeyOf = claim => createPublicKey({ format: 'jwk', key: { kty: 'OKP',
 const verifies = (claim, bytes, signature) => verify(null, Buffer.from(bytes), publicKeyOf(claim), signature);
 
 /** A supported Listing of `party`, with the seller's signatures on its identity and on the whole, valid for a week from `now`. */
-export function signedListing(party, { listingId, origin, now }) {
+export function signedListing(party, { listingId, origin, now, deadlineSecAfterCommit } = {}) {
   const listing = supportedListing({ listingId, version: 1, seller: party.claim }), signed = (domain, hash) => party.sign(signedBytes(domain, hash)).toString('base64url');
+  if (deadlineSecAfterCommit !== undefined) listing.terms.deadlineSecAfterCommit = deadlineSecAfterCommit;
   const identity = { bundleVersion: '1', presentedBy: party.claim, presentedAt: now - 1000, sessionNonce: 'a'.repeat(64), claims: [{ ref: party.claim }] };
   const presentation = { kind: 'per-claim', signatures: [{ ref: party.claim, signature: signed('dacs-bundle-presentation:v1:', hashOf(identity)) }] };
   Object.assign(listing, { seller: { ...listing.seller, identity: { ...identity, presentation }, publicEndpoint: origin }, validity: { notBefore: now - 3_600_000, notAfter: now + 7 * 86_400_000 } });

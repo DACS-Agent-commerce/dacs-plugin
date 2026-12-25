@@ -556,8 +556,8 @@ const APPROVAL_STATES = [words('none open approved'), ['given', true, HOSTILE]],
 const VIEW_RULES = {
   purchaseId: [[PID], ['pur_short', PID + 'x', HOSTILE]],
   'outcome.class': [OUTCOME_CLASSES, ['sold', 'Result', HOSTILE]],
-  'outcome.code': [[...Object.keys(OUTWARD_REFUSALS), ...resultCodes('dacs_buy').filter(code => !code.startsWith('stop_check_') && code !== 'plugin_held')], ['session_gone_reapprove', 'seller_unlisted', HOSTILE]],
-  'outcome.cause': [words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap'), ['seller_moved', HOSTILE]],
+  'outcome.code': [[...Object.keys(OUTWARD_REFUSALS), ...resultCodes('dacs_buy').filter(code => !code.startsWith('stop_check_') && !['plugin_held', 'paid_approval_stale'].includes(code))], ['session_gone_reapprove', 'seller_unlisted', HOSTILE]],
+  'outcome.cause': [words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale'), ['seller_moved', HOSTILE]],
   'outcome.reason': [['kill', 'plugin_held'], ['paused', HOSTILE]],
   'outcome.retry': [['none', 'resume', 'explicit-new'], ['later', HOSTILE]],
   'outcome.transportInvoked': FLAG,
@@ -592,6 +592,9 @@ const RULES = {
 };
 /** What a path needs beside it for its rule to apply. */
 const BESIDE = { directoryStatus: { directoryCause: 'directory_http_status' } };
+/** The wallet's own codes for a keystore. They count only beside a `transportInvoked` that names no seller. */
+const WALLET_CODES = words('keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
+const beside = (path, value) => path === 'outcome.code' && WALLET_CODES.includes(value) ? { 'outcome.transportInvoked': null } : BESIDE[path];
 
 test('every exact path that a tool may show raw has its closed values, and any other value there arrives in an envelope', async t => {
   const show = await registeredTools(t);
@@ -599,11 +602,13 @@ test('every exact path that a tool may show raw has its closed values, and any o
     const ownRules = VIEW_TOOLS.includes(tool) ? ['message', 'blockingPurchaseId'] : [];
     assert.deepEqual([...Object.keys(rules), ...ownRules].sort(), [...OUTPUT_FIELDS[tool]].sort(), tool);
     for (const [path, [kept, wrapped]] of Object.entries(rules)) {
-      for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...BESIDE[path], [path]: value })), path), value, `${tool} ${path} ${value}`);
+      for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...beside(path, value), [path]: value })), path), value, `${tool} ${path} ${value}`);
       for (const value of wrapped) assert.deepEqual(decodeEnvelope(readAt(await show(tool, answerWith({ ...BESIDE[path], [path]: value })), path)), value, `${tool} ${path} ${value}`);
       if (path !== 'listing.*') assert.equal(readAt(await show(tool, answerWith({ [path]: null })), path), null, `${tool} ${path} null`);
     }
   }
+  for (const value of WALLET_CODES) for (const more of [{}, { 'outcome.transportInvoked': true }])
+    assert.deepEqual(decodeEnvelope(readAt(await show('dacs_buy', answerWith({ ...more, 'outcome.code': value })), 'outcome.code')), value, value);
   // A status belongs only to an HTTP answer of the Directory.
   for (const more of [{}, { directoryCause: 'directory_timeout' }]) assert.equal(decodeEnvelope((await show('dacs_get_listing', { ...more, directoryStatus: 503 })).directoryStatus), 503);
 });
@@ -637,7 +642,7 @@ test('with seller text in every member and every key, nothing of it stands outsi
 test('each result code of the inventory is raw only in a field of its own, and a hidden code is raw nowhere', t => {
   const at = { reason: 'dacs_get_listing', purchaseReason: 'dacs_get_listing', 'checks[].check': 'dacs_get_listing', directoryCause: 'dacs_get_listing', 'listings[].contractProblem': 'dacs_search',
     'outcome.code': 'dacs_buy', 'outcome.cause': 'dacs_buy', 'outcome.reason': 'dacs_buy', 'outcome.retry': 'dacs_buy', status: 'dacs_buy', stage: 'dacs_buy', next: 'dacs_buy' };
-  const rawAt = code => Object.keys(at).filter(path => readAt(projectSellerOutput(at[path], answerWith({ [path]: code })), path) === code);
+  const rawAt = code => Object.keys(at).filter(path => readAt(projectSellerOutput(at[path], answerWith({ ...beside(path, code), [path]: code })), path) === code);
   for (const code of resultCodes('dacs_get_listing')) {
     const expected = CHECK_NAMES.includes(code) ? ['checks[].check'] : code === 'directory_cause_unknown' ? ['directoryCause'] : ['reason', 'purchaseReason', ...(CONTRACT_PROBLEMS.includes(code) ? ['listings[].contractProblem'] : [])];
     assert.deepEqual(rawAt(code), expected, code);
