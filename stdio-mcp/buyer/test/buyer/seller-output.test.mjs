@@ -652,6 +652,13 @@ test('each result code of the inventory is raw only in a field of its own, and a
     assert.deepEqual(toToolError('dacs_get_listing', Object.assign(Error(HOSTILE), { code })).structuredContent, { code: 'buyer_operation_refused' }, code);
   }
   assert.equal(lines.length, hidden.length);
+  // The codes of a wallet that did not open are raw in the view of a purchase only, and not when a call throws them.
+  const wallet = resultCodes('dacs_buy').filter(code => code.startsWith('keystore_'));
+  assert.equal(wallet.length, 3);
+  for (const code of wallet) {
+    assert.deepEqual(rawAt(code), ['outcome.code'], code);
+    for (const tool of ['dacs_get_listing', 'dacs_buy']) assert.deepEqual(toToolError(tool, Object.assign(Error(HOSTILE), { code })).structuredContent, { code: 'buyer_operation_refused' }, code);
+  }
 });
 
 test('the registered purchase tools show each fixed text of the buyer raw only in the view that it belongs to', async t => {
