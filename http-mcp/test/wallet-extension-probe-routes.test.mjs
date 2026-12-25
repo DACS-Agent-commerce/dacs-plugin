@@ -55,7 +55,8 @@ const legacy = {
   // Its texts name that button only while the page shows it, and a click refused by a stop or a saved pause draws the saved state.
   // A payment that no wallet was asked for offers no Re-check unless it is paused, a check that ran out of time draws its view before it logs, and a page that goes on checking by itself names no button.
   // A payment the server refuses because it may already be out, or was already given to a wallet, draws the saved purchase again.
-  'portal.js': '72eaded33b0fd64e04aa9e170022f4bb4f5fb063335571fc9ec466938e21c449',
+  // One text for a payment that the server's saved facts prove was not sent, and a line beside the Re-check button that says what a press may do.
+  'portal.js': '7f2ed8f21a47002a8a540afca4c2d5b8b6438f9df128274954766fddc7b710cd',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

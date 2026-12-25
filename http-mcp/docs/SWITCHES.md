@@ -87,8 +87,7 @@ while the purchase path is open; otherwise they return 403.
 
 With `testnet-tp1` the wallet can sign a payment, but real purchases stay
 refused for now. The server accepts a payment only when the signed Agreement
-record of the same purchase is saved, and the page does not save it yet. A
-refused payment is not sent.
+record of the same purchase is saved. A refused payment is not sent.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.

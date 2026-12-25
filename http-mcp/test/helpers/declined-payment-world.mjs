@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { PURPOSES } from '../../src/wallet/challenges.mjs';
 import { RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
+import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
 import { transaction } from '../../src/store/database.mjs';
 import { admittedSessionWorld } from './admitted-session.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
@@ -35,12 +36,12 @@ function signedContent(content) {
  * Starts the app over a node double that counts the buyer's transactions, and links one buyer. `counts` holds the payment
  * dialogs and transaction signatures of the wallet double, and `relayed` its relay requests for payments with their answers.
  * `beside`, a world this function made, links another buyer to that world's app and node instead of starting its own.
- * `settings` overrides keys of the app's configuration. `node.failed` holds the hashes of the included transactions that the
- * node shows as failed.
+ * `settings` overrides keys of the app's configuration, and `appOptions` are further options of the app it starts. `node.failed`
+ * holds the hashes of the included transactions that the node shows as failed.
  */
-export async function declinedPaymentWorld(t, { beside = null, settings = {} } = {}) {
+export async function declinedPaymentWorld(t, { beside = null, settings = {}, appOptions = {} } = {}) {
   const node = beside?.node ?? Object.assign(signedNode(), { reads: [], failed: new Set() }), scripted = node.fetch;
-  const world = beside ? { ...beside } : await admittedSessionWorld(t, { node, settings }), { h } = world;
+  const world = beside ? { ...beside } : await admittedSessionWorld(t, { node, settings, appOptions }), { h } = world;
   // admittedSessionWorld answers every nonce read with 0; this node answers its own count, and the reads it has no script for.
   if (!beside) node.fetch = async (input, init) => {
     const { message, data } = (init?.body && JSON.parse(init.body).params?.[0]) || {};
@@ -63,10 +64,10 @@ export async function declinedPaymentWorld(t, { beside = null, settings = {} } =
   }
   const read = ({ id }) => services().ops.get(accountId, id);
 
-  // Mints a capability and its grant with the app's own stores, inside the caller's transaction.
+  // Mints a capability and, with signed admission, its grant with the app's own stores, inside the caller's transaction.
   function granted(id, grant) {
     const relay = portal().relayAccess.mint({ operationId: id, phases: RELAY_PHASES });
-    grant(portal().signedAdmission, { operationId: id, relay });
+    if (portal().signedAdmission) grant(portal().signedAdmission, { operationId: id, relay });
     return relay;
   }
 
@@ -96,7 +97,7 @@ export async function declinedPaymentWorld(t, { beside = null, settings = {} } =
     const nonceFence = nonceOf(node, address), expectedNonce = nonceFence + 1;
     const payload = buildNativeTransferPayload({ from: address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: h.config.demAmountEncoding });
     const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address, accountId, binding: { operation: id } }), signature = wallet.signHex(message);
-    const proof = portal().signedAdmission.preparePaymentGrant({ operationId: id });
+    const proof = portal().signedAdmission?.preparePaymentGrant({ operationId: id });
     const relay = transaction(db, () => {
       challenges.verifyAndConsume({ challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { operation: id }, signature, consumedBy: id });
       db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, address, termsHash, signature, new Date().toISOString());
@@ -107,10 +108,10 @@ export async function declinedPaymentWorld(t, { beside = null, settings = {} } =
     return { payload, relay };
   }
 
-  /** Prepares a purchase and sends its Agreement CREATE. `asked` overrides arguments of the prepare. */
+  /** Prepares a purchase and sends its Agreement CREATE. Without signed admission no CREATE is sent. `asked` overrides arguments of the prepare. */
   async function agreed(key, asked) {
     const { operation: { id }, approvalUrl } = await prepare(key, asked);
-    await sendCreate({ id });
+    if (portal().signedAdmission) await sendCreate({ id });
     return { id, approvalUrl };
   }
 
@@ -181,6 +182,8 @@ export async function declinedPaymentWorld(t, { beside = null, settings = {} } =
     /** The page's report of the payment's hash. */
     reportHash: (order, txHash) => portalPost(order, 'report', { txHash }),
     recheck: (order) => portalPost(order, 'protocol/recheck'),
+    /** The page's read of the purchase. */
+    view: (order) => portalPost(order, 'view'),
     /** The status the buyer's client reads. */
     async readStatus({ id }) {
       const { isError, content, structuredContent } = await toolRaw(h, buyer.user, 'get_purchase_status', { operationId: id });
@@ -195,6 +198,8 @@ export async function declinedPaymentWorld(t, { beside = null, settings = {} } =
     },
     /** What the session's own protocol reads about the payment of `order` in the relay's lane. */
     laneOf: ({ id }) => world.captured.protocols.at(-1).dacsProtocol.signedLane({ operationId: id, kind: 'native' }),
+    /** What the app's own reader says about the payment of `order` in the relay's lane. */
+    laneOfApp: ({ id }) => createSignedLaneReader({ db: h.app.db })({ operationId: id, kind: 'pay' }),
     /** The session protocol's own cancel of the payment, which the client calls before it marks the purchase cancelled. */
     cancelAtSource(order) {
       const { protocol } = world.captured.serviceOptions.at(-1), coordinates = services().coordinates.get(order.id);
