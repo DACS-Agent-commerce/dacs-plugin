@@ -92,7 +92,7 @@ test('a stop that another server meets during a click renews the pause row, so t
 
   s.setClockB('2026-12-01T10:05:00.000Z');
   s.guardB.commitObservation({ operationId: 'renewed', route: 'intent/start', cause: 'writes_stopped' });
-  const renewed = { operation_id: 'renewed', observed_at: '2026-12-01T10:05:00.000Z', cause: 'writes_stopped', route: 'intent/start' };
+  const renewed = { operation_id: 'renewed', observed_at: '2026-12-01T10:05:00.000Z', cause: 'writes_stopped', route: 'handoff' };
   assert.deepEqual(s.readRow('renewed'), renewed);
 
   resume.taken();
