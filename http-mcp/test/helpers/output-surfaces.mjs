@@ -348,7 +348,7 @@ function shapeScanner(files) {
 }
 
 const ROUTE_METHODS = /^(get|post|put|patch|delete|head|options|all)$/;
-const HEADER_METHODS = new Set(['set', 'setHeader', 'append', 'header', 'writeHead', 'location', 'redirect']);
+const HEADER_METHODS = new Set(['set', 'setHeader', 'append', 'header', 'writeHead', 'location', 'redirect', 'cookie', 'type']);
 const OPS_EXPORTS = new Set([
   ...words('STAGE_THRESHOLDS SELLER_STATUS ATTEMPT_EFFECTS INTENT_EFFECTS NO_WRITE_EVENTS NOT_SAVED_EVENT readOnlySnapshot OPEN_PUBLICATIONS PAYER_RECORD_FORMATS REFUSALS_KEPT REFUSAL_GATES BROWSER_HANDOFF_REQUEST BROWSER_HANDOFF_STAGES opsHealth formatOpsHealth').map(name => 'src/ops/health.mjs#' + name),
   ...words('MAX_TIMELINE_LOG_BYTES readLogTail purchaseTimeline formatTimeline').map(name => 'src/ops/purchase-timeline.mjs#' + name),
@@ -356,7 +356,6 @@ const OPS_EXPORTS = new Set([
 const ALLOWED_HEADERS = new Set([
   'src/app.mjs#setHeader:set-cookie',
   'src/app.mjs#set:access-control-allow-origin',
-  'src/app.mjs#setHeader:<dynamic>',
   'src/portal/intent-hooks.mjs#set:accept-ranges',
   'src/portal/intent-hooks.mjs#set:content-type',
   'src/portal/intent-hooks.mjs#set:etag',
@@ -368,8 +367,10 @@ const ALLOWED_HEADERS = new Set([
   'src/portal/routes.mjs#set:cache-control',
   'src/portal/routes.mjs#set:cross-origin-opener-policy',
   'src/portal/routes.mjs#append:set-cookie',
+  'src/portal/routes.mjs#type:content-type',
   'src/portal/stop-state.mjs#set:cache-control',
   'src/portal/tp1-authority.mjs#set:cache-control',
+  'src/portal/wallet-extension-probe.mjs#type:content-type',
   'src/util/rate-limit.mjs#set:retry-after',
 ]);
 
@@ -381,6 +382,7 @@ function isResponseChain(expr) {
 
 function headerNames(method, args) {
   if (method === 'location' || method === 'redirect') return ['location'];
+  if (method === 'type') return ['content-type'];
   const target = method === 'writeHead' ? args.find(arg => ts.isObjectLiteralExpression(arg)) : args[0];
   if (!target) return ['<dynamic>'];
   if (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target)) return [target.text.toLowerCase()];
@@ -390,16 +392,29 @@ function headerNames(method, args) {
   return ['<dynamic>'];
 }
 
+function bindingNames(name) {
+  if (ts.isIdentifier(name)) return [name.text];
+  if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    return name.elements.flatMap(el => (ts.isOmittedExpression(el) ? [] : bindingNames(el.name)));
+  }
+  return ['<dynamic>'];
+}
+
 function exportedNames(file) {
   const names = [];
   for (const stmt of file.statements) {
     const exported = stmt.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword);
-    if (exported && ts.isFunctionDeclaration(stmt) && stmt.name) names.push(stmt.name.text);
-    else if (exported && ts.isClassDeclaration(stmt) && stmt.name) names.push(stmt.name.text);
-    else if (exported && ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) if (ts.isIdentifier(decl.name)) names.push(decl.name.text);
-    } else if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
-      for (const el of stmt.exportClause.elements) names.push(el.name.text);
+    const isDefault = stmt.modifiers?.some(mod => mod.kind === ts.SyntaxKind.DefaultKeyword);
+    if (exported && (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt))) {
+      names.push(isDefault ? 'default' : (stmt.name?.text ?? 'default'));
+    } else if (exported && ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) names.push(...bindingNames(decl.name));
+    } else if (ts.isExportDeclaration(stmt)) {
+      if (!stmt.exportClause) names.push('*');
+      else if (ts.isNamespaceExport(stmt.exportClause)) names.push(stmt.exportClause.name.text);
+      else if (ts.isNamedExports(stmt.exportClause)) {
+        for (const el of stmt.exportClause.elements) names.push(el.name.text);
+      }
     } else if (ts.isExportAssignment(stmt)) names.push('default');
   }
   return names;
@@ -433,7 +448,10 @@ function scanWideSurfaces() {
         const method = node.expression.name.text;
         for (const name of headerNames(method, node.arguments)) {
           const id = rel + '#' + method + ':' + name;
-          assert.ok(ALLOWED_HEADERS.has(id), 'header:' + id);
+          const allowedDynamic = id === 'src/app.mjs#setHeader:<dynamic>'
+            && ts.isArrowFunction(node.parent) && ts.isCallExpression(node.parent.parent)
+            && node.parent.parent.getText() === 'response.headers.forEach((value, key) => res.setHeader(key, value))';
+          assert.ok(ALLOWED_HEADERS.has(id) || allowedDynamic, 'header:' + id);
         }
       }
     });
@@ -481,7 +499,10 @@ function scan(found) {
         if (ts.isCallExpression(target) && /^(?:app|router)\.route$/.test(target.expression.getText()) && target.arguments.length >= 1) {
           const method = node.expression.name.text.toUpperCase();
           for (const path of paths(target.arguments[0])) {
-            found.add(method + ' ' + (file.fileName.endsWith('wallet-extension-probe.mjs') ? probe : '') + path);
+            const key = method + ' ' + (file.fileName.endsWith('wallet-extension-probe.mjs') ? probe : '') + path;
+            found.add(key);
+            const handler = node.arguments.at(-1);
+            if (ts.isCallExpression(handler) && ['api', 'readApi'].includes(handler.expression.getText())) handlers.push([key, handler.arguments[0]]);
           }
           return;
         }
