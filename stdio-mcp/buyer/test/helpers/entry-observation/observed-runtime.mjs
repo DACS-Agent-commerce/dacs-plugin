@@ -38,8 +38,10 @@ function abortFirstController() {
 }
 
 export async function createPurchaseRuntime(env, deps) {
+  const configured = process.env.DACS_TEST_ENTRY_PURCHASE_CONFIG ? JSON.parse(process.env.DACS_TEST_ENTRY_PURCHASE_CONFIG) : null;
   const badPin = { trustedNode: { chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, publicKey: '' }, approvalOrigin: 'https://buyer.invalid' };
-  const runtime = await real.createPurchaseRuntime(env, process.env.DACS_TEST_ENTRY_BAD_PIN === '1' ? { ...deps, purchaseConfig: badPin } : deps);
+  const overrides = configured ?? (process.env.DACS_TEST_ENTRY_BAD_PIN === '1' ? badPin : undefined);
+  const runtime = await real.createPurchaseRuntime(env, overrides ? { ...deps, purchaseConfig: overrides } : deps);
   if (process.env.DACS_TEST_ENTRY_OBSERVATION_LEFT_EARLY === '1') abortFirstController();
   return runtime;
 }

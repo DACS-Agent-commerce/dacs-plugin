@@ -92,10 +92,10 @@ const allowed = {
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},
   'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
-  // It gives the shipped entry an observed module for six of its own imports. Each runs the real one.
+  // It gives the shipped entry an observed module for seven of its own imports. Each runs the real one.
   'test/helpers/entry-observation/loader.mjs': {replaces: 'nothing: it notes what the shipped entry closes, and in which order',
-    names: ['../../../src/server.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
-      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-tools.mjs', './runtime.mjs',
+    names: ['../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
+      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs',
       '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js'], preloads: []},
   'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook and the observer',
     names: [], preloads: ['../activation-hook.mjs', '../client-hold-hook.mjs', './hook.mjs', './network.mjs']},

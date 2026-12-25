@@ -1,4 +1,4 @@
-// Gives the shipped entry an observed module for six of its own imports. Each one runs the real module. Every other import passes unchanged.
+// Gives the shipped entry an observed module for seven of its own imports. Each one runs the real module. Every other import passes unchanged.
 import { registerHooks } from 'node:module';
 
 const entry = new URL('../../../src/server.mjs', import.meta.url).href;
@@ -7,6 +7,7 @@ const observed = {
   './entry-events.mjs': './observed-events.mjs',
   './buyer-adapter.mjs': './observed-tools.mjs',
   './fee-ceilings.mjs': './observed-fees.mjs',
+  './approval-terminal.mjs': './observed-terminal.mjs',
   '@modelcontextprotocol/sdk/server/stdio.js': './observed-stdio.mjs',
   '@modelcontextprotocol/sdk/server/mcp.js': './observed-mcp.mjs',
 };
