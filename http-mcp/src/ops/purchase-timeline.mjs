@@ -29,9 +29,22 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
     if (!isFile && !isPipe) throw new Error('log path is not a regular file');
     if (isFile && before.size === 0) return { text: '', truncated: false };
     const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, maxBytes));
-    const kept = [], cutPurchases = new Set();
+    const kept = [], keptCounts = new Map(), cutPurchases = new Set(), recentEvicted = new Set();
     let carry = Buffer.alloc(0), skipLong = false, keptBytes = 0, truncated = false, pos = 0;
-    const markCut = (id) => { truncated = true; if (cutPurchases.size < MAX_CUT_IDS) cutPurchases.add(id); };
+    const markCut = (id) => {
+      truncated = true;
+      const left = (keptCounts.get(id) ?? 1) - 1;
+      if (left > 0) {
+        keptCounts.set(id, left);
+        cutPurchases.add(id);
+      } else {
+        keptCounts.delete(id);
+        cutPurchases.delete(id);
+        recentEvicted.delete(id);
+        if (recentEvicted.size >= MAX_CUT_IDS) recentEvicted.delete(recentEvicted.values().next().value);
+        recentEvicted.add(id);
+      }
+    };
     const handleLine = (buf) => {
       const line = buf.toString('utf8');
       const entry = parsePurchaseLine(line);
@@ -44,6 +57,8 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
       }
       keptBytes += (kept.length ? 1 : 0) + buf.length;
       kept.push({ id: entry.purchaseId, line, bytes: buf.length });
+      keptCounts.set(entry.purchaseId, (keptCounts.get(entry.purchaseId) ?? 0) + 1);
+      if (recentEvicted.delete(entry.purchaseId)) cutPurchases.add(entry.purchaseId);
     };
     const pushPart = (part, ended) => {
       if (skipLong) { if (ended) skipLong = false; return; }

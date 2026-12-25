@@ -332,3 +332,41 @@ test('when a truncated debug log has a summary followed by newer steps, all are 
   );
   assert.equal(coalescedParsed.get('pur_same_ms')[0].count, 5);
 });
+
+test('cut labels stay on purchases with cut lines even after more than 1024 evicted purchases, while cutPurchases stays bounded', (t) => {
+  const dir = tempDir(t);
+  const logPath = join(dir, 'many-purchases.log');
+  const lines = [];
+  for (let i = 0; i < 2000; i += 1) {
+    lines.push(`${stepLine(`pur_old_${i}`, 1770000000000 + i, { step: 'sign' })}\n`);
+  }
+  const boundaryFirst = `${stepLine('pur_boundary', 1770000010000, { step: 'sign' })}\n`;
+  const boundarySecond = `${stepLine('pur_boundary', 1770000011000, { step: 'broadcast' })}\n`;
+  const whole = `${stepLine('pur_whole', 1770000012000, { step: 'stage-change', stage: 'completed' })}\n`;
+  lines.push(boundaryFirst, boundarySecond, whole);
+  writeFileSync(logPath, lines.join(''));
+
+  const maxBytes = Buffer.byteLength(boundarySecond + whole, 'utf8');
+  const tail = timeline.readLogTail(logPath, { maxBytes });
+  assert.equal(tail.truncated, true);
+  assert.ok(tail.cutPurchases.size <= 2, `expected bounded cutPurchases for kept ids, got ${tail.cutPurchases.size}`);
+  const parsed = timeline.purchaseTimeline(tail.text, tail);
+  assert.equal(parsed.has('pur_boundary'), true);
+  assert.equal(parsed.get('pur_boundary').truncated, true);
+  assert.equal(parsed.get('pur_whole').truncated, undefined);
+  const formatted = timeline.formatTimeline(tail.text, tail);
+  assert.match(formatted, /pur_boundary \(cut off: earlier lines omitted\)/);
+  assert.equal(formatted.includes('pur_whole (cut off: earlier lines omitted)'), false);
+
+  // A purchase evicted completely and reappearing within recent history is still labelled.
+  const reappearPath = join(dir, 'reappear.log');
+  const reappearFirst = `${stepLine('pur_reappear', 1770000000000, { step: 'sign' })}\n`;
+  const filler = `${stepLine('pur_mid_a', 1770000001000, { step: 'sign' })}\n`;
+  const reappearSecond = `${stepLine('pur_reappear', 1770000002000, { step: 'broadcast' })}\n`;
+  writeFileSync(reappearPath, reappearFirst + filler + reappearSecond);
+  const rTail = timeline.readLogTail(reappearPath, { maxBytes: Buffer.byteLength(reappearSecond, 'utf8') });
+  assert.equal(rTail.truncated, true);
+  const rParsed = timeline.purchaseTimeline(rTail.text, rTail);
+  assert.equal(rParsed.get('pur_reappear').truncated, true);
+  assert.match(timeline.formatTimeline(rTail.text, rTail), /pur_reappear \(cut off: earlier lines omitted\)/);
+});
