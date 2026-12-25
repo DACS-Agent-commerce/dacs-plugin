@@ -12,7 +12,13 @@ const { createAccountService } = await import('../src/accounts.mjs');
 const { SCOPES } = await import('../src/auth/scopes.mjs');
 const { createMcpServerFactory } = await import('../src/mcp/server.mjs');
 const { sellerContentForModel } = await import('../src/mcp/seller-content.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
+const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
+const { createPurchaseReportRecorder } = await import('../src/portal/purchase-report-evidence.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { AGREEMENT_MODE } = await import('../src/sdk/purchase-hold.mjs');
+const { WritesStopped } = await import('../src/stop-guard.mjs');
+const { createChallengeService } = await import('../src/wallet/challenges.mjs');
 const { RelayAccessError } = await import('../src/wallet/relay-access.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { sellerValue } = await import('./helpers/model-report.mjs');
@@ -21,7 +27,9 @@ const { signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { COPY_EVENT, buildChainReader, completeTerms, confirmWithoutBroadcast, copyEvents, digest, makePurchaseService } = await import('./helpers/confirmed-copy-world.mjs');
 
 const READ_ONLY = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ], extra: { issuer: 'wallet', subject: 'acct-relay' } } } };
+const READ_WRITE = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ, SCOPES.PURCHASES_WRITE], extra: { issuer: 'wallet', subject: 'acct-relay' } } } };
 const VIEWS = [{}, { showcaseLedger: true }, { showcaseReportView: true }];
+const NO_STOP = { afterAuthorization() {}, commitObservation() {}, rawStopped: () => false, isSuspended: () => false, beginResume: () => ({ taken() {}, kept() {}, still() {} }), middleware: () => (_req, _res, next) => next() };
 // No answer about a purchase repeats this many characters of the signed content in a row; an address alone is shorter.
 const RUN = 90;
 
@@ -37,6 +45,15 @@ function assertNoCopy(answer, { tx, relay }, label) {
     assert.ok(!text.includes(value), `${label}: the value of ${name}`);
   }
   for (let at = 0; at + RUN <= content.length; at += 1) assert.ok(!text.includes(content.slice(at, at + RUN)), `${label}: signed content`);
+}
+
+/** Checks a fetch response's body and headers with assertNoCopy and returns the parsed body (or raw text). */
+async function readChecked(response, p, label) {
+  const headers = Object.fromEntries(response.headers.entries());
+  assertNoCopy(headers, p, `${label} (headers)`);
+  const raw = await response.text();
+  assertNoCopy(raw, p, `${label} (body)`);
+  try { return JSON.parse(raw); } catch { return raw; }
 }
 
 /** Opens the purchase page's token for the seeded purchase, whose saved token hash belongs to the test world. */
@@ -136,4 +153,141 @@ test('the history of the operation store gives the confirmed copy\'s event with 
   const rows = s.w.db.prepare("SELECT seq, at, type, data FROM operation_events WHERE operation_id='purchase' ORDER BY seq").all();
   assert.equal(rows.filter(({ type }) => type === COPY_EVENT).length, 1);
   assert.deepEqual(s.w.ops.history('purchase'), rows.map(({ seq, at, type, data }) => ({ seq, at, type, data: type === COPY_EVENT ? { confirmedHash: p.tx.hash } : JSON.parse(data) })));
+});
+
+/** Opens all purchase page routers, the Agreement CREATE routers and chat tools over the current world state. */
+async function allSurfaces(t, s, { intent = false, stopped = false, extraPortal = {}, serviceOverrides = {} } = {}) {
+  const { reader, close } = await buildChainReader(s, { useRealSource: true });
+  t.after(close);
+  const { service: client } = makePurchaseService(s, reader), accounts = createAccountService({ db: s.w.db }), token = openPage(s);
+  const service = {
+    ...client,
+    portalEvidence: ({ id }) => client.portalEvidence(id, s.w.ops.handoffTokenFor(id)),
+    ...serviceOverrides,
+  };
+  const chat = async (view, name, args, auth = READ_WRITE, { allowError = false } = {}) => {
+    const server = createMcpServerFactory({ config: { publicOrigin: PUBLIC_ORIGIN, authMode: 'fixture', ...view }, logger: s.logger,
+      services: { accounts, agents: { list: () => [] }, purchases: service, ops: s.w.ops } })();
+    try {
+      const result = await server._registeredTools[name].handler(args, auth);
+      if (!allowError) assert.ok(!result.isError, JSON.stringify(result));
+      return result;
+    } finally { await server.close(); }
+  };
+  const challenges = createChallengeService({ db: s.w.db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: s.clock.now });
+  const stopGuard = { ...NO_STOP, rawStopped: () => stopped, ...(stopped ? { afterAuthorization() { throw new WritesStopped('writes stopped'); } } : {}) };
+  const recorder = createPurchaseReportRecorder({ db: s.w.db, ops: s.w.ops, now: s.clock.now });
+  const app = express();
+  app.use(createAgreementCreateRouter({ delivery: s.w.delivery, challenges, purchases: service, operations: s.w.ops, accounts,
+    relayAccess: s.w.relayAccess, starts: s.w.starts, signedAdmission: s.w.admission, stopGuard: NO_STOP, logger: s.logger, now: s.clock.now }));
+  app.use(createAgreementCreateEvidenceRouter({ delivery: s.w.delivery, journal: s.w.journal, readPurchase: (id, tok) => service.portalOperation(id, tok),
+    accounts, recorder: null, stopGuard: NO_STOP, logger: s.logger, now: s.clock.now }));
+  app.use(createPortalRouter({
+    config: { publicOrigin: PUBLIC_ORIGIN, showcaseLedger: true, ...(intent ? { intentApproval: 'on', portalAutoAdvance: 'off' } : { portalAutoAdvance: 'on' }) },
+    db: s.w.db, accounts, purchases: service, operations: s.w.ops, logger: s.logger, challenges, relayAccess: s.w.relayAccess,
+    createDelivery: s.w.delivery, journal: s.w.journal, requestAccount: async () => s.state.account,
+    nativeTransportFor: async () => { throw new RelayAccessError(); }, nativeProfile: {}, signedAdmission: s.w.admission,
+    signedTransport: s.w.nativeTransport, signedLane: createSignedLaneReader({ db: s.w.db }), stopGuard,
+    purchaseReportRecorder: recorder, now: s.clock.now,
+    endPurchase: async () => ({ ended: { state: 'not-pending' } }),
+    restartCheck: { isHeld: () => false, recheck: async () => ({ outcome: 'awaiting_inclusion', retryAfterMs: 2000 }) },
+    ...extraPortal,
+  }));
+  const listening = http.createServer(app);
+  await new Promise((resolve) => listening.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { listening.close(resolve); listening.closeAllConnections(); }));
+  const port = listening.address().port;
+  const post = async (path, body = {}, headers = {}) => fetch(`http://127.0.0.1:${port}/portal/api/purchase/purchase/${path}`,
+    { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  return { chat, post, token, service, accounts };
+}
+
+test('every other chat tool and page route that can answer for a confirmed payment keeps the copy out of its answer, headers and log, also after a restart', async (t) => {
+  const s = await signedWorld(t);
+  const { p } = await confirmWithoutBroadcast(s);
+  const seller = 'did:demos:agent:' + 'c2'.repeat(32);
+  completeTerms(s.w.db, { seller: { claim: seller, payee: p.tx.content.to }, price: { amount: '25', amountOs: p.tx.content.amount },
+    approvalExpiresAt: new Date(s.clock.now() + 3600_000).toISOString() });
+
+  const checkPass = async (label, { stopped = false } = {}) => {
+    const { chat, post, token, service } = await allSurfaces(t, s, {
+      stopped,
+      serviceOverrides: {
+        prepare: async () => ({ operation: s.w.ops.get(s.state.account, 'purchase'), created: false, approvalUrl: null }),
+        prepareHandoff: async () => ({ operation: s.w.ops.get(s.state.account, 'purchase'), payload: null, refused: 'already_handed_off' }),
+        protocolRecheck: async () => ({ operation: s.w.ops.get(s.state.account, 'purchase') }),
+      },
+    });
+    for (const view of VIEWS) {
+      const named = `${label}, ${Object.keys(view)[0] ?? 'plain'}`;
+      assertNoCopy(await chat(view, 'get_purchase_status', { operationId: 'purchase' }, READ_WRITE), p, `${named}: get_purchase_status (write scope)`);
+      assertNoCopy(await chat(view, 'verify_deal', { operationId: 'purchase' }, READ_WRITE, { allowError: true }), p, `${named}: verify_deal`);
+      assertNoCopy(await chat(view, 'verify_deal', { operationId: 'purchase', txHash: p.tx.hash }, READ_WRITE, { allowError: true }), p, `${named}: verify_deal (hash)`);
+      assertNoCopy(await chat(view, 'prepare_purchase', { listingId: 'listing-1', version: 1, seller, idempotencyKey: 'idem-confirmed-1', protocol: AGREEMENT_MODE }, READ_WRITE), p, `${named}: prepare_purchase replay`);
+      const cancelled = await chat(view, 'cancel_wallet_handoff', { operationId: 'purchase' }, READ_WRITE, { allowError: true });
+      assert.equal(cancelled.isError, true, `${named}: cancel_wallet_handoff refuses confirmed payment`);
+      assertNoCopy(cancelled, p, `${named}: cancel_wallet_handoff`);
+    }
+
+    const report = await post('report', { token, walletError: stopped ? 'passive report' : 'user rejected' });
+    assert.equal(report.status, 200, `${label}: report status`);
+    const reportBody = await readChecked(report, p, `${label}: report`);
+    assertNoCopy(reportBody, p, `${label}: report parsed`);
+    if (stopped) assert.ok(Array.isArray(reportBody.walletReports) && reportBody.walletReports.length >= 1, `${label}: passive report recorded`);
+
+    const handoff = await post('handoff', { token });
+    assert.equal(handoff.status, 409, `${label}: handoff refuses confirmed payment`);
+    await readChecked(handoff, p, `${label}: handoff`);
+
+    const decline = await post('decline', { token, page: 'start' });
+    assert.equal(decline.status, 200, `${label}: decline status`);
+    await readChecked(decline, p, `${label}: decline`);
+
+    const protoRecheck = await post('protocol/recheck', { token });
+    assert.equal(protoRecheck.status, 200, `${label}: protocol/recheck status`);
+    await readChecked(protoRecheck, p, `${label}: protocol/recheck`);
+
+    for (const [route, body, headers] of [
+      ['withdraw-approval', { token }],
+      ['challenge', { token, address: s.wallet.address }],
+      ['approve', { token, challengeId: 'c', signature: 's' }],
+      ['native-payment/lane', { token, key: 'k' }, { origin: PUBLIC_ORIGIN }],
+      ['native-payment/readback', { token, key: 'k' }, { origin: PUBLIC_ORIGIN }],
+      ['agreement/identity', { token, address: s.wallet.address }],
+      ['agreement/plan', { token, signature: 's' }],
+      ['agreement/sign', { token }],
+      ['completion/request', { token }],
+      ['completion/countersign', { token, bundleSignature: 's', anchorSignature: 's' }],
+      ['agreement-create/challenge', { token, start: 'missing-start' }],
+      ['agreement-create/claim', { token, challengeId: 'c', signature: 's', feeCeilingOs: '1' }],
+      ['agreement-create/pass', { token, start: 's', hash: p.tx.hash, history: [] }],
+      ['agreement-create/resume', { token, start: 's' }],
+      ['agreement-create/journal', { token, op: 'get', lane: 'lane' }],
+      ['agreement-create/result', { token, hash: p.tx.hash, nonce: 2, state: 'submitted' }],
+      ['agreement-create/retire', { token, hash: null, history: [] }],
+    ]) {
+      const response = await post(route, body, headers);
+      await readChecked(response, p, `${label}: ${route}`);
+    }
+    assert.equal(service.portalOperation('purchase', token).id, 'purchase');
+  };
+
+  await checkPass('before restart');
+  await s.restart();
+  await checkPass('after restart');
+  // Passive wallet report path (stopped) also calls purchaseView and records without revealing the copy.
+  const passive = await allSurfaces(t, s, { stopped: true });
+  const passiveReport = await passive.post('report', { token: passive.token, walletError: 'passive report' });
+  assert.equal(passiveReport.status, 200, 'stopped passive report status');
+  const passiveBody = await readChecked(passiveReport, p, 'stopped passive report');
+  assert.ok(Array.isArray(passiveBody.walletReports) && passiveBody.walletReports.length >= 1, 'passive report recorded');
+
+  // Intent start route (separate router because intentApproval and portalAutoAdvance cannot run together).
+  const intentApp = await allSurfaces(t, s, { intent: true });
+  for (const route of ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign']) {
+    const body = route === 'intent/start' ? { token: intentApp.token, address: s.wallet.address } : { token: intentApp.token, intent: 'missing-intent' };
+    await readChecked(await intentApp.post(route, body), p, route);
+  }
+
+  assertNoCopy([...s.logger.lines, ...s.w.logger.lines].join('\n'), p, 'all surfaces log');
 });
