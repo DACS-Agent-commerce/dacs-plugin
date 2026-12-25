@@ -521,7 +521,7 @@ test('seller-text sanitization neutralizes control, format and bidi characters a
   assert.equal(sellerTextLine({ a: 'x\n\u202Ey' }), '{"a":"x\\n y"}'.replace(' ', ' '));
   assert.equal(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(sellerTextLine({ a: 'x\n\u202Ey' })), false);
 
-  // Mounted page display points: log(), lastAttempt.reason, delivery evidence hold reason, bootstrapCode.
+  // Mounted page display points: log(), delivery evidence hold reason, bootstrapCode. The last step's saved reason is not shown.
   const h = portalHarness(
     {
       status: 'agreement_pending',
@@ -554,7 +554,8 @@ test('seller-text sanitization neutralizes control, format and bidi characters a
     assert.equal(/[\r\n\u202E\u0007\u2028\u2029\u200B]/.test(text), false, `${where} stripped hostile characters`);
   }
   assert.ok(renderedFlow.includes('evhello world <b>tag</b>'));
-  assert.ok(renderedFlow.includes('lahello world <b>tag</b>'));
+  assert.equal(/lahello|la.{0,3}hello/s.test(renderedFlow), false, 'the last step\'s saved reason is not repeated');
+  assert.ok(renderedFlow.includes('Last DACS step: plan failed. Its saved reason is not shown'));
   assert.ok(renderedFlow.includes('nxhello world <b>tag</b>'));
   assert.ok(renderedLog.includes('lghello world <b>tag</b>'));
   assert.ok(renderedLog.includes('bchello world <b>tag</b>'));

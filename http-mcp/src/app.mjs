@@ -318,7 +318,7 @@ async function assembleApp(options, cleanup) {
     } catch {
       database = 'error';
     }
-    const stop = stopGuard.status();
+    const stop = stopGuard.status({ shownAs: sdk?.shownPurchase ?? null });
     res.status(database === 'ok' ? 200 : 503).json({
       status: database === 'ok' ? 'ok' : 'degraded',
       writes: stop.writes,

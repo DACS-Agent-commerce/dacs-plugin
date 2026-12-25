@@ -56,7 +56,11 @@ const legacy = {
   // A payment that no wallet was asked for offers no Re-check unless it is paused, a check that ran out of time draws its view before it logs, and a page that goes on checking by itself names no button.
   // A payment the server refuses because it may already be out, or was already given to a wallet, draws the saved purchase again.
   // One text for a payment that the server's saved facts prove was not sent, and a line beside the Re-check button that says what a press may do.
-  'portal.js': '7f2ed8f21a47002a8a540afca4c2d5b8b6438f9df128274954766fddc7b710cd',
+  // The wallet link code field submits once on Enter while Continue is idle.
+  // The last DACS step shows its bounded cause code and says of a saved reason only that it is not shown.
+  // The link code field leaves an Enter that an input method still composes with (key code 229) alone.
+  // Only final refusal codes of the report route count as answered for a reported hash; passing refusals, timeouts and unknown codes leave it to be given again.
+  'portal.js': '500dd0de217aae29209907df768d64bc4cbecff10ac93170190ad5a6257eea26',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

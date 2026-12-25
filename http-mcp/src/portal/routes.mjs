@@ -35,6 +35,7 @@ import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
+import { isSellerRefusal } from './start-disposition.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -86,16 +87,30 @@ const REPORT_NOT_RECORDED = /^(?:sdk_purchases_off|profile_not_admitted|tp1_[a-z
 function errorStatus(error) {
   if (error instanceof OutboundError || error instanceof SellerUnavailableError) return 503;
   if (error instanceof ChallengeError || error instanceof WalletFormatError) return 400;
-  if (error instanceof AccountError || error instanceof SellerRefusedError) return 409;
+  if (error instanceof AccountError || isSellerRefusal(error)) return 409;
   if (error instanceof RelayAccessError) return error.httpStatus;
   // 202: a plan step still running past the page's wait (plan_in_progress).
   if (error instanceof OperationError) return error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.code === 'invalid_report' ? 400 : error.httpStatus === 202 ? 202 : 409;
   return 500;
 }
 
+const AGREEMENT_CONTEXT_DISP = /^the operator Agreement context is (absent|rejected|indeterminate) \([\s\S]*\); no Agreement was planned or signed$/;
+const AGREEMENT_CONTEXT_VET_REFS = 'the derived Agreement does not carry the bound context Vet refs; no Agreement was planned or signed';
+function planContextHeldError(error) {
+  if (isSellerRefusal(error) || !(error instanceof OperationError) || error.code !== 'agreement_context_held') return error;
+  const match = AGREEMENT_CONTEXT_DISP.exec(error.message ?? '');
+  const message = match
+    ? `The Agreement context is ${match[1]}; no Agreement was planned or signed.`
+    : error.message === AGREEMENT_CONTEXT_VET_REFS
+      ? AGREEMENT_CONTEXT_VET_REFS
+      : 'The Agreement context is not ready or could not be used; no Agreement was planned or signed.';
+  return new OperationError('agreement_context_held', message);
+}
+
 // The error body's code, message and cause. Seller errors carry no seller text: only the plugin's message and the cause code.
 function errorBody(error, status) {
-  if (error instanceof SellerRefusedError) return { error: 'seller_refused', message: 'the seller refused this request', ...(sellerRefusalCode(error) ? { cause: error.code } : {}) };
+  // A saved refusal that the client throws can also stand for an answer the seller left open, so its sentence does not call it final.
+  if (isSellerRefusal(error)) return { error: 'seller_refused', message: error instanceof SellerRefusedError ? 'the seller refused this request' : 'the seller did not accept this request', ...(sellerRefusalCode(error) ? { cause: error.code } : {}) };
   if (error instanceof SellerUnavailableError) return { error: 'seller_unavailable', message: 'the seller did not answer', cause: error.causeCode };
   const cause = error?.code === 'profile_not_admitted' ? allowlistedCause(error) : undefined;
   return { error: error instanceof OutboundError ? 'upstream_unavailable' : error.code ?? 'server_error', message: status === 500 ? 'internal error' : (error instanceof OperationError && purchaseRefusalText(error.code)) || error.message, ...(cause ? { cause } : {}) };
@@ -214,8 +229,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       }
       res.json(result);
     } catch (error) {
-      // A click whose client call met the stop saves the pause, like a Start. A seller's own refusal with such a code is no stop of this server.
-      if (req.clicked && SDK_STOP_CODES.has(error?.code) && !(error instanceof SellerRefusedError)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
+      // A click whose client call met the stop saves the pause, like a Start. A seller's refusal with such a code, just answered or saved, is no stop of this server.
+      if (req.clicked && SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
       const status = errorStatus(error);
       if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
       const body = errorBody(error, status);
@@ -243,12 +258,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return resume;
   };
   async function observeSdkSuspension(operationId, tok, route, work) {
-    const inspect = () => {
+    // A suspension that only names the stop code of the seller's refusal just met is no pause of this server.
+    const inspect = (refusedCode = null) => {
       if (!stopGuard) return;
       try {
         const current = purchases.portalOperation(operationId, tok);
-        const s = current?.state?.protocol?.sellerSuspension;
-        if (s && typeof s.id === 'string') stopGuard.noteObserved({ operationId: current.id, cause: s.cause ?? 'seller_stopped', route });
+        const s = current?.state?.protocol?.sellerSuspension, cause = s?.cause ?? 'seller_stopped';
+        if (s && typeof s.id === 'string' && cause !== refusedCode) stopGuard.noteObserved({ operationId: current.id, cause, route });
       } catch (error) {
         if (error?.code !== 'not_configured' && error?.code !== 'not_found') stopGuard.commitObservation({ operationId, route, cause: 'observation_failed' });
       }
@@ -258,8 +274,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       inspect();
       return result;
     } catch (error) {
-      if (stopGuard && SDK_STOP_CODES.has(error?.code)) stopGuard.commitObservation({ operationId, route, cause: error.code });
-      else inspect();
+      if (!SDK_STOP_CODES.has(error?.code)) inspect();
+      else if (isSellerRefusal(error)) inspect(error.code);
+      else stopGuard?.commitObservation({ operationId, route, cause: error.code });
       throw error;
     }
   }
@@ -494,7 +511,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', stopMiddleware, json, api(async (req) => {
     const read = () => purchases.portalOperation(req.params.id, req.body?.token), operation = read(), page = req.body?.page;
     if (page !== 'start' && page !== 'agreement') throw new OperationError('invalid_request', 'page is start or agreement');
-    const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'decline' });
+    const clicked = { operationId: operation.id, route: 'decline' }, resume = stopGuard?.beginResume(clicked);
+    if (stopGuard) req.clicked = clicked;
     const answer = await endBy(operation, page), after = read();
     // The saved purchase decides, not the answer: a No that ended nothing or whose outcome is unknown leaves the pause.
     if (isEnded(after)) resume?.taken();
@@ -687,14 +705,20 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
   router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/plan');
-    const r = await purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) });
+    let r;
+    try {
+      r = await purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) });
+    } catch (error) {
+      throw planContextHeldError(error);
+    }
     resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/sign');
     const r = await askClient(id(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) }), () => savedOnly(req), () => meetStop(id(req), 'agreement/sign', resume));
-    if (r.verification && !isEnded(r.operation)) resume?.kept(); else resume?.taken();
+    const onlyRead = r.verification?.outcome === 'readback_only';
+    if (r.verification && !isEnded(r.operation)) { if (!onlyRead) resume?.kept(); } else resume?.taken();
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/completion/request', json, api(async (req) => {
@@ -713,7 +737,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const operation = purchases.portalOperation(id(req), token(req));
     if (req.body?.resume !== undefined && req.body.resume !== true) throw new OperationError('invalid_request', 'resume must be true when present');
     const isResume = req.body?.resume === true, sdkSuspension = operation.state?.protocol?.sellerSuspension ?? null, givenId = req.body?.resumeSuspensionId;
-    let resume = null, resuming = false;
+    let resume = null, resuming = false, lifted = false;
     if (isResume) {
       if (sdkSuspension ? (typeof givenId !== 'string' || givenId !== sdkSuspension.id) : givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId does not match the retained suspension');
       resume = stopGuard?.beginResume({ operationId: operation.id, route: 'protocol/recheck' });
@@ -732,15 +756,17 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume ? { resume: true, ...(givenId ? { resumeSuspensionId: givenId } : {}) } : {}) }), () => savedOnly(req),
         () => { meetStop(operation.id, 'protocol/recheck', resume); resuming = isResume; });
     };
-    // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row.
+    // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row,
+    // or puts it back when a pending answer had already removed it.
     // A click that is refused before its turn, or gave up its wait, took nothing and has nothing to put back.
     const resumed = async () => {
-      let took = false;
+      let took = false, onlyRead = false;
       try {
         const result = await check();
-        took = (result.verification?.outcome !== 'readback_only' || isEnded(result.operation)) && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
+        onlyRead = result.verification?.outcome === 'readback_only' && !isEnded(result.operation);
+        took = !onlyRead && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
-      } finally { if (took) resume?.taken(); else if (resuming) resume?.kept(); resuming = false; }
+      } finally { if (took) resume?.taken(); else if (resuming && (lifted || !onlyRead)) resume?.kept(); resuming = false; }
     };
     // An automatic poll may collect what a click started. Only one that starts work of its own needs a purchase without a row.
     const work = () => {
@@ -748,8 +774,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       return observeSdkSuspension(operation.id, token(req), 'protocol/recheck', isResume ? resumed : check);
     };
     const polled=await purchasePoll.poll(id(req),work,()=>({operation:purchases.portalOperation(id(req),token(req))}));
-    // The client still works on the click's call, so it took it, except for a purchase that is held for readback.
-    if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) resume?.taken();
+    // The client still works on the click's call, so it took it, except for a purchase that is held for readback. `resumed` puts the row back if that call then only read.
+    if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) { lifted = true; resume?.taken(); }
     purchases.portalOperation(id(req), token(req));
     const unsent = notSent(polled.result.operation);
     return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result),...unsent});

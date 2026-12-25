@@ -183,7 +183,7 @@ test('the shipped action wrapper drains the outstanding automatic read before a 
 
 test('hashless uncertain payments remain readback-only and explain how to supply the missing public pointer',async()=>{
   const h=portalHarness({status:'payment_uncertain'},async(_path,_body,enrich)=>({ok:true,data:enrich({status:'payment_uncertain',verification:{outcome:'hash_required'}})}));
-  await h.start();await h.clock.advance(500);assert.match(h.document.getElementById('flow').text,/wallet history and verify_deal/);assert.equal(h.wallet.length,0);h.destroy();
+  await h.start();await h.clock.advance(500);assert.match(h.document.getElementById('flow').text,/The server needs the transaction hash\. With the wallet of this purchase connected, this page reports the payment's transaction hash to the server once it knows it\. verify_deal only reads the saved purchase and cannot save a new hash\./);assert.equal(h.wallet.length,0);h.destroy();
 });
 
 test('every enabled HTTP request has a ten-second timeout so a lost response cannot hold polling forever',async()=>{

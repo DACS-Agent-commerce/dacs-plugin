@@ -99,6 +99,8 @@ function envelopeError(res) {
   }
 }
 
+// What the open purchase page does once a wallet is connected.
+let onConnected = null;
 async function connect() {
   const res = await provider.request({ method: 'connect' });
   envelopeError(res);
@@ -107,6 +109,7 @@ async function connect() {
   if (!value.startsWith('0x')) value = `0x${value}`;
   address = value.toLowerCase();
   walletState('connected', walletSource === 'embedded' ? `Connected: ${address} (experimental embedded wallet)` : `Connected: ${address}`);
+  await onConnected?.();
   return address;
 }
 
@@ -409,12 +412,17 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
     };
     if (proof) proof.asked = true;
     const res = await checked.request(request);
+    // An answer with another nonce names another transfer that the wallet keeps, so its hash is not noted.
+    const named = res?.data?.nonce ?? null, own = named === nonce, other = named !== null && !own;
     // The embedded wallet's broadcast may have reached the node: never retried.
-    // The hash is shown so the person can give it to verify_deal or re-check.
+    // The hash is noted and shown, and it goes to the server with the report of this error. Without a nonce it is `unconfirmed`: the page
+    // never reports it by itself. One that is not known to be this payment's own is kept apart from `txHash` as `reportedHash`.
     if (res?.success === false && res.error?.code === 'outcome_unknown') {
-      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
-      paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown', found = other ? null : findHash(res.data);
+      paymentNotes.write(id, { nonce, txHash: found, ...(found && !own && { unconfirmed: true }) });
+      const error = Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+      if (error.txHash && (other || (noted && !own))) Object.assign(error, { txHash: null, reportedHash: hash });
+      throw error;
     }
     // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
     if (proof && res?.success === false) {
@@ -426,8 +434,9 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
       if (proof.local && proof.pending?.()) paymentNotes.clear(id);
     } else if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
     envelopeError(res);
-    if (noted) paymentNotes.write(id, { nonce, txHash: findHash(res) });
-    return findHash(res);
+    const txHash = other ? null : findHash(res);
+    if (noted) paymentNotes.write(id, { nonce, txHash });
+    return txHash;
   };
   if (noted) return paymentNotes.once(id, nonce, send, check);
   paymentNotes.refuseNoted(id);
@@ -509,7 +518,12 @@ let busy = false;
 const LOCKABLE = 'button[data-action], button[data-secondary-action]';
 function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}) {
   const button = el('button', { class: cls, type: 'button', [secondary ? 'data-secondary-action' : 'data-action']: 'true', ...(step ? { 'data-publish-step': step } : {}), ...(id ? { id } : {}) }, label);
-  button.addEventListener('click', async () => {
+  button.addEventListener('click', locked(fn));
+  return button;
+}
+// Runs `fn` under that lock, for a click or for the page itself.
+function locked(fn) {
+  return async () => {
     if (busy) return;
     busy = true;
     const all = [...document.querySelectorAll(LOCKABLE)];
@@ -524,8 +538,7 @@ function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}
       // Re-enable only buttons still on the page; a re-render replaces them.
       for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = false;
     }
-  });
-  return button;
+  };
 }
 
 // Evidence labels come only from what the server recorded; a configured
@@ -609,16 +622,23 @@ async function linkFlow() {
   if (known) return show(known);
   // The code goes only into this one request: never into the address, the tab's storage or a log.
   const code = el('input', { id: 'link-code', type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const submit = action('Continue', async () => {
+    const state = await viewLink({ proofCode: code.value.trim().toLowerCase() });
+    if (!state) throw new Error('This link and code do not match. Check the code, or ask ChatGPT for a new link.');
+    show(state);
+  });
+  code.addEventListener('keydown', (event) => {
+    // Key code 229 is a key that an input method still composes with, also where isComposing is already false.
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat || submit.disabled) return;
+    event.preventDefault();
+    submit.click();
+  });
   flow(
     el('h2', {}, sim('Link a wallet to your account')),
     el('p', {}, 'Enter the link code that ChatGPT showed with this link.'),
     el('label', { for: 'link-code' }, 'Link code'),
     code,
-    action('Continue', async () => {
-      const state = await viewLink({ proofCode: code.value.trim().toLowerCase() });
-      if (!state) throw new Error('This link and code do not match. Check the code, or ask ChatGPT for a new link.');
-      show(state);
-    }),
+    submit,
   );
 }
 
@@ -680,7 +700,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     el('p', { id: 'dacs-limits', class: 'warn', role: 'note' }, sourceBinding ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment. Single-node inclusion is not consensus finality. Vet, claims, delivery and completion remain held. Source capability is not supplied live authority or independent review.' : 'Offline fixture only: anchors are a SIMULATED substrate, DACS-2 vetting is not performed, and finality is not independently established.'),
     p.devnet ? devnetNodes(p.devnet) : null,
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
-      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.reason ? ` (${sellerTextLine(p.lastAttempt.reason)})` : ''}`)
+      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.causeCode ? ` (${p.lastAttempt.causeCode})` : ''}.${p.lastAttempt.reason ? ' Its saved reason is not shown, because the seller or the operator may have written it.' : ''}`)
       : null,
     showNext && p.next ? el('p', {}, sellerTextLine(p.next)) : null,
   ].filter(Boolean);
@@ -836,7 +856,8 @@ async function purchaseFlow(id) {
   // Show each new pending view while the server is still checking; actions
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
-  const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
+  // A refusal of the seller can be saved with a suspension, which the next click must name.
+  const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout', 'seller_refused']);
   // The payment may already be out, in another tab or an earlier page.
   const GIVEN_OUT_REFUSALS = new Set(['signed_relay_recovery_unavailable', 'native_payment_already_issued']);
   // These refusals carry no view, so the saved state is drawn.
@@ -844,7 +865,7 @@ async function purchaseFlow(id) {
     if (!codes.has(error?.code)) return;
     try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
   };
-  // After a stop or a saved pause the next click resumes. A payment that may be out is not offered again.
+  // After a stop, a saved pause or a suspension the next click resumes. A payment that may be out is not offered again.
   const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
   // Asks the server for the payment of an approved purchase, by the route `action`.
   const askPayment = async (action, body) => {
@@ -880,12 +901,17 @@ async function purchaseFlow(id) {
         await refreshIfStopped(error);
         throw error;
       } finally { explicitRecheck = false; }
+      await giveKnownHash();
     }, { cls: 'secondary', id: 'dacs-recheck' }),
     el('p', { id: 'dacs-recheck-note', class: 'muted' }, 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
   };
-  // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
+  // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent. Only the wallet and network
+  // of this purchase are asked: another wallet's record says nothing about this payment.
   async function checkPayment(nonce) {
     needWallet();
+    const { terms } = lastView;
+    if (address !== terms.buyer.wallet) throw new Error(`Connect the wallet of this purchase (${terms.buyer.wallet}) to check this payment.`);
+    if (walletSource === 'embedded') try { needPaymentNetwork(terms); } catch { throw new Error(OTHER_NETWORK); }
     const res = await paymentNotes.alone(id, () => provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] }));
     envelopeError(res);
     const kinds = res?.data?.records?.map((record) => record.kind);
@@ -899,12 +925,58 @@ async function purchaseFlow(id) {
     try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } finally {
       if (noRecord) log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}.${recheckShown ? ' Use “Re-check DACS steps” to check again.' : ''}`, 'warn');
     }
+    await giveKnownHash();
+  }
+  // The hash that the server answered for, also with a final refusal: this page does not give it again. After a passing refusal,
+  // a timeout, an unknown code or a report without an answer, the hash stays to be given by the buyer's next connect or re-check click.
+  const FINAL_REPORT_CODES = new Set([
+    'agreement_payment_held',
+    'buyer_access_closed',
+    'evidence_limit',
+    'hash_conflict',
+    'invalid_report',
+    'invalid_state',
+    'invalid_tx_hash',
+    'not_found',
+  ]);
+  let givenHash = null;
+  const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
+  async function sendReport(body) {
+    const answered = () => { if (body.txHash) givenHash = bareHash(body.txHash); };
+    let reported;
+    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...body }); } catch (error) {
+      if (FINAL_REPORT_CODES.has(error.code)) answered();
+      throw error;
+    }
+    answered();
+    return reported;
+  }
+  // Gives the server a payment's hash that it does not have: the one this browser noted, also from the wallet's own record. It goes out
+  // alone, under this page's link, and only with the wallet and network of this purchase, until the server has answered for it. A refusal
+  // is told and not repeated. The wallet is asked for nothing.
+  const hashToGive = () => {
+    if (!['payment_handoff', 'payment_uncertain'].includes(lastView?.status) || lastView.evidence?.reportedTxHash || address !== lastView.terms.buyer.wallet) return null;
+    try { needPaymentNetwork(lastView.terms); } catch { return null; }
+    const note = paymentNotes.read(id), hash = note?.unconfirmed ? null : bareHash(note?.txHash);
+    return hash === givenHash ? null : hash;
+  };
+  async function giveKnownHash() {
+    const txHash = hashToGive();
+    if (!txHash) return;
+    let reported;
+    try { reported = await sendReport({ txHash }); } catch (error) {
+      log(`The payment's transaction hash could not be reported to the server.${error.code && error.message ? ` (${error.message})` : ''}`, 'warn');
+      return;
+    }
+    render(reported);
+    await followPendingReport(reported);
   }
   // Shown in place of every payment action while a payment may have been sent.
-  const paymentWarning = ({ nonce, txHash }) => (txHash
-    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id, recheckShown))]
-    : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
-      action('Check this payment in your wallet', () => checkPayment(nonce))]);
+  const paymentWarning = ({ nonce, txHash, unconfirmed }) => compact(
+    el('p', { class: 'warn', role: 'alert' }, txHash ? UNKNOWN_OUTCOME.payment(txHash, id, recheckShown)
+      : 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
+    // The wallet's record settles whether a hash without a nonce is this payment's.
+    !txHash || unconfirmed ? action('Check this payment in your wallet', () => checkPayment(nonce)) : null);
   let lastSellerIdentity;
   const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
   const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
@@ -1056,7 +1128,7 @@ async function purchaseFlow(id) {
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (keptPayment && (note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
     const noteAt = nodes.length;
-    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : `Nothing was paid. The payment was refused before it was sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: ${id}.`));
+    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : `Nothing was paid. The payment was not sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: ${id}.`));
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
     // asked for, or that is proven not sent, is not unknown and offers it only while paused.
     const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
@@ -1069,7 +1141,7 @@ async function purchaseFlow(id) {
       // Until the Agreement is planned this is the start page's No, afterwards the Agreement page's.
       if (view.canDecline) nodes.push(action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' }));
     } else if (note && view.status !== 'payment_uncertain') {
-      nodes.push(el('p', {}, 'Use verify_deal with the wallet transaction hash to check this payment. No resend is offered.'));
+      nodes.push(el('p', {}, 'No resend is offered. With the wallet of this purchase connected, this page reports the payment\'s transaction hash to the server once it knows it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (proven || notSent) {
       // The message replaces the payment actions and next step.
     } else if (view.status === 'awaiting_approval') {
@@ -1115,7 +1187,7 @@ async function purchaseFlow(id) {
     } else if (keptPayment) {
       nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason), action(simLabel('Send payment from wallet'), retryKept));
     } else if (view.status === 'payment_handoff' && ev.protocol?.nativePayment) {
-      nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, use verify_deal with it to check the payment.'));
+      nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, keep it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
       nodes.push(action(simLabel('Send payment from wallet'), async () => {
         needWallet({ writes: 'payment' });
@@ -1154,7 +1226,7 @@ async function purchaseFlow(id) {
     let latest = view, pending = null;
     const report = async (body) => {
       try {
-        latest = await api(`/portal/api/purchase/${id}/report`, { token, ...body });
+        latest = await sendReport(body);
         if (latest.poll?.pending) pending = latest.poll;
       } catch (failure) {
         if (!error.outcomeUnknown && !native) throw failure;
@@ -1164,7 +1236,8 @@ async function purchaseFlow(id) {
       }
     };
     if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
-    await report({ walletError: error.message, ...(native && error.txHash ? { txHash: error.txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
+    const txHash = error.txHash ?? error.reportedHash;
+    await report({ walletError: error.message, ...(native && txHash ? { txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
     return pending && !latest.poll && !ENDED.has(latest.status) ? { ...latest, poll: pending } : latest;
   }
   async function followPendingReport(reported) {
@@ -1230,11 +1303,13 @@ async function purchaseFlow(id) {
         log(error.message, 'bad');
         return followPendingReport(reported);
       }
-      if (error.outcomeUnknown && !error.notAsked) error.message = UNKNOWN_OUTCOME.payment(error.txHash ?? 'unknown', id, recheckShown);
+      if (error.outcomeUnknown && !error.notAsked) error.message = UNKNOWN_OUTCOME.payment(error.txHash ?? error.reportedHash ?? 'unknown', id, recheckShown);
       throw error;
     }
     keptPayment = null;
-    const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
+    let reported;
+    try { reported = await sendReport({ txHash }); }
+    catch (error) { if (paymentNotes.read(id)) render(view); throw error; } // The noted hash is shown.
     log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
     // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
@@ -1244,6 +1319,8 @@ async function purchaseFlow(id) {
     if (((unsent && !unsent.ended) || keptPayment) && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);
   });
   render(await api(`/portal/api/purchase/${id}/view`, { token }));
+  onConnected = async () => { if (hashToGive()) await locked(giveKnownHash)(); };
+  await onConnected();
 }
 
 // ---------------- identity add/remove (offline candidate) ----------------

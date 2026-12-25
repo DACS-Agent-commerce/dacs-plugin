@@ -51,12 +51,10 @@ identity step nothing was asked yet, so the same page continues. Recovery never 
 transfer. Once payment has reached the wallet, the page suppresses payment
 actions, even if a later response shows an earlier approval state. The page
 retains a valid public transaction hash for verification only while the server
-holds none: once a read shows a recorded pointer (including one corrected
-through `verify_deal`), or the server reports `hash_conflict`, later reads stop
-supplying it. The server attaches the page's hash atomically and only where no
-pointer is recorded; it never replaces one, so a `verify_deal` correction made
-before the page's next read stands. Replacing a pointer stays the explicit
-`verify_deal` correction. Pagehide is final: no late result restarts polling,
+holds none: once a read shows a recorded pointer (this page's or another
+page's), or the server reports `hash_conflict`, later reads stop supplying it.
+These reads attach the page's hash atomically and only where no pointer is
+recorded; they never replace one. Pagehide is final: no late result restarts polling,
 and the page asks the wallet nothing more (including the second signature of a
 step), starts no check, makes no fallback read and renders nothing. A
 signature, broker session or response that returns after pagehide submits
@@ -66,8 +64,17 @@ the wallet was already asked for is still reported, whatever its error code.
 One known gap: with an opt-in loopback test broker, a response that returns
 after pagehide can still post the broker's one-time CREATE claim. The wallet
 is not asked, but that CREATE cannot then be approved again. A hashless uncertain
-payment can remain unresolved: use the wallet history and `verify_deal` to supply
-its hash. The broker's explicit one-time CREATE approval stays a buyer action.
+payment can remain unresolved. With the purchase's wallet connected, the page
+reports the hash that this browser noted or that the wallet's own record names:
+once per page and alone. A finally refused report is not repeated. A passing refusal,
+a timeout, an unknown code or one without an answer is given again after the next
+connect or re-check click. A hash that the wallet names for an unknown outcome without
+this payment's nonce goes out with the wallet's error (first and alone without a native
+payment), and with a wallet that keeps no record the automatic checks carry it too;
+the page reports it alone through the report route only once the wallet's record of
+the payment names it. The `verify_deal` tool
+only reads the saved purchase: a hash given to it must match the recorded one, and
+it cannot save a new hash or confirm a payment on the chain. The broker's explicit one-time CREATE approval stays a buyer action.
 
 Each wallet request (Agreement, purchase approval, bundle counter-signature,
 Agreement CREATE, payment) is journaled in the tab's `sessionStorage` under
