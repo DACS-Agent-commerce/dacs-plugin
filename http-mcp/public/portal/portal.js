@@ -1111,7 +1111,10 @@ async function purchaseFlow(id) {
     // existing tests outside core find these pages by those phrases.
     let heading;
     const asked = ev.outcomeUnknown ? null : view.status; // With an unknown outcome the buyer is asked for no step.
-    if (asked === 'agreement_pending') heading = sim('Review and sign the DACS Agreement');
+    const agreementOnly = ev.protocol?.limits?.payment === 'held';
+    const claimed = view.status === 'agreement_pending' && view.delivery?.state === 'claimed';
+    const canSignAgreement = !ev.protocol?.notSaved && !claimed && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage));
+    if (asked === 'agreement_pending') heading = canSignAgreement ? sim('Review and sign the DACS Agreement') : sim('DACS Agreement status');
     else if (simulatedProfile) heading = asked === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
     else heading = asked === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
     const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
@@ -1140,16 +1143,19 @@ async function purchaseFlow(id) {
     const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
     if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'agreement_pending') {
-      const agreementOnly = ev.protocol?.limits?.payment === 'held';
-      const claimed = view.delivery?.state === 'claimed';
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
       if (claimed) {
-        const deliveryState = view.delivery.retirement ?? view.delivery.state;
+        const buyerWallet = t.buyer?.wallet ? `wallet ${t.buyer.wallet}` : 'the buyer wallet';
+        const retirementNote = view.delivery.retirement === 'retired'
+          ? ' That request can no longer be included.'
+          : view.delivery.retirement === 'pending-retirement'
+            ? ' A withdrawal check for that request is still waiting.'
+            : '';
         const nextStep = view.delivery.canProveUnused === true
-          ? 'Any other transaction from this wallet uses up the account number of that request; after it, check this page again.'
-          : 'This wallet may have signed the request. Check this page again, and send no other transaction from this wallet meanwhile.';
-        nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet fetched the Agreement request for this purchase (${view.status}, ${deliveryState}). This wallet stays locked and nothing new is offered to sign here. ${nextStep}`));
-      } else if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
+          ? `Another transaction from ${buyerWallet} uses up the account number of that request; after it, check this page again.`
+          : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
+        nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet already fetched the Agreement request for this purchase.${retirementNote} Nothing new is offered to sign here. ${nextStep}`));
+      } else if (canSignAgreement) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
       // Until the Agreement is planned this is the start page's No, afterwards the Agreement page's.
       if (view.canDecline) nodes.push(action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' }));

@@ -20,9 +20,10 @@ const ORIGIN = 'https://portal.example', AGREEMENT = 'cd'.repeat(32), JOURNAL = 
 const RELAY = { capability: 'R'.repeat(43), expiresAt: '2026-10-27T12:00:00.000Z' };
 const input = purchase(sameWireProfile), intent = await buildIntent(input);
 const PURCHASE = input.view.id, NONCE = 1;
-const WAY_OUT = /any other transaction from this wallet uses up the account number/i;
-const MAY_HAVE_SIGNED = /may have signed the request.*check this page again.*send no other transaction/i;
+const WAY_OUT = /another transaction from wallet 0x[0-9a-f]+ uses up the account number/i;
+const MAY_HAVE_SIGNED = /wallet 0x[0-9a-f]+ may have signed the request\. check this page again, and send no other transaction from wallet 0x[0-9a-f]+ meanwhile/i;
 const CHECK_AGAIN = /check this page again/i;
+const RAW_STATUS = /\b(?:agreement_pending|claimed|pending-retirement)\b/i;
 
 const viewOf = (retirement = null, canProveUnused = undefined) => ({
   id: PURCHASE,
@@ -96,21 +97,32 @@ function stageWorld(over = {}) {
   return { posts, retireCalls, run, store, viewed };
 }
 
-async function checkRenderedPage(view, label, expectedState, { expectWayOut = false } = {}) {
-  const page = portalHarness(view, async () => ({ ok: true, data: {} }), { auto: false, fixture: { id: PURCHASE, terms: input.view.terms, termsHash: input.view.termsHash } });
+async function checkRenderedPage(view, label, expectedState, { expectWayOut = false, connectedAddress = undefined } = {}) {
+  const page = portalHarness(view, async () => ({ ok: true, data: {} }), {
+    auto: false,
+    fixture: { id: PURCHASE, terms: input.view.terms, termsHash: input.view.termsHash, ...(connectedAddress ? { address: connectedAddress } : {}) },
+  });
   await page.start();
   const flow = page.document.getElementById('flow');
   assert.equal(flow.querySelector('button[id="dacs-sign-agreement"]'), null, `${label}: no sign button`);
   assert.ok(flow.querySelector('button[id="dacs-recheck"]'), `${label}: re-check button present`);
-  assert.ok(flow.text.includes(view.status), `${label}: shows server status`);
-  assert.ok(flow.text.includes(expectedState), `${label}: shows ${expectedState}`);
-  if (expectWayOut) {
-    assert.match(flow.text, WAY_OUT, `${label}: explains nonce way out`);
-  } else {
-    assert.doesNotMatch(flow.text, WAY_OUT, `${label}: does not point to another transaction`);
-    assert.match(flow.text, MAY_HAVE_SIGNED, `${label}: warns request may have been signed`);
+  const heading = flow.children.find((n) => n.tag === 'h2')?.text ?? '';
+  assert.doesNotMatch(heading, /review and sign/i, `${label}: heading does not ask to sign`);
+  const alert = flow.children.find((n) => n.attributes?.role === 'alert')?.text ?? '';
+  assert.ok(alert.length > 0, `${label}: alert sentence present`);
+  assert.doesNotMatch(alert, RAW_STATUS, `${label}: no raw status words in alert sentence`);
+  assert.doesNotMatch(alert, /\bthis wallet\b/i, `${label}: names buyer address instead of "this wallet"`);
+  assert.ok(alert.includes(input.view.terms.buyer.wallet), `${label}: names buyer address`);
+  if (expectedState === 'pending-retirement') {
+    assert.match(alert, /withdrawal check/i, `${label}: explains pending withdrawal check`);
   }
-  assert.match(flow.text, CHECK_AGAIN, `${label}: tells buyer to check again`);
+  if (expectWayOut) {
+    assert.match(alert, WAY_OUT, `${label}: explains nonce way out`);
+  } else {
+    assert.doesNotMatch(alert, WAY_OUT, `${label}: does not point to another transaction`);
+    assert.match(alert, MAY_HAVE_SIGNED, `${label}: warns request may have been signed`);
+  }
+  assert.match(alert, CHECK_AGAIN, `${label}: tells buyer to check again`);
   page.destroy();
 }
 
@@ -152,7 +164,8 @@ test('four ways a fetched request is not signed show the server state, the way o
 
 test('purchase view reports canProveUnused as a boolean from unsignedRequest, and only true shows the nonce way out', async (t) => {
   await checkRenderedPage(viewOf(null, true), 'canProveUnused true', 'claimed', { expectWayOut: true });
-  await checkRenderedPage(viewOf(null, false), 'canProveUnused false', 'claimed', { expectWayOut: false });
+  await checkRenderedPage(viewOf(null, true), 'canProveUnused true with another wallet', 'claimed', { expectWayOut: true, connectedAddress: '0x' + '9'.repeat(64) });
+  await checkRenderedPage(viewOf(null, false), 'canProveUnused false', 'claimed', { expectWayOut: false, connectedAddress: '0x' + '9'.repeat(64) });
   await checkRenderedPage(viewOf(null), 'canProveUnused absent (older server)', 'claimed', { expectWayOut: false });
 
   const w = await releaseWorld(t, { settings: { intentApproval: 'on' } });
