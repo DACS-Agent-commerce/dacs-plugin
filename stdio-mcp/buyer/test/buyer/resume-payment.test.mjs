@@ -101,9 +101,11 @@ test('a saved purchase, journal or history that cannot be read counts as a payme
     'a handoff without its event': world => world.on('readers.operation', run => ({ ...run(), status: 'payment_handoff' })),
   })) {
     const { world, anchored: { id } } = await openFromTemplate(t, await getAnchored(t)), before = await money(world, id);
+    // The read comes before the address list, so only a purchase that counts as unpaid is refused for its address.
+    world.allowed.payee = '0x' + 'f'.repeat(64);
     change(world);
-    const { code, value } = await resume(world, id);
-    assert.deepEqual([code, value.outcome.class, world.count('reconciliation.run'), zero(world)], [null, 'unknown', 1, []], name);
+    const { code, value } = await resume(world, id, driverAs(world));
+    assert.deepEqual([code, value?.outcome.class, world.count('reconciliation.run'), zero(world)], [null, 'unknown', 1, []], name);
     for (const label of ['journal.approvalView', 'readers.history', 'readers.operation']) world.on(label);
     assert.deepEqual(await money(world, id), before, name);
   }

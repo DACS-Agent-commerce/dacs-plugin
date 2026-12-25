@@ -87,11 +87,15 @@ test('the continued payment keeps the limits, times and proofs of the first call
     'the read of the payment fails': world => { world.on('reconciliation.run', async () => { throw coded('purchase_budget_reconciliation_required'); }); },
     'the gate holds': world => { world.on('reconciliation.requireReconciled', () => { throw coded('purchase_reconciliation_incomplete'); }); },
   };
+  /** The rows that do not get as far as the payment step. */
+  const UNREADY = ['the seller has not confirmed the reservation', 'the seller has not recorded the order', 'the order record is not confirmed', 'the payment has ended', 'there is no entry',
+    'the saved record differs', 'there is no saved record', 'the read of the payment has no answer yet'];
   for (const [name, change] of Object.entries(rows)) {
     const { world, id } = await open(t), before = await standing(world, id), ports = change(world), { code, value } = await resume(world, id, driverAs(world, ports));
     for (const label of ['readers.operation', 'savedPurchases.getPurchase', 'reconciliation.run', 'reconciliation.requireReconciled']) world.on(label);
     const { effects, history, saved, status } = await standing(world, id);
     assert.deepEqual([code, value?.outcome.class], [null, name === 'the time of the purchase is over' ? 'readback-only' : 'unknown'], name);
+    if (UNREADY.includes(name)) assert.deepEqual([value.outcome.code, world.count('guard.beginStep'), world.count('lane.checkBudget')], ['purchase_release_unproven', 0, 0], name);
     assert.deepEqual([effects, history, saved, status], [before.effects, before.history, before.saved, before.status], name);
   }
 });
@@ -126,6 +130,7 @@ test('after a restart a given approval is held and not used, whatever the clock 
   const rows = [
     ['two minutes later', ({ issued }) => issued + 2 * MINUTE, null, true],
     ['before the approval was asked for', ({ issued }) => issued - 5 * MINUTE, null, true],
+    ['before the approval was asked for, with an end that is over', ({ issued }) => issued - 5 * MINUTE, malformed(binding => { binding.expiresAt = 1; }), true],
     ['a time that is no time', ({ issued }) => issued + MINUTE, malformed(binding => { binding.challenge.issuedAt = 'yesterday'; }), true],
     ['a time in another form', ({ ends }) => ends + MINUTE, malformed(binding => { binding.challenge.expiresAt = binding.challenge.expiresAt.replace('Z', '+00:00'); }), true],
     ['no end', ({ ends }) => ends + MINUTE, malformed(binding => { delete binding.expiresAt; }), true],

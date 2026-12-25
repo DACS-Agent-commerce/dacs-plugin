@@ -50,11 +50,15 @@ test('a close or a read that fails changes no answer, and the next continuation 
 
 test('an end that the saved purchase does not prove closes nothing', async t => {
   const { world, id } = await endedOn(t, 'payment');
-  for (const [name, change] of [['the payment was handed out', operation => { operation.state.protocol.nativePaymentLaneIssued = true; }], ['still open', operation => { operation.status = 'awaiting_approval'; }]]) {
-    world.on('readers.operation', run => { const operation = structuredClone(run()); change(operation); return operation; });
+  const handedOut = operation => { operation.state.protocol.nativePaymentLaneIssued = true; }, stillOpen = operation => { operation.status = 'awaiting_approval'; };
+  // `from` is the lock at which the change is first seen. With 2 it came after the first look at the purchase.
+  for (const [name, change, from] of [['the payment was handed out', handedOut, 1], ['still open', stillOpen, 1], ['handed out in between', handedOut, 2], ['open in between', stillOpen, 2]]) {
+    let locks = 0;
+    world.on('journal.withLock', run => { locks++; return run(); });
+    world.on('readers.operation', run => { const operation = structuredClone(run()); if (locks >= from) change(operation); return operation; });
     world.on('reconciliation.run', async () => undefined);
     await resume(world, id);
-    for (const label of ['readers.operation', 'reconciliation.run']) world.on(label);
+    for (const label of ['journal.withLock', 'readers.operation', 'reconciliation.run']) world.on(label);
     assert.deepEqual([openOf(await recordsOf(world, id)), (await world.saved(id)).held], [['1', 'R'], ['anchor', 'payment']], name);
   }
 });
