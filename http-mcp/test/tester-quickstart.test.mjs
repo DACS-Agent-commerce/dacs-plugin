@@ -210,13 +210,36 @@ test('the documented loopback startup answers /health and MCP with honest not_co
   }
 });
 
+const readPort = (child) => new Promise((resolve, reject) => {
+  let out = '';
+  const done = (fn, value) => {
+    child.stdout.off('data', onData);
+    child.off('exit', onExit);
+    child.off('error', onError);
+    fn(value);
+  };
+  const onData = (chunk) => {
+    out += chunk;
+    const end = out.indexOf('\n');
+    if (end === -1) return;
+    const port = Number(out.slice(0, end).trim());
+    if (Number.isInteger(port) && port > 0 && port < 65536) done(resolve, port);
+    else done(reject, new Error(`fixture reported invalid port: ${out.slice(0, end)}`));
+  };
+  const onExit = (code, signal) => done(reject, new Error(`fixture exited before reporting a port (${signal ?? code})`));
+  const onError = (error) => done(reject, error);
+  child.stdout.on('data', onData);
+  child.once('exit', onExit);
+  child.once('error', onError);
+});
+
 test('the startup check fails a server that answers, then exits by itself before SIGTERM', async () => {
-  const port = await freePort();
   const child = spawn(process.execPath, [join(root, 'test/fixtures/quickstart-exits-by-itself.mjs')], {
-    env: { PATH: process.env.PATH, PORT: String(port) },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { PATH: process.env.PATH },
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {
+    const port = await readPort(child);
     await assert.rejects(checkLoopbackServer(child, `http://127.0.0.1:${port}`, (exited) => exited), /server exited on its own before SIGTERM \(exit code 0\)/);
   } finally {
     child.kill('SIGKILL');
