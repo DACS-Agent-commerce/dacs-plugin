@@ -271,6 +271,34 @@ test('only a Listing that can be bought reaches the first approval', async t => 
   await assertForSale(tools);
 });
 
+test('a second Directory row with a missing, malformed or stale observation stops a purchase in either order', async t => {
+  const tools = await marketTools(t), { w, market } = tools, fresh = {};
+  for (const [name, catalogObservedAt] of [['missing', undefined], ['malformed', 'yesterday'], ['stale', w.clock.now() - 400 * 86_400_000]]) for (const isFirst of [true, false]) {
+    market.show({ rows: isFirst ? [{ catalogObservedAt }, fresh] : [fresh, { catalogObservedAt }] });
+    await assertNotForSale(tools, `${name}, ${isFirst ? 'before' : 'after'} the fresh row`, 'listing_revocation_indeterminate');
+  }
+  market.show();
+  await assertForSale(tools);
+});
+
+test('two equal fresh Directory rows for one Listing are refused by the client, with no effect', async t => {
+  const market = createShownListing(), w = await sellerWorld(t, { directory: market.directory, chain: market.chain, answer: () => 'deny' });
+  market.attach(w);
+  const { adapter, readers } = await w.factory.get(), { verifier } = await listingPortFor(w.config).ready(), check = () => settle(verifier.verify({ ...w.request, fresh: true }));
+  assert.equal((await check()).value?.transactable, true, 'the client accepts one row');
+  market.show({ rows: [{}, {}] });
+  w.mark();
+  const { value: { transactable, checks } } = await check();
+  assert.deepEqual([transactable, checks.map(({ name, ok, detail }) => [name, ok, detail.split(':')[0]])], [false, [['directory-row-contract', false, 'directory_row_ambiguous']]]);
+  assert.equal((await settle(adapter.buy(w.request))).code, 'listing_mismatch');
+  assert.deepEqual({ ...w.seen(), nodeRequests: 0, directoryRequests: 0 }, NOTHING);
+  assert.deepEqual([readers.operationByKey(firstKeyOf(w.request)), amountsOf(w)], [null, []]);
+  // With one row the same purchase opens its first page, which the person declines.
+  market.show();
+  const { value: shown } = await settle(adapter.buy(w.request));
+  assert.deepEqual([shown?.outcome.code, w.links.length], ['approval_declined', 1]);
+});
+
 const SESSION_PROOF = 'x-dacs-session-answer';
 /** An answer whose proof has one changed byte in its signature. A session answer carries the proof as JSON, the answer to a command carries it encoded. */
 function changeProof(answer) {
