@@ -18,7 +18,7 @@ export const HELD = { cancelled: false, status: 'payment_uncertain' };
 export const FREED = { cancelled: true, status: 'cancelled' };
 export const unresolved = ({ id }) => (error) => error.code === 'unresolved_payment' && error.details.operationId === id;
 export const UNKNOWN_TEXT = (id, place = 'This page') =>
-  `It is not known whether your wallet signed or sent this payment. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+  `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
 
 /**
  * Prepares a purchase and saves its approval with `status`. With 'payment_handoff' its payment is handed out too, on a way that

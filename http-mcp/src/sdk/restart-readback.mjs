@@ -8,6 +8,8 @@ import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-hist
 import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
+import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
+import { createDemosChainReader, readNode } from './chain-reader.mjs';
 import { createRecoveryRows, rowMissing } from './purchase-recovery.mjs';
 import { createRestartPaymentCancel, PAYMENT_CANCEL_REASON, paymentIsOut } from './restart-payment-cancel.mjs';
 
@@ -64,6 +66,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
     ORDER BY o.updated_at DESC, o.id`);
   const claimedCreate = db.prepare("SELECT account_id, wallet, request_bytes, request_hash FROM agreement_create_deliveries WHERE operation_id = ? AND state = 'claimed'");
+  const confirmedHashOf = createConfirmedHashReader({ db });
   const deliveries = [];
   const inFlight = new Map(), activeDeliveries = new Map(), recheckState = new Map();
   let source = null;
@@ -79,23 +82,34 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
 
   // One answer for each read, so the saved decision rests on the very answers the copy was decided with.
-  function readerOf(signal) {
+  function readerOf(signal, { operationId, wallet, allowUnretained = false } = {}) {
     const answers = new Map();
     const once = (name, read) => (...args) => {
       const key = `${name} ${args[0]}`;
       if (!answers.has(key)) answers.set(key, read(...args));
       return answers.get(key);
     };
-    const transfer = once('transfer', async (hash) => (await getSource()).chainReader().observePassiveTransfer(hash, { signal, allowUnretained: false }));
+    const passiveTransfer = once('passiveTransfer', async (hash) => (await getSource()).chainReader().observePassiveTransfer(hash, { signal, allowUnretained: false }));
+    const purchaseTransfer = allowUnretained
+      ? once('purchaseTransfer', async (hash) => (await getSource()).chainReader().observePassiveTransfer(hash, { signal, allowUnretained: true }))
+      : passiveTransfer;
     const tx = once('transaction', async (hash) => {
       const opened = await getSource();
-      if (typeof opened.readRpc !== 'function') return chain.getTransaction(hash, { signal });
-      const answer = await opened.readRpc('/', { method: 'nodeCall', params: [{ message: 'getTxByHash', data: { hash } }] }, { signal });
-      if (answer?.result !== 200 || !Object.hasOwn(answer, 'response')) throw new Error('getTxByHash returned a non-200 result');
-      return answer.response;
+      return typeof opened.readRpc === 'function' ? readNode(opened, 'getTxByHash', { hash }, signal) : chain.getTransaction(hash, { signal });
     });
-    return { ...chain, get evidenceMode() { return chain.evidenceMode; }, networkIdentity: once('identity', () => chain.networkIdentity({ signal })),
-      getTransaction: tx, observeTransfer: transfer, observePurchaseTransfer: transfer };
+    const transactionStatus = once('status', async (hash) => readNode(await getSource(), 'getTransactionStatus', { hash }, signal));
+    const chainReads = { ...chain, get evidenceMode() { return chain.evidenceMode; }, networkIdentity: once('identity', () => chain.networkIdentity({ signal })),
+      getTransaction: tx, observeTransfer: passiveTransfer, observePurchaseTransfer: purchaseTransfer };
+    const confirmedCopy = createConfirmedCopyReader({ db, operationId, wallet });
+    const reader = createDemosChainReader({
+      rpcUrl: chain.rpcOrigin,
+      network: chain.network,
+      chainReads,
+      confirmedCopy,
+      transactionStatus,
+      assertCurrent: () => { signal?.throwIfAborted?.(); },
+    });
+    return Object.freeze({ ...reader, get evidenceMode() { return reader.evidenceMode; }, getIdentities: chain.getIdentities });
   }
 
   // Ends this hold. True for the one start, of all servers on this database, that is to start the delivery.
@@ -118,12 +132,19 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
 
   async function runCheck({ operationId, accountId, wallet }, signal) {
     const { reportedTxHash, verifiedAt } = coordinates.get(operationId);
+    const confirmedHash = verifiedAt ? null : confirmedHashOf(operationId);
+    const wanted = reportedTxHash ?? confirmedHash;
     const signed = verifiedAt ? null : await journal.get(nativeWalletLaneKey({ network: chain.network, chainIdentity: chain.pinnedIdentity }, wallet));
-    const txHash = reportedTxHash ?? signed?.hash;
-    if (!verifiedAt && (!signed?.signedTransaction || signed.hash !== txHash)) return 'no_signed_copy';
+    const laneMatches = Boolean(signed?.signedTransaction && (!wanted || signed.hash === wanted));
+    const hasJournalCopy = laneMatches && (!wanted || (await journal.get(`devnet/native-transfer/${wanted}`)) != null);
+    const savedHash = verifiedAt || hasJournalCopy ? null : wanted;
+    const savedCopy = savedHash ? createConfirmedCopyReader({ db, operationId, wallet })(savedHash) : null;
+    const txHash = reportedTxHash ?? (hasJournalCopy ? signed.hash : savedCopy?.hash);
+    if (!verifiedAt && !hasJournalCopy && !savedCopy) return 'no_signed_copy';
     // The client's settlement would also close another open payment of this wallet; both stay held instead.
     if (!verifiedAt && coordinates.unresolvedForSender(wallet, operationId, UNVERIFIED).length > 0) return 'another_payment_open';
-    const reader = readerOf(signal), request = { accountId, operationId, txHash, attachOnly: true }, copy = copyOf(db, operationId);
+    const reader = readerOf(signal, { operationId, wallet, allowUnretained: Boolean(!verifiedAt && !hasJournalCopy && savedCopy) });
+    const request = { accountId, operationId, txHash, attachOnly: true }, copy = copyOf(db, operationId);
     // The copy hands out no link, so its secret is a placeholder.
     const stores = { db: copy, ops: createOperationStore({ db: copy, handoffSecret: '-'.repeat(32), now }), coordinates: createCoordinateStore({ db: copy, now }) };
     try {

@@ -547,3 +547,20 @@ test('cancel from the chat succeeds after a claim attempt that was refused', asy
   });
   assert.equal(lateClaim.status, 409);
 });
+
+test('in the running server, a cancel after a restart cancel with a hash reported in between answers already cancelled and writes nothing', async (t) => {
+  const c = await preparedAndRestarted(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
+  assert.match((await cancelText(c.w.h, c.buyer, c.id)).text, NOTHING_SIGNED);
+  assert.equal(recoveryRow(c.w.h, c.id).state, 'terminal');
+  c.db().prepare('INSERT INTO purchase_wallet_reports (operation_id, seq, report_digest, tx_hash, recorded_at) VALUES (?, 1, ?, ?, ?)')
+    .run(c.id, 'd1'.repeat(32), 'e'.repeat(64), at());
+  const beforeRows = databaseRows(c.db());
+  const beforeJournal = JSON.stringify(await c.services().clientJournal.entries());
+  const sessionsBefore = c.w.captured.protocols.length;
+
+  const again = await cancelText(c.w.h, c.buyer, c.id);
+  assert.deepEqual(again, { operationId: c.id, status: 'cancelled', cancelled: true, text: `Already cancelled: ${c.id}.` });
+  assert.equal(databaseRows(c.db()), beforeRows);
+  assert.equal(JSON.stringify(await c.services().clientJournal.entries()), beforeJournal);
+  assert.equal(c.w.captured.protocols.length, sessionsBefore);
+});

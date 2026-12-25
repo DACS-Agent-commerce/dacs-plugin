@@ -10,6 +10,8 @@ import { TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES } from '@kynesyslabs/dacs/wire';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../../public/portal/tp1-identity-record.mjs';
 import { DACS_STORAGE_ANCHOR_CHAIN_IDENTITY, DACS_STORAGE_ANCHOR_KIND, createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
 import { TP1_PIN_REFUSAL_MESSAGE, createTp1Pin, readTp1Transport } from '../../public/portal/embedded-wallet/tp1-pin.mjs';
+import { PURPOSES } from '../../src/wallet/challenges.mjs';
+import { portalAuthChallenge } from '../helpers/portal-auth-challenges.mjs';
 import { startSdkChainFixture } from '../helpers/embedded-wallet-transaction-chain.mjs';
 
 globalThis.window ??= globalThis;
@@ -353,7 +355,7 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
       nothingSignedOrRelayed(world);
 
       world.stop = () => json({ stopped: false });
-      const login = `${new URL(world.origin).host} requests a DACS wallet signature\n\nLogin\n\norigin: ${world.origin}\npurpose: account-login\naddress: ${world.address}`;
+      const login = portalAuthChallenge({ purpose: PURPOSES.LOGIN, origin: world.origin, address: world.address });
       assert.equal((await world.sign(login)).success, true);
       assert.equal(world.count('authority'), 3);
       assert.deepEqual(world.inits.map(({ method }) => method), ['GET', 'GET', 'GET']);

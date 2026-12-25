@@ -58,13 +58,19 @@ export function secondPurchase(s, { tx = s.signTx(paymentContent(s.wallet.addres
   });
 }
 
+async function statusOf(s, hash) {
+  const answer = await s.node.fetch('https://node.test/', { method: 'POST', body: JSON.stringify({ method: 'nodeCall', params: [{ message: 'getTransactionStatus', data: { hash } }] }) });
+  return (await answer.json()).response;
+}
+
 /**
  * The plugin's chain reader over the node double, with a copy reader of `{ db, wallet }` unless `confirmedCopy` names another
  * one or null. The transfer comes from the client's public reader, which has no signed copy, or with `useRealSource` from the
- * client's own purchase source over the world's wallet journal. `reads` replaces single reads.
+ * client's own purchase source over the world's wallet journal. `reads` replaces single reads, and `transactionStatus` the
+ * node's status answer.
  */
 export async function buildChainReader(s, { useRealSource = false, confirmedCopy = createConfirmedCopyReader({ db: s.w.db, wallet: s.wallet.address }),
-  assertCurrent, reads = () => ({}) } = {}) {
+  assertCurrent, reads = () => ({}), transactionStatus = (hash) => statusOf(s, hash) } = {}) {
   const publicReader = createDemosPublicChainReader({ rpcUrl: 'https://node.test/', network: 'testnet', pinnedIdentity: CHAIN, fetchImpl: s.node.fetch });
   let chainReads = { ...publicReader, observePurchaseTransfer: (hash, options) => publicReader.observeTransfer(hash, options) }, close = async () => {};
   if (useRealSource) {
@@ -75,7 +81,7 @@ export async function buildChainReader(s, { useRealSource = false, confirmedCopy
     close = () => sourceCapability.close();
   }
   const reader = createDemosChainReader({ rpcUrl: 'https://node.test/', network: NETWORK, fetchImpl: s.node.fetch,
-    chainReads: { ...chainReads, ...reads(chainReads) }, confirmedCopy, ...(assertCurrent && { assertCurrent }) });
+    chainReads: { ...chainReads, ...reads(chainReads) }, confirmedCopy, transactionStatus, ...(assertCurrent && { assertCurrent }) });
   return { reader, close };
 }
 

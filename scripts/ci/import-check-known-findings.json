@@ -699,14 +699,6 @@
       "plugin": "http-mcp",
       "file": "src/portal/start-intent.mjs",
       "kind": "computed-member-read",
-      "detail": "UNFINISHED[error.code]",
-      "count": 1,
-      "reason": "name of a stage, a member or a cause from a fixed table"
-    },
-    {
-      "plugin": "http-mcp",
-      "file": "src/portal/start-intent.mjs",
-      "kind": "computed-member-read",
       "detail": "req.startBody[field]",
       "count": 1,
       "reason": "signature text of a checked request body, under the member that SIGNATURE_FIELD names"

@@ -42,7 +42,10 @@ function withoutTriggerPaths(source) {
   }).join('\n');
 }
 
-const usesHttpMcp = (source) => /http-mcp|wallet-build/.test(withoutTriggerPaths(source));
+// A cache key only compares the files that its `hashFiles` names. The rest of the key counts, and so does `hashFiles` anywhere else.
+const withoutCacheKeyFiles = (source) => source.replace(/^( +key: [\w.-]*)\$\{\{ hashFiles\([^()\n]*\) \}\}$/gm, '$1');
+
+const usesHttpMcp = (source) => /http-mcp|wallet-build/.test(withoutCacheKeyFiles(withoutTriggerPaths(source)));
 
 function filesUnder(dir) {
   return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
@@ -118,6 +121,34 @@ ${steps}`;
     ['a paths list outside the trigger', workflow({ steps: '      - uses: example/action\n        with:\n          paths:\n            - http-mcp\n' })],
     ['another trigger list', workflow({ trigger: '    branches:\n      - http-mcp\n' })],
   ]) assert.equal(usesHttpMcp(source), true, name);
+});
+
+test('install flag fixture skips a workflow that names http-mcp only among the files of a cache key', () => {
+  const FILES = "${{ hashFiles('scripts/archives.mjs', 'http-mcp/package-lock.json') }}";
+  const workflow = (line, more = '') => `on: push
+jobs:
+  lint:
+    steps:
+      - uses: actions/cache@example
+        with:
+          ${line}
+      - run: npm ci --ignore-scripts
+        working-directory: stdio-mcp
+${more}`;
+  const key = `key: archives-${FILES}`;
+  assert.equal(usesHttpMcp(workflow(key)), false);
+  const step = workflow(key, '      - run: npm ci --ignore-scripts\n        working-directory: http-mcp\n');
+  assert.equal(usesHttpMcp(step), true);
+  assert.deepEqual(missingFlags('workflow.yml', step), [
+    'workflow.yml:8: install requires --omit=optional',
+    'workflow.yml:10: install requires --omit=optional',
+  ]);
+  for (const [name, line] of [
+    ['the text of the key', `key: http-mcp-${FILES}`],
+    ['text after the file list', `key: archives-${FILES}-http-mcp`],
+    ['a cached folder', 'path: http-mcp/node_modules'],
+    ['a file list in another value', `lock: ${FILES}`],
+  ]) assert.equal(usesHttpMcp(workflow(line)), true, name);
 });
 
 test('install flag fixture exempts SDK source setup but still checks the plugin install', () => {
