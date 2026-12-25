@@ -123,6 +123,10 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
     if (result.report) {
       await post('result', { token, ...result.report }, SMALL_REPLY_MAX_BYTES, (json, { status }) => status === 200 && exactly(json, ['recorded', 'count']) && json.recorded === true && Number.isSafeInteger(json.count),
         { 'x-dacs-create-journal': journalCapability }).catch(() => {});
+    } else if (result.outcome === 'refused' && result.code === 'user_rejected') {
+      await post('retire', { token, hash: null, history: [] }, SMALL_REPLY_MAX_BYTES,
+        (json, { status }) => status === 200 && exactly(json, ['retirement']) && plain(json.retirement) && typeof json.retirement.state === 'string',
+        { 'x-dacs-create-journal': journalCapability }).catch(() => {});
     }
     return finish(result.outcome, result.code);
   }

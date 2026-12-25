@@ -1,0 +1,229 @@
+// A fetched Agreement request that is not signed: the page shows the server's state, the way out and no sign button.
+// A wallet decline is reported once to the existing retire route, changes no hold, frees nothing, and stays within the check's limits.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import './helpers/lift-purchase-hold.mjs';
+import { createStage5 } from '../public/portal-intent/create-stage.mjs';
+import { buildIntent } from '../public/portal-intent/intent.mjs';
+import { sameWireProfile } from '../public/portal/seller-session-delegation.mjs';
+import { createDescriptorStore } from '../public/portal/agreement-create-descriptor.mjs';
+import { PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
+import { createFakeIndexedDb } from './helpers/indexeddb-double.mjs';
+import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { now as NOW, purchase } from './helpers/tp1-create-content.mjs';
+
+const { releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
+const { TRIES, chainOver, fetchedPurchase, marks, post, signedTransfer, takesRetired, wait } = await import('./helpers/spent-request.mjs');
+
+const ORIGIN = 'https://portal.example', AGREEMENT = 'cd'.repeat(32), JOURNAL = 'J'.repeat(43);
+const RELAY = { capability: 'R'.repeat(43), expiresAt: '2026-10-27T12:00:00.000Z' };
+const input = purchase(sameWireProfile), intent = await buildIntent(input);
+const PURCHASE = input.view.id, NONCE = 1;
+const WAY_OUT = /any other transaction from this wallet uses up the account number/i;
+const CHECK_AGAIN = /check this page again/i;
+
+const viewOf = (retirement = null) => ({
+  id: PURCHASE,
+  status: 'agreement_pending',
+  termsHash: input.view.termsHash,
+  delivery: { id: 'd'.repeat(22), state: 'claimed', feeCeilingOs: intent.fees.perWriteOs, retirement },
+  evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } },
+  terms: structuredClone(input.view.terms),
+});
+
+function stageWorld(over = {}) {
+  const posts = [], retireCalls = [], idb = createFakeIndexedDb();
+  const requestText = canonicalize({ kind: 'devnet-agreement-storage-create', transaction: { content: { nonce: NONCE } } });
+  const requestHash = sha256Hex(requestText);
+  const delivery = { id: 'd'.repeat(22), state: 'issued', requestHash, feeCeilingOs: intent.fees.perWriteOs, retirement: null };
+  const expiresAt = new Date(NOW + 60_000).toISOString();
+  const served = {
+    challengeId: `chl_${'c'.repeat(16)}`,
+    expiresAt,
+    delivery,
+    message: renderChallengeMessage({
+      origin: ORIGIN, purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, address: intent.wallet, nonce: 'n'.repeat(22),
+      issuedAt: new Date(NOW).toISOString(), expiresAt,
+      binding: { operation: intent.purchase, 'terms-hash': intent.termsHash, 'agreement-hash': AGREEMENT, start: intent.record,
+        delivery: delivery.id, 'request-hash': requestHash, 'delivery-expires': String(intent.expiresAt), account: intent.account },
+    }),
+  };
+  const claimed = {
+    delivery: { id: delivery.id, state: 'claimed', requestHash, kind: 'agreement-create', feeCeilingOs: delivery.feeCeilingOs },
+    request: Buffer.from(requestText).toString('base64'),
+    journalCapability: JOURNAL,
+    relayAccess: { ...RELAY },
+  };
+  const answers = {
+    challenge: () => ({ status: 200, json: served }),
+    claim: () => ({ status: 200, json: claimed }),
+    result: () => ({ status: 200, json: { recorded: true, count: 1 } }),
+    retire: () => ({ status: 200, json: { retirement: { state: 'pending-retirement' } } }),
+    ...over.answers,
+  };
+  const boundedJson = async (url, options) => {
+    const action = url.split('/').at(-1);
+    posts.push({ action, url, headers: options.headers, body: JSON.parse(options.body), rawBody: options.body, deadlineMs: options.deadlineMs });
+    if (action === 'retire') retireCalls.push(posts.at(-1));
+    const { status, json } = await answers[action]();
+    if (options.accept(json, { status }) !== true) throw Object.assign(new Error('bounded_shape'), { code: 'bounded_shape' });
+    return { status, json };
+  };
+  const store = createDescriptorStore({ indexedDB: idb });
+  const descriptors = { read: (id) => store.read(id), commit: (record) => store.commit(record), ...over.descriptors };
+  const session = {
+    bindCreateJournal: () => ({ lane: 'lane', unbind() {} }),
+    setRelayAccess() {},
+    request: async () => over.walletAnswer ?? { success: false, data: null, error: { code: 'user_rejected', message: 'declined' } },
+  };
+  const gate = {
+    checkedClaimContext: () => Object.freeze({ intent, agreementHash: AGREEMENT }),
+    signCreateClaim: async (_given, { submit }) => ({ submitted: await submit('signature') }),
+    expectAgreementCreate() {},
+    coverCreate: (s) => ({ request: (args, opts) => s.request(args, opts) }),
+    openReadbackOnly() { throw new Error('unexpected openReadbackOnly'); },
+  };
+  const viewed = viewOf(over.retirement ?? null);
+  const run = () => createStage5({ descriptors, makeJournal: () => ({}), boundedJson, session, now: () => NOW })({
+    id: PURCHASE, token: 'token', address: intent.wallet, gate, api: async () => viewed, origin: ORIGIN,
+    start: { intent: { id: intent.record, expiresAt: input.start.intent.expiresAt } },
+  });
+  return { posts, retireCalls, run, store, viewed };
+}
+
+async function checkRenderedPage(view, label, expectedState) {
+  const page = portalHarness(view, async () => ({ ok: true, data: {} }), { auto: false, fixture: { id: PURCHASE, terms: input.view.terms, termsHash: input.view.termsHash } });
+  await page.start();
+  const flow = page.document.getElementById('flow');
+  assert.equal(flow.querySelector('button[id="dacs-sign-agreement"]'), null, `${label}: no sign button`);
+  assert.ok(flow.querySelector('button[id="dacs-recheck"]'), `${label}: re-check button present`);
+  assert.ok(flow.text.includes(view.status), `${label}: shows server status`);
+  assert.ok(flow.text.includes(expectedState), `${label}: shows ${expectedState}`);
+  assert.match(flow.text, WAY_OUT, `${label}: explains nonce way out`);
+  assert.match(flow.text, CHECK_AGAIN, `${label}: tells buyer to check again`);
+  page.destroy();
+}
+
+test('four ways a fetched request is not signed show the server state, the way out and no sign button', async () => {
+  // 1. Claim answer lost.
+  const lost = stageWorld({ answers: { claim: () => { throw new Error('network'); } } });
+  const rLost = await lost.run();
+  assert.deepEqual([rLost.outcome, rLost.code, lost.retireCalls.length], ['readback_only', 'claim_answer_missing', 0]);
+  await checkRenderedPage(rLost.view, 'claim answer lost', 'claimed');
+
+  // 2. Page reloaded between claim and signature (fresh page view, and Start finds the saved claim).
+  await checkRenderedPage(viewOf(null), 'reloaded page', 'claimed');
+  const savedClaim = stageWorld({ descriptors: { read: async () => ({ operationId: PURCHASE }) } });
+  const rReload = await savedClaim.run();
+  assert.deepEqual([rReload.outcome, rReload.code, savedClaim.retireCalls.length], ['readback_only', 'claim_already_made', 0]);
+  await checkRenderedPage(rReload.view, 'reload with saved claim', 'claimed');
+
+  // 3. Saving in the browser fails.
+  const commitFail = stageWorld({ descriptors: { commit: async () => { throw new Error('quota'); } } });
+  const rCommit = await commitFail.run();
+  assert.deepEqual([rCommit.outcome, rCommit.code, commitFail.retireCalls.length], ['readback_only', 'descriptor_commit_failed', 0]);
+  await checkRenderedPage(rCommit.view, 'descriptor commit failed', 'claimed');
+
+  // 4. Buyer declines in the wallet: reported once to retire, and a lost report changes nothing for the buyer.
+  const declined = stageWorld({ retirement: 'pending-retirement' });
+  const rDeclined = await declined.run();
+  assert.deepEqual([rDeclined.outcome, rDeclined.code], ['refused', 'user_rejected']);
+  assert.equal(declined.retireCalls.length, 1);
+  assert.equal(declined.retireCalls[0].rawBody, canonicalize({ token: 'token', hash: null, history: [] }));
+  assert.equal(declined.retireCalls[0].headers['x-dacs-create-journal'], JOURNAL);
+  assert.equal(declined.posts.filter((p) => p.action === 'result').length, 0);
+  await checkRenderedPage(rDeclined.view, 'wallet decline', 'pending-retirement');
+
+  const lostReport = stageWorld({ retirement: null, answers: { retire: () => { throw new Error('network'); } } });
+  const rLostReport = await lostReport.run();
+  assert.deepEqual([rLostReport.outcome, rLostReport.code, lostReport.retireCalls.length], ['refused', 'user_rejected', 1]);
+  await checkRenderedPage(rLostReport.view, 'lost decline report', 'claimed');
+});
+
+async function retirePost(w, purchase, { token = purchase.token, capability = purchase.claim.journalCapability, body = { hash: null, history: [] } } = {}) {
+  const response = await fetch(`${w.h.origin}/portal/api/purchase/${purchase.operationId}/agreement-create/retire`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-dacs-create-journal': capability },
+    body: canonicalize({ token, ...body }),
+  });
+  return { http: response.status, ...await response.json() };
+}
+
+test('decline report over real routes: twice, late, another purchase, another account, and the way out with both clients', async (t) => {
+  await t.test('decline report twice stays pending, holds the wallet, and reads the chain at most within its limits', async (t2) => {
+    const w = await releaseWorld(t2, { settings: { intentApproval: 'on' } }), chain = chainOver(w);
+    const buyer = await w.linkBuyer(), fetched = await fetchedPurchase(w, buyer);
+    const first = await retirePost(w, fetched);
+    assert.deepEqual([first.http, first.retirement], [200, { state: 'pending-retirement' }]);
+    assert.equal(w.stored(buyer, fetched).status, 'agreement_pending');
+    assert.equal(w.delivered(fetched).state, 'claimed');
+    assert.equal((await post(w, fetched, 'view')).delivery.retirement, 'pending-retirement');
+    const readsAfterFirst = chain.reads.length;
+    const eventsAfterFirst = marks(w, fetched);
+    assert.equal(eventsAfterFirst.length, 1);
+    assert.equal(eventsAfterFirst[0].state, 'pending');
+    assert.equal(eventsAfterFirst[0].hash, null);
+
+    // Second report right away: no duplicate event, no second chain read.
+    const second = await retirePost(w, fetched);
+    assert.deepEqual([second.http, second.retirement], [200, { state: 'pending-retirement' }]);
+    assert.equal(chain.reads.length, readsAfterFirst, 'second call stayed inside backoff window');
+    assert.deepEqual(marks(w, fetched), eventsAfterFirst, 'no duplicate pending event');
+    assert.equal(w.stored(buyer, fetched).status, 'agreement_pending');
+  });
+
+  await t.test('decline report late, for another purchase, or from another account changes nothing', async (t2) => {
+    const w = await releaseWorld(t2, { settings: { intentApproval: 'on' } });
+    const buyerA = await w.linkBuyer(), buyerB = await w.linkBuyer(), buyerC = await w.linkBuyer();
+    const first = await fetchedPurchase(w, buyerA);
+    const other = await fetchedPurchase(w, buyerC);
+    const foreign = await fetchedPurchase(w, buyerB);
+
+    // Wrong purchase capability or wrong account token.
+    assert.equal((await retirePost(w, first, { capability: other.claim.journalCapability })).http, 404);
+    assert.equal((await retirePost(w, first, { token: other.token })).http, 404);
+    assert.equal((await retirePost(w, first, { token: foreign.token, capability: foreign.claim.journalCapability })).http, 404);
+    assert.equal((await retirePost(w, first, { token: foreign.token })).http, 404);
+    assert.deepEqual(marks(w, first), []);
+
+    // Late report after a result is stored.
+    const hash = 'ab'.repeat(32);
+    const rec = await fetch(`${w.h.origin}/portal/api/purchase/${first.operationId}/agreement-create/result`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dacs-create-journal': first.claim.journalCapability },
+      body: canonicalize({ token: first.token, hash, nonce: first.planned, state: 'submitted' }),
+    });
+    assert.equal(rec.status, 200);
+    const late = await retirePost(w, first);
+    assert.deepEqual([late.http, late.error], [409, 'readback_only']);
+    assert.deepEqual(marks(w, first), []);
+  });
+
+  for (const [label, options, expectedRelease] of [
+    ['stand-in client that accepts retired', { base: takesRetired }, 'free'],
+    ['installed client as it is', {}, 'fetched-not-freed'],
+  ]) {
+    await t.test(`way out after decline report with ${label}`, async (t2) => {
+      const w = await releaseWorld(t2, { settings: { intentApproval: 'on' }, ...options }), chain = chainOver(w);
+      const buyer = await w.linkBuyer(), fetched = await fetchedPurchase(w, buyer);
+      assert.equal((await retirePost(w, fetched)).retirement.state, 'pending-retirement');
+      assert.equal(w.stored(buyer, fetched).status, 'agreement_pending');
+
+      // Another transaction uses up the nonce, then check again.
+      chain.include(signedTransfer(buyer.user.wallet, fetched.planned));
+      wait(w);
+      const ended = await TRIES['a No'](w, buyer, fetched);
+      assert.equal(ended.status, 'cancelled');
+      assert.deepEqual(ended.walletRelease, { state: expectedRelease, purchaseId: fetched.operationId });
+      assert.equal(w.h.app.services.switchOn.delivery.forOperation(fetched.operationId).retirement, 'retired');
+      if (expectedRelease === 'free') {
+        assert.equal((await fetched.plan()).stage, 'denied-unsigned');
+        const next = await strandedAgreement(w, buyer, { read: null });
+        assert.equal((await next.plan()).stage, 'handoff-issued');
+      } else {
+        assert.equal((await fetched.plan()).stage, 'handoff-issued');
+      }
+    });
+  }
+});
