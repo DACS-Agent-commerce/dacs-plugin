@@ -152,7 +152,13 @@ test('the buyer guide names the one way to continue a purchase, and says that it
     'No view offers to continue a purchase, so `next` is always `none` and `retry` never names a continuation.',
     '`dacs_buy` with its `purchaseId` alone reads a payment that may be out on the network again and pays nothing for it.',
     'it continues no purchase. Only a `dacs_buy` with its `purchaseId` alone does that.',
+    '| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`), or `purchaseId` alone to continue one purchase;',
+    'To continue one purchase, give `dacs_buy` its `purchaseId` alone, with no other field.',
+    'A held purchase is not continued before the time that its message names.',
+    'No tool cancels a purchase on request.',
   ]) assert.ok(text.includes(sentence), sentence);
+  // The guide keeps the paragraph next to the table of the tools.
+  assert.match(sectionBody(read(GUIDE), 'Tools') ?? '', /\n\nTo continue one purchase, give `dacs_buy` its `purchaseId` alone/);
 });
 
 test('buyer guide SDK and wallet library versions match package.json', () => {
@@ -313,7 +319,7 @@ test('buyer guide states the seller receipt range rule, single Start reservation
   const receiptBullet = bullets.get('The seller receipt before Pay.');
   assert.equal(
     receiptBullet,
-    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call never starts it.",
+    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call for the Listing never starts it. One with the `purchaseId` alone can, only on the server that started the purchase and only if Pay was not asked for before (see [Tools](#tools)).",
   );
 
   assert.doesNotMatch(guide, /\bbuyerMandateCapOs\b/);
