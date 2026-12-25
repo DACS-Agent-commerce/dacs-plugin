@@ -608,6 +608,33 @@ test("after the lift the page's automatic recheck makes no start, no approval an
   }
 });
 
+test("the page's recheck of a paid purchase asks no seller but the saved one and never asks for a payment", async (t) => {
+  const world = await sellerComposition(t, { automaticRecheck: true }), order = await world.order(await world.buyer());
+  await world.handedOff(order);
+  const hash = await world.pay(order, 'included');
+  // The payment is in a block, and the seller could not be asked for its evidence yet.
+  world.resolve = () => undefined;
+  await world.facade.reportWalletResult({ ...order.args, txHash: hash });
+  world.resolve = null;
+  // The directory now names another endpoint for the same Listing.
+  const { listing } = world;
+  world.sale = () => world.saleOf({ listing: { ...listing, seller: { ...listing.seller, publicEndpoint: OTHER_ORIGIN } } });
+  const rows = (table) => world.db.prepare(`SELECT * FROM ${table}`).all();
+  const paid = () => { const { payloadHash, reportedTxHash, handoffs } = world.coordinates.get(order.id); return { payloadHash, reportedTxHash, handoffs, approvals: rows('approvals'), challenges: rows('challenges'), relays: rows('relay_capabilities'), transfers: [...world.transfers.keys()] }; };
+  const before = paid(), recheck = () => world.facade.verifyDeal({ accountId: order.buyer.accountId, operationId: order.id, attachOnly: true });
+  assert.deepEqual([before.reportedTxHash, before.handoffs, before.transfers], [hash, 1, [hash]]);
+  for (const session of ['open', 'opened again']) {
+    if (session === 'opened again') await world.reopen(order.buyer);
+    world.forget();
+    const answers = [await recheck(), await recheck(), ...await Promise.all([recheck(), recheck()])];
+    assert.deepEqual(answers.map(({ operation }) => operation.status), Array(4).fill('settled_verified'), session);
+    assert.deepEqual([world.effects().entered, world.queries, world.forbidden], [Array(4).fill('verifyDeal'), [], []], `${session}: no other step and no reading of the Listing`);
+    assert.ok(world.sends.length > 0, `${session}: the seller is asked`);
+    for (const { origin, parsed } of world.sends) assert.deepEqual([origin, parsed.body.route], [SELLER_ORIGIN, '/dacs/v1/payments'], session);
+    assert.deepEqual(paid(), before, `${session}: no approval, payload, hand-out or transfer more`);
+  }
+});
+
 test('delegated seller commands never request a buyer session signer', async (t) => {
   const world = await sellerComposition(t);
   const BEGIN = '/dacs/v1/sessions/begin';

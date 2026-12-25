@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { request } from 'node:http';
 import { startHarness } from './helpers/harness.mjs';
 import { switchOnHarness } from './helpers/switch-on-world.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
+import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 
 const path = '/portal/api/stop-state';
@@ -42,7 +44,8 @@ test('the portal checks its stop file on every request and limits each origin cl
   assert.deepEqual(await post('127.0.0.2'), [429, 'rate_limited']);
   assert.equal((await post('127.0.0.3'))[0], 200);
   for (const stopped of [null, () => { throw Error(); }, async () => { throw Error(); }, async () => 'false']) {
-    const app = await startHarness({ appOptions: { routerFactories: { portal: (args) => createPortalRouter({ ...args, stopped }) } } });
+    const routerFactories = { portal: (args) => createPortalRouter({ ...args, stopped }), agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter };
+    const app = await startHarness({ appOptions: { routerFactories } });
     t.after(() => app.close());
     assert.deepEqual(await (await fetch(app.origin + path, { method: 'POST' })).json(), { stopped: true });
   }

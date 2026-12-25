@@ -94,7 +94,7 @@ const failing = () => { throw new TypeError('fetch failed'); };
 // Each row is a restart with another answer of the node; `after` rows change it once the server is up.
 const UNCHANGED = [
   ['the node does not know the payment', (node) => { node.status = { state: 'not_found' }; node.tx = null; }],
-  ['the payment is still pending', (node) => { node.status = { state: 'pending' }; node.tx.status = 'pending'; }],
+  ['the payment is still pending', (node) => { node.status = { state: 'pending' }; node.tx.status = 'pending'; }, undefined, 'awaiting_inclusion'],
   ['the payment went to another payee', (node) => { Object.assign(node.tx.content, { to: OTHER, data: ['native', { nativeOperation: 'send', args: [OTHER, '2500000000'] }] }); }],
   ['the payment has another amount', (node) => { node.tx.content.amount = node.tx.content.data[1].args[1] = '2500000001'; }],
   ['the transaction failed while its status says included', (node) => { node.tx.status = 'failed'; }],
@@ -107,11 +107,13 @@ const UNCHANGED = [
 test('any other answer after a restart leaves the purchase as it was, held, with nothing sent and nothing delivered', async (t) => {
   const p = await paidPurchase(t), { chainIdentity } = p.node, rows = outsideRecovery(p.w.h), journal = await p.services().clientJournal.entries();
   const reset = () => Object.assign(p.node, includedAnswers(p.signed), { chainIdentity, mode: 'answer', during: undefined });
-  for (const [name, change, after] of UNCHANGED) {
+  for (const [name, change, after, expected] of UNCHANGED) {
     await t.test(name, async () => {
       reset();
       if (!after) change(p.node);
-      assert.notEqual(await p.restart(after && (() => change(p.node))), 'verified');
+      const outcome = await p.restart(after && (() => change(p.node)));
+      if (expected) assert.equal(outcome, expected);
+      else assert.notEqual(outcome, 'verified');
       await untouched(p, rows, journal);
     });
   }
