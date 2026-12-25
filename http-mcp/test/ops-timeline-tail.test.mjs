@@ -34,7 +34,7 @@ function tempDir(t) {
   return dir;
 }
 
-test('tail read returns only the newest part of a long log, stays bounded, and marks purchases as cut off', (t) => {
+test('non-purchase lines do not count toward the limit and reads use bounded chunks', (t) => {
   const dir = tempDir(t);
   const logPath = join(dir, 'server.log');
   assert.equal(typeof timeline.MAX_TIMELINE_LOG_BYTES, 'number');
@@ -49,11 +49,10 @@ test('tail read returns only the newest part of a long log, stays bounded, and m
   writeFileSync(logPath, content);
 
   const originalReadSync = fs.readSync;
-  let bytesRead = 0;
-  fs.readSync = (...args) => {
-    const n = originalReadSync(...args);
-    bytesRead += n;
-    return n;
+  let maxChunk = 0;
+  fs.readSync = (fd, buffer, offset, length, position) => {
+    maxChunk = Math.max(maxChunk, length);
+    return originalReadSync(fd, buffer, offset, length, position);
   };
   syncBuiltinESMExports();
   let tail;
@@ -63,18 +62,44 @@ test('tail read returns only the newest part of a long log, stays bounded, and m
     fs.readSync = originalReadSync;
     syncBuiltinESMExports();
   }
-  assert.ok(bytesRead <= timeline.MAX_TIMELINE_LOG_BYTES, `read ${bytesRead} bytes`);
-  assert.equal(tail.truncated, true);
-  const parsed = timeline.purchaseTimeline(tail.text, { truncated: tail.truncated });
-  assert.equal(parsed.has('pur_old'), false);
+  assert.ok(maxChunk <= 64 * 1024, `read chunk was ${maxChunk} bytes`);
+  assert.equal(tail.truncated, false);
+  const parsed = timeline.purchaseTimeline(tail.text, { truncated: tail.truncated, cutPurchases: tail.cutPurchases });
+  assert.equal(parsed.has('pur_old'), true);
   assert.equal(parsed.has('pur_new'), true);
-  assert.equal(parsed.truncated, true);
-  assert.equal(parsed.get('pur_new').truncated, true);
+  assert.equal(parsed.truncated, undefined);
 
   const cliOutput = execFileSync(process.execPath, ['scripts/purchase-timeline.mjs', logPath], { encoding: 'utf8' });
-  assert.equal(cliOutput.includes('pur_old'), false);
+  assert.ok(cliOutput.includes('pur_old'));
   assert.ok(cliOutput.includes('pur_new'));
-  assert.match(cliOutput, /pur_new \(cut off: earlier lines omitted\)/);
+  assert.equal(cliOutput.includes('older purchase lines were not read'), false);
+  assert.equal(cliOutput.includes('cut off: earlier lines omitted'), false);
+});
+
+test('when purchase lines exceed the limit, the first line says so and only cut purchases are labelled', (t) => {
+  const dir = tempDir(t);
+  const logPath = join(dir, 'purchases.log');
+  const oldOnly = `${stepLine('pur_old', 1770000000000, { step: 'sign' })}\n`;
+  const midFirst = `${stepLine('pur_mid', 1770000001000, { step: 'sign' })}\n`;
+  const midSecond = `${stepLine('pur_mid', 1770000002000, { step: 'broadcast' })}\n`;
+  const whole = `${stepLine('pur_whole', 1770000003000, { step: 'stage-change', stage: 'completed' })}\n`;
+  writeFileSync(logPath, oldOnly + midFirst + midSecond + whole);
+  const maxBytes = midSecond.length + whole.length;
+  const tail = timeline.readLogTail(logPath, { maxBytes });
+  assert.equal(tail.truncated, true);
+  assert.ok(Buffer.byteLength(tail.text, 'utf8') <= maxBytes);
+  const parsed = timeline.purchaseTimeline(tail.text, tail);
+  assert.equal(parsed.has('pur_old'), false);
+  assert.equal(parsed.has('pur_mid'), true);
+  assert.equal(parsed.has('pur_whole'), true);
+  assert.equal(parsed.truncated, true);
+  assert.equal(parsed.get('pur_mid').truncated, true);
+  assert.equal(parsed.get('pur_whole').truncated, undefined);
+
+  const formatted = timeline.formatTimeline(tail.text, tail);
+  assert.equal(formatted.split('\n')[0], 'older purchase lines were not read');
+  assert.match(formatted, /pur_mid \(cut off: earlier lines omitted\)/);
+  assert.equal(formatted.includes('pur_whole (cut off: earlier lines omitted)'), false);
 });
 
 test('a cut line, a single oversized line, and an empty file yield no wrong purchase', (t) => {
@@ -91,7 +116,7 @@ test('a cut line, a single oversized line, and an empty file yield no wrong purc
   writeFileSync(singlePath, JSON.stringify({ event: 'http', pad: 'y'.repeat(500) }));
   const singleTail = timeline.readLogTail(singlePath, { maxBytes: 120 });
   assert.deepEqual(singleTail, { text: '', truncated: true });
-  assert.match(timeline.formatTimeline(singleTail.text, { truncated: singleTail.truncated }), /cut off: earlier lines omitted/);
+  assert.equal(timeline.formatTimeline(singleTail.text, singleTail), 'older purchase lines were not read');
 
   const cutMidPath = join(dir, 'cut-mid.log');
   const innerStep = JSON.stringify({ event: 'purchase_step', purchaseId: 'pur_fragment', timestampMs: 1770000001000, step: 'sign', phase: 'complete' });
@@ -99,13 +124,13 @@ test('a cut line, a single oversized line, and an empty file yield no wrong purc
   const halfEnd = stepLine('pur_half', 1770000003000).slice(0, 60);
   writeFileSync(cutMidPath, `,"steps":[${innerStep}\n${wholeSummary}\n${halfEnd}`);
   const midTail = timeline.readLogTail(cutMidPath, { maxBytes: 4096 });
-  const parsed = timeline.purchaseTimeline(midTail.text, { truncated: midTail.truncated });
+  const parsed = timeline.purchaseTimeline(midTail.text, midTail);
   assert.equal(parsed.has('pur_fragment'), false);
   assert.equal(parsed.has('pur_half'), false);
   assert.equal(parsed.has('pur_good'), true);
 });
 
-test('a log truncated at the tail boundary drops its partial first line and marks surviving purchases cut off', (t) => {
+test('a log over the purchase limit drops older purchases and prints a notice without labelling uncut purchases', (t) => {
   const dir = tempDir(t);
   const logPath = join(dir, 'tail-cut.log');
   const first = `${summaryLine('pur_cut', 1770000001000, [
@@ -117,11 +142,14 @@ test('a log truncated at the tail boundary drops its partial first line and mark
   const maxBytes = second.length + 120;
   const tail = timeline.readLogTail(logPath, { maxBytes });
   assert.equal(tail.truncated, true);
-  const parsed = timeline.purchaseTimeline(tail.text, { truncated: tail.truncated });
+  const parsed = timeline.purchaseTimeline(tail.text, tail);
   assert.equal(parsed.has('pur_cut'), false);
   assert.equal(parsed.has('pur_kept'), true);
   assert.equal(parsed.truncated, true);
-  assert.match(timeline.formatTimeline(tail.text, { truncated: tail.truncated }), /pur_kept \(cut off: earlier lines omitted\)/);
+  assert.equal(parsed.get('pur_kept').truncated, undefined);
+  const formatted = timeline.formatTimeline(tail.text, tail);
+  assert.equal(formatted.split('\n')[0], 'older purchase lines were not read');
+  assert.equal(formatted.includes('pur_kept (cut off: earlier lines omitted)'), false);
 });
 
 test('concurrent append, file replacement, and in-place truncation never produce a mixed or wrong purchase', (t) => {

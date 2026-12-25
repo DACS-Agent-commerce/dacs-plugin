@@ -1,10 +1,25 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 
 export const MAX_TIMELINE_LOG_BYTES = 4 * 1024 * 1024;
+const CHUNK_BYTES = 64 * 1024;
+const MAX_CUT_IDS = 1024;
+const OLDER_OMITTED_LINE = 'older purchase lines were not read';
 const CUT_OFF_LABEL = '(cut off: earlier lines omitted)';
 
-// Reads at most maxBytes from the end of one opened file descriptor so
-// concurrent appends or path replacements never mix bytes from two files.
+const valid = (event) => Number.isSafeInteger(event?.timestampMs) && typeof event.purchaseId === 'string';
+
+function parsePurchaseLine(line) {
+  const at = line.indexOf('{');
+  if (at < 0 || (at > 0 && /[,[{]/.test(line.slice(0, at).trimEnd().at(-1) ?? ''))) return null;
+  let entry;
+  try { entry = JSON.parse(line.slice(at)); } catch { return null; /* mixed server logs */ }
+  if (entry?.event === 'purchase_step' && valid(entry)) return entry;
+  if (entry?.event === 'purchase_timeline' && typeof entry.purchaseId === 'string' && Array.isArray(entry.steps)) return entry;
+  return null;
+}
+
+// Reads one opened file descriptor in bounded chunks, keeping only the newest
+// purchase lines that fit within maxBytes so non-purchase traffic never hides purchases.
 export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('maxBytes must be a positive safe integer');
   const fd = openSync(path, 'r');
@@ -12,22 +27,52 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
     const before = fstatSync(fd);
     if (!before.isFile()) throw new Error('log path is not a regular file');
     if (before.size === 0) return { text: '', truncated: false };
-    const truncated = before.size > maxBytes, start = truncated ? before.size - maxBytes : 0;
-    const buffer = Buffer.allocUnsafe(before.size - start);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const read = readSync(fd, buffer, offset, buffer.length - offset, start + offset);
+    const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, maxBytes));
+    const kept = [], cutPurchases = new Set();
+    let carry = Buffer.alloc(0), skipLong = false, keptBytes = 0, truncated = false, pos = 0;
+    const markCut = (id) => { truncated = true; if (cutPurchases.size < MAX_CUT_IDS) cutPurchases.add(id); };
+    const handleLine = (buf) => {
+      const line = buf.toString('utf8');
+      const entry = parsePurchaseLine(line);
+      if (!entry) return;
+      if (buf.length > maxBytes) { markCut(entry.purchaseId); return; }
+      while (kept.length && keptBytes + 1 + buf.length > maxBytes) {
+        const old = kept.shift();
+        keptBytes = kept.length ? keptBytes - old.bytes - 1 : 0;
+        markCut(old.id);
+      }
+      keptBytes += (kept.length ? 1 : 0) + buf.length;
+      kept.push({ id: entry.purchaseId, line, bytes: buf.length });
+    };
+    const pushPart = (part, ended) => {
+      if (skipLong) { if (ended) skipLong = false; return; }
+      if (carry.length + part.length > maxBytes) {
+        carry = Buffer.alloc(0);
+        skipLong = !ended;
+        truncated = true;
+        return;
+      }
+      if (ended) { handleLine(carry.length ? Buffer.concat([carry, part]) : part); carry = Buffer.alloc(0); }
+      else if (part.length) carry = carry.length ? Buffer.concat([carry, part]) : Buffer.from(part);
+    };
+    while (pos < before.size) {
+      const read = readSync(fd, chunk, 0, Math.min(chunk.length, before.size - pos), pos);
       if (read === 0) break;
-      offset += read;
+      pos += read;
+      let start = 0;
+      while (start < read) {
+        const nl = chunk.indexOf(0x0a, start);
+        if (nl === -1 || nl >= read) { pushPart(chunk.subarray(start, read), false); break; }
+        pushPart(chunk.subarray(start, nl), true);
+        start = nl + 1;
+      }
     }
     const after = fstatSync(fd);
-    if (after.size < before.size || offset < buffer.length) throw new Error('log file changed while reading');
-    let slice = buffer.subarray(0, offset);
-    if (truncated) {
-      const newline = slice.indexOf(0x0a);
-      slice = newline === -1 ? Buffer.alloc(0) : slice.subarray(newline + 1);
-    }
-    return { text: slice.toString('utf8'), truncated };
+    if (after.size < before.size || pos < before.size) throw new Error('log file changed while reading');
+    if (!skipLong && carry.length) handleLine(carry);
+    const result = { text: kept.map((item) => item.line).join('\n'), truncated };
+    if (truncated && cutPurchases.size) Object.defineProperty(result, 'cutPurchases', { value: cutPurchases });
+    return result;
   } finally {
     closeSync(fd);
   }
@@ -38,17 +83,14 @@ export function readLogTail(path, { maxBytes = MAX_TIMELINE_LOG_BYTES } = {}) {
 // debug it also writes every step as its own `purchase_step` line. For each
 // purchase the per-step lines are used when the log has any, otherwise the
 // steps from its timeline lines, so no step is counted twice.
-export function purchaseTimeline(log, { truncated = false } = {}) {
+export function purchaseTimeline(log, { truncated = false, cutPurchases } = {}) {
   const steps=new Map(),summaries=new Map();
   const add=(map,event)=>{const rows=map.get(event.purchaseId) ?? [];rows.push(event);map.set(event.purchaseId,rows);};
-  const valid=(event)=>Number.isSafeInteger(event?.timestampMs)&&typeof event.purchaseId==='string';
   for(const line of log.split('\n')) {
-    const at = line.indexOf('{');
-    if (at < 0 || (at > 0 && /[,[{]/.test(line.slice(0, at).trimEnd().at(-1) ?? ''))) continue;
-    let entry;
-    try { entry=JSON.parse(line.slice(at)); } catch { continue; /* mixed server logs */ }
-    if(entry?.event==='purchase_step'&&valid(entry))add(steps,entry);
-    else if(entry?.event==='purchase_timeline'&&typeof entry.purchaseId==='string'&&Array.isArray(entry.steps)) {
+    const entry = parsePurchaseLine(line);
+    if (!entry) continue;
+    if(entry.event==='purchase_step')add(steps,entry);
+    else {
       for(const step of entry.steps){const event={...step,event:'purchase_step',purchaseId:entry.purchaseId,jobId:entry.jobId ?? null};if(valid(event))add(summaries,event);}
     }
   }
@@ -60,15 +102,16 @@ export function purchaseTimeline(log, { truncated = false } = {}) {
       const previous=rows.at(-1),previousAt=previous?(previous.lastTimestampMs ?? previous.timestampMs):0;
       rows.push({...event,gapMs:previous?Math.max(0,event.timestampMs-(event.durationMs ?? 0)-previousAt):0});
     }
-    if (truncated) Object.defineProperty(rows, 'truncated', { value: true });
+    if (cutPurchases?.has(id)) Object.defineProperty(rows, 'truncated', { value: true });
     purchases.set(id,rows);
   }
   return purchases;
 }
 
-export function formatTimeline(log, { truncated = false } = {}) {
-  const purchases = purchaseTimeline(log, { truncated });
-  if (truncated && purchases.size === 0) return CUT_OFF_LABEL;
-  const heading = (id) => truncated ? `${id} ${CUT_OFF_LABEL}` : id;
-  return [...purchases].map(([id,events])=>[heading(id),'  elapsed ms | duration ms | gap ms | step',...events.map(event=>`  ${String(event.timestampMs-events[0].timestampMs).padStart(10)} | ${String(event.durationMs ?? '—').padStart(11)} | ${String(event.gapMs).padStart(6)} | ${event.artifactKind ? `${event.artifactKind} ` : ''}${event.step} ${event.phase}${event.action ? ` ${event.action}` : ''}${event.stage ? ` ${event.stage}` : ''}${event.hash ? ` ${event.hash.slice(0,12)}` : ''}${event.count>1 ? ` x${event.count} over ${event.lastTimestampMs-event.timestampMs} ms` : ''}`)].join('\n')).join('\n\n');
+export function formatTimeline(log, { truncated = false, cutPurchases } = {}) {
+  const purchases = purchaseTimeline(log, { truncated, cutPurchases });
+  if (truncated && purchases.size === 0) return OLDER_OMITTED_LINE;
+  const heading = (id, events) => events.truncated ? `${id} ${CUT_OFF_LABEL}` : id;
+  const body = [...purchases].map(([id,events])=>[heading(id, events),'  elapsed ms | duration ms | gap ms | step',...events.map(event=>`  ${String(event.timestampMs-events[0].timestampMs).padStart(10)} | ${String(event.durationMs ?? '—').padStart(11)} | ${String(event.gapMs).padStart(6)} | ${event.artifactKind ? `${event.artifactKind} ` : ''}${event.step} ${event.phase}${event.action ? ` ${event.action}` : ''}${event.stage ? ` ${event.stage}` : ''}${event.hash ? ` ${event.hash.slice(0,12)}` : ''}${event.count>1 ? ` x${event.count} over ${event.lastTimestampMs-event.timestampMs} ms` : ''}`)].join('\n')).join('\n\n');
+  return truncated ? `${OLDER_OMITTED_LINE}\n${body}` : body;
 }
