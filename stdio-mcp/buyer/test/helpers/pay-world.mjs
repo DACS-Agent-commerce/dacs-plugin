@@ -315,7 +315,9 @@ export async function createPayWorld(t, {
     withEffectHistory: (id, stage, work) => withCheckedOperationHistory({ journal: durableJournal, lane: laneKey, operationId: id }, work),
     passiveVerification: (id, stage) => verifyDealPassive({ service: rawService ?? service, accountId: built.accountId, operationId: id, stage }),
   };
-  const settlementEvidence = createSettlementEvidence({ readers: reconcilePorts, journal, ledger });
+  // The reconciliation has the same journal. What it saves of the approvals itself is traced as `readJournal.updateApprovals`.
+  const readJournal = Object.freeze({ ...journal, ...traced('readJournal', { updateApprovals: journal.updateApprovals }) });
+  const settlementEvidence = createSettlementEvidence({ readers: reconcilePorts, journal: readJournal, ledger });
   const savedPurchases = traced('savedPurchases', opened.savedPurchases);
   const lane = traced('lane', createReservationLane({
     ledger, journal, clock: day, stopCheck: () => stopReason !== null,
@@ -329,7 +331,7 @@ export async function createPayWorld(t, {
   }));
   const walletIdentity = { ...record, address };
   rawReconciliation = createReconciliation({
-    journal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads,
+    journal: readJournal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads,
     // The read of a sent payment is counted as a call of the service. The other calls of a release are not.
     service: Object.freeze({ ...rawService ?? service, protocolRecheck: request => service.protocolRecheck(request) }),
     walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,

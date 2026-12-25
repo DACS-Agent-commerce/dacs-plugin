@@ -1,4 +1,4 @@
-// Every approval of a purchase is closed when Pay sees its end (33w-23 and the closing half of 33w-14).
+// Every approval of a purchase is closed at its end: by Pay when it ended unpaid, by the read that settles it when it is paid (33w-23 and the closing half of 33w-14).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createOpenTemplate, openOf } from '../helpers/open-approvals.mjs';
@@ -18,10 +18,20 @@ const getOpen = () => openTemplate ??= createOpenTemplate();
 
 const recordedOf = (world, owner, id) => { const { approvals, useIntents } = world.journal.approvalView(owner); return structuredClone({ approvals: approvals[id] ?? {}, slots: useIntents[id] ?? {} }); };
 const viewOf = (world, id) => world.journal.withLock(owner => recordedOf(world, owner, id));
-/** Remember what was recorded at the first close and when the amounts are read back, and which approvals were closed. */
+/** Remember what was recorded at the first close and when the amounts are read back, and which approvals were closed, by Pay or by that read. */
 function watch(world, id) {
-  const seen = { before: null, atRun: null, closes: [] };
-  world.on('guard.closeBinding', (run, owner, input) => { seen.before ??= recordedOf(world, owner, id); seen.closes.push(input.approval); return seen.fail?.(input) ?? run(); });
+  const seen = { before: null, atRun: null, paymentAtClose: null, closes: [] };
+  const close = (owner, approval, run) => {
+    seen.before ??= recordedOf(world, owner, id);
+    seen.paymentAtClose ??= world.journal.liveView().entries[id].payment;
+    seen.closes.push(approval);
+    return seen.fail?.({ approval }) ?? run();
+  };
+  world.on('guard.closeBinding', (run, owner, { approval }) => close(owner, approval, run));
+  world.on('readJournal.updateApprovals', (run, owner, change) => {
+    const view = world.journal.approvalView(owner), left = openOf(change(view).approvals[id]), closing = openOf(view.approvals[id]).find(approval => !left.includes(approval));
+    return closing ? close(owner, closing === 'R' ? 'R' : Number(closing), run) : run();
+  });
   world.on('reconciliation.run', (run, owner) => { seen.atRun ??= recordedOf(world, owner, id).approvals; return run(); });
   return seen;
 }
@@ -61,7 +71,9 @@ for (const [name, { opts, prepare, status, cause, bound = false }] of Object.ent
     const { approvals, slots } = await viewOf(world, id);
     assert.deepEqual(openOf(approvals), [], 'no approval is open after the end');
     assert.deepEqual(Object.keys(approvals), bound ? ['1', '2', 'R'] : ['1', 'R']);
-    if (seen.atRun) assert.deepEqual(openOf(seen.atRun), [], 'the approvals are closed before the amounts are read back');
+    const isPaid = status === 'settled_verified';
+    if (seen.atRun) assert.deepEqual(openOf(seen.atRun), isPaid ? ['1', '2', 'R'] : [], 'an unpaid end is closed before its amounts are read back, a paid one by that read');
+    if (isPaid) assert.equal(seen.paymentAtClose, 'done', 'the payment is settled before the first close');
     for (const [slot, intent] of Object.entries(slots)) {
       assert.deepEqual([intent.closed, intent.request, intent.material, intent.originalRequest], [true, undefined, undefined, undefined], slot);
       assert.match(intent.requestHash, /^[0-9a-f]{64}$/, slot);
@@ -69,7 +81,7 @@ for (const [name, { opts, prepare, status, cause, bound = false }] of Object.ent
     for (const [approval, { binding, bindingHash }] of Object.entries(start.approvals)) {
       assert.deepEqual([approvals[approval].binding, approvals[approval].bindingHash], [binding, bindingHash], approval);
     }
-    assert.equal(world.node.broadcasts, status === 'settled_verified' ? 1 : 0);
+    assert.equal(world.node.broadcasts, isPaid ? 1 : 0);
   });
 }
 
@@ -80,7 +92,7 @@ test('33w-23: a missing approval is not closed, and one that is closed already i
   const { world, anchored } = await openFromTemplate(t, await getClosed(t)), seen = watch(world, anchored.id);
   assert.equal((await world.pay(anchored)).value.status, 'settled_verified');
   assert.deepEqual(seen.closes, [2]);
-  assert.deepEqual(openOf(seen.atRun), []);
+  assert.deepEqual([openOf(seen.atRun), openOf((await viewOf(world, anchored.id)).approvals)], [['2'], []]);
 });
 
 test('33w-23: one failed close leaves the later ones closed, answers false, and the next call finishes it', async t => {
@@ -144,7 +156,7 @@ test('33w-14: One real purchase leaves no open approval and only its hashes', as
       assert.equal(other.code, null, other.message);
       assert.deepEqual([other.value.status, other.value.outcome, other.value.next], [res.value.status, res.value.outcome, res.value.next]);
       assert.deepEqual([kept.held, kept.entry], [saved.held, saved.entry]);
-      assert.deepEqual([seen.closes, openOf(seen.atRun)], [[1, 2, 'R'], [String(failing)]]);
+      assert.deepEqual([seen.closes, openOf((await viewOf(world, id)).approvals)], [[1, 2, 'R'], [String(failing)]]);
       assert.equal(world.node.broadcasts, 1);
     });
   }

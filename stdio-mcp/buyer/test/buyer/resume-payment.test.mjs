@@ -132,7 +132,7 @@ for (const [name, isRestarted, isCreator] of [['the process that sent the paymen
     const { code, value } = await resume(world, id, driver), after = await world.saved(id);
     // The seller's connection drops, so its part stays unknown and is no refusal.
     assert.deepEqual([code, value.status, value.outcome.class, after.entry.payment, after.held, openOf(await recordsOf(world, id))], [null, 'settled_verified', 'unknown', 'done', ['anchor'], []]);
-    assert.deepEqual([readsOf(world).map((count, at) => count - reads[at]), asked.length <= 1, gateCalls, zero(world, from).filter(each => each !== 'guard.closeBinding')], [[1, 1, 1], true, [], []]);
+    assert.deepEqual([readsOf(world).map((count, at) => count - reads[at]), asked.length <= 1, gateCalls, zero(world, from)], [[1, 1, 1], true, [], []]);
     assert.deepEqual({ ...world.effects(), sellerRequests: 0 }, { ...sent, sellerRequests: 0 });
     const settled = await money(world, id), requests = asked.length;
     assert.deepEqual([(await resume(world, id, driver)).value, readsOf(world).map((count, at) => count - reads[at]), asked.length], [value, [1, 1, 1], requests]);
@@ -204,15 +204,20 @@ test('only the process that created a purchase counts as its creator, also when 
 });
 
 test('approvals close only once the payment is verified and settled', async t => {
-  for (const [name, status, payment, open] of [['verified and settled', 'settled_verified', 'done', []], ['not settled', 'settled_verified', 'issued', ['1', '2', 'R']], ['not verified', 'payment_uncertain', 'done', ['1', '2', 'R']]]) {
+  const ALL = ['1', '2', 'R'], fail = () => { throw coded('purchase_journal_conflict'); };
+  for (const [name, { stops, answer, status, payment }] of Object.entries({
+    'the client has no answer': { stops: 'service.protocolRecheck', answer: fail, status: 'payment_handoff', payment: 'issued' },
+    'the wallet has no answer': { stops: 'reconciliation.run', answer: async () => 'pending', status: 'settled_verified', payment: 'issued' },
+    'a close is not saved': { stops: 'readJournal.updateApprovals', answer: fail, status: 'settled_verified', payment: 'done' },
+  })) {
     const { world, id } = await payUntil(t, 'sent, the answer was lost', { template: await getOpen() });
-    world.on('reconciliation.run', async () => undefined);
-    unread(world);
-    world.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, id);
-    const saved = world.payDriverPorts.journal;
-    const journal = { ...saved, liveView: () => { const view = structuredClone(saved.liveView()); view.entries[id].payment = payment; return view; } };
-    assert.equal((await resume(world, id, driverAs(world, { isCreator: false, journal }))).code, null, name);
-    assert.deepEqual(openOf(await recordsOf(world, id)), open, name);
+    const stateOf = async () => [world.readers.operation(id).status, (await world.saved(id)).entry.payment, openOf(await recordsOf(world, id))];
+    world.on(stops, answer);
+    assert.equal((await resume(world, id)).code, null, name);
+    assert.deepEqual(await stateOf(), [status, payment, ALL], name);
+    world.on(stops);
+    assert.equal((await resume(world, id)).code, null, name);
+    assert.deepEqual(await stateOf(), ['settled_verified', 'done', []], `${name}: the next one finishes it`);
   }
 });
 

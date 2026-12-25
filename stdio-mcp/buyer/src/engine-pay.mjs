@@ -246,7 +246,6 @@ export function createPayDriver({
     }));
     // A report that proved the payment has tried to ask the seller for the delivery already.
     if (readers.operation(purchaseId)?.status !== 'settled_verified' && canCallActive()) lastView = await callSdk(() => readback.protocolRecheck({ operationId, token }));
-    if (!isStopped?.() && verifiedView(readers.operation(purchaseId))) await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
     return lastView;
   }
 
@@ -476,8 +475,8 @@ export function createPayDriver({
   /**
    * A payment that may have left is only read back, before any check that could refuse, and by the read that an opening and a repeat use: the
    * client reads the chain again for it, within the one time limit of that read, and asks the seller at most once. Then one run decides from what
-   * was saved. Once effects are stopped nothing more is read, asked or closed. A read without an answer changes nothing. The approvals are closed
-   * once the payment is verified and settled. Nothing is prepared, approved, signed, sent or cancelled here.
+   * was saved, and closes the approvals of a payment that is verified and settled. Once effects are stopped nothing more is read, asked or closed.
+   * A read without an answer changes nothing. Nothing is prepared, approved, signed, sent or cancelled here.
    */
   async function readPayment(purchaseId) {
     await journal.withLock(async owner => {
@@ -485,8 +484,6 @@ export function createPayDriver({
         await reconciliation.recheckPayments(owner, purchaseId);
         if (!isStopped()) await reconciliation.run(owner, { purchaseId });
       } catch { /* It stays as it is saved. */ }
-      const isPaid = readers.operation(purchaseId).status === 'settled_verified' && journal.liveView().entries[purchaseId]?.payment === 'done';
-      if (isPaid && !isStopped()) await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: 'settled_verified' });
     });
     return mapPurchaseView(readers.operation(purchaseId));
   }

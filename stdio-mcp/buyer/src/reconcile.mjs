@@ -9,6 +9,7 @@ import {fixedPriceAgreementLogicalAddress} from '@kynesyslabs/dacs';
 import {agreementRequestHash} from '@kynesyslabs/dacs-client';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {closeSlots, endClaim, operationIsOver} from './approval-records.mjs';
+import {closeOpenApprovals} from './engine-pay.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
@@ -306,7 +307,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (!operationIsOver(readers.operation(purchaseId))) await service.cancel(request).catch(error => { if (error?.code !== 'invalid_state') throw error; });
     ending = {...request, requestHash: agreementRequestHash(JSON.parse(saved().originalRequest).params[0])};
     try { await service.retireUnsentAgreementPlan(request); } finally { ending = null; }
-    await save(section => closeSlots(section, {purchaseId, approval: 1, closedRevision: journal.liveView().revision + 1}));
+    await closeApproval(owner, {purchaseId, approval: 1});
     return true;
   }
 
@@ -382,18 +383,15 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     }
     return EXHAUSTED;
   }
-  /** Closes the approval of a payment that is settled here, once the client saved it as verified too. A close that fails changes no outcome,
-   * and the next run repeats it. */
-  async function closePaid(owner, purchaseId) {
-    if (journal.liveView().entries[purchaseId]?.payment !== 'done' || readers.operation(purchaseId)?.status !== 'settled_verified') return;
-    if (journal.approvalView(owner).approvals[purchaseId]?.[2]?.closed !== false) return;
-    await journal.updateApprovals(owner, section => closeSlots(section, {purchaseId, approval: 2, closedRevision: journal.liveView().revision + 1}), undefined, purchaseId).catch(() => {});
-  }
+  const closeApproval = (owner, {purchaseId, approval}) => journal.updateApprovals(owner, section => closeSlots(section, {purchaseId, approval, closedRevision: journal.liveView().revision + 1}), undefined, purchaseId);
+  /** Whether the payment is settled here and the client saved it as verified too. Then no approval of the purchase is needed any more. */
+  const isPaid = purchaseId => journal.liveView().entries[purchaseId]?.payment === 'done' && readers.operation(purchaseId)?.status === 'settled_verified';
   /** Reads both stages back. `missing` is the step of a payment or a settlement that has no decisive answer yet. */
   async function readPurchase(owner, purchaseId, debits, matched) {
     const steps = [];
     for (const stage of STAGES) steps.push(await readBack(owner, purchaseId, stage, debits, matched));
-    if (matched !== false) await closePaid(owner, purchaseId);
+    // The first run is before the approval guard of the wallet is made. A close that fails changes no outcome, and the next run repeats it.
+    if (matched !== false && isPaid(purchaseId)) await closeOpenApprovals({guard: {closeBinding: closeApproval}, journal}, owner, {purchaseId, reason: 'settled_verified'});
     return {missing: steps.find(step => step === PAYMENT_OPEN || step === EXHAUSTED), anchor: steps.find(step => step === ANCHOR_OPEN), unmatched: steps.includes(UNMATCHED)};
   }
 
