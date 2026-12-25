@@ -122,12 +122,8 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       still() { if (count() !== opSeen) throw new WritesStopped('writes_suspended', { operationId, route }); },
       taken() {
         if (!row || stoppedNow() || stopsSeen !== seen || count() !== opSeen) return;
-        transaction(db, () => {
-          const current = getRow.get(operationId);
-          if (current && current.observed_at === row.observed_at && current.cause === row.cause) {
-            deleteExactRow.run(operationId, row.observed_at, row.cause);
-          }
-        });
+        // Only the row that this click read: one that another server process renewed has another time or cause.
+        deleteExactRow.run(operationId, row.observed_at, row.cause);
       },
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });

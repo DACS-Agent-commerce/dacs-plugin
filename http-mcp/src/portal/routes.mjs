@@ -90,7 +90,7 @@ function errorStatus(error) {
   if (error instanceof AccountError || isSellerRefusal(error)) return 409;
   if (error instanceof RelayAccessError) return error.httpStatus;
   // 202: a plan step still running past the page's wait (plan_in_progress).
-  if (error instanceof OperationError) return error.httpStatus === 409 ? 409 : error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.code === 'invalid_report' ? 400 : error.httpStatus === 202 ? 202 : 409;
+  if (error instanceof OperationError) return error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.code === 'invalid_report' ? 400 : error.httpStatus === 202 ? 202 : 409;
   return 500;
 }
 
@@ -717,7 +717,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/sign');
     const r = await askClient(id(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) }), () => savedOnly(req), () => meetStop(id(req), 'agreement/sign', resume));
-    const onlyRead = r.verification?.outcome === 'readback_only' && !isEnded(r.operation);
+    const onlyRead = r.verification?.outcome === 'readback_only';
     if (r.verification && !isEnded(r.operation)) { if (!onlyRead) resume?.kept(); } else resume?.taken();
     return purchaseView(r.operation);
   }));

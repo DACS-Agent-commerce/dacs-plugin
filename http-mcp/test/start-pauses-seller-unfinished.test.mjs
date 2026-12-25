@@ -74,6 +74,31 @@ for (const [causeCode, code] of [['status-5xx', 'seller_unavailable'], ['status-
   });
 }
 
+test('a seller failure that is no signed unknown answer stays unavailable on context and presentation', async (t) => {
+  for (const [stage, action, saved] of [['context', 'agreementContextAccept', 'answer'], ['presentation', 'agreementIdentityAccept', 'bundle']]) {
+    for (const [causeCode, answerClass] of [['status-5xx', 'definite'], ['status-4xx', 'definite'], ['status-5xx', 'suspended'], ['status-5xx', null], ['network', 'unknown'], ['response-auth', 'unknown'], ['timeout', 'unknown']]) {
+      const world = await stagedWorld(t);
+      await world.openStage(stage);
+      world.saveThrough(saved);
+      world.fail(`${action}:entry`, new SellerUnavailableError('TEST seller', causeCode, { answerClass, code: 'seller_unavailable' }));
+      const answer = await world.stage(stage);
+      assert.deepEqual([...refused(answer), answer.body.cause], [503, 'seller_unavailable', causeCode], `${stage} ${causeCode} ${answerClass}`);
+    }
+  }
+});
+
+test('a signed unknown seller answer on begin, delegation and sign stays unavailable', async (t) => {
+  for (const [stage, action] of [['begin', 'agreementBeginAccept'], ['delegation', 'agreementDelegation'], ['sign', 'agreementSubmit']]) {
+    for (const causeCode of ['status-5xx', 'status-4xx']) {
+      const world = await stagedWorld(t);
+      await world.openStage(stage);
+      world.fail(`${action}:entry`, new SellerUnavailableError('TEST seller', causeCode, { answerClass: 'unknown', code: 'seller_unavailable' }));
+      const answer = await world.stage(stage, world.signed[stage]());
+      assert.deepEqual([...refused(answer), answer.body.cause], [503, 'seller_unavailable', causeCode], `${stage} ${causeCode}`);
+    }
+  }
+});
+
 test('a signed seller 503 on context whose saved state is a definite refusal stays unavailable rather than 202', async (t) => {
   const world = await stagedWorld(t);
   await world.openStage('context');

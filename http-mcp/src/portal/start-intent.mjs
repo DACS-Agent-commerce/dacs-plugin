@@ -212,14 +212,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (scope && (scope.jobId !== terms.protocol.jobId || scope.seller !== terms.seller.claim || scope.buyer !== `did:demos:agent:${terms.buyer.wallet.slice(2)}`)) {
         throw new OperationError('bootstrap_disposition_invalid', 'the saved begin step belongs to another purchase');
       }
-      try {
-        return startPlan(p, { delivery: deliveryOf(operation), sessionGone: sessionKeyChanged(p) });
-      } catch (error) {
-        if (error instanceof OperationError && !['bootstrap_disposition_invalid', 'session_gone_reapprove'].includes(error.code)) {
-          error.httpStatus = 409;
-        }
-        throw error;
-      }
+      return startPlan(p, { delivery: deliveryOf(operation), sessionGone: sessionKeyChanged(p) });
     }
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {

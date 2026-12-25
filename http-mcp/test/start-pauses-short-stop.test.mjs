@@ -105,15 +105,23 @@ test('a clicked Start whose endWithdrawn meets a short stop saves the pause row'
   }
 });
 
-test('a clicked Start whose client call writes sellerSuspension and throws a stop code still saves the pause row', async (t) => {
-  const { world, rows } = await startWorldWithGuard(t);
-  world.points['agreementBeginRequest:entry'] = () => {
-    world.write({ protocol: { sellerSuspension: { id: '5d1f0f5e-0000-4000-8000-000000000002', cause: 'writes_stopped', path: '/dacs/v1/sessions/begin', at: new Date(world.clock.at).toISOString() } } });
-    throw new OperationError('writes_stopped', 'TEST short stop');
+test('a clicked Start whose client call writes sellerSuspension and throws a stop code still saves the pause row, and no other code or Start does', async (t) => {
+  const { world, rows, clear } = await startWorldWithGuard(t);
+  const start = async (code, extra) => {
+    clear();
+    world.write({ protocol: { sellerSuspension: undefined } });
+    world.points['agreementBeginRequest:entry'] = () => {
+      world.write({ protocol: { sellerSuspension: { id: '5d1f0f5e-0000-4000-8000-000000000002', cause: 'writes_stopped', path: '/dacs/v1/sessions/begin', at: new Date(world.clock.at).toISOString() } } });
+      throw new OperationError(code, 'TEST short stop');
+    };
+    assert.deepEqual(refused(await world.start(extra)), [409, 'seller_suspended'], code);
+    return rows();
   };
-  const answer = await world.start({ buyerClick: true });
-  assert.deepEqual(refused(answer), [409, 'seller_suspended']);
-  assert.deepEqual(rows(), [{ operation_id: world.id, route: 'intent/start', cause: 'writes_stopped' }]);
+  for (const code of STOP_CODES) {
+    assert.deepEqual(await start(code, { buyerClick: true }), [{ operation_id: world.id, route: 'intent/start', cause: code }], code);
+    assert.deepEqual(await start(code, {}), [], `${code}: a Start without a click`);
+  }
+  assert.deepEqual(await start('invalid_state', { buyerClick: true }), [], 'another code of the client');
 });
 
 for (const [stage, action] of [['begin', 'agreementBeginAccept'], ['begin', 'agreementIdentity'], ['delegation', 'agreementDelegation'], ['presentation', 'agreementIdentityAccept'],
