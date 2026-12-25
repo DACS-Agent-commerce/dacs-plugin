@@ -412,12 +412,18 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
     };
     if (proof) proof.asked = true;
     const res = await checked.request(request);
+    // An answer can name another transfer that the wallet keeps, or a hash without a nonce. A hash is this payment's own when the answer
+    // names this payment's nonce. Another transfer's is not noted. One without a nonce is noted and shown, but the page never reports it by itself.
+    const named = res?.data?.nonce ?? null, own = named === nonce, other = named !== null && !own;
+    const note = (txHash) => paymentNotes.write(id, { nonce, txHash: other ? null : txHash, ...(txHash && named === null && { unconfirmed: true }) });
     // The embedded wallet's broadcast may have reached the node: never retried.
-    // The hash is noted and shown, and it goes to the server with the report of this error.
+    // The hash goes to the server with the report of this error; one that is not this payment's own is kept apart as `reportedHash`.
     if (res?.success === false && res.error?.code === 'outcome_unknown') {
       const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
-      paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+      note(findHash(res.data));
+      const error = Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+      if (error.txHash && (other || (noted && !own))) Object.assign(error, { txHash: null, reportedHash: hash });
+      throw error;
     }
     // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
     if (proof && res?.success === false) {
@@ -429,8 +435,8 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
       if (proof.local && proof.pending?.()) paymentNotes.clear(id);
     } else if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
     envelopeError(res);
-    if (noted) paymentNotes.write(id, { nonce, txHash: findHash(res) });
-    return findHash(res);
+    if (noted) note(findHash(res));
+    return other ? null : findHash(res);
   };
   if (noted) return paymentNotes.once(id, nonce, send, check);
   paymentNotes.refuseNoted(id);
@@ -899,9 +905,13 @@ async function purchaseFlow(id) {
     }, { cls: 'secondary', id: 'dacs-recheck' }),
     el('p', { id: 'dacs-recheck-note', class: 'muted' }, 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
   };
-  // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
+  // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent. Only the wallet and network
+  // of this purchase are asked: another wallet's record says nothing about this payment.
   async function checkPayment(nonce) {
     needWallet();
+    const { terms } = lastView;
+    if (address !== terms.buyer.wallet) throw new Error(`Connect the wallet of this purchase (${terms.buyer.wallet}) to check this payment.`);
+    if (walletSource === 'embedded') try { needPaymentNetwork(terms); } catch { throw new Error(OTHER_NETWORK); }
     const res = await paymentNotes.alone(id, () => provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] }));
     envelopeError(res);
     const kinds = res?.data?.records?.map((record) => record.kind);
@@ -917,21 +927,34 @@ async function purchaseFlow(id) {
     }
     await giveKnownHash();
   }
+  // The hash that the server answered for, also with a refusal: this page does not give it again. After a report without an answer the
+  // hash stays to be given, by the buyer's next connect or re-check click.
+  let givenHash = null;
+  const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
+  async function sendReport(body) {
+    const answered = () => { if (body.txHash) givenHash = bareHash(body.txHash); };
+    let reported;
+    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...body }); } catch (error) {
+      if (typeof error.code === 'string') answered();
+      throw error;
+    }
+    answered();
+    return reported;
+  }
   // Gives the server a payment's hash that it does not have: the one this browser noted, also from the wallet's own record. It goes out
   // alone and once per page, under this page's link, and only with the wallet and network of this purchase. A refusal is told and not
   // repeated. The wallet is asked for nothing.
-  let hashGiven = false;
   const hashToGive = () => {
-    if (hashGiven || !['payment_handoff', 'payment_uncertain'].includes(lastView?.status) || lastView.evidence?.reportedTxHash || address !== lastView.terms.buyer.wallet) return null;
+    if (!['payment_handoff', 'payment_uncertain'].includes(lastView?.status) || lastView.evidence?.reportedTxHash || address !== lastView.terms.buyer.wallet) return null;
     try { needPaymentNetwork(lastView.terms); } catch { return null; }
-    return findHash(paymentNotes.read(id)?.txHash)?.toLowerCase().replace(/^0x/, '') ?? null;
+    const note = paymentNotes.read(id), hash = note?.unconfirmed ? null : bareHash(note?.txHash);
+    return hash === givenHash ? null : hash;
   };
   async function giveKnownHash() {
     const txHash = hashToGive();
     if (!txHash) return;
-    hashGiven = true;
     let reported;
-    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash }); } catch (error) {
+    try { reported = await sendReport({ txHash }); } catch (error) {
       log(`The payment's transaction hash could not be reported to the server.${error.code && error.message ? ` (${error.message})` : ''}`, 'warn');
       return;
     }
@@ -939,10 +962,11 @@ async function purchaseFlow(id) {
     await followPendingReport(reported);
   }
   // Shown in place of every payment action while a payment may have been sent.
-  const paymentWarning = ({ nonce, txHash }) => (txHash
-    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id, recheckShown))]
-    : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
-      action('Check this payment in your wallet', () => checkPayment(nonce))]);
+  const paymentWarning = ({ nonce, txHash, unconfirmed }) => compact(
+    el('p', { class: 'warn', role: 'alert' }, txHash ? UNKNOWN_OUTCOME.payment(txHash, id, recheckShown)
+      : 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
+    // The wallet's record settles whether a hash without a nonce is this payment's.
+    !txHash || unconfirmed ? action('Check this payment in your wallet', () => checkPayment(nonce)) : null);
   let lastSellerIdentity;
   const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
   const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
@@ -1192,8 +1216,7 @@ async function purchaseFlow(id) {
     let latest = view, pending = null;
     const report = async (body) => {
       try {
-        latest = await api(`/portal/api/purchase/${id}/report`, { token, ...body });
-        if (body.txHash) hashGiven = true;
+        latest = await sendReport(body);
         if (latest.poll?.pending) pending = latest.poll;
       } catch (failure) {
         if (!error.outcomeUnknown && !native) throw failure;
@@ -1203,7 +1226,8 @@ async function purchaseFlow(id) {
       }
     };
     if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
-    await report({ walletError: error.message, ...(native && error.txHash ? { txHash: error.txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
+    const txHash = error.txHash ?? error.reportedHash;
+    await report({ walletError: error.message, ...(native && txHash ? { txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
     return pending && !latest.poll && !ENDED.has(latest.status) ? { ...latest, poll: pending } : latest;
   }
   async function followPendingReport(reported) {
@@ -1269,14 +1293,13 @@ async function purchaseFlow(id) {
         log(error.message, 'bad');
         return followPendingReport(reported);
       }
-      if (error.outcomeUnknown && !error.notAsked) error.message = UNKNOWN_OUTCOME.payment(error.txHash ?? 'unknown', id, recheckShown);
+      if (error.outcomeUnknown && !error.notAsked) error.message = UNKNOWN_OUTCOME.payment(error.txHash ?? error.reportedHash ?? 'unknown', id, recheckShown);
       throw error;
     }
     keptPayment = null;
     let reported;
-    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash }); }
-    catch (error) { if (paymentNotes.read(id)) render(view); throw error; } // The noted hash is shown and stays to be given.
-    if (txHash) hashGiven = true;
+    try { reported = await sendReport({ txHash }); }
+    catch (error) { if (paymentNotes.read(id)) render(view); throw error; } // The noted hash is shown.
     log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
     // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
