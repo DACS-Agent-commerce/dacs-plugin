@@ -211,7 +211,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   }
   /**
    * The saved request of a purchase that a wallet fetched while no record here names a signature: `{ row, jobId, request, wallet }`, or
-   * null. A lease that was given or can still come, a browser stage, a result, a pass, a started retirement, a hold, a closed gate
+   * null. A lease that was given, a signed lane that can still get one, a browser stage, a result, a pass, a started retirement, a hold, a closed gate
    * and a record that cannot be read each answer null, and so does a request that is retired.
    */
   function unsignedRequest(operationId) {
