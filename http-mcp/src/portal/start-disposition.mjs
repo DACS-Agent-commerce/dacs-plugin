@@ -24,8 +24,9 @@ export const isSellerRefusal = (error) => error instanceof SellerRefusedError ||
 
 /**
  * What a Start resumes with: null for an unsigned delegation draft, else the `resume` member of its answer. `delivery` is the
- * purchase's CREATE delivery `{ id, state }` or null. Throws OperationError: the seller's own code for a refusal it saved,
- * session_gone_reapprove when `sessionGone`, and bootstrap_disposition_invalid for steps that do not fit together.
+ * purchase's CREATE delivery `{ id, state }` or null. Throws SellerRefusedError with the seller's code and a fixed sentence for a
+ * saved refusal of the seller, else OperationError: session_gone_reapprove when `sessionGone`, and bootstrap_disposition_invalid
+ * for steps that do not fit together.
  */
 export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
   const fits = (met) => { if (!met) throw new OperationError('bootstrap_disposition_invalid', 'the saved steps of this purchase do not fit together, so it cannot go on'); };
@@ -38,7 +39,7 @@ export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
   if (sessionGone) throw new OperationError('session_gone_reapprove', 'the seller session key of this purchase changed, so the earlier approval does not cover it; prepare the purchase again');
   const definite = [p.contextChallenge, context].map((step) => answered(p, step)).find((entry) => entry?.answerClass === 'definite' && entry.refusal);
   const refusal = begin?.refusal ?? delegation?.bootstrapRefusal ?? delegation?.identityRefusal ?? definite?.refusal;
-  if (refusal) throw new OperationError(refusal.error, refusal.message, { status: refusal.status });
+  if (refusal) throw new SellerRefusedError(refusal.error, 'the seller refused this request', refusal.status);
 
   // Each saved step needs the one before it, for the same buyer, seller, job, Listing and challenge.
   fits(object(begin?.scope) && text(begin.requestId) && text(begin.buyerProofMessage) && begin.proofPayload?.requestId === begin.requestId);

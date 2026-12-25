@@ -686,7 +686,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     el('p', { id: 'dacs-limits', class: 'warn', role: 'note' }, sourceBinding ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment. Single-node inclusion is not consensus finality. Vet, claims, delivery and completion remain held. Source capability is not supplied live authority or independent review.' : 'Offline fixture only: anchors are a SIMULATED substrate, DACS-2 vetting is not performed, and finality is not independently established.'),
     p.devnet ? devnetNodes(p.devnet) : null,
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
-      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.reason ? ` (${sellerTextLine(p.lastAttempt.reason)})` : ''}`)
+      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.causeCode ? ` (${p.lastAttempt.causeCode})` : ''}.${p.lastAttempt.reason ? ' Its saved reason is not shown, because the seller or the operator may have written it.' : ''}`)
       : null,
     showNext && p.next ? el('p', {}, sellerTextLine(p.next)) : null,
   ].filter(Boolean);

@@ -87,7 +87,7 @@ const REPORT_NOT_RECORDED = /^(?:sdk_purchases_off|profile_not_admitted|tp1_[a-z
 function errorStatus(error) {
   if (error instanceof OutboundError || error instanceof SellerUnavailableError) return 503;
   if (error instanceof ChallengeError || error instanceof WalletFormatError) return 400;
-  if (error instanceof AccountError || error instanceof SellerRefusedError) return 409;
+  if (error instanceof AccountError || isSellerRefusal(error)) return 409;
   if (error instanceof RelayAccessError) return error.httpStatus;
   // 202: a plan step still running past the page's wait (plan_in_progress).
   if (error instanceof OperationError) return error.httpStatus === 409 ? 409 : error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.code === 'invalid_report' ? 400 : error.httpStatus === 202 ? 202 : 409;
@@ -109,7 +109,8 @@ function planContextHeldError(error) {
 
 // The error body's code, message and cause. Seller errors carry no seller text: only the plugin's message and the cause code.
 function errorBody(error, status) {
-  if (error instanceof SellerRefusedError) return { error: 'seller_refused', message: 'the seller refused this request', ...(sellerRefusalCode(error) ? { cause: error.code } : {}) };
+  // A saved refusal that the client throws can also stand for an answer the seller left open, so its sentence does not call it final.
+  if (isSellerRefusal(error)) return { error: 'seller_refused', message: error instanceof SellerRefusedError ? 'the seller refused this request' : 'the seller did not accept this request', ...(sellerRefusalCode(error) ? { cause: error.code } : {}) };
   if (error instanceof SellerUnavailableError) return { error: 'seller_unavailable', message: 'the seller did not answer', cause: error.causeCode };
   const cause = error?.code === 'profile_not_admitted' ? allowlistedCause(error) : undefined;
   return { error: error instanceof OutboundError ? 'upstream_unavailable' : error.code ?? 'server_error', message: status === 500 ? 'internal error' : (error instanceof OperationError && purchaseRefusalText(error.code)) || error.message, ...(cause ? { cause } : {}) };

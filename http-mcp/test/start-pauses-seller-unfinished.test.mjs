@@ -3,7 +3,7 @@
 import { refused, stagedWorld } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { OperationError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 
 const pendingEntry = (status, code) => ({
   contextAcceptance: { requestId: 'TEST-context' },
@@ -32,6 +32,18 @@ test('a signed seller 408 on context whose saved state allows a new Start answer
   const answer = await world.stage('context');
   assert.deepEqual(refused(answer), [202, 'context_attempt_pending']);
   assert.match(answer.body.message, /has not finished/);
+});
+
+test('a context answer that the client saved as unknown and throws with the seller\'s code answers 202 not finished', async (t) => {
+  for (const [status, code] of [[503, 'seller_effect_pending'], [408, 'peer_expired'], [503, 'plan_in_progress']]) {
+    const world = await stagedWorld(t);
+    await world.openStage('context');
+    world.points['agreementContextAccept:entry'] = () => {
+      world.write({ protocol: pendingEntry(status, code) });
+      throw new OperationError(code, 'TEST pending', { status });
+    };
+    assert.deepEqual(refused(await world.stage('context')), [202, 'context_attempt_pending'], code);
+  }
 });
 
 test('a signed seller 503 on presentation whose saved state allows a new Start answers 202 not finished', async (t) => {

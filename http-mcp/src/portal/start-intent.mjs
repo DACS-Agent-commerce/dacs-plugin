@@ -294,7 +294,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       };
       const read = () => {
         const row = stillOpen(current());
-        try { return { row, p: saved(row), plan: planOf(row) }; } catch (error) { throw error.code === 'bootstrap_disposition_invalid' ? refused('the saved steps do not fit this one') : error; }
+        try { return { row, p: saved(row), plan: planOf(row) }; } catch (error) { throw error.code === 'bootstrap_disposition_invalid' && !isSellerRefusal(error) ? refused('the saved steps do not fit this one') : error; }
       };
       const step = { record, signature, read, given: signature === undefined ? {} : { [field]: signature },
         guard: () => guard(id, action),
@@ -309,8 +309,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
           try { result = await clientStep(record, token, name, more); } catch (error) {
             current();
             guard(id, action);
-            if (UNFINISHED[error?.code]) throw unfinished(UNFINISHED[error.code], error);
-            if (isSignedUnknownSellerStatus(error) && (action === 'presentation' || action === 'context')) {
+            if (UNFINISHED[error?.code] && !isSellerRefusal(error)) throw unfinished(UNFINISHED[error.code], error);
+            // The client throws a context answer that it saved as unknown with the seller's code, like a refusal.
+            const open = isSignedUnknownSellerStatus(error) || (action === 'context' && isSellerRefusal(error) && contextUnknown(saved(current())));
+            if (open && (action === 'presentation' || action === 'context')) {
               let canContinue;
               try { const { plan } = read(); canContinue = plan === null || plan.kind !== 'failed'; } catch { canContinue = false; }
               if (canContinue) throw unfinished('context_attempt_pending', error);

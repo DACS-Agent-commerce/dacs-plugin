@@ -57,7 +57,8 @@ const legacy = {
   // A payment the server refuses because it may already be out, or was already given to a wallet, draws the saved purchase again.
   // One text for a payment that the server's saved facts prove was not sent, and a line beside the Re-check button that says what a press may do.
   // The wallet link code field submits once on Enter while Continue is idle.
-  'portal.js': '449b6b5e92c60b698299dd4baddc1199709cbca3a707f1e4241d28e6db329592',
+  // The last DACS step shows its bounded cause code and says of a saved reason only that it is not shown.
+  'portal.js': '8f00baae0d6fca44a8c56e9467e2538317807c8aa0ede4ca26bba8aa932f5849',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
