@@ -11,6 +11,7 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError, sellerSessionTransitionState } from '@kynesyslabs/dacs-client';
 import { transaction, isUniqueViolation } from './store/database.mjs';
 import { newId, sha256Hex } from './util/ids.mjs';
+import { CONFIRMED_PAYMENT_COPY_EVENT } from './wallet/confirmed-payment-copy.mjs';
 
 // The client's class, so the client's recovery branches recognise this store's errors.
 export { OperationError };
@@ -173,8 +174,12 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
     return listBySubject.all(accountId, kind, subjectId).map(hydrate);
   }
 
+  // The saved copy of a confirmed payment stays in its row: a history names it by its confirmed hash only.
   function history(id) {
-    return events.all(id).map((e) => ({ seq: e.seq, at: e.at, type: e.type, data: JSON.parse(e.data) }));
+    return events.all(id).map((e) => {
+      const data = JSON.parse(e.data);
+      return { seq: e.seq, at: e.at, type: e.type, data: e.type === CONFIRMED_PAYMENT_COPY_EVENT ? { confirmedHash: data.confirmedHash } : data };
+    });
   }
 
   return { createIdempotent, findByKey, findByJobId, get, getByHandoff, handoffTokenFor, transition, onTransition, record, list, listForSubject, history, appendEvent };

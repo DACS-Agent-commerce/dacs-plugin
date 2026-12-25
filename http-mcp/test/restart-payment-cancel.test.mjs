@@ -8,18 +8,17 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 
-const { createRestartCancel } = await import('../src/sdk/restart-readback.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
-const { copies, MINUTE, recordOf, stoppedPayment } = await import('./helpers/payment-close-world.mjs');
+const { MINUTE, recordOf } = await import('./helpers/payment-close-world.mjs');
+const { HASH, pause, recoveredPayment } = await import('./helpers/recovered-payment-world.mjs');
 const { buyerRequests, lane } = await import('./helpers/signed-relay-world.mjs');
 const { recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { FREED, unresolved } = await import('./helpers/ungranted-handout.mjs');
 
 const child = (file) => fileURLToPath(new URL(`./helpers/${file}`, import.meta.url));
-const HASH = 'e5'.repeat(32), LIMIT = { timeout: 180_000 };
+const LIMIT = { timeout: 180_000 };
 // The payment's grant, and whether its relay capability is still there.
 const grantOf = ({ h }, { id }) => ({ ...h.app.db.prepare(`SELECT lane_stage AS stage, expires_at AS expires, lease_hash AS lease,
   EXISTS (SELECT 1 FROM relay_capabilities c WHERE c.capability_hash = g.capability_hash) AS capability FROM signed_relay_grants g WHERE operation_id=? AND kind='pay'`).get(id) });
@@ -138,24 +137,6 @@ test('a payment that failed on the chain stays held after a restart, whether its
   });
 });
 
-// One bound payment as a restart finds it, and a copy of its store for each case. `cancel(copy, inputs)` is the cancel over that copy.
-async function recoveredPayment(t, { bound = true } = {}) {
-  const w = await stoppedPayment(t), { id, buyer, clock, payload, transfer } = w, { rows, one } = w.parts();
-  if (bound) w.bind();
-  rows.advance(id, 'recovering', 1);
-  rows.advance(id, 'recovered', 2);
-  const open = copies(t, w.opened.db, { now: clock.now }), { network, chainIdentity } = await w.input(), { address } = buyer;
-  const laneKey = nativeWalletLaneKey({ network, chainIdentity }, address), nonce = payload.content.nonce, clean = [];
-  function cancel(copy, { entries = clean, held = new Map([[id, 'recovery_readback_only']]), locks = [], payerNonce = async () => nonce - 1, now = clock.now, ...inputs } = {}) {
-    const journal = { entries: async () => (typeof entries === 'function' ? entries() : entries), async withWalletLock(key, work) { locks.push(key); return work(); } };
-    return createRestartCancel({ db: copy.db, ops: copy.ops, accounts: copy.accounts, held, starts: null, journalOf: () => journal, currentBindingDigest: () => copy.state.binding,
-      stopped: () => false, now, closePayment: () => copy.closePayment, payerNonce, ...inputs })({ accountId: 'buyer', operationId: id, wallet: address });
-  }
-  const native = (stage, at = nonce) => ({ stage, hash: HASH, nonce: at, signedTransaction: { hash: HASH, content: { ...payload.content, nonce: at } } });
-  return { w, id, address, open, cancel, one, clock, laneKey, native, nonce, transfer, claimsKey: `devnet/transfer-claims/${JSON.stringify([network, chainIdentity, address])}`,
-    claim: (expiresAt, nonceOf = nonce) => ({ transferClaims: 'dacs-chatgpt-plugin/native-transfer-claims/v1', claims: [{ leaseId: 'ab'.repeat(16), ...transfer, nonce: nonceOf, expiresAt: new Date(expiresAt).toISOString() }] }) };
-}
-
 test('the cancel reads and closes under the purchase\'s and the payer\'s journal locks, frees once and ends the recovery row', async (t) => {
   const p = await recoveredPayment(t), copy = p.open(), locks = [], held = new Map([[p.id, 'recovery_readback_only'], ['another', 'recovery_readback_only']]);
   const { operation, cancelled, message } = await p.cancel(copy, { locks, held });
@@ -216,12 +197,12 @@ test('each sign that a payment may be signed, or that cannot be read, keeps the 
     assert.equal(recordOf(copy.db), before, 'nothing changed');
     assert.equal(held.get(id), 'recovery_readback_only');
   });
-  for (const [name, code, inputs, change] of [['the host stop', 'writes_stopped', { stopped: () => true }], ['a suspension of this purchase', 'writes_suspended', {},
-    (copy) => copy.run('INSERT INTO stop_suspensions VALUES (?, ?, ?, ?)', id, new Date(clock.now()).toISOString(), 'TEST', 'TEST')]]) await t.test(name, async () => {
+  // A purchase's own pause does not refuse this cancel (restart-payment-cancel-paused.test.mjs). The stop does, also beside a pause.
+  for (const [name, change] of [['the host stop', null], ['the host stop beside a suspension of this purchase', (copy) => pause(copy, id)]]) await t.test(name, async () => {
     const copy = p.open();
     change?.(copy);
     const before = recordOf(copy.db);
-    await assert.rejects(p.cancel(copy, inputs), { code });
+    await assert.rejects(p.cancel(copy, { stopped: () => true }), { code: 'writes_stopped' });
     assert.equal(recordOf(copy.db), before);
   });
 });

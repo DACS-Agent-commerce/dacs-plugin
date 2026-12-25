@@ -657,10 +657,11 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
  * approved network record. An approved `buy` records the Agreement on the network and then continues into the payment step.
  * `purchasesOf({listingId, version, seller})` answers `{id, status, expiresAt}` of each saved purchase of a Listing.
+ * `readback` has the two calls of the service that read the result of a sent payment, `reportWalletResult` and `protocolRecheck`.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  */
-export function createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
+export function createBuyerAdapter({ accountId, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword = () => {} }) {
   needFunctions(requirePassword, purchasesOf, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
@@ -670,7 +671,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
   const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock });
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
-  const asking = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
+  const asking = new Set(), paying = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
   function moveIdFor(purchaseId) {
     const { revision, moves = [] } = journal.liveView(), keys = ['anchor', 'payment'].map(s => JSON.stringify([purchaseId, s]));
     const open = moves.filter(m => m?.state === 'open' && keys.includes(m.key));
@@ -702,7 +703,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
   /** Whether the amount reserved for a payment counts on the current day. Without an answer of the ledger it does. */
   const countsToday = purchaseId => orElse(() => ledger.keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment').day >= new Date(clock.now()).toISOString().slice(0, 10), true);
-  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday });
+  const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, readback, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf, countsToday });
 
   /** The client starts no purchase while an earlier payment is handed out. End that purchase if no claim of its payment stands and its records match.
    * Otherwise throw the refusal. */
@@ -813,9 +814,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
 
   /** Read the chain again for the payment of a repeated purchase, then its journal and ledger. A failure changes nothing, and the view shows what is
-   * saved. While a step still pays for it, that step holds the lock, so this is refused at once, and the step reads the result itself. */
+   * saved. While this process still pays for it, that step holds the lock and reads the result itself, so this doesn't wait for it. */
   async function recheckPayment(purchaseId) {
-    await journal.withLock(async owner => {
+    if (!paying.has(purchaseId)) await journal.withLock(async owner => {
       await reconciliation.recheckPayments(owner, purchaseId);
       await reconciliation.run(owner, { purchaseId });
     }).catch(() => {});
@@ -886,6 +887,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const started = await start(readers.operation(id));
         const after = readers.operation(id);
         if (started.outcome.class === 'progress' && after?.status === 'awaiting_approval' && after.state?.protocol?.agreement?.anchorReceipt && after.state?.protocol?.sellerReceipt) {
+          paying.add(id);
           const view = await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) });
           // The text of a purchase that ended says itself what happens with its amount.
           return ENDED.includes(view.status) ? view : nameKept(view, isKept(id));
@@ -896,7 +898,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const left = leftView(id, error) ?? (isKept(id) ? withKept(mapPurchaseView(readers.operation(id), { clientResult: error })) : null);
         if (left) return left;
         throw error;
-      }
+      } finally { paying.delete(id); }
     },
     async resume() { refuse('resume_unbuilt'); },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */
