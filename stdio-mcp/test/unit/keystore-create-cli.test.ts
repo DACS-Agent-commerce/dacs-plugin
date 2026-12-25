@@ -89,3 +89,27 @@ test('keystore create refuses DEMOS_KEYSTORE_PASSPHRASE with edge whitespace wit
     assert.equal(existsSync(ksPath), false);
   }
 });
+
+test('keystore create names --passphrase-file when the file is missing, empty, or unreadable', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ks-create-pf-err-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ksPath = join(dir, 'wallet.keystore.json');
+  const missingPf = join(dir, 'missing.passphrase');
+  const emptyPf = join(dir, 'empty.passphrase');
+  const unreadablePf = join(dir, 'unreadable.passphrase');
+  writeFileSync(emptyPf, '\n', { mode: 0o600 });
+  chmodSync(emptyPf, 0o600);
+  writeFileSync(unreadablePf, 'throwaway-pass-value\n', { mode: 0o600 });
+  chmodSync(unreadablePf, 0o000);
+  t.after(() => { if (existsSync(unreadablePf)) chmodSync(unreadablePf, 0o600); });
+
+  for (const [label, pf] of [['missing', missingPf], ['empty', emptyPf], ['unreadable', unreadablePf]] as const) {
+    const res = await runCli(['keystore', 'create', '--out', ksPath, '--passphrase-file', pf], MNEMONIC, {
+      PATH: process.env.PATH ?? '',
+    });
+    assert.notEqual(res.code, 0, label);
+    assert.match(res.stderr, /--passphrase-file/, label);
+    assert.equal(res.stderr.includes('DEMOS_KEYSTORE_PASSPHRASE_FILE'), false, label);
+    assert.equal(existsSync(ksPath), false, label);
+  }
+});

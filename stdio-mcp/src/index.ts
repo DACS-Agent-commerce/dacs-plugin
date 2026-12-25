@@ -48,7 +48,17 @@ async function keystoreCreate(args: string[]): Promise<void> {
   if (pfIdx >= 0) {
     const passphraseFile = args[pfIdx + 1];
     if (!passphraseFile) throw new Error('--passphrase-file FILE is required');
-    pass = readPassphrase({ keystorePassphraseFile: passphraseFile });
+    try {
+      pass = readPassphrase({ keystorePassphraseFile: passphraseFile });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code) {
+        throw new Error(`--passphrase-file cannot be read (${passphraseFile}): ${(e as Error).message}`);
+      }
+      if (e instanceof Error && e.message.startsWith('the keystore needs a passphrase')) {
+        throw new Error(`--passphrase-file is missing or empty (${passphraseFile})`);
+      }
+      throw e;
+    }
   } else {
     const envPass = process.env.DEMOS_KEYSTORE_PASSPHRASE;
     if (envPass !== undefined && envPass !== envPass.trim()) {
