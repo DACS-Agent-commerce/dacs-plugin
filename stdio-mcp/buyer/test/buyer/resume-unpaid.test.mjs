@@ -68,6 +68,18 @@ test('the question that was already asked is never asked again, and only this ho
   }
 });
 
+test('a stop that appears while a continued order waits for the lock reads and asks nothing, and the call after the stop pays once', async t => {
+  const { world, id } = await open(t), driver = driverAs(world), before = await standing(world, id), runs = world.count('reconciliation.run');
+  let locks = 0;
+  world.on('journal.withLock', run => { if (++locks === 2) world.stop('kill'); return run(); });
+  const { code, value } = await resume(world, id, driver);
+  world.on('journal.withLock');
+  world.stop(null);
+  assert.deepEqual([code, value.status, value.outcome, value.next, locks], [null, 'awaiting_approval', { class: 'held', code: 'writes_stopped', reason: 'kill', retry: 'none', transportInvoked: null }, 'none', 2]);
+  assert.deepEqual([world.count('reconciliation.run') - runs, kinds(world), await standing(world, id)], [0, [], before]);
+  assert.deepEqual([(await resume(world, id, driver)).value.status, kinds(world)], ['settled_verified', ['pay-approval', 'payment']]);
+});
+
 test('the continued payment keeps the limits, times and proofs of the first call', async t => {
   const limits = world => join(world.home, 'state', 'limits.json'), changed = change => world => world.on('readers.operation', run => change(structuredClone(run())));
   const protocolWithout = name => changed(operation => { delete operation.state.protocol[name]; return operation; });

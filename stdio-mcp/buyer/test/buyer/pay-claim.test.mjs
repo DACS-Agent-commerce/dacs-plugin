@@ -134,6 +134,24 @@ test('a failure between the claim and the signature takes the claim back, and th
     await assertEnding(world, anchored.id, OPEN);
   });
 
+  await t.test('a stop that appears while a new purchase waits to end the earlier one ends nothing, and the next one after the stop does', async t => {
+    const { world, anchored } = await open(t);
+    inRequest(world, () => { world.stop('kill'); });
+    await world.pay(anchored);
+    world.stop(null);
+    world.on('wallet.request', null);
+    let isPrepared = false;
+    world.on('service.prepare', async run => { try { return await run(); } finally { isPrepared = true; } });
+    world.on('journal.withLock', run => { if (isPrepared) world.stop('kill'); return run(); });
+    const before = await world.journal.read(), cancels = world.count('service.cancel'), refused = await world.buy('second-report', { newPurchase: true });
+    for (const label of ['service.prepare', 'journal.withLock']) world.on(label, null);
+    world.stop(null);
+    assert.deepEqual([refused.code, isPrepared, world.count('service.cancel') - cancels], ['writes_stopped', true, 0]);
+    assert.deepEqual(await world.journal.read(), before);
+    await assertEnding(world, anchored.id, OPEN);
+    await assertBuysAgain(world, anchored.id);
+  });
+
   await t.test('the ending of an earlier purchase leaves a claimed payment alone', async t => {
     const { world, anchored } = await open(t);
     inRequest(world, () => { world.node.onKeyCall = () => { throw new Error('key'); }; });

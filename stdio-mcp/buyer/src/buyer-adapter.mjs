@@ -140,16 +140,18 @@ export function createStepFrame({ readers, walletFor, guard, lane, reconciliatio
 }
 
 const GO_ON = CAN_CONTINUE ? 'resume' : 'none';
-const REAPPROVE = 'session_gone_reapprove';
+const REAPPROVE = 'session_gone_reapprove', STOPPED = 'writes_stopped';
 /**
  * Build `mapPurchaseView(operation, {historyMark, clientResult})`. With `clientResult`, a client's answer or error or a caller's
  * `{code, message}`, the view says what it means. `historyMark` is the history length right before that request. Without it the view says only
  * what the saved purchase proves, and never that something was refused. A `message` is the caller's own fixed text, never an error's.
- * With `isEnding` the view says what the answer means once the purchase has ended.
+ * With `isEnding` the view says what the answer means once the purchase has ended. With `isHeldBack` a stop kept the call from ending the purchase
+ * or freeing its amounts: the view then says that stop, also while the records of the purchase don't match, because the next call goes on.
  */
 export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf, heldStep }) {
   needFunctions(heldStep);
-  return function mapPurchaseView(operation, { historyMark, clientResult, isEnding = false } = {}) {
+  return function mapPurchaseView(operation, { historyMark, clientResult: result, isEnding = false, isHeldBack = false } = {}) {
+    const clientResult = isHeldBack ? { code: STOPPED } : result;
     const { id: purchaseId, status, createdAt } = operation, protocol = operation.state?.protocol ?? {}, history = historyOf(readers, purchaseId);
     const whole = earlierAttemptsOf(history), isUntouched = !whole.possibleDispatch, isAgreeing = status === 'agreement_pending';
     // Whatever is not one of the client's own answers, also a plain error of the approval guard, does not prove that nothing left when
@@ -168,7 +170,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const answered = outcomeOf(clientResult ?? { code: reapprovalRequired && !reapprovalClosed ? undefined : retained }, {
       earlierAttempts: isLocal && !isUntouched ? whole : earlierAttemptsOf(history, historyMark),
       context: { knownPurchase: true, purchaseEnded: isEnded, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension ?? stoppedDelivery(operation, () => history),
-        reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason(), heldStep: heldStep(purchaseId) },
+        reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason(), heldStep: isHeldBack ? null : heldStep(purchaseId) },
     });
     const kept = (cls, code, retry, transportInvoked = isUntouched ? false : null) => Object.freeze({ class: cls, code, retry, transportInvoked });
     const savedOutcome = () => {
@@ -424,11 +426,13 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
   }
   /**
    * End a Start that sent nothing: proof, cancel, retire the wallet's unused plan, proof again, close Approval 1, free both stages. Each step
-   * is saved before the next one, and a repeat has no second effect. It never throws. `{ended, plan, reservation}` says how far it came.
+   * is saved before the next one, and a repeat has no second effect. It never throws. `{ended, plan, reservation}` says how far it came. The
+   * caller may have waited for the lock, so a stop is looked for here once more, before anything else: then nothing changes.
    */
   async function endUnsentStart(owner, { purchaseId, operationId }) {
     const done = { ended: false, plan: 'none', reservation: 'none' };
     try {
+      demand(!isStopped(), STOPPED);
       // A claimed order record that was never sent has an ending of its own, which keeps both amounts reserved.
       const slot = slotOf(owner, purchaseId);
       if (UNSENT_CLAIM.includes(slot?.writeState)) {
@@ -627,7 +631,9 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
       async afterCleanup({ owner, result }) { if (result.isUnsent) ending = await endUnsentStart(owner, scope); },
       // A step that also fails while it closes still answers with its view.
     }).catch(error => unopened ?? Promise.reject(error));
-    const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
+    // A stop that held the ending back is what the answer says, and not the refusal that would have ended the purchase.
+    const isHeldBack = ending?.reservation === STOPPED;
+    const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, isHeldBack, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
     // The frame reserved both stages before its work, and only an ending frees them. The ledger says what is still reserved.
     const withLedger = shown => isKept(purchaseId) ? withKept(shown) : shown;
     if (!ending) return view.outcome.class === 'progress' && view.status === 'awaiting_approval' ? view : withLedger(view);
@@ -716,6 +722,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     const purchaseId = refusal?.details?.operationId;
     if (refusal?.code !== 'unresolved_payment' || !isPurchaseId(purchaseId)) throw refusal;
     await journal.withLock(async owner => {
+      resuming.requireRunning();
       if (reconciliation.heldStep(purchaseId) === 'unmatched-reservation' || (await payDriver.endUnclaimed(owner, purchaseId)).confirmedCancellation !== true) throw refusal;
       await reconciliation.run(owner, { purchaseId });
     });
@@ -830,6 +837,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     if (!isRecorded && (await resumeStartStage({ purchaseId: id, operationId: id, stage: 'cleanup' })).diagnostics) return;
     // An order that has ended needs the lock only while its first approval is open.
     if (UNPAID.includes(readers.operation(id).status) || await isFirstOpen(id)) await journal.withLock(async owner => {
+      resuming.requireRunning();
       const { approvals, useIntents } = journal.approvalView(owner), operation = readers.operation(id);
       const end = endingOf({ ...operation, status: 'cancelled' }, historyOf(readers, id))?.code;
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
@@ -845,7 +853,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   async function recheckPayment(purchaseId) {
     if (!paying.has(purchaseId)) await journal.withLock(async owner => {
       await reconciliation.recheckPayments(owner, purchaseId);
-      await reconciliation.run(owner, { purchaseId });
+      if (!isStopped()) await reconciliation.run(owner, { purchaseId });
     }).catch(() => {});
   }
 
@@ -868,11 +876,12 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
       if (isKnown && isOverdue(known)) {
         // A failure ends nothing, and the saved purchase says how far it came.
         await endOverdue(known).catch(() => {});
-        const left = readers.operation(known.id);
+        // A stop that appeared meanwhile held the ending back, and then the answer is that stop.
+        const left = readers.operation(known.id), isHeldBack = isStopped() && isOverdue(left);
         // The client's prepare would save an expiry here without any proof, so a purchase that did not end is only shown.
-        if (UNPAID.includes(left.status)) {
+        if (UNPAID.includes(left.status) || isHeldBack) {
           gates.agreement(left);
-          const view = mapPurchaseView(left);
+          const view = mapPurchaseView(left, { isHeldBack });
           return nameKept(view, isKept(left.id, await mayBeReserved(left)));
         }
       }

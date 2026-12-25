@@ -469,7 +469,9 @@ export function createPayDriver({
       if (error?.code === 'journal_locked') throw error;
       refusal = error;
     }
-    if (isEnded) await journal.withLock(owner => closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: readers.operation(purchaseId).status })).catch(() => {});
+    if (isEnded) await journal.withLock(async owner => isStopped() || closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: readers.operation(purchaseId).status })).catch(() => {});
+    // A stop that appeared meanwhile held the cleanup back, and then the answer is that stop.
+    else if (isStopped()) return mapPurchaseView(readers.operation(purchaseId), { historyMark, isHeldBack: true });
     return mapPurchaseView(readers.operation(purchaseId), refusal && { historyMark, clientResult: refusal });
   }
 
@@ -498,6 +500,8 @@ export function createPayDriver({
     gates.payee(readers.operation(purchaseId));
     const show = given => mapPurchaseView(readers.operation(purchaseId), given && { historyMark: historyLength(readers, purchaseId), clientResult: given });
     const next = await journal.withLock(async owner => {
+      // The call may have waited for the lock, so a stop is looked for once more, before the run closes or frees anything.
+      if (isStopped()) return { view: mapPurchaseView(readers.operation(purchaseId), { historyMark: historyLength(readers, purchaseId), isHeldBack: true }) };
       try {
         demand(await reconciliation.run(owner, { purchaseId }) !== 'pending', 'purchase_release_unproven');
         reconciliation.requireReconciled(purchaseId);
