@@ -1,4 +1,4 @@
-// Barrier-order checks for rows F1, F10, F11, F12, F15, F17 and F19 on the order and Start path.
+// Barrier-order checks on the order and Start path.
 // Payment rows are left to a separate suite.
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -16,7 +16,7 @@ const PASS_WINDOW_MS = 10_000;
 test.beforeEach(forget);
 
 describe('order and Start barrier checks', () => {
-  test('F1, a queued replacement before the pass runs first and refuses before signing', async t => {
+  test('a queued replacement before the pass runs first and refuses before signing', async t => {
     const order = [];
     const { world, isReached } = await barrierWorld(t, {
       from: 'yes',
@@ -42,7 +42,7 @@ describe('order and Start barrier checks', () => {
     assert.deepEqual([statesOf(await world.records(), 'signature'), statesOf(await world.records(), 'create'), world.effects().requests], [[], [], 0]);
   });
 
-  test('F1, direct effect boundary rejects a stale binding after a queued connection replacement', async () => {
+  test('direct effect boundary rejects a stale binding after a queued connection replacement', async () => {
     const { boundary, fence, records, events, operation, setLocal } = await directBoundary();
     let signs = 0;
     const replacement = boundary.replaceConnection(async () => {
@@ -57,7 +57,7 @@ describe('order and Start barrier checks', () => {
     assert.ok(events.indexOf('replace:run') >= 0);
   });
 
-  test('F10, a replacement requested during a fenced pass waits until the original connection completes once', async t => {
+  test('a replacement requested during a fenced pass waits until the original connection completes once', async t => {
     const order = [];
     const runOutside = AsyncLocalStorage.snapshot();
     let replacement = null;
@@ -142,7 +142,7 @@ describe('order and Start barrier checks', () => {
     }
   });
 
-  test('F11, direct effect boundary ignores late stop and authority answers after deadline', async () => {
+  test('direct effect boundary ignores late stop and authority answers after deadline', async () => {
     const pendingStop = deferred();
     const stopHarness = await directBoundary({ stopped: () => pendingStop.promise });
     let signs = 0;
@@ -157,7 +157,7 @@ describe('order and Start barrier checks', () => {
     assert.deepEqual([signs, stopHarness.records.length], [0, 0]);
   });
 
-  test('F12, stdio passes reach service, opener and transport barriers, and a stale completion changes nothing', async t => {
+  test('stdio passes reach service, opener and transport barriers, and a stale completion changes nothing', async t => {
     const { world, events } = await barrierWorld(t, { from: 'yes' });
     const { answer } = await buy(world);
     assert.equal(answer.status, 'awaiting_approval');
@@ -182,7 +182,7 @@ describe('order and Start barrier checks', () => {
     assert.equal(harness.events.filter(event => event === 'fence:acquire').length, harness.events.filter(event => event === 'fence:release').length);
   });
 
-  test('F15, changed retained bytes or a stale revision are refused on same-process resume', async t => {
+  test('changed retained bytes or a stale revision are refused on same-process resume', async t => {
     const { world, isReached } = await barrierWorld(t, { from: 'dispatch-started', question: 1, at: 'answer', act: stop });
     const { purchaseId, left, call } = await buy(world);
     assert.deepEqual([isReached(), left[0], left[1]], [true, UNKNOWN, [8, 1, 1, 0]]);
@@ -253,7 +253,7 @@ describe('order and Start barrier checks', () => {
     assert.deepEqual([statesOf(await world.records(), 'signature'), statesOf(await world.records(), 'create'), world.effects().requests], [[], [], 0]);
   });
 
-  test('F19, closing the authorization revision after withholding keeps the old revision closed and refuses same-process resume', async t => {
+  test('closing the authorization revision after withholding keeps the old revision closed and refuses same-process resume', async t => {
     let journal = null;
     let guard = null;
     const { world, isReached } = await barrierWorld(t, { from: 'dispatch-started', question: 1, at: 'answer', act: stop });
