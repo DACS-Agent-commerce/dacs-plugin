@@ -670,7 +670,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
   const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock });
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
-  const asking = new Set(), paying = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
+  const asking = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
   function moveIdFor(purchaseId) {
     const { revision, moves = [] } = journal.liveView(), keys = ['anchor', 'payment'].map(s => JSON.stringify([purchaseId, s]));
     const open = moves.filter(m => m?.state === 'open' && keys.includes(m.key));
@@ -813,9 +813,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   }
 
   /** Read the chain again for the payment of a repeated purchase, then its journal and ledger. A failure changes nothing, and the view shows what is
-   * saved. While this process still pays for it, that step holds the lock and reads the result itself. */
+   * saved. While a step still pays for it, that step holds the lock, so this is refused at once, and the step reads the result itself. */
   async function recheckPayment(purchaseId) {
-    if (!paying.has(purchaseId)) await journal.withLock(async owner => {
+    await journal.withLock(async owner => {
       await reconciliation.recheckPayments(owner, purchaseId);
       await reconciliation.run(owner, { purchaseId });
     }).catch(() => {});
@@ -886,7 +886,6 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const started = await start(readers.operation(id));
         const after = readers.operation(id);
         if (started.outcome.class === 'progress' && after?.status === 'awaiting_approval' && after.state?.protocol?.agreement?.anchorReceipt && after.state?.protocol?.sellerReceipt) {
-          paying.add(id);
           const view = await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) });
           // The text of a purchase that ended says itself what happens with its amount.
           return ENDED.includes(view.status) ? view : nameKept(view, isKept(id));
@@ -897,7 +896,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const left = leftView(id, error) ?? (isKept(id) ? withKept(mapPurchaseView(readers.operation(id), { clientResult: error })) : null);
         if (left) return left;
         throw error;
-      } finally { paying.delete(id); }
+      }
     },
     async resume() { refuse('resume_unbuilt'); },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */
