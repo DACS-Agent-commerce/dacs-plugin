@@ -333,7 +333,8 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
  * it, or not at all, since the submission then finds the purchase cancelled.
  *
  * With `closePayment` and `payerNonce`, a purchase whose payment was handed out is cancelled too when that payment stopped before
- * signing (restart-payment-cancel.mjs). Without them it refuses, as any purchase later than prepared.
+ * signing (restart-payment-cancel.mjs), also while the purchase carries its own pause, which stays saved. Without them it refuses,
+ * as any purchase later than prepared.
  */
 export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce }) {
   const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce }) : null;
@@ -357,9 +358,10 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
     // The purchase and its unchanged recovery row, as every cancel after a restart needs them.
     function read() {
       if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
-      if (pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
-      if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
+      // The purchase's own pause blocks signing and sending. The cancel of a handed-out payment does neither and rests on its own proof.
+      if (!paymentIsOut(row?.status) && pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'this purchase is paused, so it was not cancelled; go on or end it on the purchase page');
+      if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       if (!row) throw new OperationError('not_found', 'operation not found');
       let terms, state;
       try { terms = JSON.parse(row.terms); state = JSON.parse(row.state); } catch { refuse('the saved purchase state is unreadable'); }

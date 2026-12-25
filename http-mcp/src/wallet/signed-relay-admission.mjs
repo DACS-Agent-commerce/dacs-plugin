@@ -5,7 +5,7 @@ import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
 import { createHandoutMarks, handoutMarked, paymentHandedOut } from './payment-handout-mark.mjs';
-import { osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
+import { CONFIRMED_PAYMENT_COPY_EVENT, osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
@@ -207,6 +207,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
       checkBuyer(input, operation, wallet);
       checkPayment(input, operation, terms, wallet);
       const grant = heldGrant(input, wallet), key = grant.capability_hash, relay = capability(key);
+      need(!history(operationId).some(({ type }) => type === CONFIRMED_PAYMENT_COPY_EVENT), 'payment_evidence');
       if (grant.expires_at === 0) {
         need(relay === undefined, 'half_closed');
         return step === 'close' ? 'closed' : 'checked';

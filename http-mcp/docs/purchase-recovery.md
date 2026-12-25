@@ -137,7 +137,8 @@ purchase's Agreement lock and the payer's lane lock of the wallet journal, all o
 (`src/sdk/restart-payment-cancel.mjs`):
 
 - the hold cause, the recovery row, the account, the wallet link and the startup binding are as above, and
-  neither the stop file nor a pause is set;
+  the stop file is not set. The purchase's own pause does not refuse this cancel: it stays saved and keeps
+  blocking signing and sending, also when the cancel ends halfway;
 - the chain answers the payer nonce that was saved with the payment;
 - the wallet journal is readable. It holds no claim on this nonce, also none that has ended, no retained
   transaction of this wallet at this nonce or a later one, no earlier one that is not resolved, and no
