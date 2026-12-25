@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, mock, test } from 'node:test';
-import { createPaymentWorld, holdTime, PAYMENTS, secondsUntil, settle } from '../helpers/start-payment-world.mjs';
+import { atOnce, createPaymentWorld, holdTime, PAYMENTS, secondsUntil, settle } from '../helpers/start-payment-world.mjs';
 
 const world = await createPaymentWorld({ after, mock }), { node, seller } = world;
 const STATES = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
@@ -237,4 +237,41 @@ test('a node that takes a second for each read: the start confirms the payment w
   assert.ok(start.seconds >= 10 && start.seconds <= 60, `${start.seconds} s`);
   assert.deepEqual([start.readers.operation(id).status, world.payment(id)], ['settled_verified', PAID]);
   await start.close();
+});
+
+test('the server, its tool list and its reading tools answer at once, before and while a purchase call opens the purchase part', async t => {
+  const reading = ['dacs_search', 'dacs_purchase_status'], cases = [
+    ['a silent seller', { isRegistered: true, mode: 'silent' }, [...reading, 'dacs_get_listing']],
+    ['silent payment reads', { silent: isPaymentRead }, [...reading, 'dacs_get_listing']],
+    ['a silent node', { silent: () => true }, reading],
+  ];
+  for (const [name, { isRegistered, mode = 'answer', silent = () => false }, tools] of cases) await t.test(name, async t => {
+    confirmed('broadcast_reported', { isRegistered });
+    const [{ listingId, version, seller: party }] = world.requests, listing = { listingId, version, seller: party };
+    const inputs = { dacs_search: {}, dacs_purchase_status: { purchaseId: id }, dacs_get_listing: listing };
+    seller.mode = mode;
+    node.silent = silent;
+    // No timer moves in here, so an answer that needs one never comes.
+    holdTime(t);
+    const opened = await atOnce(world.server());
+    assert.ok(opened && !opened.code, 'the server starts at once');
+    const server = opened.value, readAll = async when => {
+      for (const tool of tools) {
+        const answer = await atOnce(server.call(tool, inputs[tool]));
+        assert.ok(answer && !answer.code && !answer.value.isError, `${tool} ${when} the opening`);
+      }
+    };
+    assert.deepEqual((await atOnce(server.tools()))?.value, ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']);
+    await readAll('before');
+    const { held } = world, idle = held.size;
+    let bought = null;
+    settle(server.call('dacs_buy', listing)).then(answer => { bought = answer; });
+    await secondsUntil(t, world, new Promise(resolve => { const look = () => { if (held.size > idle || bought) resolve(); else setImmediate(look); }; look(); }), 30);
+    assert.deepEqual([bought, held.size, seller.asked], [null, idle + 1, mode === 'silent' ? [PAYMENTS] : []], 'the purchase call waits');
+    await readAll('during');
+    assert.equal(bought, null);
+    node.silent = () => false;
+    seller.mode = 'answer';
+    await secondsUntil(t, world, server.close());
+  });
 });
