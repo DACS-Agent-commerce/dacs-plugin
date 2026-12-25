@@ -1155,7 +1155,7 @@ async function purchaseFlow(id) {
           ? `Another transaction from ${buyerWallet} uses up the account number of that request; after it, check this page again.`
           : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
         nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet already fetched the Agreement request for this purchase.${retirementNote} Nothing new is offered to sign here. ${nextStep}`));
-      } else if (canSignAgreement) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
+      } else if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
       // Until the Agreement is planned this is the start page's No, afterwards the Agreement page's.
       if (view.canDecline) nodes.push(action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' }));
