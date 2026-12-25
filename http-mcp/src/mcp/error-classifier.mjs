@@ -23,6 +23,12 @@ function refusal(code, message, { fixed = false, details, cause, buyerFunding, k
 
 /** Returns the tool refusal to render. Unknown errors return a fixed message and are logged by the caller. */
 export function classifyToolError(error) {
+  if (error instanceof SellerRefusedError) {
+    return refusal('seller_refused', 'the seller refused this request', {
+      fixed: true, cause: sellerRefusalCode(error),
+      details: hasMessage(error.message) ? { sellerMessage: sellerData(error.message) } : undefined,
+    });
+  }
   if (error instanceof OperationError || error instanceof AccountError) {
     if (error instanceof OperationError && error.code === 'sdk_purchases_off') {
       return refusal(error.code, PURCHASES_OFF_TEXT, { fixed: true });
@@ -37,12 +43,6 @@ export function classifyToolError(error) {
   if (error instanceof OutboundError) {
     const code = error.kind === 'unavailable' ? 'upstream_unavailable' : 'upstream_invalid';
     return refusal(code, hasMessage(error.message) ? `upstream ${error.kind}: ${error.message}` : undefined);
-  }
-  if (error instanceof SellerRefusedError) {
-    return refusal('seller_refused', 'the seller refused this request', {
-      fixed: true, cause: sellerRefusalCode(error),
-      details: hasMessage(error.message) ? { sellerMessage: sellerData(error.message) } : undefined,
-    });
   }
   if (error instanceof SellerUnavailableError) {
     return refusal('seller_unavailable', error.message, { cause: sellerFailureCause(error.causeCode) });
