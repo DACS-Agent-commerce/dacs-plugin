@@ -50,13 +50,12 @@ export function transactionDomainCases(label, makeCheck) {
       for (const form of ['bare', 'domain']) assert.equal(await check({ chainId: 1, forks: { osDenomination, signatureDomain } }, form), unavailable);
     });
   }
-  test(`${label}: guard retains 16 chain ids and drops the oldest first`, async (t) => {
+  test(`${label}: guard retains 16 chain ids, refuses a seventeenth and drops none`, async (t) => {
     const check = await makeCheck(t);
     for (let id = 1; id <= 16; id++) assert.equal(await check(active(id), 'domain'), 'valid');
-    assert.equal(await check(active(1), 'domain'), 'valid', 'seeing an id again does not change its age');
-    assert.equal(await check(active(17), 'domain'), 'valid');
-    assert.equal(await check(missing(1), 'bare'), 'valid', 'oldest id was dropped');
-    for (let id = 2; id <= 17; id++) assert.equal(await check(missing(id), 'bare'), unavailable);
+    assert.equal(await check(active(1), 'domain'), 'valid', 'seeing an id again stays valid');
+    assert.equal(await check(active(17), 'domain'), unavailable, 'seventeenth id is refused');
+    for (let id = 1; id <= 16; id++) assert.equal(await check(missing(id), 'bare'), unavailable, `chain ${id} was retained`);
   });
   test(`${label}: public testnet answer selects the bare hash`, async (t) => {
     // Use the signatureDomain fields from the public testnet answer on 2026-11-11.

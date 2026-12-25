@@ -12,7 +12,9 @@ export function txSignatureText(answer, hash, activatedChains = new Set()) {
   if (Object.hasOwn(forks, 'signatureDomain') && (!object(fork) || typeof fork.activated !== 'boolean')) return null;
   if (fork?.activated !== true) return activatedChains.has(chainId) ? null : hash;
   if (!Number.isSafeInteger(chainId) || chainId < 0) return null;
-  if (!activatedChains.has(chainId)) activatedChains.add(chainId);
-  if (activatedChains.size > 16) activatedChains.delete(activatedChains.values().next().value);
+  if (!activatedChains.has(chainId)) {
+    if (activatedChains.size >= 16) return null;
+    activatedChains.add(chainId);
+  }
   return `demos-tx:v1:${chainId}:${hash}`;
 }
