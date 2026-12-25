@@ -23,8 +23,6 @@ const CLOSED = [...CLOSED_PURCHASE_STATUSES].filter((status) => status !== 'sett
 const MAY_HAVE_RUN_OUT = new Set(['expired', 'agreement_pending', 'awaiting_approval']);
 // How many purchases that may have run out one status asks about, the longest paused first. /health has no sign-in, so its reads are bounded.
 const MOST_ASKED = 50;
-// How many purchases found finished via `shownAs` are remembered in memory, so later status reads move on to the next ones.
-const MOST_REMEMBERED = 1000;
 
 export class WritesStopped extends OperationError {
   constructor(code = 'writes_stopped', details) {
@@ -54,7 +52,9 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   if (typeof stopped !== 'function') throw new TypeError('stop guard requires a synchronous stopped callback');
   const markerPath = join(dataDir, MARKER_NAME);
   let unrecorded = false, stopsSeen = 0;
+  // `finished`: the purchases that ran out and were shown as ended, so the next status asks about others. It holds only listed pauses.
   const observed = new Map(), finished = new Map();
+  let lastAsked = -Infinity;
   const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
   const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
@@ -215,7 +215,11 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   function status({ shownAs = null } = {}) {
     const stoppedFlag = stoppedNow(), marker = markerPresent();
     let asked = 0;
-    const cacheKey = ({ observed_at: at, status: saved, updated_at: updated }) => `${at}\0${saved}\0${updated ?? ''}`;
+    // A purchase that ran out by a clock that has gone back since may be open again.
+    const at = Math.max(now(), Date.now());
+    if (at < lastAsked) finished.clear();
+    lastAsked = at;
+    const cacheKey = ({ observed_at: paused, status: saved, updated_at: updated }) => `${paused}\0${saved}\0${updated ?? ''}`;
     const counts = (row) => {
       const { operation_id: operationId, account_id: accountId, status: saved } = row;
       if (operationId === '*') return stoppedFlag || marker;
@@ -230,9 +234,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
           finished.delete(operationId);
           return true;
         }
-        finished.delete(operationId);
         finished.set(operationId, key);
-        while (finished.size > MOST_REMEMBERED) finished.delete(finished.keys().next().value);
         return false;
       } catch {
         finished.delete(operationId);

@@ -177,6 +177,48 @@ test('a finished purchase is checked again when its pause is renewed or its save
   assert.equal(asked.length, 4);
 });
 
+test('with more purchases that ran out than one status asks about, the last one is reached whatever their number', (t) => {
+  const { db, guard } = world(t).server(), many = 1200;
+  db.exec('BEGIN');
+  for (let i = 0; i < many; i++) seed(db, `run-out-${String(i).padStart(4, '0')}`);
+  const pause = db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'TEST')");
+  for (let i = 0; i < many; i++) pause.run(`run-out-${String(i).padStart(4, '0')}`, AT);
+  db.exec('COMMIT');
+  let asked = 0;
+  const shownAs = () => { asked++; return { status: 'expired' }; };
+  for (let left = many; left > 0; left -= 50) {
+    const before = asked;
+    assert.equal(guard.status({ shownAs }).suspension.purchases, Math.max(left - 50, 0));
+    assert.ok(asked - before <= 50);
+  }
+  for (let i = 0; i < 3; i++) assert.deepEqual(guard.status({ shownAs }).suspension, { acknowledged: true, since: null, purchases: 0 });
+  assert.equal(asked, many);
+});
+
+test('a purchase is asked about again after its pause was gone, and after the clock has gone back', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dacs-stop-clock-')), db = openDatabase(join(root, 'state.sqlite'));
+  t.after(() => { db.close(); rmSync(root, { recursive: true, force: true }); });
+  const real = Date.now();
+  let at = real, ended = true, asked = 0;
+  const guard = createStopGuard({ stopped: () => false, db, dataDir: root, now: () => at }), shownAs = () => { asked++; return { status: ended ? 'expired' : 'agreement_pending' }; };
+  seed(db, 'p');
+  const row = ['p', AT, 'stopped', 'TEST'], pause = db.prepare('INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, ?, ?)');
+  pause.run(...row);
+  const counted = () => guard.status({ shownAs }).suspension.purchases;
+  assert.deepEqual([counted(), counted(), asked], [0, 0, 1]);
+  db.prepare('DELETE FROM stop_suspensions').run();
+  assert.equal(counted(), 0);
+  pause.run(...row);
+  ended = false;
+  assert.deepEqual([counted(), asked], [1, 2]);
+  ended = true;
+  at = real + 86_400_000;
+  assert.deepEqual([counted(), counted(), asked], [0, 0, 3]);
+  at = real;
+  ended = false;
+  assert.deepEqual([counted(), asked], [1, 4]);
+});
+
 test('a paid purchase without protocol steps counts as finished, and one whose saved text cannot be read does not', (t) => {
   const { db, guard } = world(t).server();
   seed(db, 'plain', { status: 'settled_verified', terms: {} });
