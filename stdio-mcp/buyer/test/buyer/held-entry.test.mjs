@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {DEC16_BLOCK_ONE_HASH, DEC16_TESTNET} from '../../src/admission.mjs';
+import {DEC16_TESTNET} from '../../src/admission.mjs';
+import {BLOCK_ONE_HASH} from '../helpers/block-one.mjs';
 import {STDIO_PURCHASE_ACTIVATION} from '../../src/activation.mjs';
 import {createPurchaseRuntime} from '../../src/runtime.mjs';
 import {createKeystoreWalletActions, FUNDED_HOLD} from '../../src/wallet-seam.mjs';
@@ -20,7 +21,7 @@ async function openBuyer(t) {
     const {blockNumber} = JSON.parse(body).params[0].data;
     requests.push(blockNumber);
     const answer = blockNumber === 0 ? {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false}
-      : {result: 200, response: {id: 2, number: 1, hash: DEC16_BLOCK_ONE_HASH, status: 'confirmed', content: {previousHash: DEC16_TESTNET.chainIdentity}}};
+      : {result: 200, response: {id: 2, number: 1, hash: BLOCK_ONE_HASH, status: 'confirmed', content: {previousHash: DEC16_TESTNET.chainIdentity}}};
     const response = new Response(JSON.stringify(answer));
     return {url, status: 200, redirected: false, headers: response.headers, body: response.body};
   };

@@ -91,12 +91,12 @@ async function unsupported() {
 
 test('on Node 20.19 a search answers, a Listing gives only the closed refusal, and buy and status say that this Node version is not supported', async t => {
   const {createBuyerServerFromEnv} = await import('../../src/server.mjs'), {createPurchaseRuntime} = await import('../../src/runtime.mjs');
-  const {createChainReader} = await import('../../src/chain-reader.mjs'), {createListingVerifier} = await import('../../src/listing.mjs'), {DEC16_BLOCK_ONE_HASH, DEC16_TESTNET} = await import('../../src/admission.mjs');
+  const {createChainReader} = await import('../../src/chain-reader.mjs'), {createListingVerifier} = await import('../../src/listing.mjs'), {DEC16_TESTNET} = await import('../../src/admission.mjs'), {BLOCK_ONE_HASH} = await import('../helpers/block-one.mjs');
   const {CLAIM, record, row, signedListing} = await import('../buyer/fixtures/listing.mjs'), {trustedNode} = await import('../helpers/enrollment-proof-fixture.mjs');
   const {connectTools, expectResult} = await import('../helpers/tool-client.mjs');
   const locators = ['a', 'b'].map(letter => 'stor-' + letter.repeat(40)), listings = ['first-report', 'second-report'].map(listingId => signedListing({listingId}));
   const rows = listings.map((listing, index) => row(listing, {anchor: {kind: 'storage-program', locator: locators[index]}}));
-  const hashes = [DEC16_TESTNET.chainIdentity, DEC16_BLOCK_ONE_HASH, 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5'];
+  const hashes = [DEC16_TESTNET.chainIdentity, BLOCK_ONE_HASH, 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5'];
   const accepted = response => ({result: 200, response, require_reply: false, extra: ''}), asked = {directory: 0, block: 0, record: 0};
   const blockAt = number => number === 0 ? {result: 400, response: 'error', extra: 'Block number not provided', require_reply: false}
     : number === '0' ? accepted({number: 0, hash: hashes[0]})
