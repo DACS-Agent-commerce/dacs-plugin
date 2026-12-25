@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDemosPublicChainReader } from '@kynesyslabs/dacs-client/substrate/demos';
 import { DEMOS_CCI_RESPONSE_LIMITS } from '@kynesyslabs/dacs/identity';
-import { createDemosChainReader } from '../src/sdk/chain-reader.mjs';
+import { createDemosChainReader, readNode } from '../src/sdk/chain-reader.mjs';
 
 const RPC = 'https://node.chain.invalid';
 const ADDR = `0x${'ab'.repeat(32)}`;
@@ -101,4 +101,62 @@ test('an identity answer over the response byte limit is refused before it is de
   const fetchImpl = async () => new Response(oversize, { status: 200, headers: { 'content-type': 'application/json' } });
   const reader = createDemosChainReader({ rpcUrl: RPC, network: 'testnet', fetchImpl });
   await assert.rejects(reader.getIdentities(ADDR), (error) => error.kind === 'invalid' && /byte limit/.test(error.message));
+});
+
+test('an abort while readNode waits stops the read and settles nothing from it', async () => {
+  const hash = 'a'.repeat(64);
+  const makeWaiter = () => {
+    const controller = new AbortController(), reason = new Error('stopped while waiting');
+    let seenSignal, lateTimer, markEntered, settled = false;
+    const entered = new Promise((resolve) => { markEntered = resolve; });
+    const readRpc = (_path, _body, options) => {
+      seenSignal = options?.signal;
+      return new Promise((resolve, reject) => {
+        const onAbort = () => { clearTimeout(lateTimer); reject(seenSignal.reason); };
+        if (seenSignal?.aborted) { markEntered(); onAbort(); return; }
+        seenSignal?.addEventListener('abort', onAbort, { once: true });
+        lateTimer = setTimeout(() => { settled = true; resolve({ result: 200, response: { state: 'included', blockNumber: 1 } }); }, 100);
+        markEntered();
+      });
+    };
+    return { controller, reason, entered, readRpc, state: () => ({ seenSignal, settled }), cleanup: () => clearTimeout(lateTimer) };
+  };
+
+  const direct = makeWaiter();
+  try {
+    const pending = readNode({ readRpc: direct.readRpc }, 'getTransactionStatus', { hash }, direct.controller.signal);
+    await direct.entered;
+    direct.controller.abort(direct.reason);
+    await assert.rejects(pending, (error) => error === direct.reason);
+    assert.equal(direct.state().seenSignal, direct.controller.signal);
+    assert.equal(direct.state().settled, false);
+  } finally {
+    direct.cleanup();
+  }
+
+  const wired = makeWaiter();
+  let bodyCalls = 0;
+  try {
+    const seen = { status: 'included', execution: 'executed', txHash: hash, blockNumber: 1, includedAt: 1, nonce: 1, amountOs: '1', payer: ADDR, payee: ADDR };
+    const chainReads = {
+      ...Object.fromEntries(PUBLIC_READS.map((name) => [name, async () => null])),
+      observePurchaseTransfer: async () => seen,
+      getTransaction: async () => { bodyCalls += 1; return {}; },
+    };
+    const reader = createDemosChainReader({
+      rpcUrl: RPC,
+      network: 'testnet',
+      chainReads,
+      confirmedCopy: () => ({ content: {} }),
+      transactionStatus: (txHash, options) => readNode({ readRpc: wired.readRpc }, 'getTransactionStatus', { hash: txHash }, options?.signal),
+    });
+    const pending = reader.observePurchaseTransfer(hash, { signal: wired.controller.signal });
+    await wired.entered;
+    wired.controller.abort(wired.reason);
+    await assert.rejects(pending, (error) => error === wired.reason);
+    assert.equal(wired.state().seenSignal, wired.controller.signal);
+    assert.deepEqual([wired.state().settled, bodyCalls], [false, 0]);
+  } finally {
+    wired.cleanup();
+  }
 });

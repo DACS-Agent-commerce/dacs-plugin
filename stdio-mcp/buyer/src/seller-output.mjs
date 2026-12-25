@@ -40,6 +40,8 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
   approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Nothing was lost. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
+  seller_not_admitted: `This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
+  seller_check_unavailable: `The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. ${NOTHING}`,
   approval_expired: `The time to answer ran out. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,
   approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
@@ -53,7 +55,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
 // The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
 const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_wallet_blocked');
 // The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
-const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid');
+const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
 const PROOFS = new WeakMap(), PROOF_LEVELS = new Set(['before-approval', 'before-signing']);
 const DIR_CODES = words('directory_unavailable directory_response_invalid directory_response_too_large directory_not_found directory_origin_refused directory_listing_ambiguous directory_origin_required directory_list_oversize');
 const DIR_CAUSES = words('directory_origin_required directory_origin_invalid directory_origin_mismatch directory_timeout directory_network_failed directory_http_status directory_redirect_refused directory_content_type_invalid directory_encoding_invalid directory_json_invalid directory_response_too_large directory_list_oversize directory_listing_not_found directory_listing_ambiguous directory_response_invalid');
@@ -246,6 +248,10 @@ function projectRefusal(value, ownTexts) {
     const id = Object.hasOwn(value, 'blockingPurchaseId') && isPid(value.blockingPurchaseId) ? value.blockingPurchaseId : null;
     const own = id && typeof ownTexts === 'function' ? ownTexts({ code: rawCode, blockingPurchaseId: id }) : [];
     return id && typeof msg === 'string' && own.includes(msg) ? { code: rawCode, message: msg, blockingPurchaseId: id } : { code: rawCode, message: allowedFixed };
+  }
+  if (rawCode === 'purchase_in_progress' && Object.hasOwn(value, 'blockingPurchaseId') && isPid(value.blockingPurchaseId) && typeof ownTexts === 'function') {
+    // Which purchase is open leaves only together with the own text about it.
+    if (typeof msg === 'string' && ownTexts({ code: rawCode, source: value }).includes(msg)) return { code: rawCode, message: msg, blockingPurchaseId: value.blockingPurchaseId };
   }
   if (rawCode === 'buy_input_invalid') {
     const fields = Object.hasOwn(value, 'fields') ? validFields(value.fields) : null;

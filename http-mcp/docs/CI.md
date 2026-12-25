@@ -11,9 +11,9 @@ description below is of the source repository's CI; the counts of baseline
 entries and runs it once gave are removed because they do not hold here.
 
 The `http-mcp tests` GitHub Actions workflow runs on every pull request, and every
-push to `main` or `phase0-completion`, that changes `http-mcp/**`, the workflow itself, `scripts/ci/**` or the
+push to `main` or `phase0-completion`, that changes `http-mcp/**`, any workflow file, `scripts/ci/**`, the
 root `package.json` and `package-lock.json` (the shared validation tool and its
-inputs). It runs on the
+inputs), `stdio-mcp/package-lock.json` or any `.tgz`, `.tar` or `.tar.gz` file. It runs on the
 `ubuntu-24.04` host, with tests inside the digest-pinned Playwright 1.56.1 Noble
 container declared in the workflow, Node `22.23.3` and npm `10.9.9`. Before that,
 on Node `22.22.2`, it runs `scripts/ci/sdk-archives.mjs`, the one recipe that every

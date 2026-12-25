@@ -105,7 +105,9 @@ and keeps its wallet:
   consulted only when the source omits `sourceDisposition`. When the source names its own
   `sourceDisposition` or the journal already holds the matching signed copy, the source keeps
   the first word. Missing, damaged, duplicated or mismatched copies stay held and unverified,
-  and so does a payment whose including block has no recorded result yet. While another purchase
+  and so does a payment whose including block has no recorded result yet (a node that does not
+  report whether a block's result is recorded, per `resultRecorded` in
+  `src/wallet/confirmed-payment-copy.mjs`, is taken at the inclusion of the payment). While another purchase
   with the same payer, nonce, payee and amount names the same hash, the session's reader settles
   neither; a restart reads the paid one by its own number.
   After a saved-copy settlement without a wallet journal record, the client's `recheck` advances
@@ -136,8 +138,8 @@ a wallet. What is missing:
 
 Text shown to the buyer on the purchase page for an unknown outcome:
 
-> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`. This page shows the result once the server finds it on the chain.
+> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`.
 
 Text shown to the buyer in chat status tools (`get_purchase_status`, `verify_deal`):
 
-> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`. The purchase page shows the result once the server finds it on the chain.
+> It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: `<id>`.

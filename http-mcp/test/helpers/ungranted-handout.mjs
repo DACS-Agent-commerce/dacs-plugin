@@ -17,8 +17,8 @@ const KILL_CHILD = fileURLToPath(new URL('./handoff-kill-child.mjs', import.meta
 export const HELD = { cancelled: false, status: 'payment_uncertain' };
 export const FREED = { cancelled: true, status: 'cancelled' };
 export const unresolved = ({ id }) => (error) => error.code === 'unresolved_payment' && error.details.operationId === id;
-export const UNKNOWN_TEXT = (id, place = 'This page') =>
-  `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+export const UNKNOWN_TEXT = (id) =>
+  `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}.`;
 
 /**
  * Prepares a purchase and saves its approval with `status`. With 'payment_handoff' its payment is handed out too, on a way that
@@ -98,12 +98,12 @@ export async function readPage(w, order) {
 export function assertPageHeldUnknown(read, id, expectedStatus) {
   assert.equal(read.view.status, expectedStatus);
   assert.equal(read.view.evidence.outcomeUnknown, true);
-  assert.equal(read.view.evidence.next, UNKNOWN_TEXT(id, 'This page'));
+  assert.equal(read.view.evidence.next, UNKNOWN_TEXT(id));
   assert.equal(read.view.canDecline, undefined);
-  assert.ok(read.text.includes(UNKNOWN_TEXT(id, 'This page')), read.text);
+  assert.ok(read.text.includes(UNKNOWN_TEXT(id)), read.text);
   assert.deepEqual(read.buttons, ['Re-check DACS steps'], 'page offers no payment, approval or decline action');
   assert.doesNotMatch(read.text, /nothing was paid|nothing was sent|did not make this payment|send payment|approve exact terms/i);
   assert.equal(read.chat.status, expectedStatus);
-  assert.ok(read.chat.next.includes(UNKNOWN_TEXT(id, 'The purchase page')), read.chat.next);
+  assert.ok(read.chat.next.includes(UNKNOWN_TEXT(id)), read.chat.next);
   assert.doesNotMatch(read.chat.text, /nothing was paid|nothing was sent|did not make this payment/i);
 }

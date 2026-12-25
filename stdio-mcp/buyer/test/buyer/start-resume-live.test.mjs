@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import '../helpers/start-resume-parts.mjs';
-import { BOTH, coded, finished, KEPT, NOTHING, ONE_CREATE, sentOf } from '../helpers/start-checks.mjs';
+import { BOTH, coded, finished, NOTHING, ONE_CREATE, sentOf } from '../helpers/start-checks.mjs';
+import { unclaimedText } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { createStartWorld, HOUR, settle, START } from '../helpers/start-world.mjs';
@@ -36,7 +37,7 @@ test('a failed anchor bind holds both stages, then terminal restart releases the
   const world = await createStartWorld(t, { home, realReconciliation: true });
   world.on('lane.bindReservedWrite', () => { throw coded('purchase_reservation_unbound'); });
   const first = await finished(world, await world.buy());
-  assert.deepEqual([first.answer.code, first.view?.outcome.code, first.view?.next, first.view?.message, first.saved.held, sentOf(first.effects)], [null, 'purchase_reservation_unbound', 'none', KEPT, BOTH, NOTHING]);
+  assert.deepEqual([first.answer.code, first.view?.outcome.code, first.view?.next, first.view?.message, first.saved.held, sentOf(first.effects)], [null, 'purchase_reservation_unbound', 'none', unclaimedText(first.operation.expiresAt), BOTH, NOTHING]);
   const id = first.id, deadline = Date.parse(first.operation.expiresAt);
   const resumeStartStage = createStartResume(lastStartResumeParts());
   const retry = await settle(resumeStartStage({ purchaseId: id, operationId: id, stage: 'agreementBeginRequest', approval: 1 }));
@@ -65,7 +66,7 @@ test('an interrupted Start reuses the saved approval and binds once in this proc
     });
     const first = await finished(world, await world.buy());
     // Once the amounts are reserved, the answer is a view that names them.
-    assert.deepEqual([first.answer.code, first.view?.outcome.code, first.view?.message], cutName === 'lane.reserveForPurchase' ? ['interrupted', undefined, undefined] : [null, 'interrupted', KEPT]);
+    assert.deepEqual([first.answer.code, first.view?.outcome.code, first.view?.message], cutName === 'lane.reserveForPurchase' ? ['interrupted', undefined, undefined] : [null, 'interrupted', unclaimedText(first.operation.expiresAt)]);
     const id = first.id, savedBefore = await world.saved(id);
     assert.ok(savedBefore.approval1);
     assert.equal(savedBefore.reservations.length, cutName === 'lane.reserveForPurchase' ? 0 : 2);

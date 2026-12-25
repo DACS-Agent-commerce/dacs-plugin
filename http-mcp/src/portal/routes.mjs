@@ -451,11 +451,14 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...extra,
   });
   const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, paymentUnknown, deliveryOpen, earlierVersion } = shown,
-    told = earlierVersion ? earlierVersionText({ held: purchasePathHeld() }) : deliveryOpen ? deliveryOpenText(operation.id, { held: purchasePathHeld() }) : null) => ({
+    held = purchasePathHeld(),
+    paused = Boolean(stopGuard?.isSuspended(operation.id)),
+    stopped = Boolean(deliveryOpen && !earlierVersion && !held && stopGuard?.stoppedNow()),
+    told = earlierVersion ? earlierVersionText({ held }) : deliveryOpen ? deliveryOpenText(operation.id, { held, stopped, paused }) : null) => ({
     ...answerView(operation, {}, sellerIdentity, shown),
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
-    writesSuspended: Boolean(stopGuard?.isSuspended(operation.id)),
+    writesSuspended: paused,
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told ? withNext(purchases.portalEvidence(operation), told) : purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
       ...(outcomeUnknown ? { outcomeUnknown, next: `${earlierVersion ? `${told} ` : ''}${(paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(operation.id)}` } : {}) },

@@ -249,6 +249,30 @@ const roles = {
     }
     return { rows, right: (await b.buyer.buy(b.request)).outcome.code, effects: b.effects() };
   },
+  /** A new purchase for each answer that the port about the seller can give, and then a repeat of the one that it let through. */
+  async admission(world) {
+    const rows = {}, given = [], coded = code => Object.assign(Error('the reader said this'), { code }), stop = { reason: null };
+    let isEnded = null;
+    const waits = (listing, { signal }) => { stop.reason = 'kill'; return new Promise((resolve, reject) => { signal.addEventListener('abort', () => { isEnded = true; reject(coded('enrollment_unavailable')); }); }); };
+    for (const [name, isSellerAdmitted] of Object.entries({
+      listed: async () => true, 'not listed': async () => false, 'no answer': async () => undefined, 'another value': async () => 'true', 'a list': async () => [],
+      'a failed read': async () => { throw coded('enrollment_timeout'); }, 'a reader that throws at once': () => { throw coded('seller_not_admitted'); },
+      'a closed factory': async () => { throw coded('purchase_composition_closed'); }, 'a stop during the read': waits, 'a stop before the answer': async () => { stop.reason = 'plugin_held'; return true; },
+    })) {
+      stop.reason = null;
+      const b = openBuyer(world, { stop, ports: { isSellerAdmitted(listing, ...rest) { given.push(listing); return isSellerAdmitted(listing, ...rest); } } });
+      const { code, details, touched } = await touchedBy(b, () => b.buyer.buy({ ...b.request, ...more }));
+      rows[name] = { code, ...details && { details }, touched, effects: b.effects() };
+    }
+    stop.reason = null;
+    const saved = newest(world), said = {};
+    for (const [name, answer] of [['not listed', async () => false], ['unread', async () => { throw coded('enrollment_unverified'); }]]) {
+      const b = openBuyer(world, { ports: { isSellerAdmitted: answer } });
+      said[name] = await createPurchaseTools(b.buyer).buy({ ...b.request, new_purchase: true });
+    }
+    const { id, request } = savePurchase(world, saved, OTHER), repeat = openBuyer(world, { ports: { isSellerAdmitted() { throw Error('a repeat asks nothing'); } } }), found = await touchedBy(repeat, () => repeat.buyer.buy(request));
+    return { rows, said, given, listing: { ...openBuyer(world).request, contentHash: saved.terms.listing.contentHash }, isEnded, found: { isSame: found.value?.purchaseId === id, touched: found.touched } };
+  },
   async cost(world) {
     const { chainState } = world.fixture, limit = 7_500_000_000n, rows = {}, code = 'fee_read_failed', tools = b => createPurchaseTools(b.buyer);
     for (const [name, fee] of [['at the limit', limit], ['over', limit + 1n], ['unread', () => { throw Object.assign(Error('no fee'), { code }); }], ['malformed', '1']]) {

@@ -186,7 +186,7 @@ async function withdrawal(world, path) {
     fixture.signedCreate = true;
     save.run('awaiting_approval', operation.id);
     const withNote = await request(path);
-    assert.equal(withNote.note, 'The order record may still be written and cost its storage and network fees; no payment follows. This purchase cannot go on, and the wallet that fetched its request stays locked for it. If its order record is on the chain, cancel the purchase and check it again: that frees the wallet.');
+    assert.equal(withNote.note, 'The order record may still be written and cost its storage and network fees; no payment follows. This purchase cannot go on, and the wallet that fetched its request stays locked for it. If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.');
     classify(discovered, 'portal:POST ' + path, withNote, 'answer');
     reach(world, 'portal:POST ' + path, fixture.answer);
     fixture.signedCreate = false;

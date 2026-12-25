@@ -12,12 +12,13 @@ import { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError, SellerTlsUnus
 import { SpendLedger } from '../../../dist/spend.js';
 import { createPurchaseViewMapper, createStepFrame } from '../../src/buyer-adapter.mjs';
 import { createPurchaseJournal } from '../../src/journal.mjs';
-import { earlierAttemptsOf, endingOf, KEPT, KEPT_AMOUNT_TEXT, limitRefusal, nameKept, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
+import { earlierAttemptsOf, endingOf, KEPT, KEPT_AMOUNT_TEXT, limitRefusal, nameKept, OUTCOME_CLASSES, outcomeOf, ownStartTexts, plainRefusal, sayStart, toolRefusal } from '../../src/outcomes.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
 import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
 import { createReservationLane } from '../../src/reservation-lane.mjs';
 import { markRefusalProof } from '../../src/seller-output.mjs';
+import { CLAIMED_TEXT, unclaimedText, unknownText, unsentText } from '../helpers/start-answers.mjs';
 
 const NOW = 1_900_000_000_000, id = 'pur_' + '1'.repeat(16), STOP_CODES = ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
 const none = { possibleDispatch: false, retainedWork: false }, some = { possibleDispatch: true, retainedWork: true };
@@ -296,6 +297,8 @@ test('each plain refusal has its text and no raw error', () => {
     purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${nothing}`,
     purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${nothing}`,
     approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${nothing}`,
+    seller_not_admitted: `This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. ${nothing}`,
+    seller_check_unavailable: `The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. ${nothing}`,
     approval_prompt_mismatch: `The text to sign is not the text you were shown. ${nothing}`,
     keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
     keystore_address_unavailable: 'Your keystore could not be found or read, or it shows no public address. Check the path in DEMOS_KEYSTORE, or make a wallet first if you have not set it, and restart the server. The refused step opened no wallet and sent nothing.',
@@ -577,4 +580,57 @@ test('an ended purchase with a recorded suspension shows its end and offers no r
   for (const status of ['payment_failed', 'payment_mismatch', 'terms_changed', 'superseded', 'agreement_rejected']) assert.deepEqual(shown({ status }), ['readback-only', status, 'none', 'none']);
   assert.deepEqual(shown({ status: 'settled_verified', protocol: { stage: 'delivery-rejected' } }), ['readback-only', 'settled_verified', 'none', 'none']);
   for (const status of ['agreement_pending', 'awaiting_approval', 'payment_uncertain']) assert.deepEqual(shown({ status }), ['suspended', 'seller_stopped', 'none', 'none']);
+});
+
+const RECORD = '1:anchor-create', PAY = '2:payment', LATER = NOW + 60_000;
+/** The answer about a purchase after `change` changed one of its saved records. */
+async function told(given, records, change = () => {}, view = saved(given).view()) {
+  const { operation } = saved(given), read = { operation, history: given.history, snapshot: structuredClone(records) };
+  change(read, read.snapshot, operation.state.protocol);
+  const answer = await sayStart(view, async () => { if (read.isLost) throw local('purchase_journal_unreadable'); return read; });
+  assert.deepEqual([{ ...answer, message: view.message }, ownStartTexts(answer), ownStartTexts({ ...answer })], [view, answer === view ? [] : [answer.message], []]);
+  return answer.message;
+}
+test('an unfinished Start says that nobody was paid only while no saved record shows a payment, and names a time only while its order record was never claimed', async () => {
+  const given = { history: events(...START) }, view = nameKept(saved(given).view(), true);
+  const records = { entries: { [id]: { agreementAnchor: 'approved', payment: 'approved' } }, approvals: { [id]: { 1: {} } }, useIntents: { [id]: { [RECORD]: { writeState: 'approved' } } } };
+  const after = change => told(given, records, change, view), clear = snapshot => { for (const name of Object.keys(snapshot)) delete snapshot[name]; };
+  assert.equal(view.message, KEPT);
+  assert.equal(await after(), unclaimedText(LATER));
+  assert.equal(await after((_read, snapshot) => clear(snapshot)), unclaimedText(LATER));
+  for (const [name, change] of Object.entries({
+    'the client has the record as claimed': (_read, _snapshot, protocol) => { protocol.walletAnchorClaimed = true; },
+    'the client has an Agreement': (_read, _snapshot, protocol) => { protocol.agreement = {}; },
+    'the journal has the record as issued': (_read, { useIntents }) => { useIntents[id][RECORD].writeState = 'issued'; },
+    'the entry has the record as issued': (_read, { entries }) => { entries[id].agreementAnchor = 'issued'; },
+    'the saved end is no whole time': ({ operation }) => { operation.expiresAt = 'soon'; },
+    'the saved end has another form': ({ operation }) => { operation.expiresAt = operation.expiresAt.replace('Z', '+00:00'); },
+  })) assert.equal(await after(change), CLAIMED_TEXT, name);
+  const withEvent = type => read => { read.history = [...read.history, ...events(type)]; };
+  for (const [name, change] of Object.entries({
+    'the client has issued a payment': (_read, _snapshot, protocol) => { protocol.nativePaymentLaneIssued = true; },
+    'the payment has an approval': (_read, { approvals }) => { approvals[id][2] = {}; },
+    'the payment has a slot': (_read, { useIntents }) => { useIntents[id][PAY] = { writeState: 'approved' }; },
+    ...Object.fromEntries(['issued', 'done', 'failed'].map(payment => [`the entry has the payment as ${payment}`, (_read, { entries }) => { entries[id].payment = payment; }])),
+    ...Object.fromEntries(['payment_handoff', 'protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'payment_uncertain'].map(type => [type, withEvent(type)])),
+    'another saved status': ({ operation }) => { operation.status = 'awaiting_approval'; },
+    'no history': read => { read.history = []; }, 'an unreadable history': read => { read.history = null; }, 'unreadable records': read => { read.isLost = true; },
+  })) assert.equal(await after(change), KEPT, name);
+  const stopped = { ...view, outcome: { ...view.outcome, code: 'writes_stopped' } };
+  assert.equal(await told(given, records, () => {}, stopped), KEPT, 'a stop');
+});
+
+test('an ended purchase says that its order record was not sent only when both amounts were freed on the proof of that', async () => {
+  const given = { status: 'cancelled', protocol: { walletAnchor: {} }, history: events(...START, 'cancelled') };
+  const records = { settlementIntents: ['anchor', 'payment'].map(stage => ({ purchaseId: id, stage, state: 'done', release: true, settlementId: `unsent:${stage}:7` })) };
+  assert.equal(await told(given, records), unsentText(id));
+  for (const [name, change] of Object.entries({
+    'the client has the record as claimed': (_read, _snapshot, protocol) => { protocol.walletAnchorClaimed = true; },
+    'only one amount': (_read, { settlementIntents }) => { settlementIntents.pop(); },
+    'a release that is not finished': (_read, { settlementIntents }) => { settlementIntents[0].state = 'open'; },
+    'a settlement that frees nothing': (_read, { settlementIntents }) => { settlementIntents[1].release = false; },
+    'a release for another reason': (_read, { settlementIntents }) => { settlementIntents[1].settlementId = 'closed:payment:7'; },
+    'the release of another purchase': (_read, { settlementIntents }) => { settlementIntents[0].purchaseId = 'pur_' + '2'.repeat(16); },
+    'unreadable records': read => { read.isLost = true; },
+  })) assert.equal(await told(given, records, change), unknownText(id), name);
 });

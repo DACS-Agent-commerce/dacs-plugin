@@ -673,7 +673,7 @@ export async function createPayBarrierWorld(t, {
   const buyer = adapter.createBuyerAdapter({
     accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
     getListing, walletFor, guard, lane, reconciliation, journal: traced('journal', journal),
-    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf,
+    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, isSellerAdmitted: async () => true,
   });
   const payDriver = payDriverHook.drivers[beforeIdx];
 

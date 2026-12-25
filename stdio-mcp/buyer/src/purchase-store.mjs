@@ -260,7 +260,8 @@ function readHandoffSecret(db) {
 
 /** Build the client's purchase service and its protocol factory on an open store, which stays the caller's to close. `readers` need no
  * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. `purchasesOf({listingId, version, seller})`
- * answers `{id, status, expiresAt}` of each saved purchase of one Listing, the oldest first. Throws TypeError('stop_seam_invalid') first,
+ * answers `{id, status, expiresAt}` of each saved purchase of one Listing, the oldest first, and `openStarts()` the same of each purchase
+ * whose Start has not finished and whose time is not over. Throws TypeError('stop_seam_invalid') first,
  * then purchase_store_option_invalid with the `option`, the refusal of a missing handoff secret, or the client's own construction errors. */
 export function buildPurchaseService({db, store, coordinates, admission, wallet, origin, stopped, chain, verifier, service: listingService,
   config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs} = {}) {
@@ -280,7 +281,9 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   const ofListing = `SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
     AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
   const purchasesOf = ({listingId, version, seller}) => db.prepare(ofListing).all(accountId, listingId, version, seller);
-  return Object.freeze({service, protocol, accountId, purchasesOf, readers: Object.freeze({
+  const ofOpenStarts = "SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND status = 'agreement_pending' AND expires_at > ? ORDER BY rowid";
+  const openStarts = () => db.prepare(ofOpenStarts).all(accountId, new Date(now()).toISOString());
+  return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, readers: Object.freeze({
     operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
     operationByKey(key) {
       if (!isText(key)) throw refusal('buy_input_invalid');

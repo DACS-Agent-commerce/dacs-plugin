@@ -8,10 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, createStartWorld, DEM, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
+import { CLAIMED_TEXT } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { REAL, released, standing } from '../helpers/unsent-anchor.mjs';
-
-const { KEPT } = await import('../../src/outcomes.mjs');
 
 const NEW = { newPurchase: true }, OTHER = 'another-report';
 function newHome(t) {
@@ -74,7 +73,7 @@ test('a process that stops between the signature of the CREATE and its answer ne
     const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume({ purchaseId: id }))];
     assert.deepEqual([again.code, resumed.code], [null, null]);
     for (const { outcome, purchaseId } of [view, again.value, resumed.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
-    assert.equal(resumed.value.message, KEPT);
+    assert.equal(resumed.value.message, CLAIMED_TEXT);
     await assertBlocked(world, id);
     assertNothingNew(world);
     const after = await world.saved(id);

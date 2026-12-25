@@ -17,7 +17,7 @@ import { createAccountService } from '../src/accounts.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { createChallengeService } from '../src/wallet/challenges.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
-import { createStopGuard } from '../src/stop-guard.mjs';
+import { createStopGuard, createStopOwner } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
 import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
@@ -721,6 +721,20 @@ test('work without a request that meets a stop keeps it as a pause of that purch
   assert.deepEqual([paused(met), stopGuard.isSuspended(met.id), paused(other)], [true, true, false]);
 });
 
+test('isPaused counts a purchase as paused when the stop itself could not be saved', (t) => {
+  let stopped = true;
+  const { stopGuard, db, seed } = makeMountedPortal(t, { stopCallback: () => stopped });
+  const p = seed('unrecorded-is-paused', { status: 'agreement_pending' });
+  db.exec('PRAGMA query_only = ON');
+  const first = stopGuard.isPaused({ operationId: p.id, route: 'restart-readback' });
+  db.exec('PRAGMA query_only = OFF');
+  assert.equal(first, true);
+  assert.equal(stopGuard.isSuspended(p.id), false);
+  assert.equal(stopGuard.stoppedNow(), true);
+  stopped = false;
+  assert.equal(stopGuard.isPaused({ operationId: p.id, route: 'restart-readback' }), true);
+});
+
 test('a stop met after the door ends no purchase by decline, and a view under a stop never ends a purchase that ran out', async (t) => {
   const ended = [];
   let stops = [];
@@ -1005,4 +1019,27 @@ test('without a configured purchase service a guarded route saves the pause for 
   assert.deepEqual([await send(p.token), rows()], [first, []], 'an operation that is no purchase');
   set('kind', 'purchase');
   assert.deepEqual([await send(p.token), rows()], [first, [p.id]], 'the open token');
+});
+
+test('createStopOwner returns null when getByHandoff throws and leaves another purchase pause unchanged', async (t) => {
+  const world = makeMountedPortal(t, {
+    purchasesOverride: { portalOperation() { throw new OperationError('not_configured', 'TEST'); } },
+    routerOptions: { operations: { getByHandoff() { throw new Error('TEST lookup failed'); } } },
+  });
+  const server = await listenApp(world.app), p = world.seed('throwing-owner'), other = world.seed('paused-other');
+  t.after(() => server.close());
+  const rows = () => world.db.prepare('SELECT operation_id FROM stop_suspensions ORDER BY operation_id').all().map((row) => row.operation_id);
+  world.stopGuard.commitObservation({ operationId: other.id, route: 'view' });
+
+  const authorize = createStopOwner({
+    purchases: { portalOperation() { throw new OperationError('not_configured', 'TEST'); } },
+    operations: { getByHandoff() { throw new Error('TEST lookup failed'); } },
+    accounts: world.accounts,
+  });
+  assert.equal(authorize({ params: { id: p.id } }, p.token), null);
+
+  writeFileSync(join(world.dataDir, 'KILL'), '');
+  const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, { token: p.token });
+  assert.deepEqual([res.status, res.body.error], [409, 'writes_stopped']);
+  assert.deepEqual(rows(), [other.id]);
 });

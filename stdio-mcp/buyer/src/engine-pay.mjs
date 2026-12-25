@@ -108,10 +108,10 @@ export async function noUnreadCreate({ protocol, operation }) {
 
 /** What a person reads when a given approval cannot be used any more, because nothing proves its age after a restart. */
 export const APPROVAL_TIME_HELD_TEXT = "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. "
-  + 'To cancel the purchase, ask to continue it again after those five minutes; it is cancelled only if the records prove that no payment was handed out.';
+  + 'This version cannot end the purchase yet.';
 /** What a person reads when this process has asked for the payment and saved no answer. Only `resume` says it, and only for that hold. */
 export const APPROVAL_ASKED_HELD_TEXT = 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. '
-  + 'This version cannot end the purchase yet, and its reserved amount stays reserved.';
+  + 'This version cannot end the purchase yet.';
 
 /** Whether an approval is over by the clock. False also when one of its saved times is missing, in another form or after the clock. */
 function isApprovalOver(record, operation, now) {
@@ -455,9 +455,10 @@ export function createPayDriver({
       const isOut = MAY_BE_OUT.includes(status) || state.protocol.nativePaymentLaneIssued === true || (slots[PAY_SLOT] && slots[PAY_SLOT].writeState !== 'approved')
         || ['issued', 'done'].includes(entry?.payment) || (status === 'payment_handoff' && !hasHandoff)
         || (isAnchored ? endingOf({ ...operation, status: 'cancelled' }, history) === null : hasHandoff);
-      const isFinished = Object.values(records).every(({ closed }) => closed) && !stoppedDelivery(operation, () => history)
+      const isDeliveryHeld = stoppedDelivery(operation, () => history) !== null;
+      const isFinished = Object.values(records).every(({ closed }) => closed) && !isDeliveryHeld
         && (status === 'settled_verified' ? entry?.payment === 'done' : PROVEN_ENDINGS.includes(status) && !isReserved && !['approved', 'issued'].includes(entry?.payment));
-      return { operation, isAnchored, isOut, isFinished, records, slots, entry, history };
+      return { operation, isAnchored, isOut, isFinished, isDeliveryHeld, records, slots, entry, history };
     } catch { return { operation, isAnchored, isOut: true }; }
   }
 
@@ -469,7 +470,9 @@ export function createPayDriver({
       if (error?.code === 'journal_locked') throw error;
       refusal = error;
     }
-    if (isEnded) await journal.withLock(owner => closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: readers.operation(purchaseId).status })).catch(() => {});
+    if (isEnded) await journal.withLock(async owner => isStopped() || closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: readers.operation(purchaseId).status })).catch(() => {});
+    // A stop that appeared meanwhile held the cleanup back, and then the answer is that stop.
+    else if (isStopped()) return mapPurchaseView(readers.operation(purchaseId), { historyMark, isHeldBack: true });
     return mapPurchaseView(readers.operation(purchaseId), refusal && { historyMark, clientResult: refusal });
   }
 
@@ -498,6 +501,8 @@ export function createPayDriver({
     gates.payee(readers.operation(purchaseId));
     const show = given => mapPurchaseView(readers.operation(purchaseId), given && { historyMark: historyLength(readers, purchaseId), clientResult: given });
     const next = await journal.withLock(async owner => {
+      // The call may have waited for the lock, so a stop is looked for once more, before the run closes or frees anything.
+      if (isStopped()) return { view: mapPurchaseView(readers.operation(purchaseId), { historyMark: historyLength(readers, purchaseId), isHeldBack: true }) };
       try {
         demand(await reconciliation.run(owner, { purchaseId }) !== 'pending', 'purchase_release_unproven');
         reconciliation.requireReconciled(purchaseId);
@@ -538,8 +543,9 @@ export function createPayDriver({
     return Boolean(record) && canonicalize(record) === canonicalize(entry);
   }
 
-  /** Continue one saved purchase, as far as its saved state allows. It signs and sends nothing that the first call was not allowed to. */
-  async function resume(input) {
+  /** Continue one saved purchase, as far as its saved state allows. It signs and sends nothing that the first call was not allowed to.
+   * `isJustOpened` says that the same call opened this part, which has asked for every held delivery already. */
+  async function resume(input, { isJustOpened = false } = {}) {
     const purchaseId = resumedId(input);
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') refuse('funded_purchase_unavailable');
     requireRunning();
@@ -547,8 +553,8 @@ export function createPayDriver({
     gates.agreement(operation);
     // The step that still pays holds the lock and reads the result itself, so this doesn't wait for it.
     if (isPaying(purchaseId)) return mapPurchaseView(operation);
-    const { isAnchored, isOut, isFinished, operation: { status } } = await journal.withLock(async owner => savedState(owner, purchaseId));
-    if (isFinished) return mapPurchaseView(readers.operation(purchaseId));
+    const { isAnchored, isOut, isFinished, isDeliveryHeld, operation: { status } } = await journal.withLock(async owner => savedState(owner, purchaseId));
+    if (isFinished || (isJustOpened && isDeliveryHeld)) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
     if (!isAnchored) return endUnfinishedStart(purchaseId);
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);

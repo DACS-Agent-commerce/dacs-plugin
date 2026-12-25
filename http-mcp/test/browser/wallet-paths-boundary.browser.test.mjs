@@ -690,6 +690,23 @@ test('the wallet refuses a changed binding, stale nonce or changed fee before as
   }
 });
 
+test('a CREATE whose chain answer changes during approval saves no record and signs nothing', async (t) => {
+  for (const change of ['chainId', 'signatureDomain']) {
+    const w = await wallet(t, 'create');
+    w.onConsent = () => {
+      if (change === 'chainId') w.network.chainId += 1;
+      if (change === 'signatureDomain') w.network.forks.signatureDomain.activated = !w.network.forks.signatureDomain.activated;
+    };
+    assert.equal((await w.send()).success, false, change);
+    assert.equal(w.prompts.length, 1, change);
+    assert.equal(w.events.includes('sign'), false, change);
+    assert.deepEqual(w.inputs, [], change);
+    assert.deepEqual(kindsIn(w), [], change);
+    assert.deepEqual(w.rows(), [], change);
+    w.restore();
+  }
+});
+
 test('the CREATE plan accepts only the pinned Agreement and caps the complete write debit', async (t) => {
   for (const change of ['kind', 'extra', 'identity', 'binding', 'over', 'limit']) {
     const w = await wallet(t, 'create');

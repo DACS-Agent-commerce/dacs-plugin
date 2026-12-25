@@ -121,6 +121,14 @@ test('the answer for a held purchase names no command while the command cannot o
   assert.ok(read('../../package.json').files.includes('src/resolve-purchase.mjs') && existsSync(new URL('../../src/resolve-purchase.mjs', import.meta.url)));
 });
 
+test('the buyer guide names both answers of the check of the seller, each in its group with what it means', () => {
+  const lines = readFileSync(new URL('../../../BUYER.md', import.meta.url), 'utf8').split('\n');
+  for (const [group, code, sentence] of [
+    ['Change the request or Listing', 'seller_not_admitted', "the node's signed operator list does not admit this seller on the test network yet; nothing was signed, reserved or paid."],
+    ['Wait for the seller or an earlier purchase', 'seller_check_unavailable', "the node's signed operator list could not be read or proven within 10 seconds, which says nothing about the seller; nothing was signed, reserved or paid, and you can try again."],
+  ]) assert.ok(lines.find(line => line.startsWith(`- **${group}:** `))?.includes(`, \`${code}\`. With \`${code}\` ${sentence}`), code);
+});
+
 test('ordinary seller text uses the established label, delimiters and bounds in both MCP representations; repeat and concurrent projections keep independent output copies', async () => {
   // Re-exported formatter constants and function match seller-data.mjs.
   assert.equal(SELLER_DATA_LABEL, dataModule.SELLER_DATA_LABEL);
@@ -228,13 +236,13 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal('verified' in buyWithVerified, false);
   assert.equal('approvalUrl' in buyWithVerified, false);
 
-  // No unproven claim (F20): all 23 fixed texts(purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
+  // No unproven claim (F20): all 25 fixed texts(purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 23);
+  assert.equal(fixedEntries.length, 25);
   const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
-  const beforeApprovalCodes = new Set(['approval_record_full', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid']);
+  const beforeApprovalCodes = new Set(['approval_record_full', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
     for (const transport of transports) {

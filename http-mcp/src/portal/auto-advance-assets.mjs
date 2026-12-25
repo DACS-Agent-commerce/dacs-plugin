@@ -26,7 +26,7 @@ export function autoAdvancePortalSource(source){
   replace("for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = false;", "for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = purchaseAuto?.blocks(b)===true;");
   // An action that waited for a read during teardown does not start.
   replace("    const all = [...document.querySelectorAll(LOCKABLE)];", "    await purchaseAuto?.pause();\n    if(purchaseAuto?.disposed)return;\n    const all = [...document.querySelectorAll(LOCKABLE)];");
-  replace("      await fn();\n    } catch (error) {\n      log(error.message, 'bad');", "      await fn();\n    } catch (error) {\n      if(!purchaseAuto?.recover(error)||error.outcomeUnknown)log(error.message, 'bad');");
+  replace("      await fn();\n    } catch (error) {\n      log(error.message, 'bad');\n      if (typeof error?.bootstrapCode === 'string' && error.bootstrapCode) log(`Bootstrap code: ${sellerTextLine(error.bootstrapCode)}`, 'bad');\n      await onClickError?.(error);", "      await fn();\n    } catch (error) {\n      const recovered=Boolean(purchaseAuto?.recover(error));\n      if(!recovered||error.outcomeUnknown)log(error.message, 'bad');\n      if (typeof error?.bootstrapCode === 'string' && error.bootstrapCode) log(`Bootstrap code: ${sellerTextLine(error.bootstrapCode)}`, 'bad');\n      if(!recovered)await onClickError?.(error);");
   replace("      busy = false;\n      // Re-enable", "      busy = false;\n      purchaseAuto?.resume();\n      // Re-enable");
   replace("    await embedded.ready;", "    await embedded.ready;\n    if(!embedded.getPublicState().locked)purchaseIdle?.unlocked();");
   replace("  provider = embeddedProvider;", "  if(purchaseIdle?.unlocked()===false)return;\n  provider = embeddedProvider;");
