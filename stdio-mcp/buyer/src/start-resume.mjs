@@ -2,6 +2,7 @@
 // Every call checks reconciliation under the wallet lock first. Continuing stages check kept slot requests before reusing saved signatures
 // and never repeat earlier seller requests or open a second paid write. Cleanup never opens a wallet, page, reservation or seller request.
 import { CREATE_STORAGE_RESERVE_OS, OFFLINE_AGREEMENT_MODE, OperationError, readAnchorReservedWriteId } from '@kynesyslabs/dacs-client';
+import { noUnreadCreate } from './engine-pay.mjs';
 import { UNSENT } from './reservation-lane.mjs';
 
 const CONTINUING = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit', 'anchorReopen'];
@@ -94,7 +95,7 @@ export function createStartResume({ runStepFrame, startWork, endUnsentStart, rec
   /** Whether the wallet's durable readback source confirms no CREATE was signed for this purchase. */
   async function checkNotIssued(operation) {
     if (protocol?.supportsMode?.(OFFLINE_AGREEMENT_MODE) !== true) return 'wallet_source_unavailable';
-    try { return (await protocol.readIssued(operation)) === null ? null : 'anchor_issued'; } catch { return 'read_issued_failed'; }
+    try { return await noUnreadCreate({ protocol, operation }) ? null : 'anchor_issued'; } catch { return 'read_issued_failed'; }
   }
 
   /** Check a previously used signature or paid-write slot against the saved operation before reusing its material. */
