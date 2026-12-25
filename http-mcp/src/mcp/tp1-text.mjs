@@ -36,7 +36,7 @@ export const TP1_INSTRUCTION_LINES = Object.freeze([
   'When purchases are enabled, prepare_purchase binds fixed-price DEM terms on Demos testnet. The user opens the approval link and approves each signature and Agreement CREATE in their wallet. Never approve on their behalf.',
   HELD_PAYMENT_TEXT,
   'No payment approval or handoff is offered. The portal never asks an installed wallet extension to pay. Never ask the user to pay or wait for a report. Check get_purchase_status before reporting approval, payment or delivery.',
-  'After a timeout or lost response, check get_purchase_status or verify_deal. Never request a second payment. This server refuses to cancel a purchase, so never suggest it.',
+  'After a timeout or lost response, check get_purchase_status or verify_deal. Never request a second payment. cancel_wallet_handoff ends a purchase only after the buyer declined its payment; it refuses once that payment may have been signed or sent.',
   'settled_verified means the one configured Demos RPC node observed an included transfer matching the approved payer, payee, amount and reserved nonce slot. This is a tuple-only observation, not finality, not a purchase-specific receipt and not service fulfillment.',
   'Report transfer, purchase evidence, service, completed copies and human acceptance separately. Show protocol.delivery.report only at delivery-ready or delivered, with its hash unless it is a truncated preview. Check protocol.delivery.evidenceHold for pending evidence.',
   'Listing publication is unavailable. The owner can cancel an unsent v1 publication with cancel_wallet_handoff. Other v1 recovery requires the operator. Never resend or re-publish.',
