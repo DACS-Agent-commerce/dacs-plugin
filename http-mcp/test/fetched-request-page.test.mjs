@@ -269,7 +269,7 @@ test('a result that the page reports without a relay step ends the way out in th
     return [answer.status, await answer.json()];
   };
   assert.equal((await post(w, fetched, 'view')).delivery.canProveUnused, true);
-  for (const _ of [1, 2]) {
+  for (let sent = 1; sent <= 2; sent += 1) {
     assert.deepEqual(await report(), [200, { recorded: true, count: 1 }]);
     assert.equal((await post(w, fetched, 'view')).delivery.canProveUnused, false);
     assert.deepEqual(results(), [{ hash: 'ab'.repeat(32), nonce: fetched.planned, state: 'submitted' }]);
