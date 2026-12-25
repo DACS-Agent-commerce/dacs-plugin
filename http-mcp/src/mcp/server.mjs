@@ -530,10 +530,12 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const canAct = ctx.http.authInfo.scopes.includes(SCOPES.PURCHASES_WRITE);
       // Only status has a schema-typed history array. Cut it before the generic model copy.
       const cut = r.history.length > MODEL_COPY_ENTRIES_MAX;
+      const shown = shownAs(r.operation), history = cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history;
       const out = {
-        ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
+        ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode, shown), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
         reportedTxHash: r.coordinates?.reportedTxHash ?? null, settlement: r.coordinates?.verifiedAt ? r.coordinates.observation : null,
-        history: cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history, ...(cut ? { historyTruncated: true } : {}),
+        history: shown.outcomeUnknown ? history.map((entry) => (entry.type === 'expired' ? { ...entry, type: shown.status } : entry)) : history,
+        ...(cut ? { historyTruncated: true } : {}),
         recoveryHeld: r.recoveryHeld === true,
       };
       out.next += lockedText(r.operation);
@@ -581,8 +583,10 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const { account, denied } = principal(ctx, isPurchase ? SCOPES.PURCHASES_WRITE : SCOPES.AGENTS_WRITE);
       if (denied) return denied;
       const r = isPurchase ? await services.purchases.cancel({ accountId: account.id, operationId: id }) : await services.agents.cancel({ accountId: account.id, operationId: id });
-      return ok({ operationId: id, status: r.operation.status, cancelled: r.cancelled, ...releaseOf(r) },
-        (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${r.operation.status}.`)) + releaseText(r));
+      const shown = isPurchase ? shownAs({ accountId: account.id, id, status: r.operation.status }) : { status: r.operation.status };
+      const summary = !r.cancelled && shown.outcomeUnknown && !r.message ? `Not cancelled: ${shown.told.next}`
+        : (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${shown.status}.`));
+      return ok({ operationId: id, status: shown.status, cancelled: r.cancelled, ...releaseOf(r) }, summary + releaseText(r));
     }));
     if (config.showcaseWalkthrough === 'on') registerShowcaseStart(server, { config, livePurchase: showcaseLivePurchase, guard, noauth });
     return server;

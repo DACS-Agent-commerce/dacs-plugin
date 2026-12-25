@@ -515,6 +515,7 @@ const run = (fn) => async () => {
 // Secondary actions (cancel) never reach the wallet; they are marked apart
 // from the step actions but share the same lock.
 let busy = false;
+let onClickStart = null, onClickError = null;
 const LOCKABLE = 'button[data-action], button[data-secondary-action]';
 function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}) {
   const button = el('button', { class: cls, type: 'button', [secondary ? 'data-secondary-action' : 'data-action']: 'true', ...(step ? { 'data-publish-step': step } : {}), ...(id ? { id } : {}) }, label);
@@ -528,11 +529,13 @@ function locked(fn) {
     busy = true;
     const all = [...document.querySelectorAll(LOCKABLE)];
     for (const b of all) b.disabled = true;
+    onClickStart?.();
     try {
       await fn();
     } catch (error) {
       log(error.message, 'bad');
       if (typeof error?.bootstrapCode === 'string' && error.bootstrapCode) log(`Bootstrap code: ${sellerTextLine(error.bootstrapCode)}`, 'bad');
+      await onClickError?.(error);
     } finally {
       busy = false;
       // Re-enable only buttons still on the page; a re-render replaces them.
@@ -867,6 +870,14 @@ async function purchaseFlow(id) {
   };
   // After a stop, a saved pause or a suspension the next click resumes. A payment that may be out is not offered again.
   const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
+  const STATE_REFUSALS = new Set(['invalid_state']);
+  let invalidStateRefreshed = false;
+  onClickStart = () => { invalidStateRefreshed = false; };
+  onClickError = async (error) => {
+    if (!STATE_REFUSALS.has(error?.code) || invalidStateRefreshed) return;
+    invalidStateRefreshed = true;
+    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
+  };
   // Asks the server for the payment of an approved purchase, by the route `action`.
   const askPayment = async (action, body) => {
     try { return await api(`/portal/api/purchase/${id}/${action}`, { token, ...body }); }
