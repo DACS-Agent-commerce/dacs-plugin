@@ -47,7 +47,13 @@ export const outcomeUnknownText = (id) => `The time to approve this purchase is 
 export const paymentOutcomeUnknownText = (id) => `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}.`;
 
 /** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
-export const deliveryOpenText = (id, { place = 'on this page', held = false } = {}) => `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${held ? 'This server has paused deliveries.' : `Check again ${place} to go on with the delivery.`}`;
+export const deliveryOpenText = (id, { place = 'on this page', held = false, stopped = false, paused = false } = {}) => {
+  const next = held ? 'This server has paused deliveries.'
+    : stopped ? 'Deliveries are paused while the stop file is present.'
+    : paused ? `Deliveries are paused for this purchase. Use “Re-check DACS steps” ${place} to go on with the delivery.`
+    : `Check again ${place} to go on with the delivery.`;
+  return `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${next}`;
+};
 
 /** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';

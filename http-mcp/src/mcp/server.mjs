@@ -432,9 +432,15 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     });
     // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
-    const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => ({ status, ...shown,
-      told: shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held: purchasePathHeld() })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
-        : shown?.earlierVersion ? { next: earlierVersionText({ held: purchasePathHeld() }) } : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held: purchasePathHeld() }) } : null });
+    const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
+      const held = purchasePathHeld();
+      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
+        : shown?.earlierVersion ? { next: earlierVersionText({ held }) }
+        : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
+            stopped: !held && Boolean(services.stopGuard?.stoppedNow()),
+            paused: !held && Boolean(services.stopGuard?.isSuspended(id)) }) } : null;
+      return { status, ...shown, told };
+    };
     const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation)) => ({
       operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
       linkExpiresAt: operation.handoffExpiresAt ?? null,
