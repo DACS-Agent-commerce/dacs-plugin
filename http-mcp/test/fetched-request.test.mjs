@@ -7,8 +7,11 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { canonicalize } from '@kynesyslabs/dacs';
+import { agreementRequestHash } from '@kynesyslabs/dacs-client';
 import './helpers/lift-purchase-hold.mjs';
 
+const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { releaseWorld } = await import('./helpers/stranded-agreement.mjs');
 const { NETWORK_INFO, TRIES, chainOver, fetchedPurchase, marks, post, signedTransfer, wait } = await import('./helpers/spent-request.mjs');
 const { fetched } = await import('./helpers/sign-repeat-matrix.mjs');
@@ -268,6 +271,69 @@ test('while the stop file is there nothing is read or saved, also when it comes 
   wait(w);
   await again(w, buyer, purchase);
   assert.equal(statusOf(purchase), 'cancelled');
+});
+
+test('a request for another network or another chain is not ended by what this node shows', async t => {
+  const { w, chain, statusOf } = await world(t);
+  const save = ({ operationId }, request) => assert.equal(w.h.app.db.prepare('UPDATE agreement_create_deliveries SET request_bytes = ?, request_hash = ? WHERE operation_id = ?')
+    .run(Buffer.from(canonicalize(request)), agreementRequestHash(request), operationId).changes, 1);
+  const others = { 'another network': request => { request.network = 'TEST-network'; }, 'another chain identity': request => { request.transaction.content.chainIdentity = 'ab'.repeat(32); } };
+  for (const [name, change] of Object.entries(others)) await t.test(name, async () => {
+    const buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer), other = structuredClone(purchase.request);
+    change(other);
+    save(purchase, other);
+    chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
+    const before = await w.saved();
+    for (const why of ['a No', 'a check']) {
+      wait(w);
+      chain.reads.length = 0;
+      await TRIES[why](w, buyer, purchase);
+      assert.deepEqual([statusOf(purchase), chain.reads], ['agreement_pending', []], why);
+      assert.equal(await w.saved(), before, why);
+    }
+    save(purchase, purchase.request);
+    wait(w);
+    assert.equal((await again(w, buyer, purchase)).status, 'cancelled', 'the same chain ends the request that is its own');
+  });
+});
+
+test('what comes between the reads and the save keeps the purchase held', async t => {
+  const { w, chain, statusOf, ends } = await world(t), { db, services: { clientJournal: journal } } = w.h.app, kill = join(w.h.config.dataDir, 'KILL');
+  const retire = async (_w, _buyer, { operationId, token, claim }) => {
+    const answer = await fetch(`${w.h.origin}/portal/api/purchase/${operationId}/agreement-create/retire`, { method: 'POST', headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: claim.journalCapability },
+      body: canonicalize({ token, hash: null, history: [] }) });
+    return { http: answer.status, ...await answer.json() };
+  };
+  const stop = () => writeFileSync(kill, ''), nothing = () => {};
+  const agreement = ({ operationId }) => db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.agreement', json('{\"hash\":\"TEST\"}')) WHERE id = ?").run(operationId);
+  const payment = ({ operationId }) => db.prepare(`INSERT INTO signed_relay_grants (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase, signed_at)
+    SELECT 'TEST-' || id, id, account_id, json_extract(terms, '$.buyer.wallet'), 'pay', ?, 'handoff', ?, 'signed', 'bind', ? FROM operations WHERE id = ?`).run('c'.repeat(64), Date.now() + 600_000, Date.now(), operationId);
+  // The save waits for the lock of the wallet's results, after the last read of the chain.
+  const take = journal.withWalletLock.bind(journal);
+  let comes = nothing, taken = 0;
+  t.mock.method(journal, 'withWalletLock', (key, work, ...more) => take(key, async () => { if (key.startsWith('purchase-evidence/')) { taken += 1; await comes(); } return work(); }, ...more));
+  for (const [way, go] of Object.entries({ 'a No on the page': TRIES['a No'], 'the retire route': retire })) {
+    for (const [name, happens] of Object.entries({ 'a stop': stop, 'an Agreement of the purchase': agreement, 'a signed payment': payment, 'nothing': nothing })) await t.test(`${way}: ${name}`, async () => {
+      const buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer);
+      chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
+      wait(w);
+      chain.reads.length = 0;
+      taken = 0;
+      comes = () => { happens(purchase); };
+      let answer;
+      try { answer = await go(w, buyer, purchase); } finally { comes = nothing; rmSync(kill, { force: true }); }
+      assert.deepEqual([chain.reads.at(-1), taken], ['getStorageProof', 1], JSON.stringify(answer));
+      const isOver = name === 'nothing';
+      assert.deepEqual([statusOf(purchase), ends(purchase), marks(w, purchase).some(({ state }) => state === 'retired')], isOver ? ['cancelled', 1, true] : ['agreement_pending', 0, false]);
+      if (go === retire) assert.deepEqual(answer.retirement, { state: isOver ? 'retired' : 'pending-retirement' });
+      // A stop saves nothing at all on the page's way; with it gone, the next check ends the purchase.
+      if (name !== 'a stop') return;
+      if (go !== retire) assert.deepEqual(marks(w, purchase), []);
+      wait(w);
+      await again(w, buyer, purchase);
+      assert.deepEqual([statusOf(purchase), ends(purchase)], ['cancelled', 1]);
+    });
+  }
 });
 
 test('two servers end one purchase once, and a server that dies between the proof and the end or right after it changes nothing about that', async t => {
