@@ -15,10 +15,31 @@ globalThis.fetch = async (input, init) => {
   if (init?.method === 'POST' || init?.body !== undefined) {
     // Admission sends content-type first; the display authority reader and enrollment observer both send accept first,
     // so distinguish the enrollment observer directly so the display reader still exercises its block-2 fallback.
-    const isEnrollment = /verified-enrollment-reader/.test(new Error().stack ?? '');
-    const reader = isEnrollment ? 'enrollment' : Object.keys(init?.headers ?? {})[0] === 'content-type' ? 'admission' : 'authority';
+    const isEnrollment = Boolean(process.env.DACS_TEST_SELLER_DOUBLE) || /verified-enrollment-reader/.test(new Error().stack ?? '');
+    const reader = Object.keys(init?.headers ?? {})[0] === 'content-type' ? 'admission' : isEnrollment ? 'enrollment' : 'authority';
     headers.set('x-dacs-test-reader', reader);
   }
   const response = await real(double + asked.pathname + asked.search, { ...init, headers });
   return Object.defineProperty(response, 'url', { value: asked.href });
 };
+
+if (process.env.DACS_TEST_SELLER_DOUBLE && process.env.DACS_TEST_SELLER_ORIGIN) {
+  const { sellers } = await import('../seller-connector-hook.mjs');
+  const sellerDouble = process.env.DACS_TEST_SELLER_DOUBLE;
+  const routes = new Proxy({}, {
+    get(_target, route) {
+      if (typeof route !== 'string') return undefined;
+      return async ({ origin, method, path, headers, body }) => {
+        const response = await real(sellerDouble, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ origin, method, path, headers, body: body ? Buffer.from(body).toString('base64') : null }),
+        });
+        const answer = await response.json();
+        if (answer.hold || answer.close) return answer;
+        return { ...answer, body: answer.body ? Buffer.from(answer.body, 'base64') : new Uint8Array() };
+      };
+    },
+  });
+  sellers.set(process.env.DACS_TEST_SELLER_ORIGIN, { routes });
+}

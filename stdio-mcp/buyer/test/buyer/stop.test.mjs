@@ -317,8 +317,8 @@ test('an observed stop during signing holds the result and an unseen pulse creat
     const pulsed = await bought('with a stop that ended during each signature', { onSigned(_kind, _count, world) { pulses++; world.raise(STOP); world.clear(STOP); } }), plain = await bought('without a stop');
     assert.deepEqual(pulsed, plain, 'the purchase is the same as one without a stop');
     assert.ok(pulses > 0);
-    const { transactions, confirms, broadcasts } = pulsed.effects;
-    assert.deepEqual([pulsed.code, pulsed.status, transactions, confirms, broadcasts], [null, 'settled_verified', 2, 2, 2], 'the order record and the payment, once each');
+    assert.deepEqual([pulsed.code, pulsed.status], [null, 'settled_verified']);
+    assert.deepEqual(pulsed.effects, { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 13 }, 'the order record and the payment, once each');
     assert.deepEqual(pulsed.history.filter(type => type.includes('suspend')), []);
   });
   await t.test('a signature that a seen stop meets stays with the wallet, also after a restart', async t => {

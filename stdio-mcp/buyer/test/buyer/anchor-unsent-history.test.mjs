@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
-import { NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { BOTH, coded, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
 import { appendRecord, assertBlocksNext, assertBuysNext, copyHome, FAULTS, fileRecords, newHome, orderRecords, OTHER_LISTING, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
@@ -61,24 +61,48 @@ test('a start judges a claimed order record by the records of its address and of
 });
 
 test('a closed order record that was never sent does not hold the claimed one of the next purchase at the same nonce', async t => {
-  const seed = newHome(t), { code, result: first, log: firstLog } = await startChild(t, { home: seed, ...REAL, fault: 'signed' }).ended;
-  assert.deepEqual([code, first?.saved?.writeState], [0, 'unsent'], firstLog);
+  const seed = newHome(t), cut = await startChild(t, { home: seed, ...REAL, fault: 'signed', killAt: { name: 'saves.updateApprovals', call: 1, when: 'after' } }).ended;
+  assert.equal(cut.signal, 'SIGKILL', cut.log);
+  await unlockKilled(seed);
+  const cutDoc = JSON.parse(readFileSync(`${seed}/wallet.purchases.json`, 'utf8')), firstId = Object.keys(cutDoc.useIntents)[0];
+  const firstOpen = { approvals: cutDoc.approvals[firstId], useIntents: cutDoc.useIntents[firstId] };
+  assert.deepEqual([firstOpen.approvals[1].closed, firstOpen.useIntents['1:anchor-create'].closed, firstOpen.useIntents['1:anchor-create'].writeState], [false, false, 'unsent']);
+  const finished = await startChild(t, { home: seed, startAt: START + HOUR / 120, ...REAL, openOnly: true }).ended;
+  assert.deepEqual([finished.code, finished.result?.stands], [0, released('agreement_rejected')], finished.log);
   const { signal, log } = await startChild(t, { home: seed, startAt: START + HOUR / 120, ...REAL, buy: { listingId: OTHER_LISTING, more: { newPurchase: true } }, killAt: { name: 'guard.claimPreparedWrite', when: 'after' } }).ended;
   assert.equal(signal, 'SIGKILL', log);
   await unlockKilled(seed);
   const nonceOf = async (world, id) => JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction.content.nonce;
-  for (const [name, isFree, change] of [
-    ['the journal has it as closed and unsent', true, () => {}],
-    ['but its request was answered', false, async world => { const answered = { ...(await orderRecords(world))[0], state: 'confirm-acknowledged' }; delete answered.bytes; await appendRecord(world, answered); }],
+  const editJournal = (home, change) => {
+    const file = `${home}/wallet.purchases.json`, doc = JSON.parse(readFileSync(file, 'utf8'));
+    change(doc);
+    writeFileSync(file, JSON.stringify(doc));
+  };
+  for (const [name, isFree, prepare, change, checkFirst] of [
+    ['the journal has it as closed and unsent', true, () => ({}), () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, released('agreement_rejected')))],
+    ['but its request was answered', false, () => ({}), async world => { const answered = { ...(await orderRecords(world))[0], state: 'confirm-acknowledged' }; delete answered.bytes; await appendRecord(world, answered); }],
+    ['the journal has it as closed and issued', false, home => {
+      editJournal(home, doc => { doc.useIntents[firstId]['1:anchor-create'].writeState = 'issued'; });
+      return {};
+    }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released('agreement_rejected'), writeState: 'issued', held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
+    ['the journal has it as open and unsent', false, home => {
+      editJournal(home, doc => {
+        doc.approvals[firstId] = firstOpen.approvals;
+        doc.useIntents[firstId] = firstOpen.useIntents;
+      });
+      // Keep the first purchase's own release from closing it before the claimed one is judged.
+      return { hooks: { 'service.retireUnsentAgreementPlan': (run, request) => { if (request?.operationId === firstId) throw coded('store_unavailable'); return run(); } } };
+    }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released('agreement_rejected'), isClosed: false, held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
   ]) await t.test(name, async t => {
-    const world = await reopen(t, copyHome(t, seed), { skipReconcileRun: true }), { id } = world.newest(), records = await orderRecords(world);
-    assert.notEqual(id, first.id);
+    const home = copyHome(t, seed), more = prepare(home);
+    const world = await reopen(t, home, { skipReconcileRun: true, ...more }), { id } = world.newest(), records = await orderRecords(world);
+    assert.notEqual(id, firstId);
     assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-unknown']);
     assert.equal(await nonceOf(world, id), JSON.parse(Buffer.from(records[0].bytes, 'base64').toString('utf8')).content.nonce);
     await change(world);
     await world.journal.withLock(owner => world.reconciliation.run(owner));
     assert.deepEqual([await standing(world, id), sentOf(world.effects())], [isFree ? released() : stillHeld(HELD_CLAIM), NOTHING]);
-    if (isFree) assert.deepEqual(await standing(world, first.id), released('agreement_rejected'));
+    if (checkFirst) await checkFirst(world);
     await world.close();
   });
 });

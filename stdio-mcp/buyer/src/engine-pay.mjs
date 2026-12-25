@@ -9,7 +9,7 @@ import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCa
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
-const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
+const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
@@ -81,13 +81,13 @@ function parseChallenge(raw) {
 
 /** Create the Pay driver over the adapter's injected ports. */
 export function createPayDriver({
-  runStepFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases,
+  runStepFrame, resumeStartStage, mapPurchaseView, service, readback = service, protocol, readers, savedPurchases,
   lane, guard, gates, journal, page, clock, outcomeOf, countsToday,
 }) {
   void resumeStartStage; void outcomeOf;
   const asked = new Set();
   const requireOwner = owner => { demand(journal.isLive(owner), 'purchase_lane_owner_required'); };
-  const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT];
+  const paySlot = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.['2:payment'];
   /** Whether the guard took this claim back on its proof that nothing was signed. Without the proof, or if anything fails here, the claim stays. */
   const claimWithdrawn = (owner, claim) => guard.withdrawPreparedWrite(owner, claim).then(() => true, () => false);
   const requireLive = (owner, purchaseId, deadlineAt, isStopped) => {
@@ -187,12 +187,13 @@ export function createPayDriver({
     };
     let lastView = mapPurchaseView(readers.operation(purchaseId));
     if (!canCallActive()) return lastView;
-    lastView = await callSdk(() => service.reportWalletResult(txHash ? { operationId, token, txHash } : {
+    lastView = await callSdk(() => readback.reportWalletResult(txHash ? { operationId, token, txHash } : {
       operationId, token,
       walletError: sendError?.message ?? sendAnswer?.error?.message ?? 'wallet returned no payment hash',
       walletErrorCode: sendError?.code ?? sendAnswer?.error?.code,
     }));
-    if (canCallActive()) lastView = await callSdk(() => service.protocolRecheck({ operationId, token }));
+    // A report that proved the payment has tried to ask the seller for the delivery already.
+    if (readers.operation(purchaseId)?.status !== 'settled_verified' && canCallActive()) lastView = await callSdk(() => readback.protocolRecheck({ operationId, token }));
     return lastView;
   }
 
