@@ -196,6 +196,25 @@ test('the read is the same whatever else would refuse a step of the purchase, an
   }
 });
 
+test('a repeat of the order reads a sent payment back once, and after a stop that appears meanwhile nothing more is read, asked or closed', async t => {
+  const { world, id } = await payUntil(t, 'sent, the answer was lost'), before = await money(world, id), from = countsOf(world);
+  const rows = {
+    'no stop': [() => {}, [1, 1, 1]],
+    'a stop before the read': [() => world.on('reconciliation.recheckPayments', run => { world.stop('closing'); return run(); }), [1, 0, 0]],
+    'a stop during the read': [() => world.on('service.protocolRecheck', () => { world.stop('closing'); throw coded('writes_stopped'); }), [1, 1, 0]],
+  };
+  for (const [name, [prepare, reads]] of Object.entries(rows)) {
+    unread(world);
+    prepare();
+    const start = readsOf(world), { code, value } = await world.buy();
+    // The client starts nothing during a stop, so then the answer is that stop.
+    assert.deepEqual([code, value?.purchaseId, readsOf(world).map((count, at) => count - start[at]), zero(world, from)], [...(name === 'no stop' ? [null, id] : ['writes_stopped', undefined]), reads, []], name);
+    world.on('reconciliation.recheckPayments');
+    world.stop(null);
+    assert.deepEqual(await money(world, id), before, name);
+  }
+});
+
 test('one time limit holds for the whole read, a close ends it at its connection, and neither frees anything', async t => {
   const { world: first, id } = await payUntil(t, 'sent, the answer was lost'), closing = new AbortController(), limits = [];
   const real = createPaymentReads(closing.signal, 300), paymentReads = { startRound(owner) { limits.push('round'); real.startRound(owner); }, read: (work, owner) => real.read(work, owner) };
