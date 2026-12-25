@@ -36,6 +36,8 @@
     "test:integration": "tsx --test test/integration/*.test.ts",
     "prestart:buyer": "node buyer/scripts/stage-config.mjs",
     "start:buyer": "node buyer/src/server.mjs",
+    "preresolve:purchase": "node buyer/scripts/stage-config.mjs",
+    "resolve:purchase": "node buyer/src/resolve-purchase.mjs",
     "pretest:buyer": "node buyer/scripts/stage-config.mjs",
     "test:buyer": "node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs",
     "pretest:buyer:expected": "node buyer/scripts/stage-config.mjs",

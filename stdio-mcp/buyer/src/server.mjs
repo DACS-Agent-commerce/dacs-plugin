@@ -25,12 +25,13 @@ const isPurchaseEnvelope = v => v !== null && typeof v === 'object' && !Array.is
   && Object.hasOwn(v, 'result') && Object.hasOwn(v, 'isError') && typeof v.isError === 'boolean';
 
 let ownTextsPromise;
-const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs')])
-  .then(([{ endingTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }]) => ({
+const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs')])
+  .then(([{ endingTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
-    ownTexts({ code, purchaseId, blockingPurchaseId, fields, view } = {}) {
+    ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source } = {}) {
       const out = [];
       if (view && purchaseId) out.push(...endingTexts(purchaseId));
+      if (view) out.push(...startOwnTexts({ code, view, source }));
       if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT);
       if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) out.push(walletBlockedText(blockingPurchaseId, s, p));
       if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
@@ -95,7 +96,7 @@ function createServer({ directoryClient, getListing, projectListing }, buy, stat
   registerDiscoveryTools(server, { directoryClient, getListing, projectListing, register });
   register('dacs_buy', server, buyInput, buy, {
     description: 'Rehearse a purchase with separate local approvals for Start and Pay. '
-      + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the first purchase of that Listing. '
+      + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the purchase of that Listing that was started without new_purchase. '
       + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
       + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -170,17 +171,19 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
   const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
   const heldStep = id => factory?.heldStep(id) ?? null;
-  /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands, and while the records cannot be read it
-   * says nothing about a purchase. Both errors are noted. */
+  /** The code of `refusal` alone, as an error of its own, because calls that build the factory together share one refusal. */
+  const codeOnly = refusal => Object.assign(Error(refusal.code), { code: refusal.code });
+  /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands. For a purchase number that this wallet
+   * has not saved, and while the records cannot be read, it says nothing about a purchase. Both errors are noted. */
   const startedOr = async (refusal, asked) => {
     const { startedPurchase } = await import('./cold-status.mjs');
-    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(refusal, 'before-signing'); });
-    if (!view) throw refusal;
+    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(codeOnly(refusal), 'before-signing'); });
+    if (!view) throw asked.purchaseId ? codeOnly(refusal) : refusal;
     noteRefusal('dacs_buy', refusal, 'call');
     return view;
   };
   const runPurchase = async (call, asked) => {
-    const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit }, { createGuards }] = await Promise.all([
+    const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit, isLimitRefusal }, { createGuards }] = await Promise.all([
       import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
     assertPurchaseRuntime();
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
@@ -191,7 +194,10 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
     factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
     if (disconnect.signal.aborted) closeBehind(factory);
-    return call((await factory.get()).adapter);
+    let adapter;
+    // The factory checks the limit again before it opens anything, and the limit may have changed since the check above.
+    try { ({ adapter } = await factory.get()); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
+    return call(adapter);
   };
   const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords), coords), resume: input => runPurchase(a => a.resume(input), input),
     status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, heldStep))(id) });

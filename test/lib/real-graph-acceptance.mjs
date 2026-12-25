@@ -30,3 +30,21 @@ export function realGraphProblems(report) {
   if (checker.unverifiable.some(({ rule }) => rule === 'invalid-config' || rule === 'configuration-or-check-failure')) problems.push('the checker refused its configuration');
   return problems;
 }
+
+/** True when `report` is a pass in which `realGraphProblems` finds nothing; false too when its evidence cannot be read. */
+function passes(report) {
+  try {
+    return report?.status === 'pass' && realGraphProblems(report).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The three result lines of http-mcp's final import-check report; `report` is null when there is none or it is malformed.
+ * One verdict covers the whole plugin, so the first two are equal. The tool list has no browser entries, so the third is fixed.
+ */
+export function resultLabels(report) {
+  const result = passes(report) ? 'pass' : report?.status === 'fail' ? 'fail' : 'unverifiable';
+  return [`server-import: ${result}`, `served-assets: ${result}`, 'browser: not met'];
+}

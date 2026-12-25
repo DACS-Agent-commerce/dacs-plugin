@@ -255,6 +255,23 @@ test('a restart ends an unsent Start only after its saved deadline and only when
       const res = await createStartResume(lastStartResumeParts())({ purchaseId: run.id, operationId: run.id, stage: 'cleanup' });
       assert.deepEqual([res.status, res.diagnostics?.reservation, w.count('guard.closeBinding'), w.count('lane.releaseUnsentStart')], ['cancelled', 'released', closeBefore, relBefore]);
     }
+    // Ended purchase that never reserved anything reports reservation none (not purchase_release_unproven) before deadline
+    {
+      const home = newHome(t), wholeOs = PRICE_OS + 2n * BigInt(CEILING_OS) + BigInt(CREATE_STORAGE_RESERVE_OS);
+      const w = await createStartWorld(t, { home, limitOs: wholeOs, realReconciliation: true, answer(page, given) {
+        new SpendLedger(join(home, 'state'), 10_000n * DEM, () => new Date(given.clock.now())).setUserLimit(1n);
+        return 'approve';
+      } });
+      const refused = await finished(w, await w.buy());
+      assert.equal(refused.answer.code, 'purchase_budget_cap_exceeded');
+      await w.service.cancel({ accountId: w.accountId, operationId: refused.id });
+      const rs = createStartResume(lastStartResumeParts());
+      const beforeClose = await rs({ purchaseId: refused.id, operationId: refused.id, stage: 'cleanup' });
+      assert.deepEqual([beforeClose.status, beforeClose.diagnostics?.ended, beforeClose.diagnostics?.reservation], ['cancelled', false, 'none']);
+      await w.journal.withLock(owner => w.guard.closeBinding(owner, { purchaseId: refused.id, approval: 1 }));
+      const afterClose = await rs({ purchaseId: refused.id, operationId: refused.id, stage: 'cleanup' });
+      assert.deepEqual([afterClose.status, afterClose.diagnostics?.ended, afterClose.diagnostics?.reservation], ['cancelled', true, 'none']);
+    }
     // Journal behind readIssued (empty source answers null, endUnsentStart proof still holds)
     {
       const home = newHome(t);

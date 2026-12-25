@@ -110,7 +110,6 @@ function paymentAgrees(operation, row, approved, wallet) {
 const exactly = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const CLOSE_KEYS = ['step', 'operationId', 'accountId', 'payer', 'network', 'chainIdentity', 'payloadHash', 'payloadDigest', 'nonceFence', 'ownEntry'];
 const ENTRY_KEYS = ['nonce', 'to', 'amountOs', 'payloadDigest', 'operationId', 'cancelledAt'];
-const CLOSE_EVENTS = ['payment_close_checked', 'payment_failure_checked'];
 
 /** The client's digest of a transfer's content, by which its source journal names it. A content without its addresses throws. */
 export function transferDigest({ type, from, to, amount, data, nonce, timestamp }) {
@@ -171,7 +170,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
     const handed = events.filter(({ type }) => type === 'payment_handoff'), [handoff] = handed;
     need(handed.length === 1 && events.every(({ seq, data }, index) => seq === index + 1 && object(data)) && handoff.data.nonceFence === nonceFence
       && handoff.data.expectedNonce === expectedNonce && handoff.data.payloadHash === payloadHash, 'history_broken');
-    need(!events.some(({ seq, type, data }) => CLOSE_EVENTS.includes(type) || (seq > handoff.seq
+    need(!events.some(({ seq, type, data }) => type === 'payment_close_checked' || (seq > handoff.seq
       && (data.txHash != null || data.hashNamed === true || data.nonce > nonceFence))), 'payment_evidence');
     need(ownEntry === null || (exactly(ownEntry, ENTRY_KEYS) && ownEntry.nonce === expectedNonce && sameWallet(ownEntry.to, payee) && ownEntry.amountOs === amountOs
       && ownEntry.payloadDigest === input.payloadDigest && ownEntry.operationId === operationId

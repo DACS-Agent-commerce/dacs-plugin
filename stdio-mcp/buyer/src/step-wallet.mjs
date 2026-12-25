@@ -71,16 +71,16 @@ export function stepBridgeFor(router) {
 }
 
 /** The step's own values, with copies of its two lists, so that a later change by the caller has no effect. */
-function checkedStep(lockOwner, {purchaseId, operationId, priceOs, stages, deadlineAt, approval, approve, synchronousChecks}) {
+function checkedStep(lockOwner, {purchaseId, operationId, priceOs, stages, deadlineAt, approval, approve, startSending, synchronousChecks}) {
   const [kept, checks] = [stages, synchronousChecks].map(list => Object.freeze(Array.isArray(list) ? Array.from(list) : [undefined]));
   requireAll({
     lockOwner: isObject(lockOwner), purchaseId: isText(purchaseId), operationId: isText(operationId),
     stages: kept.every(stage => STAGES.includes(stage)) && new Set(kept).size === kept.length,
     priceOs: priceOs === undefined ? !kept.includes('payment') : typeof priceOs === 'bigint' && priceOs > 0n,
     deadlineAt: Number.isSafeInteger(deadlineAt) && deadlineAt > 0, approval: [1, 2, 'R'].includes(approval),
-    approve: isFunction(approve), synchronousChecks: checks.length === 2 && checks.every(isFunction),
+    approve: isFunction(approve), startSending: isFunction(startSending), synchronousChecks: checks.length === 2 && checks.every(isFunction),
   });
-  return {purchaseId, operationId, priceOs, stages: kept, approve, synchronousChecks: checks};
+  return {purchaseId, operationId, priceOs, stages: kept, approve, startSending, synchronousChecks: checks};
 }
 
 /** The fee limits of the session and of its passes, asked for once. A payment's come from its saved purchase, which is read once before. */
@@ -152,7 +152,9 @@ export function createStepSessionOpener(inputs = {}) {
       try {
         try { fence = await owner.acquireConnectionFence(); owner.currentLocal(); } catch (cause) { throw cause?.code === 'transport_closed' ? closedNow(cause) : cause; }
         if (ending || closer.closing()) throw closedNow();
-        const pass = composition.effectPass({fence, deadline: clock.now() + PURCHASE_PASS_WINDOW_MS, synchronousChecks: step.synchronousChecks, feeCeilingOs, finalStop,
+        const pass = composition.effectPass({fence, deadline: clock.now() + PURCHASE_PASS_WINDOW_MS, synchronousChecks: step.synchronousChecks, feeCeilingOs,
+          // The client awaits this before each signature and each request, and runs the two checks of the step after it.
+          finalStop: async request => { finalStop(); await step.startSending(request); },
           refreshAuthority: () => assertTp1Binding(composition.binding, owner.currentLocal())});
         return await composition.runInEffectPass(pass, () => router.withSession(composition.effectBoundary, work));
       } finally { fence?.release(); leave(); }

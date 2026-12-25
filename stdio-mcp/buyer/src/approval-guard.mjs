@@ -137,9 +137,10 @@ const CHECKS = {
  *   approved on an earlier connection and never claimed may be replaced in a new step too. Only the height, the network fee and its totals
  *   may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be the current one. The buyer approves
  *   each preview first.
- * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once the write is marked `issued`. A step
- *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back in this
- *   step, or on this connection.
+ * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once a payment is marked `issued` or an order
+ *   record `claimed`. A step tries it once, after the permit and right before the wallet request. Nothing claims it again, and later the write
+ *   is only read back in this step, or on this connection.
+ * - startSending({phase}) must be awaited before each request of the wallet. Before the first one it saves a claimed order record as `issued`.
  * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
  *   requireOpenApproval({purchaseId, approval}, owner) reads under exactly that live owner, also before a step, and compares the approval
@@ -293,10 +294,10 @@ export function createApprovalGuard(ports) {
   /** Whether each purchase asked about has ended with nothing held. One ledger read serves them all, and no clear answer means no. */
   function overChecker() {
     let releasedStages;
-    return (purchaseId, claimed) => {
+    return (purchaseId, claimed, isUnsent) => {
       try {
         releasedStages ??= lane.releasedStages();
-        const released = releasedStages(purchaseId);
+        const released = releasedStages(purchaseId, isUnsent);
         return released !== null && claimed.every(stage => released.includes(stage)) && operationIsOver(readOperation(purchaseId));
       } catch { return false; }
     };
@@ -458,7 +459,7 @@ export function createApprovalGuard(ports) {
     demand(TRANSACTION_PHASES.includes(phase), UNKNOWN);
     // A renewal opens one message and no transaction. Without a registered stage it may only read.
     if (current.approval === 'R') checkCovered(current, STAGES);
-    paid.checkClaimed(current, open);
+    paid.checkClaimed(current, open, phase);
     checkClocks(current);
   }
   const requireOpenApproval = (scope, ...given) => {
@@ -520,7 +521,7 @@ export function createApprovalGuard(ports) {
     recordApproval1: noted((owner, input) => recordApproval(owner, 1, input)), recordApproval2: noted((owner, input) => recordApproval(owner, 2, input)),
     recordReapproval: noted(recordReapproval), beginStep: noted(beginStep), expect: noted(expect), closeBinding: noted(closeBinding),
     resumeFull: noted(resumeFull), recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
-    approve: noted(approve, inStep), finalCheck: noted(finalCheck, inStep),
+    approve: noted(approve, inStep), startSending: noted(paid.startSending, inStep), finalCheck: noted(finalCheck, inStep),
     requireOpenApproval: noted(requireOpenApproval, ofInput), retained: noted(retained, ofInput), reapproval,
     lastRefusal: purchaseId => refusals.get(purchaseId) ?? null,
     close() { closed = true; },

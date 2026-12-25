@@ -50,14 +50,17 @@ request and never got a lease (`purchase-recovery.md`). These stay held after a 
   no longer the saved one, and nothing here reads what used it.
 - **A payment for which the client saved a cancellation of its own before the grant was
   closed.** The closing action takes such an entry only on a closed grant.
+- **A payment that failed on the chain.** After a restart its lease, its reported hash and its
+  record in the wallet journal keep it held (`recovery_held`), so only a cancel in the server
+  that handed it out ends it.
 
 ## The close of a signed payment in the running server
 
 The server hands each buyer session's purchase client a closing action, `closePayment`, that
 finds only that session's own purchases. The installed
 client does not call it yet, so while the server runs, a cancel of a payment that a wallet
-request signed answers `payment_uncertain` and the wallet stays held until a restart. What
-is missing is in the client:
+request signed, and that nothing shows as failed, answers `payment_uncertain` and the wallet
+stays held until a restart. What is missing is in the client:
 
 - its cancel does not ask for the close when the lane reader answers `signed`;
 - its wallet source has no cancellation that depends on that close, so the cancel after a
@@ -67,11 +70,33 @@ is missing is in the client:
   transaction. The store refuses its cancellation of such a payment without that event;
 - a client package with these three has to be installed.
 
+## Cancels that the store does not end
+
+The store ends a handed-out native payment as cancelled only with its proof. Where the
+installed client would end one without that proof, the cancel answers `payment_uncertain`
+with the sentence for a payment that is held. The purchase is saved as `payment_uncertain`
+and keeps its wallet:
+
+- **A signed payment that the wallet source refused, while another transaction of the wallet
+  took its number.** The proof is the close of its grant, and nothing closes it in the
+  running server (see above). After a restart the payer nonce is no longer the saved one, so
+  it stays held.
+- **A payment on which the hash of another failed transaction was reported.** The proof for a
+  payment that failed on the chain is its own transaction: read back as failed, and the one
+  that the payment's grant confirmed. The grant saves that hash once. A payment that this
+  server broadcast settles when it lands and its own hash is reported. One that was not
+  confirmed yet stays held, because after a report no confirmation is taken for it.
+- **A payment that was confirmed and not broadcast.** It stays held, with or without a report,
+  also when it is on the chain: the server keeps the signed copy that a settlement compares
+  with only when it broadcasts.
+
 ## A purchase whose wallet was linked again
 
-A purchase keeps the wallet link it was prepared under. After a new link of the same wallet every
-action on it refuses with `recovery_generation_changed`, the Agreement CREATE routes included. Only
-the release of an ended purchase's unsent Agreement passes (`purchase-recovery.md`), and status and
+A purchase keeps the wallet link it was prepared under. After a new link of the same wallet the
+actions on it refuse with `recovery_generation_changed`, and so do `challenge`, `claim` and `pass`
+of the Agreement CREATE. Two things don't ask for the link: `agreement-create/resume`, and relay
+access that was already given out, which goes on until it expires and checks the owner. The release
+of an ended purchase's unsent Agreement passes too (`purchase-recovery.md`), and status and
 evidence stay readable. The server has no route that unlinks a wallet. What is missing:
 
 - **Cancelling a purchase that never reached the wallet.** It ends with its approval window; an

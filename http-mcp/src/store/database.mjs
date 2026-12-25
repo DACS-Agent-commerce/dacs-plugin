@@ -58,8 +58,8 @@ const UNREPORTED = 'c.reported_tx_hash IS NULL AND c.observation IS NULL AND c.v
 
 // What a native purchase needs before it may end as cancelled after its payment was handed over: the saved payment, and either
 // the proof that it never got a grant, or its own pay grant and one of three proofs. Either no wallet request signed, or the
-// signed grant is closed and its close was checked in this same transaction, or the reported payment failed and that failure
-// was checked in this same transaction.
+// signed grant is closed and its close was checked in this same transaction, or the reported transaction was read back as failed
+// and is the one that the signed grant confirmed: `confirmed_hash` is saved once, for the transaction that was checked for this payment.
 const SAVED_PAYMENT = `c.operation_id = OLD.id AND c.kind = 'dem-transfer'
          AND lower(c.from_address) = lower(json_extract(OLD.terms, '$.buyer.wallet'))
          AND lower(c.target) = lower(json_extract(OLD.terms, '$.seller.payee'))
@@ -73,7 +73,7 @@ const CANCEL_PROVEN = `(EXISTS (SELECT 1 FROM write_coordinates c WHERE ${SAVED_
                OR (g.lane_stage = 'signed' AND g.expires_at = 0 AND ${latestEventIs('payment_close_checked')}
                  AND NOT EXISTS (SELECT 1 FROM relay_capabilities WHERE capability_hash = g.capability_hash))))
            OR (json_extract(c.observation, '$.txHash') = c.reported_tx_hash AND json_extract(c.observation, '$.txStatus') = 'failed'
-             AND c.verified_at IS NULL AND ${latestEventIs('payment_failure_checked')}))))`;
+             AND c.verified_at IS NULL AND g.lane_stage = 'signed' AND g.confirmed_hash = c.reported_tx_hash))))`;
 
 // The plugin's own tables, and its triggers on the client's; the purchase tables come from PURCHASE_STATE_SCHEMA.
 const PLUGIN_SCHEMA = [

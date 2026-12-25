@@ -87,7 +87,7 @@ const roles = {
     await run('invalid deadline', { beforePage() { throw Error('approval_expiry_invalid'); } });
     await run('failed page', { beforePage() { throw Error('no port'); } });
     await run('failed activation', { wrapHandle: handle => ({ ...handle, activate() { throw Error('cannot'); } }) });
-    // The page can run out of time by its own clock while the purchase has not. That is the page's refusal and ends nothing.
+    // The page can run out of time by its own clock while the purchase has not. That ends the purchase, like a page that nobody answered.
     await run('late page', { pageNow: () => clock.now() + 40 * MINUTE });
     return rows;
   },
@@ -138,11 +138,11 @@ const roles = {
       rows[name] = { code: code ?? value ?? null, events: c.events };
     }
     assert.equal(b.touched().ended, ended, 'a page failure ended a purchase');
-    // The same page refusals inside a purchase end no purchase either.
+    // On the first page of a purchase, a page without time left ends that purchase, before its link is made and before it works.
     const viaBuy = [];
     for (const options of [{ pageNow: () => clock.now() + 40 * MINUTE }, { wrapHandle: handle => ({ ...handle, activate() { throw Error('Approval expired; run prepare again'); } }) }]) {
-      const c = openBuyer(world, options), { code } = await settle(c.buyer.buy({ ...c.request, ...more }));
-      viaBuy.push({ code, ended: c.touched().ended - ended, status: newest(world).status });
+      const c = openBuyer(world, options), { value } = await settle(c.buyer.buy({ ...c.request, ...more })), { id, status } = newest(world);
+      viaBuy.push({ code: value?.outcome.code ?? null, isNumbered: value?.purchaseId === id, ended: c.touched().ended - ended, status, effects: c.effects() });
     }
     return { rows, viaBuy };
   },

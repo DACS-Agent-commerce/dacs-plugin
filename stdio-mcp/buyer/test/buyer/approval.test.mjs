@@ -41,7 +41,7 @@ test('the page handle and the terminal lease are closed after every approval out
   assert.deepEqual(await run('outcomes'), {
     approved: { ...refused, code: 'start_reached' }, declined: ended('approval_declined', 'cancelled'), 'page expired': ended('approval_expired', 'cancelled'), 'all time over': ended('approval_expired', 'expired'),
     stopped: refused, cancelled: refused, rejected: refused, word: refused, one: refused, null: refused, object: refused,
-    'invalid deadline': { ...refused, code: 'approval_expiry_invalid' }, 'failed page': refused, 'failed activation': refused, 'late page': { ...refused, code: 'approval_expired' },
+    'invalid deadline': { ...refused, code: 'approval_expiry_invalid' }, 'failed page': refused, 'failed activation': refused, 'late page': ended('approval_expired', 'cancelled'),
   });
 });
 
@@ -60,7 +60,7 @@ test('a second page failure leaves no usable link or open terminal', async () =>
     activate: { code: HELD, events: written }, rejected: { code: HELD, events: SHOWN }, value: { code: HELD, events: SHOWN }, 'cancel fails': { code: HELD, events: SHOWN }, 'close fails': { code: HELD, events: SHOWN },
     'earlier error kept': { code: 'approval_expiry_invalid', events: before },
   });
-  assert.deepEqual(viaBuy, Array(2).fill({ code: 'approval_expired', ended: 0, status: 'agreement_pending' }));
+  assert.deepEqual(viaBuy, [1, 2].map(ended => ({ code: 'approval_expired', isNumbered: true, ended, status: 'cancelled', effects: 0 })));
 });
 
 test('unreadable or elapsed page deadlines fail before the terminal opens', async () => {

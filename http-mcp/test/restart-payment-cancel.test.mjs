@@ -120,6 +120,24 @@ test('a server process killed between the close of a payment and the free: the w
   await assertFreed(w, order, { ...before, relayed: before.relayed + 1 });
 });
 
+test('a payment that failed on the chain stays held after a restart, whether its hash was reported before or not', LIMIT, async (t) => {
+  for (const reported of [true, false]) await t.test(reported ? 'reported and read back as failed' : 'not reported', async (t) => {
+    const w = await declinedPaymentWorld(t), order = await w.handedOut('failed'), { hash } = await w.pay(order);
+    w.node.failed.add(hash);
+    if (reported) {
+      await w.reportHash(order, hash);
+      assert.equal((await w.recheck(order)).status, 'payment_uncertain');
+      assert.equal(w.coordinates(order).observation.txStatus, 'failed');
+    }
+    await w.restart();
+    const before = w.seen(), status = w.status(order);
+    for (const time of ['first', 'second']) assert.equal((await heldCancel(w, order)).error, 'recovery_held', `the ${time} cancel`);
+    assert.deepEqual([w.status(order), typesOf(w, order).includes('cancelled')], [status, false]);
+    await assert.rejects(w.prepare('while-held'), unresolved(order));
+    assert.deepEqual(w.seen(), before);
+  });
+});
+
 // One bound payment as a restart finds it, and a copy of its store for each case. `cancel(copy, inputs)` is the cancel over that copy.
 async function recoveredPayment(t, { bound = true } = {}) {
   const w = await stoppedPayment(t), { id, buyer, clock, payload, transfer } = w, { rows, one } = w.parts();
@@ -183,6 +201,8 @@ test('each sign that a payment may be signed, or that cannot be read, keeps the 
     ['a retained transfer with the payment\'s nonce', { inputs: { entries: [[`devnet/native-transfer/${HASH}`, native('observed')]] }, says: /holds a signed transaction/ }],
     ['a failed transfer with the payment\'s nonce', { inputs: { entries: [[`devnet/native-transfer/${HASH}`, native('failed')]] }, says: /holds a signed transaction/ }],
     ['an earlier write that is not read back yet', { inputs: { entries: [[laneKey, native('broadcast-accepted', nonce - 1)]] }, says: /holds a signed transaction/ }],
+    ['a retained record without a readable payer', { inputs: { entries: [[laneKey, { ...native('observed', nonce - 1), signedTransaction: { hash: HASH, content: { nonce: nonce - 1 } } }]] }, says: /journal is unreadable/ }],
+    ['a retained record whose payer is in capital letters', { inputs: { entries: [[laneKey, { ...native('observed', nonce - 1), signedTransaction: { hash: HASH, content: { from: '0x' + address.slice(2).toUpperCase(), nonce: nonce - 1 } } }]] }, says: /journal is unreadable/ }],
     ['a signed record of the payment', { inputs: { entries: [signed(JSON.stringify(native('x').signedTransaction))] }, says: /holds a signed transaction/ }],
     ['a signed record that cannot be read', { inputs: { entries: [signed('TEST')] }, says: /journal is unreadable/ }],
     ['the client\'s own cancellation entry before any close', { inputs: { entries: [[cancelledKey, { cancelledPayments: 'dacs-chatgpt-plugin/cancelled-native-payments/v2', transfers: [kept] }]] } }],

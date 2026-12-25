@@ -10,7 +10,8 @@ import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { loadConfig } from '../../dist/config.js';
 import { SpendLedger } from '../../dist/spend.js';
 import { assertDailyLimit } from '../../src/daily-limit.mjs';
-import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, purchaseConfigOf } from '../../src/runtime.mjs';
+import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, purchaseConfigOf, resolutionPortsOf } from '../../src/runtime.mjs';
+import { stepFeeCeilings } from '../../src/fee-ceilings.mjs';
 import { ADMISSION_REFUSED, DEC16_TESTNET, DEC16_BLOCK_ONE_HASH, NetworkBindingError,
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
 import { createCloser } from '../../src/composition-close.mjs';
@@ -589,7 +590,7 @@ test('a purchase needs a valid daily limit, keystore path, writesEnabled, allowl
   await assert.rejects(createPurchaseFactory({ ...base, approvalOrigin: () => approvalOrigin }, h.factorySeams()).get(),
     { code: 'purchase_composition_invalid', details: { field: 'approvalOrigin' } });
   // Malformed optional server ports -> purchase_composition_invalid naming port.
-  for (const [field, bad] of [['terminal', {}], ['getListing', {}], ['disconnect', {}], ['stopWithClient', {}], ['clock', {}], ['fetchImpl', null], ['exit', 1]]) {
+  for (const [field, bad] of [['terminal', {}], ['getListing', {}], ['disconnect', {}], ['stopWithClient', {}], ['recordsOnly', false], ['clock', {}], ['fetchImpl', null], ['exit', 1]]) {
     await assert.rejects(createPurchaseFactory(base, h.factorySeams({ [field]: bad })).get(),
       { code: 'purchase_composition_invalid', details: { field } });
   }
@@ -1736,8 +1737,10 @@ test('through the real server a purchase without a usable daily limit gives its 
     jobs: cases.map(({ env }) => ({ env, calls: [['dacs_buy', coords], ['dacs_buy', { purchaseId }], ['dacs_purchase_status', { purchaseId }]] })) });
   for (const [index, { name, code, status, isAsked, hasText, h, env, before }] of cases.entries()) await t.test(name, () => {
     const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = hasText && OUTWARD_REFUSALS[code];
-    for (const { answer, opened, databases, requests, links } of buys) {
-      expectResult(answer, text ? { code, message: text } : { code }, true);
+    for (const [at, { answer, opened, databases, requests, links }] of buys.entries()) {
+      // The second request names a purchase that this wallet has not saved: a limit refusal is the code alone. Without a keystore nothing is looked up.
+      const hasSentence = text && (at === 0 || code === 'keystore_address_unavailable');
+      expectResult(answer, hasSentence ? { code, message: text } : { code }, true);
       assert.deepEqual([requests > 0, databases, links, opened.includes(env.DEMOS_KEYSTORE)], [isAsked, [], 0, isAsked]);
     }
     // A saved purchase is still looked up, whatever the limit is.
@@ -1790,4 +1793,211 @@ test('purchaseConfigOf builds frozen factory config with optional trustedNode an
   for (const omitted of ['keystorePassphrase', 'keystorePassphraseFile', 'dailyCapOs', 'trustedNode', 'approvalOrigin']) {
     assert.equal(Object.hasOwn(minimal, omitted), false, omitted);
   }
+});
+
+test("the command gets the wallet's own records and cannot open the wallet", async t => {
+  const { createLocalPurchaseAccount, createPurchaseOperations } = await import('@kynesyslabs/dacs-client');
+  const { openPurchaseStore, PURCHASE_ROW_TTL_MS } = await import('../../src/purchase-store.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const h = setup(t), id = 'pur_0123456789abcdef';
+  const entryPath = fileURLToPath(new URL('../../src/resolve-purchase.mjs', import.meta.url));
+  const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
+  const runtimeUrl = new URL('../../src/runtime.mjs', import.meta.url).href;
+  const coldUrl = new URL('../../src/cold-status.mjs', import.meta.url).href;
+
+  // Instrument runtime.mjs and cold-status.mjs below the guarded production settings path on a real PTY.
+  const traceFile = join(h.dir, 'trace.json'), hookFile = join(h.dir, 'settings-hook.mjs'), driverFile = join(h.dir, 'pty-driver.mjs');
+  writeFileSync(hookFile, `
+    import { registerHooks } from 'node:module';
+    import { writeFileSync } from 'node:fs';
+    const traceFile = process.env.TRACE_FILE;
+    const realRuntimeUrl = ${JSON.stringify(runtimeUrl)};
+    const realColdUrl = ${JSON.stringify(coldUrl)};
+    const trace = { runtimeCalls: [], statusCalls: [], factoryCalls: [], sameConfig: null, writesEnabled: null, passphraseInSnapshot: false, passphraseFileInSnapshot: false, passphraseInConfig: null };
+    const flush = () => writeFileSync(traceFile, JSON.stringify(trace));
+    process.on('exit', flush);
+    const rtWrap = 'data:text/javascript,' + encodeURIComponent(\`
+      import * as real from '\${realRuntimeUrl}';
+      const t = globalThis.__RESOLVE_TRACE__, refs = globalThis.__RESOLVE_REFS__;
+      export * from '\${realRuntimeUrl}';
+      export async function createPurchaseRuntime(e, opts) {
+        const keys = Object.keys(e).sort();
+        t.runtimeCalls.push(keys);
+        if ('DEMOS_KEYSTORE_PASSPHRASE' in e) t.passphraseInSnapshot = true;
+        if ('DEMOS_KEYSTORE_PASSPHRASE_FILE' in e) t.passphraseFileInSnapshot = true;
+        const res = await real.createPurchaseRuntime(e, opts);
+        refs.lastConfig = res.purchaseConfig;
+        t.passphraseInConfig = res.purchaseConfig.keystorePassphrase ?? null;
+        return res;
+      }
+      export function createPurchaseFactory(cfg, seams) {
+        t.factoryCalls.push({ sameAsRuntime: cfg === refs.lastConfig, writesEnabled: cfg.writesEnabled, hasStepFeeCeilings: typeof seams?.stepFeeCeilings === 'function',
+          recordsOnly: seams?.recordsOnly, hasClientSeams: seams?.disconnect?.signal instanceof AbortSignal && typeof seams?.stopWithClient === 'function' });
+        t.writesEnabled = cfg.writesEnabled;
+        if (refs.statusConfig) t.sameConfig = cfg === refs.statusConfig && cfg === refs.lastConfig;
+        return real.createPurchaseFactory(cfg, seams);
+      }
+    \`);
+    const coldWrap = 'data:text/javascript,' + encodeURIComponent(\`
+      import * as real from '\${realColdUrl}';
+      const t = globalThis.__RESOLVE_TRACE__, refs = globalThis.__RESOLVE_REFS__;
+      export function createColdStatus(cfg, heldStep) {
+        t.statusCalls.push({ sameAsRuntime: cfg === refs.lastConfig, heldStepNull: heldStep('pur_0123456789abcdef') === null });
+        refs.statusConfig = cfg;
+        if (process.env.STUB_STATUS === '1') return async pid => ({ purchaseId: pid, status: 'awaiting_approval', stage: 'seller-committed' });
+        return real.createColdStatus(cfg, heldStep);
+      }
+    \`);
+    globalThis.__RESOLVE_TRACE__ = trace;
+    globalThis.__RESOLVE_REFS__ = {};
+    registerHooks({
+      resolve(specifier, context, next) {
+        const resolved = next(specifier, context);
+        if (context.parentURL?.endsWith('/resolve-purchase.mjs')) {
+          if (resolved.url === realRuntimeUrl) return { url: rtWrap, shortCircuit: true };
+          if (resolved.url === realColdUrl) return { url: coldWrap, shortCircuit: true };
+        }
+        return resolved;
+      },
+    });
+  `);
+  writeFileSync(driverFile, `
+    import { spawn } from 'node:child_process';
+    import { once } from 'node:events';
+    import { ReadStream } from 'node:tty';
+    const master = Number(process.env.DEMO_MASTER);
+    const s = new ReadStream(master);
+    let stdout = '', stderr = '', shown = '';
+    s.on('data', c => { shown += c.toString('utf8'); });
+    s.on('error', () => {});
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', process.env.HOOK_FILE, process.env.ENTRY_PATH, process.env.PURCHASE_ID], {
+      env: JSON.parse(process.env.CHILD_ENV), stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', c => { stdout += c; });
+    child.stderr.on('data', c => { stderr += c; });
+    child.stdin.end();
+    const [code] = await once(child, 'close');
+    await new Promise(r => setTimeout(r, 20));
+    process.stdout.write(JSON.stringify({ code, stdout, stderr, shown }) + '\\n', () => process.exit(0));
+  `);
+
+  async function runGuardedPty(envOverrides, extra = {}) {
+    const childEnv = { PATH: process.env.PATH, TRACE_FILE: traceFile, ...h.env, ...envOverrides, ...extra };
+    for (const [k, v] of Object.entries(childEnv)) if (v === undefined) delete childEnv[k];
+    const { stdout } = await promisify(execFile)('python3', [launcher, process.execPath, '--disable-warning=ExperimentalWarning', driverFile], {
+      env: { PATH: process.env.PATH, HOOK_FILE: hookFile, ENTRY_PATH: entryPath, PURCHASE_ID: id, CHILD_ENV: JSON.stringify(childEnv) }, timeout: 60_000,
+    });
+    return { ...JSON.parse(stdout), trace: JSON.parse(readFileSync(traceFile, 'utf8')) };
+  }
+
+  // Omit each required setting alone (and empty / unsubstituted): stops before status and parsing.
+  const required = ['DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',
+    'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_DAILY_CAP_DEM', 'DACS_DIRECTORY_ORIGIN', 'DEMOS_RPC_URL'];
+  for (const name of required) {
+    for (const bad of [undefined, '', '  ', '${UNSET}']) {
+      const res = await runGuardedPty({ [name]: bad });
+      assert.deepEqual([res.code, res.trace.runtimeCalls.length, res.trace.statusCalls.length, res.trace.factoryCalls.length], [1, 0, 0, 0], `${name}=${String(bad)}`);
+    }
+  }
+  // Present false DEMOS_MCP_ENABLE_WRITES and conflicting/refused settings stop before status, node or wallet work.
+  for (const [label, override] of [
+    ['writes disabled', { DEMOS_MCP_ENABLE_WRITES: '0' }],
+    ['fixture origin', { DACS_BUYER_FIXTURE_ORIGIN: '' }],
+    ['non-testnet buyer network', { DACS_BUYER_NETWORK: 'demos-mainnet' }],
+    ['mainnet opt-in', { DEMOS_ALLOW_MAINNET: '1' }],
+    ['mnemonic file', { DEMOS_MNEMONIC_FILE: join(h.dir, 'mnemonic.txt') }],
+    ['conflicting directory url', { DACS_DIRECTORY_URL: 'https://other.invalid' }],
+  ]) {
+    const res = await runGuardedPty(override);
+    assert.deepEqual([res.code, res.trace.statusCalls.length, res.trace.factoryCalls.length], [1, 0, 0], label);
+  }
+  // Valid public settings + passphrase and passphrase-file sentinels: neither sentinel is read or reaches parsing; one parse; same config by identity reaches status and factory; real pre-P49e refusal at factory.
+  const sentinelPassFile = join(h.dir, 'never-read.passphrase');
+  const full = await runGuardedPty({
+    DEMOS_KEYSTORE_PASSPHRASE: 'secret-sentinel-value',
+    DEMOS_KEYSTORE_PASSPHRASE_FILE: sentinelPassFile,
+    DACS_DIRECTORY_URL: origin,
+  }, { STUB_STATUS: '1' });
+  assert.equal(full.code, 1);
+  assert.equal(full.trace.runtimeCalls.length, 1);
+  assert.equal(full.trace.passphraseInSnapshot, false);
+  assert.equal(full.trace.passphraseFileInSnapshot, false);
+  assert.equal(full.trace.passphraseInConfig, null);
+  assert.equal(full.trace.statusCalls.length, 1);
+  assert.equal(full.trace.statusCalls[0].sameAsRuntime, true);
+  assert.equal(full.trace.statusCalls[0].heldStepNull, true);
+  assert.equal(full.trace.factoryCalls.length, 1);
+  assert.deepEqual(full.trace.factoryCalls[0], { sameAsRuntime: true, writesEnabled: true, hasStepFeeCeilings: true, recordsOnly: true, hasClientSeams: true });
+  assert.equal(full.trace.sameConfig, true);
+  assert.ok(full.shown.includes('purchase_composition_invalid'), full.shown);
+  assert.deepEqual(h.requests, []);
+
+  // Admitted factory fixture with only the missing public composition inputs supplied below the settings path.
+  const cleanSnapshot = Object.fromEntries(required.map(k => [k, h.env[k]]));
+  const { purchaseConfig: parsed } = await createPurchaseRuntime(cleanSnapshot, {
+    fetchImpl: h.options.fetchImpl, now: h.options.now, purchaseConfig: { trustedNode, approvalOrigin },
+  });
+  assert.equal(parsed.keystorePassphrase, undefined);
+  assert.equal(parsed.writesEnabled, true);
+  // The same settings without the password open nothing for a purchase.
+  await assert.rejects(createPurchaseFactory({ ...parsed }, h.factorySeams({ stepFeeCeilings })).get(), { code: 'keystore_passphrase_unavailable' });
+  const factory = createPurchaseFactory(parsed, h.factorySeams({ stepFeeCeilings, recordsOnly: true }));
+  t.after(() => factory.close());
+  assert.deepEqual(h.requests, []);
+  const nodeGate = Promise.withResolvers();
+  h.node.delay = nodeGate.promise;
+  const opening = factory.get();
+  await new Promise(r => setTimeout(r, 25));
+  // Before the node answers admission, no wallet journal, store or marker file is created.
+  assert.ok(!readdirSync(h.dir).some(f => f.startsWith('buyer.keystore.')), readdirSync(h.dir).join(','));
+  h.node.delay = null;
+  nodeGate.resolve();
+  const published = await opening;
+  // Node-first admission ran, published has exact 3 members, resolutionPortsOf returns the exact 6 frozen ports and 5 evidence members.
+  assert.deepEqual(h.requests.slice(0, 2), [0, 1]);
+  assert.deepEqual(Object.keys(published).sort(), ['adapter', 'readers', 'reconciliation']);
+  const ports = resolutionPortsOf(published);
+  assert.ok(Object.isFrozen(ports));
+  assert.deepEqual(Object.keys(ports).sort(), ['journal', 'lane', 'ledger', 'readers', 'settlementEvidence', 'withSettlementHistory']);
+  assert.deepEqual(Object.keys(ports.settlementEvidence).sort(), ['acceptPassiveResult', 'acceptRevocation', 'currentHistorySeq', 'isVerifiedEvidence', 'withPurchase']);
+  assert.notEqual(ports.readers, published.readers);
+  // Registered withSettlementHistory enters withPurchase + withEffectHistory for the exact wallet.
+  await ports.journal.withLock(async owner => {
+    const opened = await openPurchaseStore({ owner, journal: ports.journal, keystoreRealPath: h.key, clock: { now: h.options.now } });
+    let savedId;
+    try {
+      const { secret } = opened.db.prepare('SELECT handoff_secret AS secret FROM stdio_store_identity').get();
+      const { accountId } = createLocalPurchaseAccount({ db: opened.db, store: opened.store, wallet: BUYER_ADDRESS, now: h.options.now });
+      const ops = createPurchaseOperations({ db: opened.db, store: opened.store, handoffSecret: secret, handoffTtlMs: PURCHASE_ROW_TTL_MS, now: h.options.now });
+      const expiresAt = new Date(h.options.now() + 86_400_000).toISOString();
+      const domain = { network: 'testnet', rail: 'demos-native:DEM', mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity };
+      const terms = { domain, approvalExpiresAt: expiresAt, buyer: { accountId, wallet: BUYER_ADDRESS }, seller: { claim: 'did:demos:agent:' + 'a'.repeat(64), payee: OTHER_PAYEE },
+        listing: { listingId: 'p10', version: 1, contentHash: 'd'.repeat(64) }, price: { amount: '1', currency: 'DEM', amountOs: '1000000000' }, rail: 'demos-native:DEM' };
+      ({ operation: { id: savedId } } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: 'p10', request: { listingId: 'p10' }, status: 'agreement_pending', terms, termsHash: 'a'.repeat(64), expiresAt, state: { protocol: { stage: 'identity' } } }));
+    } finally { opened.close(); }
+    let callbackRan = false;
+    await ports.withSettlementHistory(owner, savedId, 'anchor', async ({ readChecked }) => {
+      assert.deepEqual(await readChecked(), []);
+      callbackRan = true;
+    });
+    assert.equal(callbackRan, true);
+  });
+  // Exact publication identity required: copy, plain object, null all refuse purchase_composition_invalid naming published.
+  for (const wrong of [{ ...published }, {}, null, undefined]) {
+    assert.throws(() => resolutionPortsOf(wrong), { code: 'purchase_composition_invalid', details: { field: 'published' } });
+  }
+  await factory.close();
+
+  // Captured step opener with parsed config (absent passphrase only) refuses at preflight before SDK entry.
+  const w2 = await createProductionOpenerWorld(t);
+  const noPassOpener = stepWallet.createStepSessionOpener({
+    ...w2.inputs,
+    keystore: { ...w2.opening.keystore, passphrase: parsed.keystorePassphrase },
+  });
+  await w2.journal.withLock(async owner => {
+    await w2.openApproval1(owner, w2.binding1(w2.step().purchaseId));
+    w2.register(owner, { stages: ['anchor'] });
+    await assert.rejects(noPassOpener(owner, w2.step()), { code: 'purchase_composition_invalid', details: { field: 'keystore.passphrase' } });
+  });
+  assert.deepEqual(w2.counts(), { opened: 0, signatures: 0, confirms: 0, broadcasts: 0 });
 });

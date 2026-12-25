@@ -37,6 +37,9 @@ export function paymentStatusText({ status, outcome, held = false }) {
   return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' || held ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
 }
 
+/** Returns the text of a cancel that leaves the payment open: the client's own sentence for a payment that it keeps held. */
+export const paymentKeptText = id => `Not cancelled: nothing shows that this payment was never sent. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
+
 /** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */
 export const outcomeUnknownText = (id, place = 'This page') => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
 

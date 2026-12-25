@@ -50,6 +50,8 @@ test('the inventory keeps all five entries on their registration modules and kee
   assert.deepEqual(byName.dacs_buy_prepare, {name: 'dacs_buy_prepare', sameAs: 'dacs_buy'});
   const pairs = config.entries.flatMap(e => (e.modules ?? []).map(m => `${m.file}:${m.registration}`));
   assert.equal(new Set(pairs).size, pairs.length);
+  // Only a person at a terminal repairs a purchase, so no tool is listed on that command.
+  assert.doesNotMatch(JSON.stringify(config), /resolve.?purchase/i);
 });
 
 test('the inventory keeps the root dependency checks and the buyer roots as optional', () => {
@@ -197,8 +199,9 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   for (const name of ['buyer-adapter', 'runtime', 'server', 'tools-discovery']) assert.ok(`buyer/src/${name}.mjs` in modules, name);
   assert.deepEqual(simulationFaults(modules), []);
   assert.ok(!fs.existsSync(path.join(root, 'buyer/src/adapters.mjs')));
-  // The scan finds real imports in a shipped file and retired adapter imports.
-  assert.deepEqual(importedNames('server', modules['buyer/src/server.mjs'], 'buyer-adapter.mjs'), ['createPurchaseTools']);
+  // The scan finds real imports in a shipped file and retired adapter imports. The server loads the adapter for its fixed sentences, with other
+  // modules in one step, and for its tools.
+  assert.deepEqual(importedNames('server', modules['buyer/src/server.mjs'], 'buyer-adapter.mjs'), ['module', 'createPurchaseTools']);
   assert.deepEqual(importedNames('control', `import {${RETIRED.join(', ')}} from './adapters.mjs';`), RETIRED);
   for (const name of [...Object.keys(modules), ...under('buyer/test')]) {
     for (const removed of ['adapters.mjs', 'engine.mjs']) assert.deepEqual(importedNames(name, read(name), removed), [], `${name} loads ${removed}`);

@@ -221,6 +221,11 @@ test('the store ends a payment without a grant only behind a closed mark, and ta
     'asked without a grant': () => event('payment_handout_ungranted'),
     'another handout': () => event('payment_handoff'),
     'a later mark': () => event('payment_handout_marked'),
+    'a first mark after the handout, then closed': () => {
+      db.exec(`DELETE FROM operation_events WHERE operation_id='${order.id}' AND type='payment_handout_marked'`);
+      for (const type of ['payment_handout_marked', 'payment_handout_closed']) event(type);
+      assert.deepEqual(typesOf(w, order), ['payment_handoff', 'payment_handout_closed', 'payment_handout_marked', 'payment_handout_closed']);
+    },
     'a reported payment': () => db.exec(`UPDATE write_coordinates SET reported_tx_hash='${'a'.repeat(64)}' WHERE operation_id='${order.id}'`),
     'another amount': () => db.exec(`UPDATE write_coordinates SET amount_os='1' WHERE operation_id='${order.id}'`),
     'no saved payment': () => db.exec(`DELETE FROM write_coordinates WHERE operation_id='${order.id}'`),

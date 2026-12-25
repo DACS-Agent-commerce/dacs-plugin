@@ -137,6 +137,15 @@ their link there.
 | `DEMOS_KEYSTORE_PASSPHRASE` | The password itself. If it is set, the file is not read. Prefer the file, and never put the password in an MCP host configuration |
 | `DEMOS_NETWORK` / `DEMOS_ALLOW_MAINNET` | Testnet only in keystore mode; `DEMOS_NETWORK=mainnet` or truthy `DEMOS_ALLOW_MAINNET` refuses startup (prints no error code) |
 
+## Repeat purchases and the seller receipt
+
+These rules apply to the purchase flow once funded purchases open.
+
+- **Repeat calls of the same Listing.** Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status, which is not checked on the network, and does not continue the purchase. A purchase that is not paid stays open for 30 minutes. After that, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them, unless the daily limit refuses the call. That frees the amounts of such a purchase only if the records also prove that its Start sent nothing and never asked the wallet for the order record; all other amounts still count for their day. A purchase that may still be paid, or whose records do not match, stays as it is.
+- **Starting a second purchase.** Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected`, `claim-rejected`, `evidence-rejected`, `delivery-rejected` or `bundle-rejected`), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.
+- **Reading versus continuing.** `dacs_purchase_status` only reads one saved purchase by `purchaseId`; it asks for no approval and sends nothing. Continuing an existing purchase is not built in this version (`dacs_buy` takes a `purchaseId` alone for it, and `resume` refuses with `resume_unbuilt`).
+- **The seller receipt before Pay.** Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay itself is not built in the buyer adapter yet (a Start ends once the order is recorded).
+
 ## Tools
 
 | Tool | What it does |
@@ -166,9 +175,9 @@ both cases.
 ## Two approvals
 
 `dacs_buy` takes `listingId`, `version`, `seller`, and an optional boolean
-`new_purchase` (left out, it is `false`; a repeated call returns the first purchase
-of that Listing, and `new_purchase: true` starts another purchase of it on
-purpose). It is built around two separate local approvals, **Start** and **Pay**.
+`new_purchase` (left out, it is `false`; a repeated call returns the purchase of that
+Listing that was started without `new_purchase`, and `new_purchase: true` starts
+another purchase of it on purpose). It is built around two separate local approvals, **Start** and **Pay**.
 
 - **Start** is built up to the recorded Agreement. After the first approval the
   buyer opens the wallet, signs the exchange with the seller, and asks on a second
@@ -181,12 +190,20 @@ purpose). It is built around two separate local approvals, **Start** and **Pay**
   `purchaseId` or by its Listing, answers the saved view of that purchase, as
   `dacs_purchase_status` does. A Listing finds only the purchase that was started
   without `new_purchase`; any other one needs its `purchaseId`. If the saved records
-  cannot be read, the answer is the code of the limit.
+  cannot be read, the answer is the code of the limit. If this wallet has no
+  purchase with that `purchaseId`, it is that code alone.
 
 When the wallet does not open after the first approval, for example because the
 password is wrong, nothing is signed or sent. The purchase ends and the amounts it
 reserved are freed. If that cannot be proved or saved, or a stop file is present, the
 purchase stays as it is and its view says that the reserved amount still counts.
+
+An order record that you approved may still not go out, for example because a new block
+arrived or the node did not answer. If the saved records prove that no request with it
+ever started, the order record is closed and is never sent, the purchase ends, and the
+wallet can buy again. Both reserved amounts still count toward the daily limit of the
+day they were reserved. If there is no such proof, the purchase stays as it is and holds
+the wallet. After a stop or a crash, the next start does the same check.
 
 Funded purchases are closed, so keystore mode checks the input (`buy_input_invalid`)
 and refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either
@@ -226,10 +243,10 @@ When the server cannot tell whether a step took effect, the purchase view never
 reports `result`, never marks the purchase paid from local records, and does not
 repeat the step. It usually reports `outcome.class: 'unknown'`. Continuing a purchase
 is not built, so `next` is always `none` and `retry` never names a continuation.
-Three other classes can also mean that something is still open:
+Other classes can also mean that something is still open:
 `held` after a stop that came later than earlier work, `suspended` when a stop was
-recorded, and `readback-only`, for example `ended_record_unknown` when a purchase has
-ended and this computer cannot tell whether its order was recorded. No tool on
+recorded, `not-started` or `refused` with `retry: 'none'`, and `readback-only`, for example
+`ended_record_unknown` when a purchase has ended and this computer cannot tell whether its order was recorded. No tool on
 this server resumes or settles an unknown purchase (`resume` refuses with
 `resume_unbuilt`).
 
@@ -239,7 +256,7 @@ this server resumes or settles an unknown purchase (`resume` refuses with
 - Give the real path of your keystore file, not a link to it. A keystore made by an older version may hold no public address. `dacs_purchase_status` refuses it with `keystore_address_unavailable`, and so does a purchase once purchases open. Onboarding cannot repair such a keystore: it makes a new wallet with a new address. Keep the old file and its recovery phrase, and move its money first. The same code appears when the keystore file cannot be found or read: check the path in `DEMOS_KEYSTORE`, or make a wallet first if you have not set it.
 - A purchase makes two paid writes: the order record and the payment. The network fees and the storage of both writes together are at most 18 DEM, on top of the price. Until each write is done, the wallet holds 18 DEM for it, and for the order record also its storage. It holds the price and all of these amounts on the daily limit first, for example 39 or 40 DEM for a price of 1 DEM. That figure is a hold, not the cost.
 - A held amount is lowered only by verified evidence of what a write used, and the used part stays charged. An unknown outcome keeps the whole amount.
-- A purchase whose journal and ledger disagree stays withheld, and what the ledger holds for it stays charged. A damaged ledger or journal stops every purchase of that wallet.
+- A purchase whose journal and ledger disagree stays held until every stage matches, and what the ledger holds for it stays charged. A person can resolve one mismatched stage per call in three ways: abandoning a journal intent when no ledger debit exists, linking a ledger-only record to a matching journal row without charging again, or replaying an open settlement with verified outcome evidence. The person supplies the assertion and the wallet lane checks every record and proof before writing; each resolution is recorded in the journal with the operator ID and UTC assertion time. To run it, close the app first, open an interactive terminal in `stdio-mcp/`, and run `npm run resolve:purchase -- <purchase id>` with `DACS_BUYER_WALLET_MODE=keystore`, `DEMOS_WALLET_MODE=purchase-only`, `DEMOS_NETWORK=testnet`, `DEMOS_STATE_DIR`, `DEMOS_KEYSTORE`, `DEMOS_MCP_ENABLE_WRITES=1`, `DEMOS_DAILY_CAP_DEM`, `DACS_DIRECTORY_ORIGIN`, and `DEMOS_RPC_URL` set (plus any `DEMOS_RECIPIENT_ALLOWLIST`, `DACS_BUYER_NETWORK=demos-testnet`, or matching `DACS_DIRECTORY_URL`; conflicting `DACS_BUYER_FIXTURE_ORIGIN`, `DEMOS_ALLOW_MAINNET`, or `DEMOS_MNEMONIC_FILE` are refused). No keystore passphrase or passphrase file is needed or read. In this version the command always stops before it opens the wallet, says so and changes nothing; a later version turns it on. Before opening the wallet, the command prints a notice that opening runs the same checks as starting the app and can finish work already proved for any purchase, including recording a payment or freeing a reserved amount, that stopping does not undo that work, and that your confirmation covers only the part shown. It displays the purchase ID, saved status, part, exact DEM amounts and day (or planned amounts on no day), what the records and chain or wallet history say, and what confirming changes, then asks for your name for the record (reusing the stored name and UTC time for an interrupted earlier try) and the exact purchase ID typed at the terminal. It signs and sends nothing, makes no operator call when the records or chain answer are unclear or changed, repairs at most one part per run, and asks you to restart the app afterwards so ordinary reconciliation checks the whole purchase and any remaining hold. If you stop it (Ctrl-C) while it opens the records or reads them under the lock, it finishes the step it is in, starts nothing new and ends with exit code 1; at a question it ends at once, and no lock is held there. If that step hangs, the command ends itself 30 seconds after the first signal. The wallet lock `<keystore>.purchase-lock` can then stay behind, and so can a lock in the client's own journal. See Locks. A damaged ledger or journal stops every purchase of that wallet.
 - Never put an older ledger file back. If the ledger is missing, or lacks a purchase that the journal has as reserved or half reserved, or a move of one to another day, its totals are too low: the wallet reserves nothing new and moves nothing to a new day until the current file is back. The other server does not read this journal, and neither does a second purchase server with another keystore and the same state directory. Stop them until then too.
 - If the current `<keystore>.purchase-budget/spend-ledger.json` is lost or damaged, stop every server that uses this state directory. Keep every file, the damaged one and `<keystore>.purchases.json` too: they prove what was spent. Never delete or empty one to go on. Only the current content brings the wallet back: repair the file without lowering an amount, or put a copy in its place that was made after its last change, and keep the damaged file under another name. Without either, this wallet reserves nothing new. Its money is not lost: the keystore and its recovery phrase still control it. To buy again, use a new keystore with a new state directory, from the next UTC day on, because today's total is no longer known.
 - A file named `KILL` or `STOP` in the state directory, or `KILL` or `STOP` beside the keystore, also stops every purchase.
@@ -271,7 +288,7 @@ Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the c
 - Nobody waits for the lock. A server that finds it taken refuses, names the file and says what to do. An approval that was refused for this reason still works until it expires.
 - A server gives back only the lock it made. If that fails, the answer says so in `lock_warning`, beside the result of the payment.
 
-If a server stopped and left a lock behind:
+If a server, or the command `npm run resolve:purchase`, stopped and left a lock behind:
 
 1. Stop both servers. Confirm that the old process is gone; the wallet lock holds its `pid`. Check on the chain whether the last payment went out.
 2. Look at every record and keep it: `<keystore>.purchases.json`, `<keystore>.purchase-initialized`, `<keystore>.purchase-budget`, the state directory and the client's journal. Never delete one to regain room.
@@ -288,12 +305,12 @@ The purchase server creates `<keystore>.purchase-only` as the last step of its f
 This applies once funded purchases open. After a start, the server reads back every purchase before it signs or sends. One that is not clear is refused with `purchase_reconciliation_incomplete` and a `step`; reading back never signs, pays or sends again.
 
 - `payment-readback-unavailable`: the payment may be out. Only the chain's own answer for that exact payment releases it. Waiting, restarting or cancelling never does, and no other purchase can pay meanwhile.
-- `anchor-readback-unavailable`: the order record may have been sent before this start. Its full amount stays charged.
+- `anchor-readback-unavailable`: the order record may have been sent before this start, or its purchase could not be ended yet. Its full amount stays charged. If it was never sent, release a lock that a stopped server left in the client's journal (see Locks, step 3), and restart. This frees the wallet only if the saved records prove it.
 - `unmatched-reservation`: the journal and the ledger disagree about this purchase. Other purchases go on.
 - `retry-exhausted`: the records changed while they were read. The next read back tries again.
 - `orphan-settlement`: a debit belongs to no known purchase. After a start this stops every purchase. Keep all records.
 - `run-incomplete`: reading back has not finished, for example because a lock was left behind. See Locks.
-- A purchase that has started and is not paid yet keeps both amounts charged. Cancelling it before the payment was prepared for signing does not free the payment's amount.
+- A purchase that has started and is not paid yet keeps both amounts charged. The call that ends it after its 30 minutes frees them only if the saved records prove that its Start sent nothing and never asked the wallet for the order record (see [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt)). Cancelling it before the payment was prepared for signing does not free the payment's amount.
 
 ## The record of what the wallet sent
 
@@ -318,13 +335,13 @@ In this version only `dacs_purchase_status` opens the purchase store, read-only.
 
 - Purchases are saved in `<keystore>.purchases.sqlite`. The server creates this file once, and `<keystore>.purchases.json` names it. It holds a secret that opens purchases, so let nobody else read it. It is one of the records to keep under Locks. Move or copy the two files only together and with the server stopped.
 - `purchase_store_missing_reconciliation_required` means that the two files do not belong together. The server does not repair this and refuses until you do. If `<keystore>.purchases.json` has no `store` entry, a stop interrupted the creation: with both servers stopped, move `<keystore>.purchases.sqlite` aside, keep it, and start again. If it has one, put the right file back.
-- A purchase that was not paid closes after 24 hours. One whose payment may be out stays readable for up to 30 days, so that its result can be read back. A finished purchase cannot be paid again.
+- A purchase that is not paid stays open for 30 minutes, and the next call for the same Listing then ends it. After 24 hours it can no longer be paid at all. One whose payment may be out stays readable for up to 30 days, so that its result can be read back. A finished purchase cannot be paid again.
 - `<keystore>.purchases.json` holds at most 1,048,576 bytes. A larger file is refused, and so is a save that would pass the limit. The server changes neither.
 - A `<keystore>.purchases.json` of an earlier version is refused, unchanged, and the server says so when it starts. Stop both servers. Move `<keystore>.purchases.json` and `<keystore>.purchase-initialized` aside together, with `<keystore>.purchase-approvals.json` if it exists, and keep them. Leave `<keystore>.purchase-only` and `<keystore>.purchase-budget` in place. Then start the purchase server again. Until it has started, the other server may say that no purchase wallet was ever opened with this keystore. Don't remove `<keystore>.purchase-only` because of that.
 
 ## Seller text in tool results
 
-Every buyer tool projects its answer once into matching `content` text and `structuredContent`. Only reviewed local codes, identifiers and status booleans stay raw; every seller-controlled field and any unknown subtree is wrapped as `{ label, text, truncated }`, with escaped JSON between `<DACS_SELLER_DATA_JSON>` and `</DACS_SELLER_DATA_JSON>` and a 4,096-code-point bound per field. A long Listing description is cut in chat output at that bound, while the local approval page shows it whole.
+Every buyer tool projects its answer once into matching `content` text and `structuredContent`. Only reviewed local codes, identifiers and status booleans stay raw; every seller-controlled field is wrapped as `{ label, text, truncated }`, with escaped JSON between `<DACS_SELLER_DATA_JSON>` and `</DACS_SELLER_DATA_JSON>` and a 4,096-code-point bound per field. Unknown members of search and Listing results (and of nested objects in purchase views) are wrapped under `extra`, while unknown top-level members of `dacs_buy` and `dacs_purchase_status` views are dropped. A long Listing description is already cut to 2,000 characters in `dacs_search` and `dacs_get_listing` before wrapping (so the envelope's `truncated` flag does not report that cut), while the local approval page shows it whole.
 
 If a tool answer cannot be projected safely within the whole-result bound, the tool returns only `{ code: "seller_output_refused" }` with `isError: true`. Stored purchase records are unchanged, and `dacs_purchase_status` can read them again. Internal or unlisted errors return `{ code: "buyer_operation_refused" }` and write one short line with the tool name and code to stderr.
 

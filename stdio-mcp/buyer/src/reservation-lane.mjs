@@ -11,6 +11,13 @@ const CAP = 'purchase_budget_cap_exceeded';
 const STALE = 'purchase_settlement_stale_evidence';
 const BAD_REQUEST = 'purchase_settlement_invalid_request';
 const UNPROVEN = 'purchase_release_unproven';
+const RES_INVALID = 'purchase_resolution_invalid';
+const RES_MISMATCH = 'purchase_resolution_mismatch';
+const RES_PROOFS = {
+  'abandoned-no-write': ['operatorId', 'assertedAt', 'intentId', 'key', 'stage', 'noDispatch'],
+  'link-ledger-only': ['operatorId', 'assertedAt', 'key', 'stage', 'parts', 'ledgerRevision'],
+  'replay-settlement': ['operatorId', 'assertedAt', 'key', 'stage', 'settlementId', 'retained', 'evidence'],
+};
 /** Settlement IDs with this prefix belong to the unsent Start release alone. */
 export const UNSENT = 'unsent:';
 /** Starts the ID of a move that a repeated reservation makes itself. The day follows it. */
@@ -28,6 +35,21 @@ const LOCKED = 'purchase_budget_locked_reconcile_before_retry';
 const PASSING = [CAP, LOCKED, RETRY_LATER, DAY_CHANGED];
 const active = row => row.state === 'open' || row.state === 'linked';
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
+const validOperator = v => typeof v === 'string' && v.length > 0 && v.length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(v);
+const validParts = v => plain(v) && Object.keys(v).length === 3 && ['priceOs', 'networkFeeOs', 'storageFeeOs'].every(k => typeof v[k] === 'bigint' && v[k] >= 0n);
+function validUtc(v) {
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/.exec(v);
+  if (!m) return false;
+  const [, y, mo, d, h, mi, s] = m.map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || s > 59) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+const sameAudit = (a, b) => a.purchaseId === b.purchaseId && a.kind === b.kind && a.key === b.key &&
+  a.stage === b.stage && a.operatorId === b.operatorId && a.assertedAt === b.assertedAt && isDeepStrictEqual(a.target, b.target);
+const deriveRetained = (outcome, remaining) => outcome.kind === 'revoked' ? ZERO
+  : {...remaining, networkFeeOs: outcome.feeOs, ...(outcome.kind === 'failed-unused' && {priceOs: 0n, storageFeeOs: 0n})};
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const plain = v => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 const sameParts = (row, parts, field = 'parts') => Object.entries(parts).every(([name, value]) => row[field][name] === String(value));
@@ -72,13 +94,23 @@ function provenUntaken(move, moves, record, intent) {
 
 // A purchase can recover missing debits, unfinished moves or moves wrongly marked done. No exception grants coverage.
 // Every settled ledger event needs its `done` settlement intent, and every `done` intent its event; `settling` admits a matching open one for completion.
-function compare(view, records, purchaseId, {parts, moveId, settling} = {}) {
+function compare(view, records, purchaseId, {parts, moveId, settling, completingAudit} = {}) {
   const stages = {};
   const pending = [];
   const untaken = [];
   let missing = false;
   const rows = view.reservations.filter(r => r.purchaseId === purchaseId);
   const settled = view.settlementIntents.filter(i => i.purchaseId === purchaseId);
+  const {resolutionAudit: auditRows = []} = view;
+  if (!Array.isArray(auditRows)) withhold(null, 'pending resolution audit');
+  const pendingAudits = auditRows.filter(a => a?.purchaseId === purchaseId && a.state === 'pending');
+  for (const a of pendingAudits) {
+    const matched = a.kind === 'replay-settlement' && STAGES.includes(a.stage) && a.key === stageKey(purchaseId, a.stage) &&
+      validOperator(a.operatorId) && validUtc(a.assertedAt) && validId(a.target?.settlementId) && !a.target.settlementId.startsWith(UNSENT) &&
+      pendingAudits.filter(b => b.key === a.key).length === 1 &&
+      settled.filter(i => i.state === 'open' && i.key === a.key && i.stage === a.stage && i.settlementId === a.target.settlementId).length === 1;
+    if (!completingAudit || !matched) withhold(STAGES.includes(a.stage) ? a.stage : null, 'pending resolution audit');
+  }
   if (rows.some(r => r.binding && !active(r))) withhold(null, 'binding on a closed reservation');
   if (settled.some(i => i.state === 'open' && isUnsentRelease(i) && !settling?.(i))) withhold(null, 'unsent release pending');
   // A settlement that was started and never reached the ledger holds the whole purchase for every caller. An unsent release finishes its own rows.
@@ -89,8 +121,8 @@ function compare(view, records, purchaseId, {parts, moveId, settling} = {}) {
     const record = records.find(r => r.key === key);
     const intents = rows.filter(r => active(r) && r.stage === stage);
     const [intent] = intents;
-    // A new try carries the amounts of the current reservation and of every refused one.
-    if (parts && rows.some(r => r.stage === stage && (r === intent || r.state === 'closed-refused') && !sameParts(r, parts[stage]))) refuse(CONFLICT);
+    // A new try carries the amounts of the current reservation and of every refused or abandoned one.
+    if (parts && rows.some(r => r.stage === stage && (r === intent || r.state === 'closed-refused' || r.state === 'abandoned-no-write') && !sameParts(r, parts[stage]))) refuse(CONFLICT);
     if (intents.length > 1 || (intent && (intent.key !== key || !validId(intent.intentId)))) withhold(stage, 'reservation intent mismatch');
     if (intent && view.reservations.some(r => r !== intent && r.intentId === intent.intentId)) withhold(stage, 'reservation intent mismatch');
     if (intent?.binding && (!record || !validBinding(stage, intent.binding) ||
@@ -141,6 +173,18 @@ function settlementRequest(request) {
       settlementId.startsWith(UNSENT) || !count(historySeq) || !count(expectedRevision) || !validOutcome(outcome, expectedRevision)) refuse(BAD_REQUEST);
   return request;
 }
+function resolutionRequest(request) {
+  const {purchaseId, kind, proof} = plain(request) ? request : {};
+  const members = typeof kind === 'string' && Object.hasOwn(RES_PROOFS, kind) && RES_PROOFS[kind];
+  if (!members || Object.keys(request).length !== 3 || !validId(purchaseId) || !plain(proof) ||
+      Object.keys(proof).length !== members.length || !members.every(m => Object.hasOwn(proof, m)) ||
+      !validOperator(proof.operatorId) || !validUtc(proof.assertedAt) || typeof proof.key !== 'string' || !proof.key.length ||
+      !STAGES.includes(proof.stage)) refuse(RES_INVALID);
+  if (kind === 'abandoned-no-write' && (!validId(proof.intentId) || proof.noDispatch !== true)) refuse(RES_INVALID);
+  if (kind === 'link-ledger-only' && (!validParts(proof.parts) || !count(proof.ledgerRevision))) refuse(RES_INVALID);
+  if (kind === 'replay-settlement' && (!validId(proof.settlementId) || !validParts(proof.retained))) refuse(RES_INVALID);
+  return request;
+}
 
 function newIntent(purchaseId, stage, key, amounts) {
   const parts = Object.fromEntries(Object.entries(amounts).map(([name, amount]) => [name, String(amount)]));
@@ -150,8 +194,8 @@ function newIntent(purchaseId, stage, key, amounts) {
 /**
  * Reserve and roll over a purchase under the wallet lock. Mutations resolve after the
  * journal commit. Coverage checks are synchronous and throw on missing or stale authority.
- * settleStage, releaseUnsentStart and reconcileAtOpen run one at a time in call order and
- * always return a promise; they write the journal only through the live owner.
+ * settleStage, releaseUnsentStart, reconcileAtOpen and resolveMismatch run one at a time in
+ * call order and always return a promise; they write the journal only through the live owner.
  */
 export function createReservationLane(options) {
   const {ledger, journal} = options;
@@ -284,14 +328,17 @@ export function createReservationLane(options) {
   /**
    * An intent is linked or bound, a move is marked done, or an intent is left open alone after a refused second debit, a refused move, or a
    * lock during the repeated save, only after the ledger file held that debit, and no record is ever removed. One that the ledger lacks
-   * therefore shows a missing or older ledger file. Its totals are too low, so no debit is added and none moves to another day. A done move of `purchaseId` itself does not count here: `compare` decides whether
-   * that purchase may repair it.
+   * therefore shows a missing or older ledger file. Its totals are too low, so no debit is added and none moves to another day. A done move of
+   * `purchaseId` itself does not count here: `compare` decides whether that purchase may repair it. The one exception for a row left open
+   * alone is an unbound payment beside an order record that a person gave up as never written: the order record is debited first, so neither
+   * had a debit. Beside a refused order record the payment still counts.
    */
   function requireCurrentLedger(purchaseId) {
     const records = ledger.keyedAll(), {reservations, moves} = journal.liveView(), own = STAGES.map(stage => stageKey(purchaseId, stage));
     const lacks = (key, moveId) => !records.some(r => r.key === key && (!moveId || moved(r, moveId)));
     const loneOpen = row => row.state === 'open' &&
-      !reservations.some(other => other.purchaseId === row.purchaseId && other.stage !== row.stage && active(other));
+      !reservations.some(other => other.purchaseId === row.purchaseId && other.stage !== row.stage &&
+        (active(other) || (row.stage === 'payment' && other.state === 'abandoned-no-write')));
     if (reservations.some(row => active(row) && (row.state === 'linked' || row.binding || loneOpen(row)) && lacks(row.key)) ||
         moves.some(m => m.state === 'done' && !own.includes(m.key) && lacks(m.key, m.moveId))) {
       throw Object.assign(new Error('the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; ' +
@@ -432,11 +479,12 @@ export function createReservationLane(options) {
     });
   }
 
-  const markDone = (owner, rows) => journal.updateUnderOwner(owner, doc => {
-    for (const i of doc.settlementIntents) if (rows.some(r => r.key === i.key && r.intentId === i.intentId)) i.state = 'done';
+  const markDone = (owner, rows, audits = []) => journal.updateUnderOwner(owner, doc => {
+    for (const i of doc.settlementIntents ?? []) if (rows.some(r => r.key === i.key && r.intentId === i.intentId)) i.state = 'done';
+    for (const a of doc.resolutionAudit ?? []) if (a.state === 'pending' && audits.some(p => sameAudit(p, a))) a.state = 'done';
   });
-  /** Completes intents whose events the ledger already holds. The call that wrote them may have failed to save the ledger. */
-  const completeSaved = async (owner, rows) => { ledger.saveAgain(); await markDone(owner, rows); };
+  /** Completes intents and paired replay audits whose events the ledger already holds. */
+  const completeSaved = async (owner, rows, audits = []) => { ledger.saveAgain(); await markDone(owner, rows, audits); };
   /** Closes a refused settlement intent with the refusal's code; when that cannot be shown safe or written, the intent stays open. */
   async function closeIntent(owner, row, error) {
     try {
@@ -470,8 +518,7 @@ export function createReservationLane(options) {
       return record;
     }
     // The verified outcome decides what stays charged; a caller amount never lowers it.
-    const retained = outcome.kind === 'revoked' ? ZERO
-      : {...record.remaining, networkFeeOs: outcome.feeOs, ...(outcome.kind === 'failed-unused' && {priceOs: 0n, storageFeeOs: 0n})};
+    const retained = deriveRetained(outcome, record.remaining);
     if (prior) {
       if (prior.state === 'open' && !record.settlements.some(e => e.id === settlementId)) refuse(WITHHELD);
       if (!sameParts(prior, retained, 'retained') || !prior.release) refuse('purchase_reservation_id_conflict');
@@ -499,31 +546,168 @@ export function createReservationLane(options) {
   async function reconcileAtOpen(owner) {
     requireOwner(owner);
     const view = journal.liveView(), records = ledger.keyedAll();
-    const matched = [], unmatched = [], completions = [];
-    for (const purchaseId of new Set([...view.reservations, ...view.settlementIntents, ...records].map(r => r.purchaseId))) {
+    const matched = [], unmatched = [], completions = [], auditCompletions = [];
+    for (const purchaseId of new Set([...view.reservations, ...view.settlementIntents, ...(view.resolutionAudit ?? []), ...records].map(r => r.purchaseId))) {
       try {
-        compare(view, records, purchaseId, {settling: i => !i.settlementId.startsWith(UNSENT)});
+        compare(view, records, purchaseId, {settling: i => !i.settlementId.startsWith(UNSENT), completingAudit: true});
         const open = view.settlementIntents.filter(i => i.purchaseId === purchaseId && i.state === 'open');
         const lost = open.find(i => !reachedLedger(records, i));
         if (lost) withhold(lost.stage, 'settlement intent absent from history');
         completions.push(...open);
+        auditCompletions.push(...(view.resolutionAudit ?? []).filter(a => a.purchaseId === purchaseId && a.state === 'pending'));
         matched.push(...records.filter(r => r.purchaseId === purchaseId));
       } catch (error) {
         if (!error.reason) throw error;
         unmatched.push(Object.freeze({purchaseId, stage: error.stage, reason: error.reason}));
       }
     }
-    if (completions.length) await completeSaved(owner, completions);
+    if (completions.length) await completeSaved(owner, completions, auditCompletions);
     return Object.freeze({matched: Object.freeze(matched), unmatched: Object.freeze(unmatched)});
   }
 
+  /** Whether `id` is a reconciliation revocation settlement ID for this purchase's anchor stage. */
+  const revokedAnchorId = (purchaseId, id) => {
+    const prefix = `${purchaseId}:anchor:`, suffix = ':revoked';
+    return typeof id === 'string' && id.startsWith(prefix) && id.endsWith(suffix)
+      && /^(0|[1-9][0-9]*)$/.test(id.slice(prefix.length, -suffix.length));
+  };
+
+  /**
+   * Resolves one mismatched stage of a purchase on explicit operator proof and lane verification.
+   * Writes durable audit rows under the live owner, checks the repaired stage and returns the purchase's keyed records.
+   */
+  async function resolveMismatch(owner, request) {
+    const {purchaseId, kind, proof} = resolutionRequest(request);
+    requireOwner(owner);
+    const {operatorId, assertedAt, key, stage} = proof;
+    if (key !== stageKey(purchaseId, stage)) refuse(RES_MISMATCH);
+    const view = journal.liveView();
+    const rows = view.reservations.filter(r => r.purchaseId === purchaseId);
+    const settled = view.settlementIntents.filter(i => i.purchaseId === purchaseId);
+    const audits = (view.resolutionAudit ?? []).filter(a => a.purchaseId === purchaseId);
+    if (settled.some(i => i.state === 'open' && i.settlementId.startsWith(UNSENT))) refuse(RES_MISMATCH);
+    const target = kind === 'abandoned-no-write' ? {intentId: proof.intentId}
+      : kind === 'link-ledger-only' ? {ledgerRevision: proof.ledgerRevision} : {settlementId: proof.settlementId};
+    const sameTarget = audits.filter(a => a.kind === kind && a.key === key && a.stage === stage && isDeepStrictEqual(a.target, target));
+    if (sameTarget.some(a => a.operatorId !== operatorId || a.assertedAt !== assertedAt)) refuse(RES_MISMATCH);
+    const doneAudit = sameTarget.find(a => a.state === 'done');
+    const readBack = () => Object.freeze(STAGES.map(s => ledger.keyed(stageKey(purchaseId, s))).filter(Boolean));
+    function verifyStage() {
+      const cur = journal.liveView(), rec = ledger.keyed(key);
+      const activeStage = cur.reservations.filter(r => r.purchaseId === purchaseId && active(r) && r.stage === stage);
+      const stageSettled = cur.settlementIntents.filter(i => i.purchaseId === purchaseId && i.key === key);
+      const stageMoves = cur.moves.filter(m => m.key === key);
+      if ((cur.resolutionAudit ?? []).some(a => a.purchaseId === purchaseId && a.key === key && a.state === 'pending') ||
+          stageSettled.some(i => i.state === 'open')) refuse(WITHHELD);
+      if (rec) {
+        const [intent] = activeStage;
+        if (activeStage.length !== 1 || intent.key !== key || intent.state !== 'linked' || rec.purchaseId !== purchaseId || rec.stage !== stage ||
+            !sameParts(intent, rec.parts) ||
+            (intent.binding && (!validBinding(stage, intent.binding) || cur.reservations.some(r => r !== intent && sameBinding(r.binding, intent.binding)))) ||
+            rec.settlements.some(e => !stageSettled.some(i => i.state === 'done' && i.settlementId === e.id && i.release === e.released && sameParts(i, e.retained, 'retained'))) ||
+            stageSettled.some(i => i.state === 'done' && !rec.settlements.some(e => e.id === i.settlementId)) ||
+            stageMoves.some(m => m.stage !== stage || m.state !== 'done' || !moved(rec, m.moveId)) ||
+            rec.moves.some(e => !stageMoves.some(m => m.moveId === e.id))) refuse(WITHHELD);
+      } else if (activeStage.length || stageSettled.some(i => i.state === 'done') || stageMoves.length) refuse(WITHHELD);
+    }
+    if (kind === 'abandoned-no-write') {
+      if (doneAudit) {
+        if (!rows.some(r => r.intentId === proof.intentId && r.key === key && r.stage === stage && r.state === 'abandoned-no-write') ||
+            rows.some(r => active(r) && r.stage === stage) || ledger.keyed(key)) refuse(RES_MISMATCH);
+        verifyStage();
+        return readBack();
+      }
+      const stageIntents = rows.filter(r => active(r) && r.stage === stage), [intent] = stageIntents;
+      if (ledger.keyed(key) || stageIntents.length !== 1 || intent.state !== 'open' || intent.intentId !== proof.intentId ||
+          intent.key !== key || intent.binding || view.reservations.some(r => r !== intent && r.intentId === intent.intentId) ||
+          settled.some(i => i.key === key && i.state !== 'closed-refused') || view.moves.some(m => m.key === key) ||
+          audits.some(a => a.key === key && a.state === 'pending')) refuse(RES_MISMATCH);
+      await write(owner, doc => {
+        doc.reservations.find(r => r.intentId === intent.intentId && r.key === key).state = 'abandoned-no-write';
+        (doc.resolutionAudit ??= []).push({purchaseId, kind, key, stage, operatorId, assertedAt, state: 'done', target});
+      });
+      verifyStage();
+      return readBack();
+    }
+    if (kind === 'link-ledger-only') {
+      const record = ledger.keyed(key), stageMoves = view.moves.filter(m => m.key === key);
+      if (!record || record.purchaseId !== purchaseId || record.stage !== stage || record.revision !== proof.ledgerRevision ||
+          !isDeepStrictEqual(record.parts, proof.parts) || audits.some(a => a.key === key && a.state === 'pending') ||
+          record.settlements.some(e => !settled.some(i => i.key === key && i.settlementId === e.id && i.release === e.released && sameParts(i, e.retained, 'retained') && i.state === 'done')) ||
+          settled.some(i => i.key === key && (i.state === 'open' || (i.state === 'done' && !record.settlements.some(e => e.id === i.settlementId)))) ||
+          record.moves.some(e => !stageMoves.some(m => m.moveId === e.id && m.stage === stage && m.state === 'done')) ||
+          stageMoves.some(m => m.stage !== stage || m.state !== 'done' || !moved(record, m.moveId))) refuse(RES_MISMATCH);
+      const stageIntents = rows.filter(r => active(r) && r.stage === stage);
+      if (doneAudit) {
+        if (stageIntents.length !== 1 || stageIntents[0].state !== 'linked' || stageIntents[0].ledgerRevision !== proof.ledgerRevision ||
+            !sameParts(stageIntents[0], proof.parts)) refuse(RES_MISMATCH);
+        verifyStage();
+        return readBack();
+      }
+      if (stageIntents.length) refuse(RES_MISMATCH);
+      ledger.saveAgain();
+      const linked = {...newIntent(purchaseId, stage, key, proof.parts), state: 'linked', ledgerRevision: proof.ledgerRevision};
+      await write(owner, doc => {
+        doc.reservations.push(linked);
+        (doc.resolutionAudit ??= []).push({purchaseId, kind, key, stage, operatorId, assertedAt, state: 'done', target});
+      }, [linked]);
+      verifyStage();
+      return readBack();
+    }
+    if (proof.settlementId.startsWith(UNSENT)) refuse(RES_MISMATCH);
+    const pendingStage = audits.filter(a => a.key === key && a.state === 'pending');
+    if (pendingStage.length > 1 || (pendingStage.length === 1 && !sameTarget.includes(pendingStage[0]))) refuse(RES_MISMATCH);
+    const intent = settled.findLast(i => i.key === key && i.stage === stage && i.settlementId === proof.settlementId && i.state !== 'closed-refused');
+    const stageRes = rows.filter(r => active(r) && r.stage === stage), [resIntent] = stageRes, record = ledger.keyed(key);
+    const stageMoves = view.moves.filter(m => m.key === key);
+    if (!intent || settled.filter(i => i.key === key && i.state === 'open').length > (intent.state === 'open' ? 1 : 0) ||
+        (doneAudit ? intent.state !== 'done' : intent.state !== 'open') || stageRes.length !== 1 || resIntent.key !== key || resIntent.state !== 'linked' ||
+        !record || record.purchaseId !== purchaseId || record.stage !== stage || !sameParts(resIntent, record.parts) ||
+        !resIntent.binding || !validBinding(stage, resIntent.binding) ||
+        view.reservations.some(r => r !== resIntent && sameBinding(r.binding, resIntent.binding)) ||
+        stageMoves.some(m => m.stage !== stage || m.state !== 'done' || !moved(record, m.moveId)) ||
+        record.moves.some(e => !stageMoves.some(m => m.moveId === e.id)) ||
+        record.settlements.some(e => e.id !== proof.settlementId && !settled.some(i => i.key === key && i.settlementId === e.id && i.state === 'done' && i.release === e.released && sameParts(i, e.retained, 'retained'))))
+      refuse(RES_MISMATCH);
+    const bound = {purchaseId, operationId: resIntent.binding.operationId, stage, reservedWriteId: resIntent.binding.reservedWriteId};
+    const verifyEvidence = rev => {
+      if (!options.isVerifiedEvidence || !options.currentHistorySeq || !validOutcome(proof.evidence, Number.MAX_SAFE_INTEGER) ||
+          proof.evidence.kind === 'held' || proof.evidence.kind === 'unknown' ||
+          options.isVerifiedEvidence(proof.evidence, bound) !== true) refuse(WITHHELD);
+      if (proof.evidence.kind === 'revoked' && proof.evidence.bindingClosedRevision > rev) refuse(RES_MISMATCH);
+    };
+    verifyEvidence(view.revision);
+    const event = record.settlements.find(e => e.id === proof.settlementId);
+    const derived = deriveRetained(proof.evidence, event ? event.prior : record.remaining);
+    if (!sameParts(intent, derived, 'retained') || !intent.release || !isDeepStrictEqual(derived, proof.retained)) refuse(RES_MISMATCH);
+    if (event ? (!event.released || !isDeepStrictEqual(event.retained, derived))
+      : (doneAudit || record.released || record.moves.some(m => m.id === proof.settlementId) ||
+        Object.entries(derived).some(([k, v]) => v > record.remaining[k]))) refuse(RES_MISMATCH);
+    if (doneAudit) { verifyStage(); return readBack(); }
+    const seq = options.currentHistorySeq();
+    const auditRow = {purchaseId, kind, key, stage, operatorId, assertedAt, state: 'pending', target};
+    if (!pendingStage.length) {
+      await write(owner, doc => { (doc.resolutionAudit ??= []).push(auditRow); });
+      if (!journal.isLive(owner)) refuse(WITHHELD);
+      if (options.currentHistorySeq() !== seq) refuse(STALE);
+      verifyEvidence(view.revision);
+    }
+    const current = ledger.keyed(key);
+    const already = current?.settlements.some(e => e.id === proof.settlementId && e.released && isDeepStrictEqual(e.retained, derived));
+    if (already) ledger.saveAgain();
+    else ledger.settle(key, proof.settlementId, derived, {release: true});
+    await markDone(owner, [intent], [auditRow]);
+    verifyStage();
+    return readBack();
+  }
+
   /** The trusted reader's proof that the Start ended with no wallet anchor attempt and Approval 1 closed at that revision. */
-  function proveUnsent(owner, {purchaseId, operationId, bindingClosedRevision}, floor) {
+  function proveUnsent(owner, {purchaseId, operationId, bindingClosedRevision}, floor, statuses = TERMINAL) {
     let proof;
     try { proof = options.readUnsentStart(owner, purchaseId); } catch (cause) { refuse(UNPROVEN, cause); }
     const {operation, history, approval1} = proof ?? {};
     const protocol = operation?.state?.protocol;
-    if (operation?.id !== operationId || !TERMINAL.includes(operation.status) || !plain(protocol) ||
+    if (operation?.id !== operationId || !statuses.includes(operation.status) || !plain(protocol) ||
         (Object.hasOwn(protocol, 'walletAnchor') ? protocol.walletAnchor !== null : 'walletAnchor' in protocol) ||
         protocol.stage === 'agreement-anchored' || protocol.agreement !== undefined || !Array.isArray(protocol.attempts) ||
         protocol.attempts.some(a => a?.outcome === 'anchored') || !Array.isArray(history) || history.length < Math.max(floor, 1) ||
@@ -536,58 +720,79 @@ export function createReservationLane(options) {
   /**
    * Frees both stages of a Start that ended before any anchor attempt, on durable proof only. Writes both intents,
    * settles each missing stage to zero with release, then marks both done; a proved repeat finishes or returns the pair.
+   * When reconciliation already freed the anchor stage as `revoked`, frees the remaining payment stage by the same proof.
    */
   async function releaseUnsentStart(owner, request) {
     const {purchaseId, operationId, bindingClosedRevision: closedAt} = plain(request) ? request : {};
     if (Object.keys(request ?? {}).length !== 3 || !validId(purchaseId) || !validId(operationId) || !count(closedAt)) refuse(UNPROVEN);
     requireOwner(owner);
     const ids = STAGES.map(stage => `${UNSENT}${stage}:${closedAt}`);
-    // The one untouched pair, or one carrying exactly this release's two intents and a prefix of its two events.
+    // Either the untouched/unsent pair, or a cancelled Start whose bound anchor stage is already freed as `revoked`.
     const pair = () => {
       let stages;
       try { ({stages} = inspect(purchaseId, {settling: i => i.settlementId.startsWith(UNSENT)})); } catch (cause) { refuse(UNPROVEN, cause); }
-      const rows = journal.liveView().settlementIntents.filter(i => i.purchaseId === purchaseId);
+      // A refused row never reached the ledger and says nothing about this release.
+      const rows = journal.liveView().settlementIntents.filter(i => i.purchaseId === purchaseId && i.state !== 'closed-refused');
       const [anchor, payment] = STAGES.map(stage => stages[stage]);
       const events = [anchor, payment].map(s => s.record?.settlements.map(e => e.id) ?? []);
-      const exact = (i, n) => i.intentId === ids[n] && i.settlementId === ids[n] && i.stage === STAGES[n] && i.release &&
-        sameParts(i, ZERO, 'retained') && i.state === rows[0].state && i.state !== 'closed-refused';
-      if (!anchor.record || !payment.record || payment.intent.binding || (anchor.intent.binding && anchor.intent.binding.operationId !== operationId) ||
-          (rows.length ? rows.length !== 2 || !rows.every(exact) : events.flat().length) ||
+      if (!anchor.record || !payment.record || payment.intent.binding || (anchor.intent.binding && anchor.intent.binding.operationId !== operationId)) refuse(UNPROVEN);
+      const exactUnsent = (i, n, state) => i.intentId === ids[n] && i.settlementId === ids[n] && i.stage === STAGES[n] && i.release &&
+        sameParts(i, ZERO, 'retained') && i.state === state && i.state !== 'closed-refused';
+      const anchorRevoked = rows.length >= 1 && rows.length <= 2 && rows.find(i => i.stage === 'anchor' && !isUnsentRelease(i));
+      if (anchorRevoked) {
+        const payRow = rows.find(i => i !== anchorRevoked);
+        const anchorOk = anchor.intent.binding?.operationId === operationId && anchorRevoked.state === 'done' && anchorRevoked.key === anchor.key &&
+          anchorRevoked.release === true && sameParts(anchorRevoked, ZERO, 'retained') && count(anchorRevoked.historySeq) &&
+          revokedAnchorId(purchaseId, anchorRevoked.settlementId) && anchor.record.released === true &&
+          Object.values(anchor.record.remaining).every(part => part === 0n) &&
+          events[0].length === 1 && events[0][0] === anchorRevoked.settlementId;
+        const payOk = payRow
+          ? exactUnsent(payRow, 1, payRow.state) && events[1].every(id => id === ids[1])
+          : events[1].length === 0;
+        if (!anchorOk || !payOk) refuse(UNPROVEN);
+        return {rows: payRow ? [payRow] : [], events, keys: [anchor.key, payment.key], anchorId: anchorRevoked.settlementId, floor: Math.max(anchorRevoked.historySeq, payRow?.historySeq ?? 1), revokedAnchor: true};
+      }
+      if ((rows.length ? rows.length !== 2 || !rows.every((i, n) => exactUnsent(i, n, rows[0].state)) : events.flat().length) ||
           events.some((seen, n) => seen.some(id => id !== ids[n])) || (events[1].length && !events[0].length)) refuse(UNPROVEN);
-      return {rows, events, keys: [anchor.key, payment.key]};
+      return {rows, events, keys: [anchor.key, payment.key], anchorId: ids[0], floor: rows[0]?.historySeq ?? 1, revokedAnchor: false};
     };
-    let {rows, events, keys} = pair();
-    const seq = proveUnsent(owner, request, rows[0]?.historySeq ?? 1);
+    let {rows, events, keys, anchorId, floor, revokedAnchor} = pair();
+    const checkProof = minSeq => proveUnsent(owner, request, minSeq, revokedAnchor ? ['cancelled'] : TERMINAL);
+    const seq = checkProof(floor);
     if (!rows.length) {
-      const {revision} = journal.liveView();
-      const added = STAGES.map((stage, n) => {
-        const {parts, ...fields} = newIntent(purchaseId, stage, keys[n], ZERO);
+      const {revision} = journal.liveView(), targetStages = revokedAnchor ? [1] : [0, 1];
+      const added = targetStages.map(n => {
+        const {parts, ...fields} = newIntent(purchaseId, STAGES[n], keys[n], ZERO);
         return {...fields, intentId: ids[n], settlementId: ids[n], retained: parts, release: true, historySeq: seq, expectedRevision: revision};
       });
       const committed = await journal.updateUnderOwner(owner, doc => { (doc.settlementIntents ??= []).push(...added); });
       requireOwner(owner);
       if (journal.liveView().revision !== committed.revision) refuse(UNPROVEN);
-      ({rows, events} = pair());
-      proveUnsent(owner, request, seq);
+      ({rows, events, anchorId, revokedAnchor} = pair());
+      checkProof(seq);
     }
-    if (rows[0].state === 'open') for (const n of [0, 1]) if (!events[n].length) ledger.settle(keys[n], ids[n], ZERO, {release: true});
+    const targetStages = revokedAnchor ? [1] : [0, 1];
+    if (rows[0].state === 'open') for (const n of targetStages) if (!events[n].length) ledger.settle(keys[n], ids[n], ZERO, {release: true});
     const [anchor, payment] = keys.map(key => ledger.keyed(key));
-    if (![anchor, payment].every((r, n) => r.released && r.settlements.length === 1 && r.settlements[0].id === ids[n])) refuse(UNPROVEN);
-    // With both events there from an earlier call, nothing above has saved the ledger.
-    if (rows[0].state === 'open') await (events.every(seen => seen.length) ? completeSaved : markDone)(owner, rows);
+    const expectedIds = [anchorId, ids[1]];
+    if (![anchor, payment].every((r, n) => r.released && r.settlements.length === 1 && r.settlements[0].id === expectedIds[n])) refuse(UNPROVEN);
+    // With all target events there from an earlier call, nothing above has saved the ledger.
+    if (rows[0].state === 'open') await (targetStages.every(n => events[n].length) ? completeSaved : markDone)(owner, rows);
     return Object.freeze({anchor, payment});
   }
 
   /**
    * Reads the ledger once and returns purchaseId → the frozen list of its released stages, or null while any debit,
-   * reservation, move, settlement or operator decision of that purchase is unfinished.
+   * reservation, move, settlement or operator decision of that purchase is unfinished. With `isUnsent`, for a purchase that sent nothing, a
+   * debit of an earlier day is finished too: it stays charged to that day.
    */
   function releasedStages() {
     const {reservations, moves, settlementIntents, resolutionAudit = []} = journal.liveView(), all = ledger.keyedAll();
     if (!Array.isArray(resolutionAudit) || resolutionAudit.some(row => !row?.purchaseId || !row.state)) return () => null;
-    return purchaseId => {
+    return (purchaseId, isUnsent = false) => {
+      const today = isUnsent && options.clock().toISOString().slice(0, 10);
       const own = row => row.purchaseId === purchaseId, records = all.filter(own), keys = STAGES.map(stage => stageKey(purchaseId, stage));
-      const unfinished = records.some(record => record.released !== true) ||
+      const unfinished = records.some(record => record.released !== true && !(isUnsent && record.day < today)) ||
         reservations.some(row => own(row) && (row.state === 'open' || (row.state === 'linked' && !records.some(record => record.key === row.key)))) ||
         moves.some(move => move.state === 'open' && keys.includes(move.key)) ||
         settlementIntents.some(intent => own(intent) && intent.state === 'open') ||
@@ -603,5 +808,6 @@ export function createReservationLane(options) {
     return result;
   };
   return Object.freeze({reserveForPurchase, bindReservedWrite, rolloverIfDue, coverage, registerStep, egressAllowed, checkBudget, releasedStages,
-    settleStage: queued(settleStage), releaseUnsentStart: queued(releaseUnsentStart), reconcileAtOpen: queued(reconcileAtOpen)});
+    settleStage: queued(settleStage), releaseUnsentStart: queued(releaseUnsentStart), reconcileAtOpen: queued(reconcileAtOpen),
+    resolveMismatch: queued(resolveMismatch)});
 }
