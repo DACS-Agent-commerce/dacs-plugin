@@ -94,7 +94,7 @@ const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt
 const optional = 'planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
-const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll'], 'protocol/recheck': ['paymentStatus', 'verification'] };
+const sometimes = { view: [...endings, 'paymentNotSent'], decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll', 'paymentNotSent'], 'protocol/recheck': ['paymentStatus', 'verification', 'paymentNotSent'], 'auto/recheck': ['paymentNotSent'] };
 const release = 'walletRelease.state walletRelease.purchaseId';
 const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
@@ -147,14 +147,14 @@ const bundleFields = prefix => expand(prefix, 'name bundleVersion presentedBy pr
 const plannedFields = prefix => [...bundleFields(prefix + 'identity.bundle.'), prefix + 'challengeScope.generatedAt', ...expand(prefix + 'context.vetRefs.buyer.', anchored), ...expand(prefix + 'context.vetRefs.seller.', anchored),
   ...expand(prefix + 'agreement.draft.', 'title jobId generatedAt terms.price parties[].role parties[].primaryClaim'), ...expand(prefix + 'agreement.draft.parties[].vetRecordRef.', anchored)];
 const extras = {
-  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn note', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
+  view: 'ended.state ended.text paymentNotSent ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn note', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
   approve: 'payload payload.message paymentFeeCeilingOs relayAccess.capability relayAccess.expiresAt refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
-    ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
-  report: 'verification.outcome verification.chainMode paymentStatus walletReports poll.pending poll.afterMs',
+    ...observation, ...diagnostics, 'poll.pending poll.afterMs paymentNotSent'].join(' '),
+  report: 'verification.outcome verification.chainMode paymentStatus walletReports paymentNotSent poll.pending poll.afterMs',
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
-  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus verification',
+  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus verification paymentNotSent',
   'intent/start': ['start.intent.id start.intent.expiresAt start.listing.title start.wallet.plannedNonce paidWriteFeeCeilingOs start.delegation', ...delegationFields('start.delegation.'),
     'start.resume start.resume.kind start.resume.message start.resume.needsProof start.resume.next start.resume.code start.resume.freshPurchase start.resume.delivery.id start.resume.delivery.state',
     ...expand('start.resume.scope.', `buyer seller jobId contextScopeHash agreementHash route expiresAt ${listingPin}`), 'start.resume.challenge.sessionNonce', ...plannedFields('start.resume.')].join(' '),
@@ -268,7 +268,7 @@ function shapeScanner(files) {
   });
   const calls = new Map([['challenges.issue', 'issue'], ['accounts.linkWallet', 'linkWallet'], ['identityActions.portalView', 'portalView'],
     ['purchaseView', 'purchaseView'], ['answerView', 'answerView'], ['advance', 'advance'], ['identityView', 'identityView'], ['handoffAnswer', 'handoffAnswer'],
-    ['endBy', 'endBy'], ['ranOut', 'ranOut'], ['paymentStatus', 'paymentStatus']]);
+    ['endBy', 'endBy'], ['ranOut', 'ranOut'], ['paymentStatus', 'paymentStatus'], ['notSent', 'notSent']]);
   // The value of a constant that the same function declares, or undefined.
   function constant(node) {
     let found;
@@ -403,12 +403,14 @@ function scan(found) {
 
 // Kept wallet reports, and the verification of a recheck that read a kept report, are answered only around a stop file, which these fixtures
 // do not have. A report's `poll` comes only while its payment read outlasts one poll, and these fixtures answer that read at once
-// (purchase-decline-release.test.mjs has one that waits). The other key combinations are ones no request can get: a relay capability comes only with a payload and a refusal only without one,
+// (purchase-decline-release.test.mjs has one that waits). `paymentNotSent` needs the signed wallet relay, which these fixtures do not have either
+// (payment-not-sent.test.mjs drives it through the whole app). The other key combinations are ones no request can get: a relay capability comes only with a payload and a refusal only without one,
 // and the automatic recheck route is mounted only with automatic advance. A payment's fee limit comes only
 // with a payload too, and a purchase that can still be declined has no payment to tell about.
 const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
   || (keys.includes('canDecline') && keys.includes('paymentStatus'))
   || (action === 'report' && (keys.includes('walletReports') || keys.includes('poll')))
+  || keys.includes('paymentNotSent')
   || (action === 'protocol/recheck' && keys.includes('verification'))
   || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
 /** The return shapes of a route in source order, and those of them that no request of these fixtures can get. */
@@ -673,7 +675,7 @@ async function driveShapes(world) {
           const action = row.route.path.slice(purchase.length), handsOff = ['approve', 'handoff'].includes(action);
           if ((action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
           const variants = handsOff ? [{ payload: { message: HOSTILE.instruction } }, { payload: { message: HOSTILE.instruction }, paymentFeeCeilingOs: '1' }, { payload: null, refused: 'payment_terms_cancelled' }]
-            : sometimes[action] === endings ? ['not-pending', 'ended'].flatMap(state => [null, { state: state === 'ended' ? 'try-again' : 'free', purchaseId: operation.id }].map(walletRelease => ({ ended: { state, page: 'agreement', buyerSigned: false }, walletRelease })))
+            : sometimes[action]?.includes('ended') ? ['not-pending', 'ended'].flatMap(state => [null, { state: state === 'ended' ? 'try-again' : 'free', purchaseId: operation.id }].map(walletRelease => ({ ended: { state, page: 'agreement', buyerSigned: false }, walletRelease })))
               : sometimes[action] && !canDecline ? [null, { verification: unproven, status: 'payment_handoff' }] : [null];
           for (const variant of variants) {
             Object.assign(fixture, { handoff: handsOff ? variant : null, ending: variant?.ended ? variant : null });

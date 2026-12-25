@@ -10,6 +10,7 @@ const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stor
 const { signingNode } = await import('./helpers/create-evidence-world.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { START_INTENT_TTL_MS } = await import('../src/portal/start-intent.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
 const UNKNOWN = 'agreement-anchor: outcome_unknown', UNSEEN = 'agreement-anchor: indeterminate';
@@ -100,23 +101,34 @@ test('calls for one purchase reach the purchase client one after the other, also
   assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
 });
 
-for (const [name, during, refusal] of [
+for (const [name, during, refusal, prepare = challenged] of [
   ['a pause', async w => { w.stopFile.create(); assert.equal((await w.post('protocol/recheck')).error, 'writes_stopped'); w.stopFile.remove(); }, ['writes_suspended', null]],
-  ['a newer Start', async w => assert.equal((await w.post('intent/start', { address: w.buyer.address, buyerClick: true })).http, 200), ['intent_refused', 'this purchase start is unknown or was replaced. Start again to go on from the saved steps.']],
+  ['the end of its Start', async w => { w.clock.at += START_INTENT_TTL_MS; }, ['intent_refused', 'this purchase start expired. Start again to go on from the saved steps.']],
+  // The newer Start is refused and replaces nothing, so the sign step answers the saved purchase.
+  ['a newer Start', async w => {
+    const record = w.record(), { http, error, message } = await w.post('intent/start', { address: w.buyer.address, buyerClick: true });
+    assert.deepEqual([http, error, message], [409, 'intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.']);
+    assert.equal(w.record(), record);
+  }, [undefined, null], w => w.clickStart()],
 ]) test(`a sign step meets ${name} that came while it waited for another call`, async t => {
   const w = await installedStart(t), { id: operationId } = w.purchase, held = Promise.withResolvers(), arrived = Promise.withResolvers(), { askClient } = w.delivery;
-  await challenged(w);
-  const before = await facts(w), calls = asked(w), running = askClient({ operationId, journal: w.opened.journal, ask: () => held.promise, readBack: () => 'read' });
+  await prepare(w);
+  const before = await facts(w), calls = asked(w), running = askClient({ operationId, journal: w.opened.journal, ask: () => held.promise, readBack: () => held.promise });
+  let answer;
   try {
     w.delivery.askClient = args => { arrived.resolve(); return askClient(args); };
-    const answer = w.post('intent/sign', { intent: w.record().id });
+    answer = w.post('intent/sign', { intent: w.record().id });
     await Promise.race([arrived.promise, answer]);
     await during(w);
     held.resolve('first');
     const { error, message } = await answer;
     assert.deepEqual([await running, error, refusal[1] && message], ['first', ...refusal]);
     assert.deepEqual([asked(w), await facts(w)], [calls, before], 'the client was not asked');
-  } finally { held.resolve(); }
+  } finally {
+    // Both requests are over before the world closes, also after a failed assertion.
+    held.resolve();
+    await Promise.allSettled([running, answer]);
+  }
 });
 
 test('a waiting call reads what the call before it left', async t => {

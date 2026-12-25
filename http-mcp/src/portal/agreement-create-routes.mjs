@@ -84,6 +84,7 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, o
   route('challenge', ['token', 'start'], (req, operation) => {
     const start = current(operation, req.body.start), retained = delivery.forOperation(operation.id);
     if (!retained) fail('delivery_missing');
+    delivery.checkChallenge(operation.id);
     const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/challenge' });
     if (retained.state === 'issued') {
       if (!delivery.bindStart({ operationId: operation.id, start, beforeBind: () => stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/challenge', automatic: false }) })) fail('start_not_live');

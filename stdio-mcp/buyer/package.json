@@ -42,6 +42,7 @@
     "src/directory.mjs",
     "src/engine-pay.mjs",
     "src/enrollment-source.mjs",
+    "src/entry-events.mjs",
     "src/fee-ceilings.mjs",
     "src/fees.mjs",
     "src/guards.mjs",

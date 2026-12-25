@@ -88,10 +88,13 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
       { ...accepted, anchorReceipt: { transactionRef: { value: hash } }, observation: 'native-read-visible' })) };
 }
 
-/** Serves the evidence router with controlled gate, journal or recorder timing. */
+/** The stop guard of a process that is neither stopped nor paused, for tests whose subject is something else. */
+export const openStopGuard = () => Object.freeze({ commitObservation: () => false, afterAuthorization() {} });
+
+/** Serves the evidence router with controlled gate, journal or recorder timing. `options.stopGuard` replaces the open guard. */
 export async function mountEvidence(t, options) {
   const app = express();
-  app.use(createAgreementCreateEvidenceRouter(options));
+  app.use(createAgreementCreateEvidenceRouter({ stopGuard: openStopGuard(), ...options }));
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });

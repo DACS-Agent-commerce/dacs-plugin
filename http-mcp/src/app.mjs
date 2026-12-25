@@ -421,7 +421,7 @@ async function assembleApp(options, cleanup) {
         stopSync, stopGuard, purchaseReportRecorder, restartCheck,
         authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, journal, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
-        endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
+        endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null, signedLane: sdk?.signedLane ?? null }),
       agreementCreate: createDelivery
         ? Object.freeze({ delivery: createDelivery, challenges, purchases, operations: ops, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
         : null,

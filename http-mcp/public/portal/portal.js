@@ -456,8 +456,8 @@ async function api(path, body) {
 // second with the settled result or the current pending view; each pending
 // view goes to onPending as it arrives. Polling stops at the deadline (about
 // the old 70 s long-poll bound, inside a tunnel's 100 s response limit) and
-// returns the latest view marked deadlineReached. Polls only read: the
-// server runs one workflow per purchase, and nothing is resent.
+// returns the latest view marked deadlineReached. The server runs one
+// workflow per purchase. A recheck may continue an order that was already started.
 async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now(), resume = false, resumeSuspensionId } = {}) {
   const deadline = now() + deadlineMs;
   let first = true;
@@ -837,10 +837,19 @@ async function purchaseFlow(id) {
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
   const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
-  // A refusal by the stop or a saved pause carries no view. The saved state is drawn, so the next click resumes.
-  const refreshIfStopped = async (error) => {
-    if (!STOP_REFUSALS.has(error?.code)) return;
-    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the stop refusal. */ }
+  // The payment may already be out, in another tab or an earlier page.
+  const GIVEN_OUT_REFUSALS = new Set(['signed_relay_recovery_unavailable', 'native_payment_already_issued']);
+  // These refusals carry no view, so the saved state is drawn.
+  const refreshOn = (codes) => async (error) => {
+    if (!codes.has(error?.code)) return;
+    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
+  };
+  // After a stop or a saved pause the next click resumes. A payment that may be out is not offered again.
+  const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
+  // Asks the server for the payment of an approved purchase, by the route `action`.
+  const askPayment = async (action, body) => {
+    try { return await api(`/portal/api/purchase/${id}/${action}`, { token, ...body }); }
+    catch (error) { await refreshIfGivenOut(error); throw error; }
   };
   let lastSuspensionId = null, writesSuspended = false, explicitRecheck = false;
   let recheckShown = false; // Whether the drawn page has the Re-check button. Texts name it only then.
@@ -858,20 +867,21 @@ async function purchaseFlow(id) {
     if (view.poll?.deadlineReached) {
       // Drawn before the text is logged: this view has the button, also where the pending one had none.
       render(view);
-      log(`Still checking the DACS steps. Nothing was resent; the server keeps checking.${recheckShown ? ' Use “Re-check DACS steps” to look again.' : ''}`, 'warn');
+      log(`Still checking the DACS steps. The server keeps checking.${recheckShown ? ' Use “Re-check DACS steps” to look again.' : ''}`, 'warn');
     }
     return view;
   }
   const recheckAction = () => {
     recheckShown = true;
-    return action('Re-check DACS steps', async () => {
+    return el('div', {}, action('Re-check DACS steps', async () => {
       explicitRecheck = true;
       try { render(await recheckUntilSettled()); } catch (error) {
         endProof(error);
         await refreshIfStopped(error);
         throw error;
       } finally { explicitRecheck = false; }
-    }, { cls: 'secondary', id: 'dacs-recheck' });
+    }, { cls: 'secondary', id: 'dacs-recheck' }),
+    el('p', { id: 'dacs-recheck-note', class: 'muted' }, 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
   };
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
@@ -1027,6 +1037,8 @@ async function purchaseFlow(id) {
     else if (simulatedProfile) heading = asked === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
     else heading = asked === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
     const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
+    // The server's saved facts prove it. What this page saw itself, a payment note, a reported hash or an unknown outcome comes first.
+    const notSent = view.paymentNotSent === true && !(typeof unsent === 'object' && unsent) && !paymentNotes.read(id) && !ev.reportedTxHash && !ev.outcomeUnknown;
     const nodes = [
       el('h2', {}, heading),
       linkReminder,
@@ -1036,7 +1048,7 @@ async function purchaseFlow(id) {
         : null,
       details([...termsRows(view), ...(asked === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
       renderShowcaseProgress(view.showcaseProgress, el),
-      ...protocolNodes(ev.protocol, !proven && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
+      ...protocolNodes(ev.protocol, !proven && !notSent && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
       report,
     ];
     // Before payment, or once the server has read it back, a note says nothing new.
@@ -1044,10 +1056,10 @@ async function purchaseFlow(id) {
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (keptPayment && (note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
     const noteAt = nodes.length;
-    if (proven) nodes.push(el('p', { class: 'warn', role: 'alert' }, unsentText(view.status)));
+    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : `Nothing was paid. The payment was refused before it was sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: ${id}.`));
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
     // asked for, or that is proven not sent, is not unknown and offers it only while paused.
-    const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || keptPayment));
+    const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
     if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
@@ -1058,7 +1070,7 @@ async function purchaseFlow(id) {
       if (view.canDecline) nodes.push(action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' }));
     } else if (note && view.status !== 'payment_uncertain') {
       nodes.push(el('p', {}, 'Use verify_deal with the wallet transaction hash to check this payment. No resend is offered.'));
-    } else if (proven) {
+    } else if (proven || notSent) {
       // The message replaces the payment actions and next step.
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), async () => {
@@ -1090,7 +1102,7 @@ async function purchaseFlow(id) {
         };
         const post = async (signature) => {
           approvedPayments.save(id, approved);
-          const next = await api(`/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.challengeId, signature });
+          const next = await askPayment('approve', { challengeId: challenge.challengeId, signature });
           current = false;
           return next;
         };
@@ -1111,7 +1123,7 @@ async function purchaseFlow(id) {
         // A handoff gives a native payment out only once, so the approval and the wallet's network are checked before it.
         try { approvedRecord(); } catch (error) { refuse(error.message); }
         const checked = provider, checkedAddress = address;
-        const next = await api(`/portal/api/purchase/${id}/handoff`, { token });
+        const next = await askPayment('handoff');
         await payHanded(next, checked, checkedAddress);
       }));
     } else {
@@ -1129,7 +1141,7 @@ async function purchaseFlow(id) {
     const nextCheckText = Number.isFinite(view.verification?.retryAfterMs) && view.verification.retryAfterMs > 0
       ? `${view.verification.outcome === 'recheck_limit' ? 'Re-check limit reached; ' : view.verification.outcome === 'recheck_paused' ? 'Re-check is paused; ' : ''}next check is available in ${waitSeconds(view.verification.retryAfterMs)}.`
       : null;
-    for (const text of [view.ended?.text, proven ? null : statusText, nextCheckText]) if (text) nodes.push(el('p', { role: 'status' }, text));
+    for (const text of [view.ended?.text, proven || notSent ? null : statusText, nextCheckText]) if (text) nodes.push(el('p', { role: 'status' }, text));
     if (note) nodes.splice(noteAt, 0, ...paymentWarning(note));
     flow(...compact(...nodes));
   };

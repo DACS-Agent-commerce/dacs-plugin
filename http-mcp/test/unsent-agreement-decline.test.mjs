@@ -14,6 +14,8 @@ const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mj
 const { bindStart, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { sha256Hex } = await import('../src/util/ids.mjs');
+const { endAgreement } = await import('../src/sdk/unsent-agreement.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
 const PAST = -1;
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
@@ -289,6 +291,32 @@ test('a fetched or unreadable delivery record ends nothing, frees nothing and sa
     for (const answer of answers) assert.deepEqual([answer.http, answer.ended, answer.walletRelease], [200, { state, text }, undefined], name);
     assert.equal(await w.saved(), before, name);
   }
+});
+
+test('a pending purchase whose payment lane is not unsigned, or cannot be read, is not ended', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), { db, services: { ops, switchOn: { delivery } } } = w.h.app, stored = async () => {
+    const purchase = await openPurchase(w, buyer);
+    await storeRequest(w, buyer, purchase);
+    return purchase;
+  };
+  // A saved payment without a grant or a mark: nobody can tell whether a page got it.
+  const saved = await stored(), signedLane = createSignedLaneReader({ db });
+  db.prepare(`INSERT INTO write_coordinates (operation_id, kind, network, from_address, nonce_fence, expected_nonce, target, amount_os, payload, payload_hash, saved_at)
+    VALUES (?, 'dem-transfer', 'demos-testnet', ?, 0, 1, ?, '1', '{}', ?, 'now')`).run(saved.operationId, buyer.wallet, '0x' + '7'.repeat(64), 'ab'.repeat(32));
+  assert.equal(signedLane({ operationId: saved.operationId, kind: 'pay' }), 'unknown');
+  const before = await w.saved(), answers = [await decline(w, saved, 'start'), await decline(w, saved, 'agreement')];
+  w.clock.at = saved.expiresAt;
+  answers.push(await post(w, saved, 'view'));
+  w.clock.at = null;
+  for (const answer of answers) assert.deepEqual([answer.http, answer.ended, answer.walletRelease], [200, { state: 'record-unreadable', text: UNREADABLE }, undefined]);
+  assert.equal(await w.saved(), before);
+
+  const unread = await stored(), rows = await w.saved(), end = (lane, why) => endAgreement({ db, ops, delivery, signedLane: lane, accountId: buyer.accountId, operationId: unread.operationId, why, now: Date.now });
+  for (const [name, lane] of Object.entries({ 'a reader that throws': () => { throw new Error('TEST read failed'); }, signed: () => 'signed', unknown: () => 'unknown', 'no answer': () => undefined })) {
+    for (const why of ['start', 'agreement', 'expired', 'withdrawn']) assert.deepEqual(end(lane, why), { state: 'record-unreadable', page: 'agreement' }, `${name} (${why})`);
+    assert.equal(await w.saved(), rows, name);
+  }
+  assert.equal(end(signedLane, 'agreement').state, 'ended', 'the same purchase ends once its lane reads unsigned');
 });
 
 test('a purchase whose request a wallet fetched is never called expired, also after the client saved the expiry and after a restart', async t => {

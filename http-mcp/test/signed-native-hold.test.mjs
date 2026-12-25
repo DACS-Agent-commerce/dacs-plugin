@@ -9,7 +9,7 @@ const { signedWorld, approvePayment, lane, routes } = await import('./helpers/si
 
 test('while the purchase path is held the signed relay admits, signs, sends and mints nothing', async t => {
   const s = await signedWorld(t), admitted = [];
-  for (const name of ['admitBinding', 'admitExecute', 'recordLease', 'currentAuthorization', 'grantPayment']) {
+  for (const name of ['admitBinding', 'admitExecute', 'recordLease', 'currentAuthorization', 'preparePaymentGrant', 'grantPayment']) {
     const real = s.w.admission[name];
     s.w.admission[name] = input => { admitted.push(name); return real(input); };
   }
