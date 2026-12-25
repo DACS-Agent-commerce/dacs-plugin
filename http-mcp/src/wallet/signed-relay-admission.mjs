@@ -544,10 +544,9 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
 
 /** Returns the read-only function that gives the confirmed hash of a purchase's one signed pay grant, else null. */
 export function createConfirmedHashReader({ db }) {
-  const grants = db.prepare("SELECT confirmed_hash FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND lane_stage='signed'");
   return (operationId) => {
     try {
-      const matches = grants.all(operationId);
+      const matches = db.prepare("SELECT confirmed_hash FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND lane_stage='signed'").all(operationId);
       return matches.length === 1 && isHash(matches[0].confirmed_hash) ? matches[0].confirmed_hash : null;
     } catch { return null; }
   };
@@ -565,23 +564,19 @@ export function createConfirmedCopyReader({ db, operationId = null, wallet = nul
     || (wallet !== null && (typeof wallet !== 'string' || !wallet))) {
     throw new TypeError('confirmed_copy_input_invalid');
   }
-  const grantsByHash = db.prepare(`SELECT capability_hash, operation_id, account_id, wallet, confirmed_hash, confirmed_canonical_hash
-    FROM signed_relay_grants WHERE kind='pay' AND lane_stage='signed' AND confirmed_hash=?`);
-  const purchaseRow = db.prepare("SELECT account_id FROM operations WHERE id=? AND kind='purchase'");
-  const coordsRow = db.prepare('SELECT from_address, expected_nonce, target, amount_os FROM write_coordinates WHERE operation_id=?');
-
   return Object.freeze(function readConfirmedCopy(hash) {
     try {
       if (!isHash(hash)) return null;
-      const matches = grantsByHash.all(hash);
+      const matches = db.prepare(`SELECT capability_hash, operation_id, account_id, wallet, confirmed_hash, confirmed_canonical_hash
+        FROM signed_relay_grants WHERE kind='pay' AND lane_stage='signed' AND confirmed_hash=?`).all(hash);
       if (matches.length !== 1) return null;
       const [grant] = matches;
       if (operationId !== null && grant.operation_id !== operationId) return null;
       if (wallet !== null && !sameWallet(grant.wallet, wallet)) return null;
       if (!isHash(grant.confirmed_canonical_hash)) return null;
-      const operation = purchaseRow.get(grant.operation_id);
+      const operation = db.prepare("SELECT account_id FROM operations WHERE id=? AND kind='purchase'").get(grant.operation_id);
       if (!operation || operation.account_id !== grant.account_id) return null;
-      const coords = coordsRow.get(grant.operation_id);
+      const coords = db.prepare('SELECT from_address, expected_nonce, target, amount_os FROM write_coordinates WHERE operation_id=?').get(grant.operation_id);
       if (!coords || !sameWallet(coords.from_address, grant.wallet)) return null;
       const copy = readConfirmedPaymentCopy({
         db,
