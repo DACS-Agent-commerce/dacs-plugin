@@ -63,7 +63,7 @@ import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
-import { createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
+import { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
@@ -267,17 +267,19 @@ function ownerFor(handle, config, fetchImpl) {
 
 /**
  * Returns one buyer session's chain reader: the reads of the process reader `chain`, and for a transfer and its body those of
- * the session's own `sourceCapability`, which compares an included payment with the signed copy in the wallet journal. Only these
+ * the session's own `sourceCapability`, which compares an included payment with the signed copy in the wallet journal. When
+ * the source omits `sourceDisposition`, it compares with the confirmed payment copy saved for the session's wallet. Only these
  * wait for the node connection, which any wallet's signature holds until its broadcast or for up to 30 seconds. Throws
  * tp1_local_binding_changed when the source's pins are not the node, network and chain of the process reader `chain`. Every read
  * refuses not_found once the session `key` is not current.
  */
-function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs }) {
+function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs, db, wallet }) {
   const { endpoint, network, chainIdentity } = sourceCapability.pins;
   if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, chain.network, chain.pinnedIdentity])) throw bindingChanged();
   const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
   const chainReads = { ...chain, observeTransfer, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } };
-  return createDemosChainReader({ rpcUrl: endpoint, network, timeoutMs, fetchImpl: owner.fetchImpl, chainReads, assertCurrent() { if (!key.current()) throw notFound(); } });
+  const confirmedCopy = createConfirmedCopyReader({ db, wallet });
+  return createDemosChainReader({ rpcUrl: endpoint, network, timeoutMs, fetchImpl: owner.fetchImpl, chainReads, confirmedCopy, assertCurrent() { if (!key.current()) throw notFound(); } });
 }
 
 /** Resolves what `work()` resolves, rejecting OperationError tp1_authority_timeout after the deadline; the first result wins. */
@@ -985,7 +987,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const { admission, verifier: listingVerifier } = objectsFor(binding, key);
       const parts = await walletParts.partsFor({ session: key.session, admission }), { journal, sourceCapability, rpcUrl, network } = parts;
       if (!key.current()) throw notFound();
-      const sessionChain = sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs: config.chain.timeoutMs });
+      const sessionChain = sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs: config.chain.timeoutMs, db, wallet });
       const token = await admitSession(admission, key);
       // A new purchase needs portalEvidence to return its approval link. Keep the
       // client's admission, stop and Listing checks, but refuse before funding

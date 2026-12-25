@@ -86,11 +86,15 @@ and keeps its wallet:
   that the payment's grant confirmed. The grant saves that hash once. A payment that this
   server broadcast settles when it lands and its own hash is reported. One that was not
   confirmed yet stays held, because after a report no confirmation is taken for it.
-- **A payment that was confirmed and not broadcast.** It stays held, with or without a report,
-  also when it is on the chain: a settlement compares with the signed copy in the wallet
-  journal, which is there only once the server broadcasts. The copy that is saved with the
-  confirmation (`payment_signed_copy_saved`) is not used for a settlement yet; that it exists
-  only refuses the close of a stopped payment.
+- **A payment that was confirmed and not broadcast.** Both `sessionChainReader`
+  (`src/sdk/switch-on.mjs`, bound to the session wallet) and restart readback
+  (`src/sdk/restart-readback.mjs`, bound to the purchase and wallet) pass
+  `createConfirmedCopyReader` to `createDemosChainReader`. When the source omits
+  `sourceDisposition` (or restart readback has no matching wallet journal copy), the saved
+  `payment_signed_copy_saved` copy is compared against the chain observation and full
+  transaction body before verifying and settling once. When the source names its own
+  `sourceDisposition` or the journal already holds the matching signed copy, the source keeps
+  the first word. Missing, damaged, duplicated or mismatched copies stay held and unverified.
 
 ## A purchase whose wallet was linked again
 

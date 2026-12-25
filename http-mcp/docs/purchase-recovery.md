@@ -196,8 +196,13 @@ is verified keeps its own text.
 After startup the server reads the held purchases whose payment was handed out, in the background
 (`src/sdk/restart-readback.mjs`). This applies to `payment_handoff`, `broadcast_reported` and
 `payment_uncertain` with the hold cause `recovery_readback_only`. It reads the chain identity,
-the status, the transaction and the block. The client compares them with the signed copy in the
-wallet journal and decides on a copy of the purchase first.
+the status, the transaction and the block. The reader compares with the signed copy in the
+wallet journal first; when no matching journal copy exists, it reads the confirmed payment copy
+saved with the confirmation (`payment_signed_copy_saved`) through `createConfirmedCopyReader`
+bound to that purchase and wallet, and decides on a copy of the purchase first. The session's
+chain reader (`sessionChainReader` in `src/sdk/switch-on.mjs`) also passes
+`createConfirmedCopyReader({ db, wallet })` to `createDemosChainReader`; when the source names
+its own `sourceDisposition`, the saved copy is not consulted.
 
 - A hash reported on the purchase page after a restart is saved as reported and unproven only
   (`purchase_wallet_reports`). It never moves the purchase by itself; a second, different hash is
