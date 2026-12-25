@@ -212,7 +212,9 @@ copy and reads or settles nothing from it. The session's chain reader (`sessionC
 not consulted. That reader gives no copy while another purchase with the same payer, nonce, payee
 and amount names the same hash, so both stay held; a restart reads the paid one by its own number.
 A saved copy settles a payment only once the node has recorded the result of the block that
-includes it. On restart readback, `observeTransfer` always passes `allowUnretained: false`;
+includes it; a node that does not report whether a block's result is recorded
+(`resultRecorded` in `src/wallet/confirmed-payment-copy.mjs`) is taken at the inclusion of the
+payment. On restart readback, `observeTransfer` always passes `allowUnretained: false`;
 only `observePurchaseTransfer` (which compares the observation and full confirmed transaction
 body against the saved copy) passes `allowUnretained: true` when settling from the saved copy.
 
