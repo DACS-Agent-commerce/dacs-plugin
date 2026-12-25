@@ -6,10 +6,9 @@
  *                                   encrypt a mnemonic (read from stdin) or a fresh one
  *   demos-mcp --version | --help
  */
-import { readFileSync, statSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { listenKeyless } from './http_transport.js';
-import { loadConfig, writeBlocker } from './config.js';
+import { loadConfig, readPassphrase, writeBlocker } from './config.js';
 import { SecretGuard } from './secrets.js';
 import { installConsoleGuard, log } from './log.js';
 import { DemosChain } from './chain.js';
@@ -45,12 +44,14 @@ async function keystoreCreate(args: string[]): Promise<void> {
   const out = args[args.indexOf('--out') + 1];
   if (!args.includes('--out') || !out) throw new Error('--out FILE is required');
   const pfIdx = args.indexOf('--passphrase-file');
+  let pass: string;
   if (pfIdx >= 0) {
-    const st = statSync(args[pfIdx + 1]!);
-    if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) throw new Error('passphrase file must be chmod 600');
+    const passphraseFile = args[pfIdx + 1];
+    if (!passphraseFile) throw new Error('--passphrase-file FILE is required');
+    pass = readPassphrase({ keystorePassphraseFile: passphraseFile });
+  } else {
+    pass = readPassphrase({ keystorePassphrase: process.env.DEMOS_KEYSTORE_PASSPHRASE });
   }
-  const pass = pfIdx >= 0 ? readFileSync(args[pfIdx + 1]!, 'utf8').trim() : process.env.DEMOS_KEYSTORE_PASSPHRASE;
-  if (!pass) throw new Error('set DEMOS_KEYSTORE_PASSPHRASE or pass --passphrase-file');
   const guard = processGuard;
   installConsoleGuard(guard, { quiet: true });
   const { Demos } = await import('@kynesyslabs/demosdk/websdk');

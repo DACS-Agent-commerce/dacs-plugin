@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadConfig } from '../../src/config.js';
+import { decryptKeystore, loadMnemonic, type KeystoreFile } from '../../src/keystore.js';
+import { SecretGuard } from '../../src/secrets.js';
+import { MNEMONIC } from '../helpers.js';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'dist', 'index.js');
+
+function runCli(args: string[], input?: string, env?: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = execFile(process.execPath, [CLI, ...args], { env, timeout: 30_000 }, (error, stdout, stderr) => {
+      const code = error && typeof error.code === 'number' ? error.code : error ? 1 : 0;
+      resolve({ code, stdout, stderr });
+    });
+    if (input !== undefined) child.stdin?.end(input);
+    else child.stdin?.end();
+  });
+}
+
+test('keystore create reads the passphrase file with readPassphrase and keeps edge spaces', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ks-create-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pf = join(dir, 'wallet.passphrase');
+  const ksPath = join(dir, 'wallet.keystore.json');
+  const edgePass = '  throwaway pass edge  ';
+  writeFileSync(pf, `${edgePass}\n`, { mode: 0o600 });
+  chmodSync(pf, 0o600);
+
+  const res = await runCli(['keystore', 'create', '--out', ksPath, '--passphrase-file', pf], MNEMONIC, {
+    PATH: process.env.PATH ?? '',
+  });
+  assert.equal(res.code, 0, res.stderr);
+  assert.equal(existsSync(ksPath), true);
+
+  const cfg = loadConfig({ DEMOS_KEYSTORE: ksPath, DEMOS_KEYSTORE_PASSPHRASE_FILE: pf });
+  assert.equal(loadMnemonic(cfg, new SecretGuard()), MNEMONIC);
+
+  const ks = JSON.parse(readFileSync(ksPath, 'utf8')) as KeystoreFile;
+  assert.equal(decryptKeystore(ks, edgePass), MNEMONIC);
+  assert.throws(() => decryptKeystore(ks, edgePass.trim()), /keystore decryption failed/);
+});
+
+test('keystore create refuses a passphrase file that is a link or readable by others', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ks-create-refuse-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const realPf = join(dir, 'real.passphrase');
+  const linkPf = join(dir, 'link.passphrase');
+  const ksPath = join(dir, 'wallet.keystore.json');
+  writeFileSync(realPf, 'throwaway-pass-value\n', { mode: 0o600 });
+  chmodSync(realPf, 0o600);
+  symlinkSync(realPf, linkPf);
+
+  const linkRes = await runCli(['keystore', 'create', '--out', ksPath, '--passphrase-file', linkPf], MNEMONIC, {
+    PATH: process.env.PATH ?? '',
+  });
+  assert.notEqual(linkRes.code, 0);
+  assert.match(linkRes.stderr, /must not be a link/);
+  assert.equal(existsSync(ksPath), false);
+
+  chmodSync(realPf, 0o644);
+  const modeRes = await runCli(['keystore', 'create', '--out', ksPath, '--passphrase-file', realPf], MNEMONIC, {
+    PATH: process.env.PATH ?? '',
+  });
+  assert.notEqual(modeRes.code, 0);
+  assert.match(modeRes.stderr, /chmod 600/);
+  assert.equal(existsSync(ksPath), false);
+});
