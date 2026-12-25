@@ -806,8 +806,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
       // When the time is over, the client saves the expiry and then refuses the cancel. The saved status decides.
       if (!isPayStarted && ['cancelled_unpaid', 'order_recorded_never_paid'].includes(end)) await service.cancel({ accountId, operationId: id }).catch(error => { if (error?.code !== 'invalid_state') throw error; });
-      // An unconfirmed order still has its first approval open. A close that fails changes no outcome, and the next call repeats it.
-      if (isRecorded && approvals[id]?.[1]?.closed === false && ENDED.includes(readers.operation(id).status)) await guard.closeBinding(owner, { purchaseId: id, approval: 1 }).catch(() => {});
+      // An unconfirmed order still has its first approval open. A close that fails changes no outcome: the callers go on, and the next call repeats it.
+      if (approvals[id]?.[1]?.closed === false && ENDED.includes(readers.operation(id).status)) await guard.closeBinding(owner, { purchaseId: id, approval: 1 });
     });
   }
 
