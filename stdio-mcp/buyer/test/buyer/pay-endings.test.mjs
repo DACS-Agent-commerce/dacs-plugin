@@ -5,9 +5,8 @@ import { createOpenTemplate, openOf } from '../helpers/open-approvals.mjs';
 import { createAnchoredTemplate, DAY, DEM, openFromTemplate, PRICE_OS, SELLER } from '../helpers/pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
-const { MAX_APPROVAL_SECTION_BYTES, movedApprovals } = await import('../../src/approval-records.mjs');
+const { closeOpenApprovals, MAX_APPROVAL_SECTION_BYTES, movedApprovals } = await import('../../src/approval-records.mjs');
 const { PURCHASE_JOURNAL_MAX_BYTES } = await import('../../src/journal.mjs');
-const { closeOpenApprovals } = await import('../../src/engine-pay.mjs');
 const coded = code => new OperationError(code, code), bytes = value => Buffer.byteLength(JSON.stringify(value));
 
 let closedTemplate = null, openTemplate = null;

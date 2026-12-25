@@ -4,7 +4,7 @@
 import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs, purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
-import { approvalBinding, operationIsOver, repeatsPreview } from './approval-records.mjs';
+import { approvalBinding, closeOpenApprovals, operationIsOver, repeatsPreview } from './approval-records.mjs';
 import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
@@ -82,20 +82,6 @@ function parseChallenge(raw) {
   try { rebuilt = purchaseApprovalChallengeText(challenge); } catch { refuse('approval_prompt_mismatch'); }
   demand(rebuilt === raw.message, 'approval_prompt_mismatch');
   return { challenge, message: raw.message, challengeId: raw.challengeId };
-}
-
-/**
- * Close every approval that is still open of a purchase whose end the caller has proved. A missing one is skipped, and a close that fails
- * stops neither the next one nor the caller. Resolves true only when none stayed open, so that a later read can repeat it.
- */
-export async function closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason }) {
-  let records, isAllClosed = true;
-  try { records = journal.approvalView(owner).approvals[purchaseId] ?? {}; } catch { return false; }
-  for (const approval of [1, 2, 'R']) {
-    if (!records[approval] || records[approval].closed) continue;
-    try { await guard.closeBinding(owner, { purchaseId, approval, reason }); } catch { isAllClosed = false; }
-  }
-  return isAllClosed;
 }
 
 /**
