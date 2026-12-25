@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,17 +26,20 @@ const { createPurchaseReportRecorder } = await import('../src/portal/purchase-re
 const { buildPurchaseReceipt, exportPurchaseEvidence } = await import('../src/portal/purchase-receipt.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { AGREEMENT_MODE } = await import('../src/sdk/purchase-hold.mjs');
+const { createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
 const { WritesStopped } = await import('../src/stop-guard.mjs');
-const { createChallengeService } = await import('../src/wallet/challenges.mjs');
+const { createCoordinateStore, createPurchaseService, PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
+const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
+const { purchaseStore, transaction } = await import('../src/store/database.mjs');
+const { createChallengeService, PURPOSES } = await import('../src/wallet/challenges.mjs');
 const { RelayAccessError } = await import('../src/wallet/relay-access.mjs');
 const { createConfirmedCopyReader, createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { saveConfirmedPaymentCopy } = await import('../src/wallet/confirmed-payment-copy.mjs');
 const { RELAY_ACCESS_HEADER } = await import('../src/wallet/relay-access.mjs');
-const { transaction } = await import('../src/store/database.mjs');
 const { sellerValue } = await import('./helpers/model-report.mjs');
 const { BINDING_PATH, PUBLIC_ORIGIN, RPC_PATH } = await import('./helpers/relay-world.mjs');
 const { confirm: confirmRpc, payable, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
-const { COPY_EVENT, buildChainReader, completeTerms, confirmWithoutBroadcast, copyEvents, digest, makePurchaseService } = await import('./helpers/confirmed-copy-world.mjs');
+const { CHAIN, COPY_EVENT, NETWORK, buildChainReader, completeTerms, confirmWithoutBroadcast, copyEvents, digest, makePurchaseService } = await import('./helpers/confirmed-copy-world.mjs');
 
 const READ_ONLY = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ], extra: { issuer: 'wallet', subject: 'acct-relay' } } } };
 const READ_WRITE = { http: { authInfo: { scopes: [SCOPES.ACCOUNT_READ, SCOPES.PURCHASES_WRITE], extra: { issuer: 'wallet', subject: 'acct-relay' } } } };
@@ -621,4 +624,93 @@ test('relay route answers keep the copy out of headers, log and every non-echo b
 
   assertNoCopy([...s.logger.lines, ...s.w.logger.lines].join('\n'), p, 'relay log');
   assertNoCopy([...s2.logger.lines, ...s2.w.logger.lines].join('\n'), p2, 'relay dropped log');
+});
+
+test('the passive database copy of a restart leaves nothing on disk and keeps the copy out of every recheck answer', async (t) => {
+  const s = await signedWorld(t);
+  const { p } = await confirmWithoutBroadcast(s);
+  completeTerms(s.w.db, { seller: { claim: 'did:demos:agent:' + 'c2'.repeat(32), payee: p.tx.content.to }, price: { amount: '25', amountOs: p.tx.content.amount },
+    approvalExpiresAt: new Date(s.clock.now() + 3600_000).toISOString() });
+  // Seed the recovery row and put the signed payment into the wallet journal so restart-readback exercises copyOf + verifyDealOver.
+  const at = new Date(s.clock.now()).toISOString();
+  s.w.db.prepare(`INSERT INTO purchase_session_recovery (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
+    VALUES ('purchase', ?, ?, 'link-1', ?, 'del-1', 'start-1', 'recovered', 1, ?, ?)`).run(s.state.account, s.wallet.address, 'a'.repeat(64), at, at);
+  await s.w.journal.put(nativeWalletLaneKey({ network: NETWORK, chainIdentity: CHAIN }, s.wallet.address), {
+    hash: p.tx.hash, nonce: p.tx.content.nonce, stage: 'broadcast-accepted', signedTransaction: structuredClone(p.tx), networkBinding: s.w.transportBinding,
+  });
+
+  const { reader, close } = await buildChainReader(s, { useRealSource: true });
+  t.after(close);
+  const coordinates = createCoordinateStore({ db: s.w.db, now: s.clock.now });
+  const held = new Map([['purchase', 'recovery_readback_only']]);
+  let failCopyVerify = false, nowMs = s.clock.now();
+  const verifyDealOver = ({ db: targetDb, ops: targetOps, coordinates: targetCoords, chain }) => async (req) => {
+    const isCopy = targetDb !== s.w.db;
+    if (isCopy) {
+      assert.equal(targetDb.prepare("SELECT COUNT(*) AS n FROM operation_events WHERE operation_id='purchase' AND type=?").get(COPY_EVENT).n, 1);
+      if (failCopyVerify) throw new Error('simulated copy check failure');
+    }
+    return createPurchaseService({
+      admission: { binding: s.w.binding, currentLocal: s.w.owner.currentLocal },
+      db: targetDb,
+      store: purchaseStore,
+      ops: targetOps,
+      coordinates: targetCoords,
+      chain,
+      stopped: () => s.state.stopped,
+      feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
+      now: () => nowMs,
+      verifier: { verify: async () => { throw new Error('unused'); } },
+      protocol: null,
+      accounts: { walletOwner: s.w.accounts.walletOwner, listWallets: () => [{ address: s.wallet.address }] },
+      challenges: createChallengeService({ db: targetDb, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: () => nowMs }),
+      purposes: PURPOSES,
+      config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' },
+    }).verifyDeal(req);
+  };
+  const rc = createRestartCheck({
+    parts: {
+      chain: { ...reader, network: NETWORK, pinnedIdentity: CHAIN },
+      openSource: async () => ({ chainReader: () => ({ observePassiveTransfer: (hash, opts) => reader.observePurchaseTransfer(hash, opts) }), close: async () => {} }),
+      verifyDealOver,
+      pathHeld: () => true,
+    },
+    db: s.w.db, ops: s.w.ops, coordinates, journal: s.w.journal, held, deliver: async () => {}, now: () => nowMs,
+  });
+  t.after(() => rc.close());
+
+  const dirBefore = new Set(readdirSync(s.dir));
+  const tmpBefore = new Set(readdirSync(tmpdir()));
+  const op = s.w.ops.get(s.state.account, 'purchase');
+
+  // 1) Awaiting inclusion: copy opens in memory, closes cleanly, answer omits copy.
+  const waiting = await rc.recheck(op);
+  assert.equal(waiting.outcome, 'awaiting_inclusion');
+  assertNoCopy(waiting, p, 'restart recheck awaiting_inclusion');
+
+  // 2) Simulated throw during verifyDealOver on the copy: still leaves nothing on disk and throws no copy.
+  failCopyVerify = true;
+  nowMs += waiting.retryAfterMs;
+  await assert.rejects(() => rc.recheck(op), (err) => { assertNoCopy(err.message, p, 'restart recheck thrown error'); return true; });
+  failCopyVerify = false;
+
+  // 3) Included on chain: HTTP protocol/recheck settles via restartCheck and omits copy in body, headers and log.
+  s.node.applied.set(p.tx.hash, p.tx);
+  nowMs += 60_000;
+  const surf = await allSurfaces(t, s, { extraPortal: { restartCheck: rc } });
+  const settledRes = await surf.post('protocol/recheck', { token: surf.token });
+  assert.equal(settledRes.status, 200);
+  const settledBody = await readChecked(settledRes, p, 'restart protocol/recheck');
+  assert.equal(settledBody.status, 'settled_verified');
+  assert.equal(rc.isHeld('purchase'), false);
+
+  // Verify no extra files remained on disk in the data directory or temp directory.
+  const extraDir = readdirSync(s.dir).filter((name) => !dirBefore.has(name));
+  const extraTmp = readdirSync(tmpdir()).filter((name) => !tmpBefore.has(name) && /sqlite|restart|dacs|copy/i.test(name));
+  assert.deepEqual(extraDir, [], 'no passive database copy stayed in data dir');
+  assert.deepEqual(extraTmp, [], 'no passive database copy stayed in tmpdir');
+  const appBytes = readdirSync(s.dir).filter((name) => name === 'app.sqlite' || name === 'app.sqlite-wal')
+    .map((name) => readFileSync(join(s.dir, name)).toString('latin1')).join('');
+  assert.ok(appBytes.includes(p.tx.hash), 'the real database holds the confirmed hash');
+  assertNoCopy([...s.logger.lines, ...s.w.logger.lines].join('\n'), p, 'restart recheck log');
 });
