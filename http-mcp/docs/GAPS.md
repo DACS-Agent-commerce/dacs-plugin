@@ -86,24 +86,25 @@ and keeps its wallet:
   that the payment's grant confirmed. The grant saves that hash once. A payment that this
   server broadcast settles when it lands and its own hash is reported. One that was not
   confirmed yet stays held, because after a report no confirmation is taken for it.
-- **A payment that was confirmed and not broadcast.** Both `sessionChainReader`
-  (`src/sdk/switch-on.mjs`, bound to the session wallet) and restart readback
-  (`src/sdk/restart-readback.mjs`, bound to the purchase and wallet) pass
+- **A payment that was confirmed and not broadcast.** It stays held, with or without a report,
+  when it is not on the chain, and no cancel ends it. When it is on the chain, both
+  `sessionChainReader` (`src/sdk/switch-on.mjs`, bound to the session wallet) and restart
+  readback (`src/sdk/restart-readback.mjs`, bound to the purchase and wallet) pass
   `createConfirmedCopyReader` to `createDemosChainReader`. In restart readback, the wanted hash
-  is the reported hash, or else the hash confirmed by the purchase's signed pay grant. A wallet
-  journal lane record counts as this payment's copy only when its hash matches the wanted hash
-  (or when neither hash is known), and when a wanted hash is known its own
-  `devnet/native-transfer/<hash>` record must also exist. Otherwise, for a known wanted hash,
-  the saved `payment_signed_copy_saved` copy is read through `createConfirmedCopyReader` and
-  compared against the chain observation and full confirmed transaction body before verifying
-  and settling once. A reported hash that differs from the confirmed hash finds no saved copy
-  and settles nothing from it. `observeTransfer` always keeps `allowUnretained: false`; only
-  `observePurchaseTransfer` sets `allowUnretained: true` on the saved-copy path (the installed
-  client settles native Agreement payments through `observePurchaseTransfer`). In
-  `sessionChainReader`, the saved copy is consulted only when the source omits
-  `sourceDisposition`. When the source names its own `sourceDisposition` or the journal already
-  holds the matching signed copy, the source keeps the first word. Missing, damaged, duplicated
-  or mismatched copies stay held and unverified.
+  is the hash in the payment coordinates reported before the restart, or else the hash confirmed
+  by the purchase's signed pay grant. A wallet journal lane record counts as this payment's copy
+  only when its hash matches the wanted hash (or when neither hash is known), and when a wanted
+  hash is known its own `devnet/native-transfer/<hash>` record must also exist. Otherwise, for a
+  known wanted hash, the saved `payment_signed_copy_saved` copy is read through
+  `createConfirmedCopyReader` and compared against the chain observation and full confirmed
+  transaction body before verifying and settling once. A hash reported before the restart that
+  differs from the confirmed hash finds no saved copy and settles nothing from it.
+  `observeTransfer` always keeps `allowUnretained: false`; only `observePurchaseTransfer` sets
+  `allowUnretained: true` on the saved-copy path (the installed client settles native Agreement
+  payments through `observePurchaseTransfer`). In `sessionChainReader`, the saved copy is
+  consulted only when the source omits `sourceDisposition`. When the source names its own
+  `sourceDisposition` or the journal already holds the matching signed copy, the source keeps
+  the first word. Missing, damaged, duplicated or mismatched copies stay held and unverified.
 
 ## A purchase whose wallet was linked again
 
