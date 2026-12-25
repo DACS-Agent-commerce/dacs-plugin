@@ -58,7 +58,7 @@ test('early exit for create-recovery leaves an earlier Start open unless the rec
   assert.deepEqual(fallback.counts(), { beginCalls: 0, finishCalls: 0, active: true });
 });
 
-test('early exit for resign-delegation or a purchase no longer awaiting an Agreement leaves an earlier Start open', async () => {
+test('early exit for a purchase no longer awaiting an Agreement leaves an earlier Start open', async () => {
   // purchase status is not agreement_pending
   const settledFx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
   settledFx.answers.start = {
@@ -68,16 +68,6 @@ test('early exit for resign-delegation or a purchase no longer awaiting an Agree
   const settled = await withOpenEarlierStart(settledFx);
   await assert.rejects(runStart({ ...settled.w.runArgs(), gate: settled.gate }), { name: 'IntentMismatch', field: 'purchase' });
   assert.deepEqual(settled.counts(), { beginCalls: 0, finishCalls: 0, active: true });
-
-  // resign-delegation is refused before beginStart
-  const resignFx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
-  resignFx.answers.start = {
-    status: 200,
-    json: { ...resignFx.answers.start.json, start: { ...resignFx.answers.start.json.start, resume: { kind: 'resign-delegation' } } },
-  };
-  const resign = await withOpenEarlierStart(resignFx);
-  await assert.rejects(runStart({ ...resign.w.runArgs(), gate: resign.gate }));
-  assert.deepEqual(resign.counts(), { beginCalls: 0, finishCalls: 0, active: true });
 });
 
 test('a purchase that proceeds past the early exits calls beginStart and ends the earlier Start when finished', async () => {

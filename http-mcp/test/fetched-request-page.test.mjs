@@ -162,6 +162,24 @@ test('four ways a fetched request is not signed show the server state, the way o
   await checkRenderedPage(rLostReport.view, 'lost decline report', 'claimed');
 });
 
+test('claimed page after submitted and unknown wallet outcomes warns not to send another transaction', async () => {
+  const hash = 'ab'.repeat(32);
+  for (const [label, walletAnswer, expectedOutcome, expectedState] of [
+    ['submitted', { success: true, data: { hash, nonce: NONCE }, error: null }, 'submitted', 'submitted'],
+    ['unknown', { success: false, data: { hash, nonce: NONCE, state: 'unknown' }, error: { code: 'outcome_unknown', message: 'unknown' } }, 'unknown', 'unknown'],
+  ]) {
+    const world = stageWorld({ walletAnswer });
+    const out = await world.run();
+    assert.equal(out.outcome, expectedOutcome, label);
+    assert.equal(world.retireCalls.length, 0, `${label}: no retire call`);
+    const results = world.posts.filter((p) => p.action === 'result');
+    assert.equal(results.length, 1, `${label}: result posted once`);
+    assert.equal(results[0].body.state, expectedState, `${label}: result state`);
+    await checkRenderedPage({ ...out.view, delivery: { ...out.view.delivery, canProveUnused: false } }, label, 'claimed', { expectWayOut: false, connectedAddress: '0x' + '9'.repeat(64) });
+    await checkRenderedPage(out.view, `${label} (field absent)`, 'claimed', { expectWayOut: false });
+  }
+});
+
 test('purchase view reports canProveUnused as a boolean from unsignedRequest, and only true shows the nonce way out', async (t) => {
   await checkRenderedPage(viewOf(null, true), 'canProveUnused true', 'claimed', { expectWayOut: true });
   await checkRenderedPage(viewOf(null, true), 'canProveUnused true with another wallet', 'claimed', { expectWayOut: true, connectedAddress: '0x' + '9'.repeat(64) });
