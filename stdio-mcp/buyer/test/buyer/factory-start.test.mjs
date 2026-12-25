@@ -905,7 +905,7 @@ test('a lock file that is replaced during the last node read before a signature 
   // For each signature: what the node was sent before it, then the class and the code of the answer, the status and the client's node logins.
   const LOST = 'purchase_lane_owner_required', started = [0, 'unknown', LOST, 'agreement_pending', 0];
   const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_rejected', 2],
-    [1, 'unknown', 'bad_signature', 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
+    [1, 'unknown', LOST, 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
   for (const [count, [sent, ...shown]] of stops.entries()) await t.test(count < 7 ? `the lock file is replaced before signature ${count + 1}` : 'the lock file is replaced before the question about the delivery', async t => {
     let lock = null;
     const { w, answer } = await start(t, (world, number, message) => {
@@ -961,7 +961,7 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.equal(answer.value?.status, 'settled_verified', inspect(answer));
     assert.deepEqual([signed(w), w.sigs.transactions, w.node.broadcasts], [FIRST + 2, 2, 2]);
   });
-  for (const [name, count, code, status] of [['the proof of the second approval', FIRST, 'bad_signature', 'awaiting_approval'], ['the payment', FIRST + 1, 'purchase_lane_owner_required', 'payment_handoff']]) await t.test(`the lock file is replaced before ${name}`, async t => {
+  for (const [name, count, status] of [['the proof of the second approval', FIRST, 'awaiting_approval'], ['the payment', FIRST + 1, 'payment_handoff']]) await t.test(`the lock file is replaced before ${name}`, async t => {
     let lock = null;
     const { w, purchaseId, answer } = await goOn(t, (world, number, message) => {
       if (number !== last[count][0]) return;
@@ -974,7 +974,7 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts, readFileSync(lock, 'utf8')], [count, 1, 1, '{"pid":1}'], inspect(answer));
     assert.deepEqual(w.budgetLedger().keyedAll().filter(record => !record.released).map(record => record.stage).sort(), ['anchor', 'payment'], 'the amount stays reserved');
     const view = answer.value ?? assert.fail(inspect(answer));
-    assert.deepEqual([view.purchaseId, view.outcome.class, view.outcome.code, view.status, view.message], [purchaseId, 'unknown', code, status, KEPT], inspect(view));
+    assert.deepEqual([view.purchaseId, view.outcome.class, view.outcome.code, view.status, view.message], [purchaseId, 'unknown', 'purchase_lane_owner_required', status, KEPT], inspect(view));
   });
 });
 

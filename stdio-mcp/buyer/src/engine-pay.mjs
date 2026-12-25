@@ -311,6 +311,7 @@ export function createPayDriver({
             requireLive(owner, purchaseId, capped, isStopped);
             await guard.expect(owner, { purchaseId, approval: 2, kind: 'approval-proof', operationId, walletRequest: { method: 'sign', address, message: challengeMessage }, material: { challengeFields: challenge } });
             const signed = await wallet.request({ method: 'sign', params: [challengeMessage] });
+            requireLive(owner, purchaseId, capped, isStopped);
             demand(signed?.success === true && isHex128(signed?.data?.signature), 'bad_signature');
             requireLive(owner, purchaseId, capped, isStopped);
             const approveMark = markHistory();
