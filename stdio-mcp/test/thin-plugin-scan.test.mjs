@@ -762,3 +762,81 @@ test('absent registration-call and scan-only keys behave as empty lists, and pre
   assert.equal(registrationPositions(null), null);
   assert.throws(() => project(t, {}, withCalls(null)), /invalid scanner context/);
 });
+
+test('member require via call, apply or bind, and computed or aliased createRequire, are unverifiable', t => {
+  const p = project(t, {
+    'member-require.mjs': [
+      'mod.require.call(mod, "./x.js");',
+      'mod.require.apply(mod, ["./x.js"]);',
+      'const r = mod.require.bind(mod); r("./x.js");',
+      'mod.require["call"](mod, "./x.js");',
+      '(mod.require).bind(mod)("./x.js");',
+      'require.apply(null, ["./x.js"]);',
+      'const b = require.bind(null); b("./x.js");',
+      '',
+    ].join('\n'),
+    'create-require.mjs': [
+      'import * as m from "node:module";',
+      'm["createRequire"](import.meta.url)("./x.js");',
+      'm[`createRequire`](import.meta.url)("./x.js");',
+      'const f = m.createRequire; f(import.meta.url)("./x.js");',
+      'const g = m["createRequire"]; g(import.meta.url)("./x.js");',
+      '',
+    ].join('\n'),
+  });
+  p.scan('member-require.mjs');
+  p.scan('create-require.mjs');
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'member-require.mjs').map(r => `${r.rule}:${r.line}`).sort(),
+    [1, 2, 3, 4, 5, 6, 7].map(l => `aliased-require:${l}`),
+  );
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'create-require.mjs' && r.rule === 'aliased-require').map(r => `${r.rule}:${r.line}`).sort(),
+    [2, 3, 4, 5].map(l => `aliased-require:${l}`),
+  );
+});
+
+test('process.getBuiltinModule accessed by computed name, read as a value, or destructured is unverifiable', t => {
+  const noReadback = {primitives: [{id: 'job-id', names: ['deriveJobId']}]};
+  const p = project(t, {
+    'computed.mjs': [
+      'process["getBuiltinModule"]("fs");',
+      'process[`getBuiltinModule`]("fs");',
+      'process?.["getBuiltinModule"]("fs");',
+      'globalThis.process["getBuiltinModule"]("fs");',
+      'const g = process["getBuiltinModule"]; g("fs");',
+      'const h = process.getBuiltinModule; h("fs");',
+      'export function dyn(k) { return process[k]("fs"); }',
+      'export function dynRead(k) { const f = process[k]; return f; }',
+      '',
+    ].join('\n'),
+    'destructured.mjs': [
+      'const { getBuiltinModule: g } = process; g("fs");',
+      'const { ["getBuiltinModule"]: h } = process; h("fs");',
+      'let j; ({ getBuiltinModule: j } = process); j("fs");',
+      'export function param({ getBuiltinModule: m } = process) { return m("fs"); }',
+      'const { getBuiltinModule: n } = globalThis.process; n("fs");',
+      '',
+    ].join('\n'),
+    'safe.mjs': [
+      'const { getBuiltinModule: ignored } = other;',
+      'const env = process.env;',
+      'const pid = process.pid;',
+      'export function ok(o, k) { return o[k]; }',
+      '',
+    ].join('\n'),
+  }, noReadback);
+  for (const f of ['computed.mjs', 'destructured.mjs', 'safe.mjs']) p.scan(f);
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'computed.mjs').map(r => `${r.rule}:${r.line}`).sort(),
+    [1, 2, 3, 4, 5, 6, 7, 8].map(l => `reflective-loader:${l}`),
+  );
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'destructured.mjs').map(r => `${r.rule}:${r.line}`).sort(),
+    [1, 2, 3, 4, 5].map(l => `reflective-loader:${l}`),
+  );
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'safe.mjs'),
+    [],
+  );
+});
