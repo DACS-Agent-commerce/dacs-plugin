@@ -1,5 +1,6 @@
 // Where a purchase stands in its seller session, read from its saved protocol state alone. Nothing here signs, sends or writes.
 import { isDeepStrictEqual } from 'node:util';
+import { SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 
 const SAVED_STEPS = ['sessionBegin', 'sessionDelegation', 'challenge', 'identity', 'buyerBundle', 'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures'];
@@ -14,6 +15,12 @@ export const sessionKeyChanged = ({ sessionBegin, sessionDelegation }) => Boolea
   && sessionBegin.claim !== `did:demos:agent:${sessionDelegation.payload.sessionPublicKey}`;
 /** Whether the seller's verified answer left the context request open, which only the client's plan step asks again. */
 export const contextUnknown = (p) => answered(p, p.contextAcceptance)?.answerClass === 'unknown';
+
+/**
+ * Whether the seller chose this error's code and message: a refusal it just answered, or one saved with the purchase, which the
+ * client throws as OperationError with the seller's numeric HTTP status. This server's and the client's own errors carry no such status.
+ */
+export const isSellerRefusal = (error) => error instanceof SellerRefusedError || (error instanceof OperationError && Number.isInteger(error.details?.status));
 
 /**
  * What a Start resumes with: null for an unsigned delegation draft, else the `resume` member of its answer. `delivery` is the

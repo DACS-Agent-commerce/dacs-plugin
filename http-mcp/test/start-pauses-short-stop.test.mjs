@@ -55,6 +55,42 @@ test('a clicked Start whose client call meets a short stop saves the pause row, 
   assert.deepEqual(rows(), []);
 });
 
+// The client throws a refusal of the seller that it saved as an OperationError with the seller's code and numeric HTTP status.
+const savedRefusal = (code) => new OperationError(code, 'TEST seller', { status: 409 });
+const REFUSAL_PLACES = [
+  ['the begin step', 'begin', ({ sessionBegin }, refusal) => ({ sessionBegin: { ...sessionBegin, refusal } })],
+  ['the delegation step', 'delegation', ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, bootstrapRefusal: refusal } })],
+  ['the identity step', 'presentation', ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, identityRefusal: refusal } })],
+  ['the context step', 'context', (_p, refusal) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': { stage: 'answered', answerClass: 'definite', refusal } } })],
+];
+
+for (const [place, stage, patch] of REFUSAL_PLACES) {
+  test(`a clicked Start that meets the seller's refusal saved with ${place} saves no pause row, whatever code the seller chose`, async (t) => {
+    const { world, rows } = await startWorldWithGuard(t);
+    await world.openStage(stage);
+    for (const code of STOP_CODES) {
+      world.write({ protocol: patch(world.protocol(), { status: 409, error: code, message: 'TEST seller' }) });
+      assert.equal((await world.start({ buyerClick: true })).status, 409, code);
+      assert.deepEqual(rows(), [], code);
+    }
+  });
+}
+
+test('a clicked Start whose client call throws a saved refusal of the seller saves no pause row, also when the purchase was suspended meanwhile', async (t) => {
+  const { world, rows } = await startWorldWithGuard(t);
+  for (const code of STOP_CODES) {
+    world.fail('agreementBeginRequest:entry', savedRefusal(code));
+    assert.equal((await world.start({ buyerClick: true })).status, 409, code);
+    assert.deepEqual(rows(), [], code);
+  }
+  world.points['agreementBeginRequest:entry'] = () => {
+    world.write({ protocol: { sellerSuspension: { id: '5d1f0f5e-0000-4000-8000-000000000003', cause: 'writes_stopped', path: '/dacs/v1/sessions/begin', at: new Date(world.clock.at).toISOString() } } });
+    throw savedRefusal('writes_stopped');
+  };
+  assert.deepEqual(refused(await world.start({ buyerClick: true })), [409, 'seller_suspended']);
+  assert.deepEqual(rows(), []);
+});
+
 test('a clicked Start whose endWithdrawn meets a short stop saves the pause row', async (t) => {
   let thrown = null;
   const { world, rows, clear } = await startWorldWithGuard(t, {

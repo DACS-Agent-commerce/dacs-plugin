@@ -30,7 +30,7 @@
 // The records are in memory only. After a restart a purchase whose seller
 // session had begun gets no new Start here.
 import { randomBytes } from 'node:crypto';
-import { SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../../public/portal/tp1-profile.mjs';
@@ -39,7 +39,7 @@ import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
 import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
-import { contextUnknown, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
+import { contextUnknown, isSellerRefusal, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
 
 export const START_INTENT_TTL_MS = 10 * 60 * 1000;
 /** A signed presentation request answers within this time, before the wallet page's own ten seconds end. */
@@ -250,7 +250,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet }))
           .catch((error) => {
             try { fresh(); } catch (afterError) {
-              if (!automatic && SDK_STOP_CODES.has(error?.code) && !(error instanceof SellerRefusedError)) {
+              if (!automatic && SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) {
                 stopGuard?.commitObservation({ operationId: first.operationId, route: 'intent/start', cause: error.code });
               }
               throw afterError;

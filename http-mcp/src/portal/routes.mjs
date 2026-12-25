@@ -35,6 +35,7 @@ import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
+import { isSellerRefusal } from './start-disposition.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -227,8 +228,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       }
       res.json(result);
     } catch (error) {
-      // A click whose client call met the stop saves the pause, like a Start. A seller's own refusal with such a code is no stop of this server.
-      if (req.clicked && SDK_STOP_CODES.has(error?.code) && !(error instanceof SellerRefusedError)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
+      // A click whose client call met the stop saves the pause, like a Start. A seller's refusal with such a code, just answered or saved, is no stop of this server.
+      if (req.clicked && SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
       const status = errorStatus(error);
       if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
       const body = errorBody(error, status);
@@ -256,12 +257,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return resume;
   };
   async function observeSdkSuspension(operationId, tok, route, work) {
-    const inspect = () => {
+    // A suspension that only names the stop code of the seller's refusal just met is no pause of this server.
+    const inspect = (refusedCode = null) => {
       if (!stopGuard) return;
       try {
         const current = purchases.portalOperation(operationId, tok);
-        const s = current?.state?.protocol?.sellerSuspension;
-        if (s && typeof s.id === 'string') stopGuard.noteObserved({ operationId: current.id, cause: s.cause ?? 'seller_stopped', route });
+        const s = current?.state?.protocol?.sellerSuspension, cause = s?.cause ?? 'seller_stopped';
+        if (s && typeof s.id === 'string' && cause !== refusedCode) stopGuard.noteObserved({ operationId: current.id, cause, route });
       } catch (error) {
         if (error?.code !== 'not_configured' && error?.code !== 'not_found') stopGuard.commitObservation({ operationId, route, cause: 'observation_failed' });
       }
@@ -271,8 +273,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       inspect();
       return result;
     } catch (error) {
-      if (stopGuard && SDK_STOP_CODES.has(error?.code)) stopGuard.commitObservation({ operationId, route, cause: error.code });
-      else inspect();
+      if (!SDK_STOP_CODES.has(error?.code)) inspect();
+      else if (isSellerRefusal(error)) inspect(error.code);
+      else stopGuard?.commitObservation({ operationId, route, cause: error.code });
       throw error;
     }
   }

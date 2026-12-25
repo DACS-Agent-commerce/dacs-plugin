@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
-import { OperationError } from '@kynesyslabs/dacs-client';
+import { OperationError, SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
 import { createOperationStore } from '../src/operations.mjs';
@@ -83,7 +83,11 @@ async function setup(t, { protocolRecheck, askClient, beforeRead } = {}) {
     return { status: response.status, body: await response.json() };
   };
   const rows = () => db.prepare('SELECT operation_id, cause FROM stop_suspensions WHERE operation_id = ?').all(id).map((r) => ({ ...r }));
-  return { id, stopGuard, post, rows };
+  const clear = () => db.prepare('DELETE FROM stop_suspensions').run();
+  /** Saves the client's own suspension of the purchase, or removes it without a `cause`. */
+  const suspend = (cause) => db.prepare('UPDATE operations SET state = ? WHERE id = ?')
+    .run(JSON.stringify({ protocol: { stage: 'agreement-signing', ...(cause ? { sellerSuspension: { id: 'TEST-suspension', cause, at } } : {}) } }), id);
+  return { id, stopGuard, post, rows, clear, suspend };
 }
 
 test('a clicked protocol/recheck that returns readback_only leaves the pause row without refusing a waiting click', async (t) => {
@@ -132,6 +136,39 @@ for (const [name, options] of [
     assert.deepEqual([automatic.status, automatic.body.error], [409, 'writes_suspended'], 'no automatic check starts work of its own');
   });
 }
+
+test('a protocol/recheck saves a pause for the client\'s own stop and none for a refusal of the seller with the same code', async (t) => {
+  let thrown = null;
+  const s = await setup(t, { protocolRecheck: async () => { throw thrown; } });
+  for (const code of ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']) {
+    for (const body of [{}, { resume: true }]) {
+      const label = `${code} ${JSON.stringify(body)}`;
+      thrown = new OperationError(code, 'TEST short stop');
+      s.suspend(null);
+      assert.equal((await s.post('protocol/recheck', body)).status, 409, label);
+      assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: code }], label);
+      s.clear();
+
+      // Both forms of a seller's refusal, without and with the client's suspension that names it.
+      for (const refusal of [new SellerRefusedError(code, 'TEST seller', 409), new OperationError(code, 'TEST seller', { status: 409 })]) {
+        for (const cause of [null, code]) {
+          thrown = refusal;
+          s.suspend(cause);
+          assert.equal((await s.post('protocol/recheck', body)).status, 409, label);
+          assert.deepEqual(s.rows(), [], `${label} ${refusal.name} ${cause}`);
+        }
+      }
+    }
+  }
+  // The client's suspension of another cause, also after the seller's own stop, is still saved as a pause.
+  s.suspend('seller_stopped');
+  for (const refusal of [thrown, new SellerRefusedError('seller_stopped', 'TEST seller', 409)]) {
+    thrown = refusal;
+    s.clear();
+    await s.post('protocol/recheck');
+    assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: 'seller_stopped' }], refusal.code);
+  }
+});
 
 test('a clicked protocol/recheck that fails keeps the pause row and marks the pause observed', async (t) => {
   const s = await setup(t, {
