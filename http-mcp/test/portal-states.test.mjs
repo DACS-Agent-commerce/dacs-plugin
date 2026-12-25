@@ -461,3 +461,39 @@ test('Waiting rechecks share one settled answer', async (t) => {
   assert.equal(expiredAnswer.status, 404);
   assert.equal(expiredAnswer.body.error, 'not_found');
 });
+
+test('a pending report waits while the saved payment hash differs from the reported hash', async (t) => {
+  const otherHash = 'a'.repeat(64);
+  const reportedHash = 'b'.repeat(64);
+  const baseOperation = purchaseOperation('op-report-hash', 'broadcast_reported');
+  let savedHash = otherHash;
+  let reportDone = false;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { service } = purchaseService({
+    operation: baseOperation,
+    answers: {
+      reportWalletResult: async () => {
+        await gate;
+        savedHash = reportedHash;
+        reportDone = true;
+        return { operation: baseOperation, verification: { outcome: 'verified' } };
+      },
+    },
+  });
+  service.portalEvidence = () => ({ reportedTxHash: savedHash, protocol: null });
+  const mounted = await startPortal({
+    db: h.app.db,
+    purchases: service,
+    id: baseOperation.id,
+    config: { portalAutoAdvance: 'off', intentApproval: 'off' },
+  });
+  const timer = setTimeout(() => release(), 1_200);
+  t.after(async () => { clearTimeout(timer); release(); await mounted.close(); });
+
+  const answer = await mounted.post('report', { txHash: reportedHash });
+  assert.equal(answer.status, 200);
+  assert.equal(reportDone, true, 'the report waits until the reported hash is saved instead of answering pending on another saved hash');
+  assert.equal(answer.body.poll, undefined);
+  assert.deepEqual(answer.body.verification, { outcome: 'verified' });
+});
