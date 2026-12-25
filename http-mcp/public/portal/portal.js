@@ -932,7 +932,6 @@ async function purchaseFlow(id) {
   const FINAL_REPORT_CODES = new Set([
     'agreement_payment_held',
     'buyer_access_closed',
-    'evidence_limit',
     'hash_conflict',
     'invalid_report',
     'invalid_state',
@@ -944,7 +943,9 @@ async function purchaseFlow(id) {
   async function sendReport(body) {
     const answered = () => { if (body.txHash) givenHash = bareHash(body.txHash); };
     let reported;
-    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...body }); } catch (error) {
+    // The report of a stopped server takes a hash only in its bare form.
+    const given = body.txHash ? { ...body, txHash: bareHash(body.txHash) ?? body.txHash } : body;
+    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...given }); } catch (error) {
       if (FINAL_REPORT_CODES.has(error.code)) answered();
       throw error;
     }
@@ -952,8 +953,8 @@ async function purchaseFlow(id) {
     return reported;
   }
   // Gives the server a payment's hash that it does not have: the one this browser noted, also from the wallet's own record. It goes out
-  // alone, under this page's link, and only with the wallet and network of this purchase, until the server has answered for it. A refusal
-  // is told and not repeated. The wallet is asked for nothing.
+  // alone, under this page's link, and only with the wallet and network of this purchase, until the server has answered for it. A final
+  // refusal is told and not repeated. The wallet is asked for nothing.
   const hashToGive = () => {
     if (!['payment_handoff', 'payment_uncertain'].includes(lastView?.status) || lastView.evidence?.reportedTxHash || address !== lastView.terms.buyer.wallet) return null;
     try { needPaymentNetwork(lastView.terms); } catch { return null; }
