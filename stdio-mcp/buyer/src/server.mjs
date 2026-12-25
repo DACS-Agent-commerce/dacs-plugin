@@ -26,13 +26,13 @@ const isPurchaseEnvelope = v => v !== null && typeof v === 'object' && !Array.is
 
 let ownTextsPromise;
 const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs')])
-  .then(([{ endingTexts, keptTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }]) => ({
+  .then(([{ endingTexts, KEPT, keptTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source } = {}) {
       const out = [];
       if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code));
       if (view) out.push(...startOwnTexts({ code, view, source }));
-      if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT);
+      if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT, `${PAYMENT_FEES_ROSE_TEXT} ${KEPT}`);
       if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) out.push(walletBlockedText(blockingPurchaseId, s, p));
       if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
       return out;

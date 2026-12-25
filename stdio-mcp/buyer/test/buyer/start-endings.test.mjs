@@ -311,7 +311,7 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
     },
     async 'a recorded order, and an ended purchase that is asked for again'() {
       const recorded = await runStart(t, { before(world) { world.seller.refuse('/dacs/v1/commitments', REFUSAL); } });
-      await assertOwn(recorded.view, 'agreement_pending', 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.');
+      await assertOwn(recorded.view, 'agreement_pending', `The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid. ${KEPT}`);
       const { world, id } = await unopened(CLOSED, isUnfreed);
       await assertOwn((await world.buy()).value, 'cancelled_unpaid', `Purchase ${id} was cancelled before its order was recorded. Nothing was paid. ${KEPT}`, { anyState: true });
     },

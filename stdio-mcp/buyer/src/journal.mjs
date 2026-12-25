@@ -210,6 +210,9 @@ function hasOpenAmount(document, id) {
     || settlementIntents.some(row => row.purchaseId === id && row.state === 'open')
     || !Array.isArray(resolutionAudit) || resolutionAudit.some(row => row.purchaseId === id && row.state === 'pending');
 }
+/** Whether the journal shows an amount that is reserved for purchase `id` and not released. */
+export const isReserved = ({reservations = [], settlementIntents = []}, id) => reservations.some(({purchaseId, stage, state}) => purchaseId === id && ['open', 'linked'].includes(state)
+  && !settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true));
 /**
  * The closed paid stages of purchase `id` that the journal itself allows to move to the archive, or null.
  * Keeps `except`, the active purchase, any entry holding an issued write, any open or unreleased reservation, day move or settlement, and

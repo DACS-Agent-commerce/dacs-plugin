@@ -515,7 +515,7 @@ for (const [name, change] of Object.entries({
     await Promise.allSettled(w.visits);
     assert.equal(code, null);
     assert.ok(['broadcast_reported', 'payment_uncertain'].includes(view.status), JSON.stringify(view));
-    assert.deepEqual([view.outcome.class, view.outcome.retry, view.next], ['unknown', 'none', 'none'], JSON.stringify(view));
+    assert.deepEqual([view.outcome.class, view.outcome.retry, view.next, view.message], ['unknown', 'none', 'none', KEPT], JSON.stringify(view));
     assert.deepEqual([w.links.length, w.sigs.transactions, w.node.broadcasts], [4, 2, 2]);
     const amounts = () => w.budgetLedger().keyedAll().map(({ purchaseId, stage, released, remaining, parts }) => [purchaseId, stage, released, remaining, parts]);
     const kept = amounts().find(([, stage]) => stage === 'payment');
@@ -529,6 +529,8 @@ for (const [name, change] of Object.entries({
 }
 
 const UNKNOWN_PAYMENT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
+/** The view of `dacs_purchase_status` on the real server, which reads the saved records alone. */
+const savedStatus = async (w, purchaseId) => (await (await w.serverTools())('dacs_purchase_status', { purchaseId })).structuredContent;
 /** Everything that left this wallet: message signatures, transaction signatures, confirm requests and broadcasts. */
 const leftWallet = w => [w.sigs.messages, w.sigs.transactions, w.node.confirms, w.node.broadcasts];
 const journalOf = w => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8'));
@@ -546,6 +548,7 @@ async function buyUnconfirmed(t, { change = node => { node.mode = 'hidden'; }, o
 async function assertPaidOnce({ w, purchaseId, sent }, adapter) {
   const view = await adapter.status(purchaseId), rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === purchaseId && row.stage === 'payment');
   assert.deepEqual([view.status, view.outcome.code, paymentMarkOf(w, purchaseId)], ['settled_verified', 'settled_verified', 'done'], JSON.stringify(view));
+  assert.equal((await savedStatus(w, purchaseId)).message, null, 'the amount of a paid purchase is not reserved any more');
   assert.deepEqual([rows.length, rows[0].settlements.length, rows[0].settlements[0].retained], [1, 1, rows[0].parts], 'the whole amount stays counted, once');
   assert.equal(journalOf(w).approvals[purchaseId][2].closed, true, 'the approval of the payment is closed');
   assert.deepEqual(leftWallet(w), sent, 'nothing was signed or sent again');
@@ -556,6 +559,7 @@ async function assertStaysHeld({ w, purchaseId, sent }, adapter) {
   const view = await adapter.status(purchaseId), pages = w.links.length, kept = w.budgetLedger().keyedAll().find(row => row.purchaseId === purchaseId && row.stage === 'payment');
   assert.ok(UNKNOWN_PAYMENT.includes(view.status), JSON.stringify(view));
   assert.deepEqual([view.outcome.class, paymentMarkOf(w, purchaseId), kept.released, kept.remaining], ['unknown', 'issued', false, kept.parts]);
+  assert.equal((await savedStatus(w, purchaseId)).message, KEPT);
   const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
   assert.deepEqual([next.code, next.error?.details?.blockingPurchaseId], ['purchase_wallet_blocked', purchaseId], inspect(next));
   assert.deepEqual([leftWallet(w), w.links.length], [sent, pages], 'nobody was asked, and nothing was signed or sent');
@@ -837,6 +841,27 @@ test('a factory keeps no password: when the file goes away during the approval, 
   assertEndedUnopened(w, second, NO_PASSWORD.code);
   assert.deepEqual([w.links.length, w.sigs.messages, w.sigs.transactions], [3, signed, 0], 'the second purchase was approved and signed nothing');
 });
+
+for (const [name, [status, stopAt]] of Object.entries({
+  'whose wallet does not open': ['awaiting_approval', (node, file) => rmSync(file)],
+  'whose approval the node cannot answer': ['approved', node => { node.onMessage = message => { if (message === 'getAddressNonce') throw new TypeError('fetch failed'); }; }],
+})) {
+  test(`a payment step ${name} after a yes names the amount that stays reserved, and so do a repeat and the saved status`, async t => {
+    let file;
+    const w = await createFactoryWorld(t, {
+      password: folders => { putFile(file = named.fileOf(folders), PASSPHRASE); return named.settings(file); },
+      // The third page asks for the payment. The order is recorded by then.
+      answer({ number, node }) { if (number === 3) stopAt(node, file); return 'approve'; },
+    });
+    const { adapter } = await w.factory.get(), { code, value: view } = await settle(adapter.buy(w.request)), sent = leftWallet(w);
+    await Promise.allSettled(w.visits);
+    w.node.onMessage = null;
+    assert.deepEqual([code, view?.status, view?.message?.endsWith(KEPT), sent.slice(1), w.links.length], [null, status, true, [1, 1, 1], 3], inspect(view));
+    assert.equal(w.budgetLedger().keyedAll().find(row => row.stage === 'payment').released, false);
+    for (const shown of [await adapter.buy(w.request), await savedStatus(w, view.purchaseId)]) assert.deepEqual([shown.purchaseId, shown.message], [view.purchaseId, KEPT]);
+    assert.deepEqual(leftWallet(w), sent);
+  });
+}
 
 test('with both sources set the setting is used, right or wrong, as the other server does', async t => {
   const both = (setting, inFile) => ({ dir }) => {

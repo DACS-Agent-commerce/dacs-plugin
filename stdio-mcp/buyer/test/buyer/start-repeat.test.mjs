@@ -81,7 +81,7 @@ test('a repeat after the saved time neither ends nor frees a purchase whose orde
     const { view, saved } = await repeated(run);
     assert.deepEqual([view.status, view.next, ['unknown', 'readback-only', 'refused'].indexOf(view.outcome.class), world.readers.operation(id).status], [status, 'none', 0, status]);
     assert.doesNotMatch(view.message ?? '', /ended|not paid|Nothing was paid/);
-    if (status !== 'payment_uncertain') assertSaysKept(view);
+    assertSaysKept(view);
     assert.deepEqual([saved.held, world.count('service.cancel'), world.count('lane.releaseUnsentStart')], [BOTH, 0, 0]);
   });
 });

@@ -7,7 +7,7 @@ import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, earlierAttemptsOf, endingOf, isClientAnswer, KEPT, limitRefusal, ORDER_RECORDED, outcomeOf, PAGE_ENDED, plainRefusal, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS } from './outcomes.mjs';
+import { CAN_CONTINUE, earlierAttemptsOf, endingOf, isClientAnswer, KEPT, limitRefusal, nameKept, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
@@ -352,8 +352,6 @@ const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreemen
 /** Where the client keeps the signed refusal of each of its three session requests. */
 const KEPT_REFUSALS = Object.freeze({ agreementBeginAccept: ({ sessionBegin }) => sessionBegin?.refusal, agreementDelegation: ({ sessionDelegation }) => sessionDelegation?.bootstrapRefusal,
   agreementIdentityAccept: ({ sessionDelegation }) => sessionDelegation?.identityRefusal });
-/** The view of an ending that keeps the reserved amount, which its message says last. The fixed text of a held purchase says it itself. */
-const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : view.message === plainRefusal('purchase_held_unmatched') ? view.message : `${view.message} ${KEPT}` });
 const LOCAL_START_REFUSALS = new WeakSet();
 const unsentText = (code, ending, isLocal) => {
   const base = isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
@@ -363,9 +361,9 @@ const unsentText = (code, ending, isLocal) => {
 export function startOwnTexts({ code, view, source } = {}) {
   if (!view) return [];
   const out = [];
-  // Until the seller's commitment is read back, a recorded order is still saved as agreement_pending.
-  if (view.isPostCreate && !view.ending && ['progress', 'suspended'].includes(view.outcomeClass) && ['agreement_pending', 'awaiting_approval'].includes(view.status)) {
-    out.push(ORDER_RECORDED);
+  // Until the seller's commitment is read back, a recorded order is still saved as agreement_pending, and no payment can follow.
+  if (view.isPostCreate && !view.ending && ['progress', 'suspended'].includes(view.outcomeClass) && UNPAID.includes(view.status)) {
+    out.push(view.status === 'awaiting_approval' ? ORDER_RECORDED : ORDER_UNCONFIRMED);
   }
   if (!view.isPostCreate && !view.ending && code === 'buyer_operation_refused' && view.status === 'agreement_pending' && view.outcomeClass === 'unknown') {
     out.push(PAGE_ENDED);
@@ -414,7 +412,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
     if (needsRow) await savedPurchases.savePurchase(purchaseId, record, { owner });
     // A close that fails changes no outcome. The next locked step of this purchase repeats it.
     if (operation.state.protocol.sellerReceipt || isOver(purchaseId)) await guard.closeBinding(owner, { purchaseId, approval: 1 }).catch(() => {});
-    return isOver(purchaseId) ? {} : { clientResult: { answerClass: 'progress', code: operation.status, message: ORDER_RECORDED } };
+    return isOver(purchaseId) ? {} : { clientResult: { answerClass: 'progress', code: operation.status, message: readers.operation(purchaseId).status === 'agreement_pending' ? ORDER_UNCONFIRMED : ORDER_RECORDED } };
   }
 
   /** Throw unless everything saved proves that no CREATE of this purchase was issued and that nothing of its payment began. */
@@ -635,7 +633,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
     }).catch(error => unopened ?? Promise.reject(error));
     const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
     // The frame reserved both stages before its work, and only an ending frees them.
-    if (!ending) return view.outcome.class === 'progress' ? view : withKept(view);
+    if (!ending) return view.outcome.class === 'progress' && view.status === 'awaiting_approval' ? view : withKept(view);
     const kept = ending.reservation && !['released', 'none'].includes(ending.reservation);
     if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...(kept ? withKept(view) : view), diagnostics: ending });
     const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
@@ -844,7 +842,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         if (UNPAID.includes(left.status)) {
           gates.agreement(left);
           const view = mapPurchaseView(left);
-          return isKept(left.id, await mayBeReserved(left)) ? withKept(view) : view;
+          return nameKept(view, isKept(left.id, await mayBeReserved(left)));
         }
       }
       if (isKnown && PAYMENT_OUT.includes(known.status)) await recheckPayment(known.id);
@@ -865,9 +863,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         }
         // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
         // Only a yes reserves an amount, so a purchase that has one in the ledger, freed or not, shows how it ended.
-        const isEnded = ['cancelled', 'expired'].includes(operation.status), mayKeep = isEnded || operation.status === 'agreement_pending', unread = mayKeep && await mayBeReserved(operation);
+        const isEnded = ['cancelled', 'expired'].includes(operation.status), unread = await mayBeReserved(operation);
         const view = (isEnded && !hasDebit(id, () => true, unread) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
-        return mayKeep && isKept(id, unread) ? withKept(view) : view;
+        return nameKept(view, isKept(id, unread));
       }
       let answer;
       try {
@@ -887,7 +885,9 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
         const after = readers.operation(id);
         if (started.outcome.class === 'progress' && after?.status === 'awaiting_approval' && after.state?.protocol?.agreement?.anchorReceipt && after.state?.protocol?.sellerReceipt) {
           paying.add(id);
-          return await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) });
+          const view = await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) });
+          // The text of a purchase that ended says itself what happens with its amount.
+          return ENDED.includes(view.status) ? view : nameKept(view, isKept(id));
         }
         return started;
       } catch (error) {
