@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1311 (verbatim 364, edited 242, changed here 129, added 576).
+Files: 1312 (verbatim 364, edited 242, changed here 129, added 577).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -930,6 +930,7 @@ Files: 1311 (verbatim 364, edited 242, changed here 129, added 576).
 | `http-mcp/test/ops-health-sdk.test.mjs` | `f6ead332f4de012c19ee071fdddd1a173f4fa3da` | added: includes the denomination flag in network answers for retained transfer checks; then changed here: its CREATE delivery row has a fee limit; then changed here: verifies logTruncated output on a log over the purchase-line limit; then changed here: verifies piped log reading with a node lookup and logLinesTooLong/logDamagedPurchaseLines output |
 | `http-mcp/test/ops-health-signature-authority.test.mjs` | `1c14127035abf002ba974dc56aac8edf4f4fce6f` | added: ops health checks a retained failed transfer's signature in the form the node selects, and lists unavailable or mismatched forms; then a test that health reads the store's schema version 3 and refuses 2; then changed here: tests against public SDK entry points. The current version supplies denomination data for the missing domain, malformed domain and chain ID cases; then changed here: the schema version is 4 |
 | `http-mcp/test/ops-health.test.mjs` | `613bb154ab79c183c89936008504e372d174f6a7` | edited: comments and test names: internal review and process references removed; no behaviour change; then the valid schema version written back is the store's 3; then changed here: the schema version is 4 |
+| `http-mcp/test/other-payment-hash.test.mjs` | `59f404971db00403902dc607091b6c9ad9dad036` | added: tests reporting another payment hash with a wallet error through the enabled app: never confirmed as paid, never frees the wallet, and leaves amount, nonce and lane unchanged while the payment's own hash settles later |
 | `http-mcp/test/overnight-acceptance-core.test.mjs` | `5ac353e1ecb715e3183990ac0364262aa5cf01f9` | edited: public wording: internal process and layout references reworded; then changed here: testnet pin and authority route checks |
 | `http-mcp/test/overnight-acceptance-ui.test.mjs` | `2099f64506281dbf705a3c8c0519c57f5fa719ae` | verbatim |
 | `http-mcp/test/overnight-acceptance.test.mjs` | `10ccca946ca51d0c158b812baeb42392442c7b1b` | changed here after a verbatim import: explicit Agreement mode when starting a purchase |
