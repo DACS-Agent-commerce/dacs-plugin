@@ -192,7 +192,7 @@ export function createPayDriver({
       walletError: sendError?.message ?? sendAnswer?.error?.message ?? 'wallet returned no payment hash',
       walletErrorCode: sendError?.code ?? sendAnswer?.error?.code,
     }));
-    // A report that proved the payment has asked the seller for the delivery already.
+    // A report that proved the payment has tried to ask the seller for the delivery already.
     if (readers.operation(purchaseId)?.status !== 'settled_verified' && canCallActive()) lastView = await callSdk(() => readback.protocolRecheck({ operationId, token }));
     return lastView;
   }

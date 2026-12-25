@@ -56,7 +56,7 @@ test('the approved record permits one composed signature and transmission for th
   const { code, value } = await settle(adapter.buy(w.request));
   await Promise.allSettled(w.visits);
   assert.deepEqual([code, value.status, value.outcome.class], [null, 'settled_verified', 'unknown'], JSON.stringify(value));
-  const effects = { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 14 };
+  const effects = { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 13 };
   assert.deepEqual([w.links.length, w.effects()], [4, effects]);
   await w.factory.close();
   const records = await w.records(), sent = kind => records.filter(record => record.kind === kind);

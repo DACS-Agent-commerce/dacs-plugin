@@ -307,7 +307,7 @@ test('an observed stop during signing holds the result and an unseen pulse creat
     const { adapter, readers } = await w.factory.get(), { code, value } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.deepEqual([code, value.status, value.outcome.class], [null, 'settled_verified', 'unknown']);
-    assert.deepEqual(w.effects(), { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 14 });
+    assert.deepEqual(w.effects(), { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 13 });
     assert.deepEqual(readers.history(value.purchaseId).filter(({ type }) => type.includes('suspend')), []);
   });
   await t.test('a signature that a seen stop meets stays with the wallet, also after a restart', async t => {

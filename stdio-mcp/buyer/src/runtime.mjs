@@ -160,7 +160,7 @@ export const PAYMENT_READS_MS = 50_000;
 /** How long a seller may take to answer about a payment. Both limits together stay under a minute, and this one alone under the time of a close. */
 export const PAYMENT_SELLER_ANSWER_MS = 7_000;
 
-/** `fetchImpl` for a connection to the node. A request that a payment read makes ends with that read, also while its answer is still coming. */
+/** `fetchImpl` for a connection to the node or the Directory. A request that a payment read makes ends with that read, also while its answer is still coming. */
 export const endsWithPaymentRead = fetchImpl => async (input, init, ...rest) => {
   const signal = paymentReadScope.getStore();
   if (!signal) return fetchImpl(input, init, ...rest);
@@ -169,7 +169,7 @@ export const endsWithPaymentRead = fetchImpl => async (input, init, ...rest) => 
 };
 
 /**
- * The scope in which the result of a sent payment is read. `read(work, owner)` runs `work` and ends its requests to the node once `closeSignal`
+ * The scope in which the result of a sent payment is read. `read(work, owner)` runs `work` and ends its requests to the node and the Directory once `closeSignal`
  * aborts or `work` is over. `startRound(owner)` gives all later reads under that lock `limitMs` together. After that time, or once the parts
  * close, `read` rejects and runs nothing, and what is saved stays as it is. A request to a seller has its own limit, PAYMENT_SELLER_ANSWER_MS.
  */
@@ -472,7 +472,7 @@ export function createPurchaseFactory(config, seams = {}) {
       closer.own('transportOwner', () => (unwinding ? undefined : port.close()));
       const jobLookup = createAuthorityJobLookup({ db, accountId, ownClaim }), enrollments = manageEnrollments(openStdioEnrollmentSource({ owner, trustedNode: config.trustedNode, clock }));
       await ownResource(closer, 'enrollments', enrollments.close);
-      const readOnlyVerifier = createReadOnlyListingVerifier({ directoryOrigin: config.directoryOrigin, rpcUrl: endpoint, network: config.network, pinnedIdentity: config.expectedChainIdentity, directoryFetchImpl, chainFetchImpl, now: () => clock.now() });
+      const readOnlyVerifier = createReadOnlyListingVerifier({ directoryOrigin: config.directoryOrigin, rpcUrl: endpoint, network: config.network, pinnedIdentity: config.expectedChainIdentity, directoryFetchImpl: endsWithPaymentRead(directoryFetchImpl), chainFetchImpl: endsWithPaymentRead(chainFetchImpl), now: () => clock.now() });
       const sources = createStdioAuthoritySources({ readOnlyVerifier, store: jobLookup, enrollments, clock }), internal = portInternals.get(port);
       attachment = { ownClaim, sources, jobLookup, matchingOpenJobs: makeMatchingOpenJobs(db, accountId, jobLookup, operationIsOver), closeSignal, open: true };
       internal.attach(attachment);

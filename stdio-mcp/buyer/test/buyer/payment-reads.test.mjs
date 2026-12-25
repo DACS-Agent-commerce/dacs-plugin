@@ -23,13 +23,15 @@ function openPayments({ read, paymentReads, stopped }) {
 test('all open payments together have one time limit, and no request goes on after it', async t => {
   const node = await silentNode(t), fetchNode = endsWithPaymentRead(globalThis.fetch), closing = new AbortController();
   const failures = [], read = () => fetchNode(`http://127.0.0.1:${node.port}/`, { method: 'POST', body: '{}' }).catch(error => { failures.push(error.name); throw error; });
-  const { asked, reconciliation } = openPayments({ read, paymentReads: createPaymentReads(closing.signal, 500) });
+  const paymentReads = createPaymentReads(closing.signal, 500), { asked, reconciliation } = openPayments({ read, paymentReads });
   const took = await lasts(() => reconciliation.recheckPayments(OWNER));
   assert.ok(took >= 450 && took < 1_500, `three payments took ${took} ms together`);
   assert.deepEqual([asked, failures], [['one'], ['AbortError']], 'the first request was ended, and no other payment was begun');
   await node.ended();
   assert.equal(node.count(), 1);
+  await assert.rejects(paymentReads.read(() => assert.fail('the time of this owner is over'), OWNER), { name: 'AbortError' });
 
+  assert.equal(await paymentReads.read(() => 'read', LATER_OWNER), 'read', 'a later owner without a limit of its own is not held to this one');
   await reconciliation.recheckPayments(LATER_OWNER);
   assert.deepEqual(asked, ['one', 'one'], 'the next opening or repeat reads again, with a time limit of its own');
 });
