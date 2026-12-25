@@ -14,7 +14,7 @@
  * Every ledger that shares a state folder counts against one daily limit: the server's own and those of
  * the purchase wallets listed there. Each debit compares their sum under the lock of that folder.
  */
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, existsSync, lstatSync, openSync, closeSync, fsyncSync, rmSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, existsSync, fstatSync, lstatSync, openSync, closeSync, fsyncSync, rmSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { OS_PER_DEM, osToDem } from './amount.js';
@@ -505,7 +505,21 @@ export class SpendLedger {
     while (fd === null) {
       try {
         fd = openSync(lock, 'wx', 0o600);
-      } catch {
+      } catch (cause) {
+        const errCode = (cause as NodeJS.ErrnoException)?.code;
+        if (errCode !== 'EEXIST') {
+          const kind =
+            errCode === 'EACCES' || errCode === 'EPERM' ? 'no permission' :
+            errCode === 'EROFS' ? 'read-only file system' :
+            errCode === 'ENOSPC' || errCode === 'EDQUOT' ? 'disk full' :
+            'failed to open';
+          const detail = errCode ? `${kind} (${errCode})` : kind;
+          throw new SpendCapError(
+            `could not create spend ledger lock file ${basename(lock)}: ${detail}`,
+            'purchase_budget_reconciliation_required',
+            { cause },
+          );
+        }
         if (Date.now() > until) {
           const warning =
             'spend ledger is locked by another process. If it stays locked, ask the person running the server to check ' +
@@ -527,11 +541,14 @@ export class SpendLedger {
     try {
       return fn();
     } finally {
-      closeSync(fd);
       try {
-        unlinkSync(lock);
+        const mine = fstatSync(fd);
+        const named = lstatSync(lock);
+        if (mine.ino === named.ino && mine.dev === named.dev) unlinkSync(lock);
       } catch {
-        /* already gone */
+        /* already gone or replaced */
+      } finally {
+        closeSync(fd);
       }
     }
   }
