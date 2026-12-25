@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync, readlinkSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { purchaseTimeline } from './purchase-timeline.mjs';
+import { purchaseTimeline, readLogTail } from './purchase-timeline.mjs';
 
 const minute=60_000,sha=(value)=>createHash('sha256').update(value).digest('hex');
 const HASH=/^[0-9a-f]{64}$/,ID=/^pur_[A-Za-z0-9_-]{16}$/;
@@ -633,7 +633,7 @@ export function opsHealth({databasePath,operatorState=null,logPath=null,now=Date
       stateRoots.push(...fileSet(path).roots);present.push(source);
     }
   }
-  const {rows,legacyPublications}=readPurchases(databasePath,now,stateRoots),logged=logPath?purchaseTimeline(readFileSync(logPath,'utf8')):new Map();
+  const {rows,legacyPublications}=readPurchases(databasePath,now,stateRoots),tail=logPath?readLogTail(logPath):null,logged=tail?purchaseTimeline(tail.text,{truncated:tail.truncated}):new Map();
   // An unresolved write attempt alerts at once, on any stage (expired,
   // cancelled and completed included), until a resolving attempt. The unknown
   // payment stages are never terminal and keep their thresholds. Possible
