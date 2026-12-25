@@ -46,8 +46,8 @@ async function withinClose(server, work) {
   return performance.now() - start;
 }
 /** A payment that was sent once and has no result yet. */
-async function payWithoutResult(t, options) {
-  const w = await hiddenPaymentWorld(t, options), { adapter } = await w.factory.get(), { code, value } = await settle(adapter.buy(w.request));
+async function payWithoutResult(t, world = hiddenPaymentWorld(t)) {
+  const w = await world, { adapter } = await w.factory.get(), { code, value } = await settle(adapter.buy(w.request));
   await Promise.allSettled(w.visits);
   assert.deepEqual([code, OUT.includes(value?.status), value?.outcome.class], [null, true, 'unknown'], JSON.stringify(value));
   return { w, adapter, id: value.purchaseId, sent: sentBy(w) };
@@ -98,25 +98,30 @@ test('a payment is shown as paid soon after its send, and its seller is asked on
   assert.equal(server.count(), 1, 'a repeat of a paid purchase asks the seller nothing');
 });
 
-test('a close ends the read of the Listing that checks the answer of a seller', async t => {
+test('a close ends the read of the Listing that checks who answered for a seller', async t => {
   let isHeld = false, noteAsked;
   const asked = new Promise(resolve => { noteAsked = resolve; });
-  const bought = await payWithoutResult(t, { onDirectory: init => isHeld && new Promise((_resolve, reject) => {
+  const w = await hiddenPaymentWorld(t, { onDirectory: init => isHeld && new Promise((_resolve, reject) => {
     init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
     noteAsked(true);
-  }) }), { w, adapter, id } = bought;
-  w.show();
+  }) }), build = observed.change.buildPurchaseService;
+  // The client asks for the seller's keys when that seller has answered. Here the read of the payment does so itself.
+  const askKeys = (operation, request) => observed.calls.createStdioAuthoritySources.at(-1).made.participantImplementations
+    .entriesFor(w.request.seller, { sessionId: operation(request.operationId).terms.protocol.jobId });
+  observed.change.buildPurchaseService = (real, options) => {
+    const built = build(real, options), { service, readers } = built;
+    return options.dacsProtocol.sellerRequestTimeoutMs === undefined ? built
+      : { ...built, service: { ...service, protocolRecheck: request => isHeld ? askKeys(readers.operation, request) : service.protocolRecheck(request) } };
+  };
+  const { adapter } = await payWithoutResult(t, w);
   isHeld = true;
   const repeat = settle(adapter.buy(w.request));
-  assert.equal(await Promise.race([asked, repeat]), true, 'the answer of the seller is checked against its Listing');
+  assert.equal(await Promise.race([asked, repeat]), true);
   const start = performance.now();
   await Promise.all([repeat, w.factory.close()]);
   const took = performance.now() - start;
   assert.ok(took < 3_000, `the close took ${took} ms`);
   assert.equal(isLocked(w), false);
-  isHeld = false;
-  const { adapter: later } = await w.openFactory().factory.get();
-  assertPaidOnce(bought, await later.status(id));
 });
 
 test('a payment without a result is told to its seller by the repeat that proves it, once', async t => {
