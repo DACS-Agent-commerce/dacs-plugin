@@ -49,6 +49,20 @@ export async function openWalletJournal({path, journalIdentity, recordIdentity, 
   }
 }
 
+const TRANSFER_CLAIMS = 'devnet/transfer-claims/';
+/**
+ * Builds `walletRows(work)`, which resolves what `work(rows)` returns, run with the wallet's lane held. `rows` is every record of the wallet's
+ * journal, or null while a transfer is claimed for a signature. The empty list that a released claim leaves behind is no record. A lane or a
+ * journal that cannot be read rejects.
+ */
+export function createWalletRows({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
+  const lane = nativeWalletLaneKey({network, chainIdentity}, address);
+  return work => durableJournal.withOwnedOrAcquiredLane(lane, async () => {
+    const rows = (await durableJournal.entries()).filter(([key, value]) => !(key.startsWith(TRANSFER_CLAIMS) && value?.claims?.length === 0));
+    return work(rows.some(([key]) => key.startsWith(TRANSFER_CLAIMS)) ? null : rows);
+  });
+}
+
 /**
  * A reader of every dispatch record of one wallet, whatever purchase or pass it is filed under: the client files an order record under the
  * pass that sends it, and not under its purchase. Call it while `withEffectHistory` holds the lane, after its `readChecked()` checked them all.

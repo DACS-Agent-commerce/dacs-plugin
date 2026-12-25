@@ -110,9 +110,16 @@ test('the passphrase file is opened once, and its checks and its bytes come from
   const put = (path: string, text: string, mode = 0o600) => { writeFileSync(path, text); chmodSync(path, mode); };
   const opened: number[] = [], closed: number[] = [];
   let afterOpen = () => {}, owner: number | null = null;
+  // The buffers that the file was read into, each with whether it held the passphrase right after a read.
+  const buffers = new Map<Uint8Array, boolean>();
   const open = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => { const fd = real.openSync(...args); if (args[0] === file) { opened.push(fd); afterOpen(); } return fd; });
   t.mock.method(fs, 'closeSync', (fd: number) => { if (opened.includes(fd)) closed.push(fd); real.closeSync(fd); });
   t.mock.method(fs, 'fstatSync', (fd: number) => { const stat = real.fstatSync(fd); if (owner !== null) stat.uid = owner; return stat; });
+  t.mock.method(fs, 'readSync', (fd: number, buffer: Uint8Array, offset: number, length: number, position: number | null) => {
+    const read = real.readSync(fd, buffer, offset, length, position);
+    if (opened.includes(fd)) buffers.set(buffer, Buffer.from(buffer).includes(PASSPHRASE));
+    return read;
+  });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   /** Each way out has opened the file once and closed what it opened. */
@@ -133,6 +140,16 @@ test('the passphrase file is opened once, and its checks and its bytes come from
     put(file, PASSPHRASE);
     afterOpen = () => appendFileSync(file, 'x'.repeat(10_000));
     refuses(/is too large/);
+  });
+  await t.test('the bytes of the password are wiped, whether it is used or refused', () => {
+    for (const [after, run] of [[() => {}, () => once(() => assert.equal(readPassphrase(cfg), PASSPHRASE))], [() => appendFileSync(file, 'x'.repeat(10_000)), () => refuses(/is too large/)]] as const) {
+      put(file, PASSPHRASE);
+      buffers.clear();
+      afterOpen = after;
+      run();
+      assert.deepEqual([...buffers.values()], [true], 'one buffer held the password');
+      for (const buffer of buffers.keys()) assert.ok(buffer.every(byte => byte === 0));
+    }
   });
   await t.test('a file of another user', () => {
     put(file, PASSPHRASE);

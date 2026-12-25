@@ -216,6 +216,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   for (const folder of [budgetDir, limitDir]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   const ledger = new SpendLedger(budgetDir, 10_000n * DEM, day, limitDir);
   if (limitOs !== null) new SpendLedger(limitDir, 10_000n * DEM, day).setUserLimit(limitOs);
+  // The lane reads the same evidence as the reconciliation, as the wallet of the plugin wires it.
   const laneKey = nativeWalletLaneKey(record, address);
   const saves = traced('saves', journal), evidenceReaders = {
     operation: id => readers.operation(id),
@@ -225,15 +226,14 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
       : (id, stage, work) => work({ records: [], readChecked: async () => [] })),
     passiveVerification: passivePort ?? (async () => { throw new OperationError('unavailable', 'unavailable'); }),
   }, settlementEvidence = createSettlementEvidence({ readers: evidenceReaders, journal: saves, ledger });
-  const lane = traced('lane', createReservationLane({ ledger, journal, clock: day,
-    ...(realReconciliation && { isVerifiedEvidence: settlementEvidence.isVerifiedEvidence, currentHistorySeq: settlementEvidence.currentHistorySeq }),
+  const lane = traced('lane', createReservationLane({ ledger, journal, clock: day, isVerifiedEvidence: settlementEvidence.isVerifiedEvidence, currentHistorySeq: settlementEvidence.currentHistorySeq,
     readUnsentStart(owner, purchaseId) {
       const first = journal.approvalView(owner).approvals[purchaseId]?.[1];
       return { operation: readers.operation(purchaseId), history: readers.history(purchaseId), approval1: { purchaseId, operationId: purchaseId, closed: first?.closed === true, revision: first?.closedRevision } };
     } }));
   const allowed = { payee: SELLER.address }, assertPayeeAllowed = payee => { if (payee !== allowed.payee) throw new OperationError('purchase_payee_not_allowed', 'the address is not on the list'); };
   const guard = traced('guard', createApprovalGuard({ journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }), clock, monotonic: elapsed, binding, currentLocal,
-    readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed }));
+    isSimulated: () => false, readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed }));
   const walletFor = async (...args) => traced('wallet', await createWalletFor({ lane, guard, openStepSession: rig.openStepSession })(...args));
   const { walletFor: tracedWalletFor } = traced('adapter', { walletFor });
 
@@ -258,8 +258,15 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
   // Without `realReconciliation` nothing is read back or held at the start. The end of a step still releases through the real one.
   const walletRecords = realHistoryPort ? createWalletRecords({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : async () => [];
-  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, walletRecords, stopped: () => stopReason !== null });
-  const gate = realReconciliation ? reconciliation : { ...reconciliation, requireReconciled() {}, heldStep: () => null };
+  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, tokenOf: built.readers.token, walletRecords, stopped: () => stopReason !== null });
+  let openBuys = 0;
+  // This world ends with the Start: in each `buy` of its buyer the step frame of the payment is cut off before it does anything.
+  const cutPayEntry = id => {
+    if (openBuys === 0) return;
+    const op = readers.operation(id);
+    if (op?.status === 'awaiting_approval' && op.state?.protocol?.sellerReceipt) throw new OperationError('start_only_cut', 'start_only_cut');
+  };
+  const gate = { ...reconciliation, requireReconciled(...given) { cutPayEntry(given[0]); return realReconciliation ? reconciliation.requireReconciled(...given) : undefined; }, ...(!realReconciliation && { heldStep: () => null }) };
   if (realReconciliation && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
   const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
     reconciliation: traced('reconciliation', gate), journal: traced('journal', journal), page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf };
@@ -279,10 +286,12 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   }
   t.after(async () => { await close(); if (!home) rmSync(dir, { recursive: true, force: true }); });
 
+  const shipped = adapter.createBuyerAdapter(options);
+  const buyer = Object.freeze({ ...shipped, buy(args) { openBuys++; return shipped.buy(args).finally(() => { openBuys--; }); } });
   const world = {
     home: dir, journalFile: `${keystorePath}.purchases.json`, clock, guards, node, rig, seller, listings, journal, ledger, lane, guard, service, protocol, reconciliation: gate, settlementEvidence, readers, savedPurchases, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridges, bridgeWallets,
     anchorPermit, options, requestOf, names, close, durableJournal, walletLane: laneKey, accountId: built.accountId,
-    buyer: adapter.createBuyerAdapter(options),
+    buyer,
     advance, stop: reason => { stopReason = reason; }, closePages: () => real.close(),
     /** Change what is saved for the newest purchase, as another writer of the store would. */
     changeSaved(change) { const { id, status, state: { protocol } } = world.newest(); change(protocol); ops.transition(id, status, status, { state: { protocol } }); },
