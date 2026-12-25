@@ -6,7 +6,7 @@ export const observation = {
 };
 /** The parts behind the numbers above. They never leave this process. */
 export const live = { callbacks: new Map(), transport: null };
-/** What the test asked for: `factoryClose` and `transportClose` as 'reject', `holdDone`, `holdImport`. */
+/** What the test asked for: `factoryClose` and `transportClose` as 'reject', `holdDone`, `holdImport`, `holdClose`. */
 export const armed = {};
 const holds = new Map();
 
@@ -27,6 +27,7 @@ const commands = {
   arm(options) { Object.assign(armed, options); return true; },
   releaseDone: () => letGo('releaseDone'),
   releaseImport: () => letGo('releaseImport'),
+  releaseClose: () => letGo('releaseClose'),
   callHandler: ({ name, args }) => live.callbacks.get(name)(args, {}),
   notifyClose() { live.transport.onclose(); return true; },
   async closeTransport() { await live.transport.close(); return true; },

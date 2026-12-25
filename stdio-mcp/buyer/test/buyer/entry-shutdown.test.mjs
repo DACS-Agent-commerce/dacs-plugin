@@ -152,7 +152,8 @@ test('a rejected close still finishes shutdown', async t => {
 
 test('the entry finishes both closes before exit', async t => {
   const doubles = await startDoubles(t), ways = { 'the end of the input': child => child.endInput(), 'a closed connection': child => child.closeTransport(),
-    SIGINT: child => child.signal('SIGINT'), SIGTERM: child => child.signal('SIGTERM') };
+    SIGINT: child => child.signal('SIGINT'), SIGTERM: child => child.signal('SIGTERM'), SIGHUP: child => child.signal('SIGHUP'),
+    'an answer that nobody reads': child => { child.closeOutput(); child.beginCall('dacs_buy', coords); } };
   for (const mode of ['keystore', 'none']) for (const [name, stop] of Object.entries(ways)) await t.test(`${name}, wallet mode ${mode}`, async t => {
     const child = await startEntry(t, doubles, { mode }), files = child.files();
     await started(child, mode);
@@ -169,6 +170,27 @@ test('the entry finishes both closes before exit', async t => {
     assert.deepEqual(snapshot.factories, []);
     assert.deepEqual(child.files(), files);
   });
+});
+
+test('a call that comes while the parts close makes no purchase factory, and its lost answer breaks no close', async t => {
+  const doubles = await startDoubles(t), child = await startEntry(t, doubles, { activation: 'testnet-tp1', flags: BAD_PIN });
+  await started(child);
+  assert.equal((await child.call('dacs_get_listing', coords)).isError ?? false, false);
+  await child.arm({ holdClose: true });
+  child.signal('SIGTERM');
+  await child.waitFor('entry-observation-close-held');
+  const answer = await child.call('dacs_buy', coords), during = await child.snapshot();
+  assert.deepEqual([answer.isError, answer.structuredContent], [true, REFUSED]);
+  assert.deepEqual([during.buyRefusals, during.factories, during.transports[0].closeCalls], [['purchase_composition_closed'], [], 0]);
+
+  // The app is gone, and one more call still ends: the connection is open until the parts are closed, so the server writes its answer.
+  child.closeOutput();
+  child.beginCall('dacs_buy', coords);
+  while ((await child.snapshot()).buyRefusals.length < 2);
+  assert.equal((await child.snapshot()).ports[0].closeState, 'pending');
+  await child.release('releaseClose');
+  const { snapshot } = await endedInOrder(child, doubles);
+  assert.deepEqual([snapshot.factories, snapshot.ports[0].closeCalls, snapshot.ports[0].closeState], [[], 1, 'resolved']);
 });
 
 test('a refused purchase still closes the factory', async t => {
@@ -202,7 +224,7 @@ test('a client that leaves during the start gets the same ordered shutdown', asy
 
 test('a stop signal before the connection stands ends the process with nothing opened', async t => {
   const doubles = await startDoubles(t);
-  for (const mode of ['keystore', 'none']) for (const signal of ['SIGTERM', 'SIGINT']) await t.test(`${signal}, wallet mode ${mode}`, async t => {
+  for (const mode of ['keystore', 'none']) for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) await t.test(`${signal}, wallet mode ${mode}`, async t => {
     const child = await startEntry(t, doubles, { mode, activation: 'testnet-tp1', connects: false, flags: { DACS_TEST_ENTRY_OBSERVATION_HOLD_CONNECT: '1' } }), files = child.files();
     await child.waitFor('entry-observation-connecting');
     child.signal(signal);

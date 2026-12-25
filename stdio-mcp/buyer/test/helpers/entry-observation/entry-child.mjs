@@ -92,6 +92,10 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
     callHandler: async (name, args) => (await ask('callHandler', { name, args })).result,
     /** Same call, without waiting for its answer. */
     beginHandler(name, args) { const answer = ask('callHandler', { name, args }); answer.catch(() => {}); return answer; },
+    /** Same call over the connection, for a test in which its answer may never come. */
+    beginCall(name, args) { client.callTool({ name, arguments: args }).catch(() => {}); },
+    /** The reading end of the entry's output goes away, as when the app is gone. */
+    closeOutput: () => { child.stdout.destroy(); },
     closeTransport: () => { child.send({ id: ++commandId, command: 'closeTransport' }); },
     endInput: () => { child.stdin.end(); },
     signal: name => { assert.equal(child.kill(name), true); },

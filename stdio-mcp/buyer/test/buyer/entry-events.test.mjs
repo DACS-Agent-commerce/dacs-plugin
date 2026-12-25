@@ -11,7 +11,8 @@ const marked = name => Object.assign(new Error(`${name} ${MARKER}`, { cause: Err
 function wiring({ transportError, isPending = true } = {}) {
   const log = [], writes = [], stdin = new EventEmitter(), gate = {};
   const pending = new Promise((resolve, reject) => Object.assign(gate, { resolve, reject }));
-  const proc = Object.assign(new EventEmitter(), { exitCode: undefined, exit() { log.push('exit'); }, stderr: { write(text) { writes.push(text); return true; } } });
+  const proc = Object.assign(new EventEmitter(), { exitCode: undefined, exit() { log.push('exit'); }, stdout: new EventEmitter(),
+    stderr: Object.assign(new EventEmitter(), { write(text) { writes.push(text); return true; } }) });
   const transport = {
     onclose() { log.push('kept callback'); },
     async close() {
@@ -30,6 +31,8 @@ const ways = {
   'a closed connection': w => w.transport.onclose(),
   SIGINT: w => w.proc.emit('SIGINT'),
   SIGTERM: w => w.proc.emit('SIGTERM'),
+  SIGHUP: w => w.proc.emit('SIGHUP'),
+  'an output that nobody reads': w => w.proc.stdout.emit('error', marked('stdout')),
 };
 
 test('each way of stopping closes everything once', async () => {
@@ -79,11 +82,23 @@ test('a recursive close completes once', async () => {
   assert.deepEqual([w.proc.exitCode, w.writes], [undefined, []]);
 
   // A `close` that asks for the shutdown again meets the one that runs.
-  const log = [], proc = Object.assign(new EventEmitter(), { stderr: { write() { log.push('write'); } } });
+  const log = [], proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: Object.assign(new EventEmitter(), { write() { log.push('write'); } }) });
   const wired = wireEntryShutdown({ stdin: new EventEmitter(), transport: { async close() { log.push('transport close'); } }, proc, onDone() { log.push('done'); },
     async close() { log.push('close'); wired.shutdown('end'); } });
   await wired.shutdown('SIGINT');
   assert.deepEqual(log, ['close', 'transport close', 'done']);
+});
+
+test('a stderr that nobody reads stops nothing and breaks no shutdown', async () => {
+  const w = wiring();
+  w.proc.stderr.emit('error', marked('stderr'));
+  await turns();
+  assert.deepEqual(w.log, []);
+  w.stdin.emit('end');
+  w.proc.stderr.emit('error', marked('stderr'));
+  w.gate.resolve();
+  await w.shutdown('end');
+  assert.deepEqual([w.log, w.proc.exitCode, w.writes], [['close', 'transport close', 'kept callback', 'done'], undefined, []]);
 });
 
 test('a rejected close still finishes shutdown', async t => {

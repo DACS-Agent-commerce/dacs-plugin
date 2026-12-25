@@ -1,11 +1,13 @@
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as real from '../../../src/runtime.mjs';
-import { armed, live, note, observation } from './state.mjs';
+import { armed, held, live, note, observation, send } from './state.mjs';
 
 observation.redirects.runtime = true;
 export * from '../../../src/runtime.mjs';
 
-/** One close for each part: the first call runs the real one, every call gets the same promise. `isArmed` rejects after the real close ended. */
+/**
+ * One close for each part: the first call runs the real one, every call gets the same promise. `isArmed` rejects after the real close ended,
+ * and `holdClose` keeps it open until the test lets it go. */
 function closeOnce(part, seen, isArmed, label) {
   let closing = null;
   return () => {
@@ -14,7 +16,7 @@ function closeOnce(part, seen, isArmed, label) {
     const real = part.close();
     seen.closeState = 'pending';
     if (label) note(`${label}-start`);
-    closing = isArmed() ? real.then(() => { throw new Error('test close refused'); }) : real;
+    closing = isArmed() ? real.then(() => { throw new Error('test close refused'); }) : armed.holdClose ? real.then(() => { const released = held('releaseClose'); send('entry-observation-close-held'); return released; }) : real;
     const settled = state => () => { seen.closeState = state; if (label) note(`${label}-settled`); };
     closing.then(settled('resolved'), settled('rejected'));
     return closing;
