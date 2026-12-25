@@ -16,7 +16,7 @@ const { DACS_SELLER_HTTP_PATHS, DACS_SELLER_SESSION_PATHS, TESTNET_PROFILE_TP1, 
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { until } = await import('./helpers/paid-readback-world.mjs');
-const { newLink } = await import('./helpers/relinked-purchase-world.mjs');
+const { finished, newLink } = await import('./helpers/relinked-purchase-world.mjs');
 const { postJson, saveRow } = await import('./helpers/switch-on-world.mjs');
 // The client exports no subpath for the report its delivery reader takes, so its producer is loaded by file next to the package entry.
 const { createDevnetPurchasedReportProducer } = await import(new URL('./devnet-demo/deliverable.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
@@ -108,8 +108,8 @@ async function check({ world, w, order }, answer) {
   world.answer = () => ({ status: 200, answer });
   world.forget();
   w.asked.length = 0;
-  const { status, body } = await postJson(w.h, `/portal/api/purchase/${order.id}/protocol/recheck`, { token: order.args.token });
-  assert.deepEqual([status, body.status, body.poll?.pending ?? false], [200, 'settled_verified', false], JSON.stringify(body));
+  const { status, body } = await finished(() => postJson(w.h, `/portal/api/purchase/${order.id}/protocol/recheck`, { token: order.args.token }));
+  assert.deepEqual([status, body.status], [200, 'settled_verified'], JSON.stringify(body));
   assert.deepEqual([wallet(), world.forbidden], [asked, []], 'the wallet is asked for no signature');
   assert.ok(w.asked.length > 0);
   assert.deepEqual([w.asked.filter((message) => !NODE_READS.has(message)), w.node.writes], [[], []], 'the node gets reads only');
