@@ -34,9 +34,9 @@ test('the anchor CREATE preview runs outside the effect pass and no permit exist
     assert.deepEqual([view?.status, view?.outcome.code, seen.previews.length, active], ['awaiting_approval', 'start_only_cut', 1, 0], run.answer.message);
     assert.deepEqual(world.names('page.prepare', 'savedPurchases.saveCharge', 'guard.recordPreparedWrite', 'savedPurchases.getCharge', PERMIT, CLAIM, 'bridgeWallet.request'),
       ['page.prepare', 'page.prepare', CHARGE, RECORD, 'savedPurchases.getCharge', PERMIT, CLAIM, 'bridgeWallet.request']);
-    // The page showed the whole frozen preview, its block height included, and names the limit of this write.
+    // The page showed the whole frozen preview without a block height row, and names the limit of this write.
     assert.ok(isDeepFrozen(content));
-    assert.deepEqual([page.card.digest, rowOf(page.card, 'Approved at block height'), rowOf(page.card, 'Exact create')], [hashOf(content), String(content.content.referenceBlock), content.content.exactCreate]);
+    assert.deepEqual([page.card.digest, Object.hasOwn(content.content, 'referenceBlock'), rowOf(page.card, 'Approved at block height'), rowOf(page.card, 'Exact create')], [hashOf(content), false, undefined, content.content.exactCreate]);
     assert.ok(page.html.includes(page.card.digest.slice(0, 16)));
     // One limit everywhere: the client's number, the page, the record and the wallet pass. Never the whole ceiling.
     const [[, record]] = world.argsOf(RECORD);
