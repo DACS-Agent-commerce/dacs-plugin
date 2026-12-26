@@ -57,10 +57,16 @@ and history digest. It returns no bytes and permits no new claim or signature.
 The app database and client's wallet journal have separate transactions. A lost claim
 answer leaves the purchase readback-only; no capability or delivery is reissued.
 If the client committed its handoff before the delivery was stored, resume remains
-readback-only and a claim challenge reports `delivery_missing`. The wallet stays held.
+readback-only and a claim challenge reports `delivery_missing`. The wallet stays held
+until either the client reads back its recorded Agreement or the server saves the chain
+proof that another transaction from the wallet used the request's account number and its
+order address is empty; the release then reports `claim-not-freed` because the installed
+client does not accept `retired` for that proof yet, so the wallet stays reserved until
+the client is updated.
 A purchase with no request is complete only when its saved account and wallet agree,
 its events are consecutive and neither the client's `walletAnchorClaimed` mark nor its
-`protocol_wallet_anchor_claimed` event, a CREATE grant or a delivery event is present.
+`protocol_wallet_anchor_claimed` event, a CREATE grant or a delivery event is present, or
+when that claim holds the complete saved retirement proof and its purchase ended unpaid.
 An issued request also has no claim time or journal capability. A fetched request
 has one grant for its saved bytes. The grant's signing time, lease and confirmed
 hashes must agree with the admissions in order. A record that cannot establish
@@ -152,7 +158,9 @@ signature, at these moments:
 
 - the buyer says No on the purchase's page or checks it again;
 - the buyer cancels it in the chat, and the server then releases the wallet;
-- a sign step of its Agreement is sent again, on its page or by a Start;
+- a sign step of its Agreement is sent again, on its page or by a Start; for a claim with
+  no saved request row, that check also compares the client's retained plan against the
+  chain and records the retirement proof if spent (while a chat read only reads back);
 - the same wallet prepares its next purchase;
 - another purchase of the same wallet ended unpaid and its wallet is released, also by a
   view of its page. A release goes through the wallet's purchases, newest first, and tries
@@ -189,4 +197,5 @@ A retry after `retired` returns that state without another chain read or result 
 even after a late result report.
 The client reads a delivery with a whole `retired` as `retired`, and is asked to free the
 wallet. A client that doesn't know that state keeps its wallet fence: the release is then
-`fetched-not-freed`, and a new CREATE on that wallet is still refused.
+`fetched-not-freed` (or `claim-not-freed` for a claim with no saved request row), and a
+new CREATE on that wallet is still refused.
