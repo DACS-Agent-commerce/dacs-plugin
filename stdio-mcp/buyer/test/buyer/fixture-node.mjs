@@ -87,7 +87,9 @@ export async function createFixtureNode({identityRecord, countsPath, port = 0}) 
     if (!headers.signature || stamps.has(stamp)) return {result: 401, response: 'wallet_auth_replayed'};
     stamps.add(stamp);
     if (call.extra === 'broadcastTx') { network.dispatches++; save(); }
-    return accepted({data: {valid: true, message: 'fixture', gas_operation: null, transaction: call.data}});
+    const answered = accepted({data: {valid: true, message: 'fixture', gas_operation: null, transaction: call.data}});
+    // A node names the write that it took into its pool. The broadcast carries the answer to the confirmation, with the signed transaction in it.
+    return call.extra === 'broadcastTx' ? {...answered, extra: {hash: (call.data?.response?.data?.transaction ?? call.data).hash, disposition: 'mempool'}} : answered;
   }
   const server = createServer(async (request, response) => {
     const chunks = [];
