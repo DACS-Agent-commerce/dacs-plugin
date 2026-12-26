@@ -235,12 +235,12 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  * - requireReconciled(purchaseId?) must pass before each signature and each send. It throws purchase_reconciliation_incomplete with a `step`.
  *   Passing for a named purchase begins serving.
  * - heldStep(purchaseId) returns the step that holds this purchase, or null. It changes nothing.
- * - release(owner, purchaseId) resolves true once a claimed order record that was never sent can never be sent, its purchase has ended and
- *   its wallet is free. It saves that order record as `unsent`, ends the purchase, lets the client give up its plan and closes Approval 1 last.
- *   A repeat continues from the last saved step. Both amounts stay on their original day. Without proof it resolves false and
- *   changes nothing. It needs `service` and `accountId`, the client's purchases of this wallet, and `walletRecords`, the reader of all
- *   dispatch records of the wallet. A claim from before this process is released only if they show no started request. `stopped()` is asked
- *   before the first save, and any answer but false leaves the order record as it is.
+ * - release(owner, purchaseId) saves a proven unsent claim as `unsent`. An issued order needs a matching withheld confirmation instead.
+ *   It ends the purchase and asks the client to retire its plan. A refusal rejects with the client's code. Saved steps, including a cancel,
+ *   stand for the next attempt. It closes Approval 1 last, saving the withheld proof with it for an issued order. Both amounts stay on
+ *   their original day. It resolves true on closure, false on insufficient proof. An already closed slot returns true only for `unsent`.
+ *   It needs `service`, `accountId` and `walletRecords`, the reader of all dispatch records of the wallet. Before the first save it
+ *   requires `stopped()` to return false.
  * - readAgreementDelivery(request) is what that client asks before it gives up a plan. It names a request only while `release` ends it.
  * - recheckPayments(owner, purchaseId?) lets the client read the chain again for each payment, or that one, that was claimed and has no result.
  *   The client looks only for the hash that it or the wallet's own journal saved, and signs and sends no transaction. A read that fails
@@ -322,12 +322,13 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
         || create.logicalAddress !== fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId)) return false;
       const groups = Object.values(Object.groupBy(ofStage(all, 'anchor'), row => row.artifactHash))
         .filter(rows => mayBeOrder(rows, create.logicalAddress, nonce))
-        .filter(rows => !view.withheldOrders?.some(proof => proof.purchaseId !== purchaseId && proof.contested === false
+        .filter(rows => !isClosedUnsent(owner, rows))
+        .filter(rows => !view.withheldOrders?.some(proof => proof.contested === false
           && proof.artifactHash === rows[0].artifactHash && matchesWithheld(rows, proof.artifactHash)
           && withheldOrder({...view, ...journal.approvalView(owner)}, proof.purchaseId, anchorSlot(journal, owner, proof.purchaseId)) === proof));
-      if (groups.length !== 1 || !neverRequested(groups[0], false)) return false;
-      const rows = groups[0], signed = rows.find(row => row.state === 'signed'), started = rows.find(row => row.state === 'confirm-started');
-      if (!signed || !started || rows.length !== 3 || signed.kind !== 'create' || signed.artifactHash !== sha256Hex(Buffer.from(signed.bytes, 'base64'))
+      if (groups.length !== 1) return false;
+      const rows = groups[0], signed = rows.find(row => row.state === 'signed');
+      if (signed?.kind !== 'create' || !matchesWithheld(rows, signed.artifactHash)
         || records.some(row => row.artifactHash !== signed.artifactHash)) return false;
       const {content} = JSON.parse(Buffer.from(signed.bytes, 'base64').toString('utf8'));
       if (content.from !== from || content.nonce !== nonce || content.data[1].metadata.logicalAddress !== create.logicalAddress
