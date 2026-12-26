@@ -10,11 +10,11 @@ import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wa
 export function testCreateAdmission({ db, relayAccess, accounts, delivery, signedLane, gates, now }) {
   const admission = createSignedRelayAdmission({
     db, relayAccess, accounts, delivery,
-    signedLane: signedLane ?? createSignedLaneReader({ db }),
+    signedLane: signedLane ?? createSignedLaneReader({ db, now }),
     registeredNativeTransport: {},
     currentBinding: () => ({ current: true, binding: {} }),
     stopped: () => gates?.stopped?.() ?? false,
-    recoveryHeld: () => gates?.pathHeld?.() ?? false,
+    recoveryHeld: id => gates?.recoveryHeld?.(id) ?? false,
     clientNamespace,
     feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS,
     now,

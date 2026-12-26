@@ -58,7 +58,7 @@ export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
     assert.equal(protocol.available, true);
     const signature = { agreementSignature: wallet.signHex(seeded.agreementMessage) }, protocolState = () => seeded.read().state.protocol;
     return { ...seeded, protocol, signature, protocolState,
-      submit: () => protocol.submitAgreement(seeded.read(), signature),
+      submit: () => w.delivery.askClient({ operationId: id, journal, ask: () => protocol.submitAgreement(seeded.read(), signature), readBack: seeded.read }),
       recheck: () => protocol.recheck(seeded.read()),
       lastAttempt: () => protocolState().attempts.at(-1),
       claim: async () => post('claim', await signedClaim(post, w, w.starts.current(id) ?? w.starts.issue(w.load(id), wallet.address), seeded), { id }),
@@ -98,7 +98,7 @@ export async function payableFlow(t, agreementBytes) {
       requestWalletFor: operationId => app.ports.delivery.walletFactoryFor(operationId), rpcUrl, network });
     const protocol = redirectedOnly(composedProtocol(store, held, null, journal, { ...parts, bridgeFor }));
     const w = await claimEvidence(app, { address: buyer.address, jobId, async issue() {
-      await protocol.submitAgreement(seeded.read(), { agreementSignature: buyer.signHex(seeded.agreementMessage) });
+      await app.ports.delivery.askClient({ operationId: id, journal, ask: () => protocol.submitAgreement(seeded.read(), { agreementSignature: buyer.signHex(seeded.agreementMessage) }), readBack: seeded.read });
       assert.match(seeded.read().state.protocol.attempts.at(-1).reason, /outcome_unknown/);
       const { request_bytes: bytes } = h.app.db.prepare('SELECT request_bytes FROM agreement_create_deliveries WHERE operation_id = ?').get(id);
       return signedCreateRecord(buyer, JSON.parse(Buffer.from(bytes)));

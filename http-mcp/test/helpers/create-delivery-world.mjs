@@ -96,7 +96,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
 export async function serveDelivery(t, world) {
   const app = express();
   app.use(createAgreementCreateRouter({ ...world, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now }));
-  app.use(createPortalRouter({ ...world, signedAdmission: null, createDelivery: world.delivery, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now, timeline: { record() {} } }));
+  app.use(createPortalRouter({ ...world, ...(world.signedTransport ? {} : { signedAdmission: null }), createDelivery: world.delivery, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now, timeline: { record() {} } }));
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));

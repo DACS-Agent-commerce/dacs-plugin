@@ -11,6 +11,7 @@ import { createRecoveryReaders, createRecoveryRows } from '../src/sdk/purchase-r
 import { endAgreement, endRetired, releaseUnsentAgreement, shownPurchase, walletHolder } from '../src/sdk/unsent-agreement.mjs';
 import { createSignedLaneReader, hasPayGrant } from '../src/wallet/signed-relay-admission.mjs';
 import { outcomeUnknownText, walletReleaseText, purchaseEndedText } from '../src/sdk/purchase-refusals.mjs';
+import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { openInstalledPurchases } from './helpers/installed-purchases.mjs';
 import { deliveryWorld } from './helpers/create-delivery-world.mjs';
 import { NETWORK_INFO, signedTransfer } from './helpers/spent-request.mjs';
@@ -75,7 +76,7 @@ function world(t, { path, previous, accepts = false, autoRelease = true } = {}) 
   } };
   const gates = { ...w.gates, readRequestProof: id => fetched.readRequestProof(id),
     endRetired: data => endRetired({ ...data, ops, signedLane, now }),
-    endPurchase: async data => ({ ended: end(data), walletRelease: autoRelease && await release() }) };
+    endPurchase: async data => { node.beforeEnd?.(); return { ended: end(data), walletRelease: autoRelease && await release() }; } };
   const delivery = createAgreementCreateDelivery({ db, starts: w.starts, now, signedLane, gates });
   const fetched = createFetchedRequestCheck({ delivery, journalOf: () => journal, now, stopped: gates.stopped, openSource: async () => source });
   const buyer = { ...args, wallet, ops, delivery, now, signedLane };
@@ -162,8 +163,49 @@ test('a client requiring an issued request keeps the wallet after the host saves
   assert.equal(w.delivery.releaseRecord(args).delivery?.state, 'retired');
   assert.equal(w.releases.length, 1);
   assert.equal(walletHolder(w.buyer), operationId);
-  assert.equal((await w.release()).state, 'record-unreadable');
+  assert.equal((await w.release()).state, 'claim-not-freed');
   assert.equal(w.delivery.forOperation(operationId), null);
+});
+
+test('a failure ending the purchase after saving the spent proof returns readback and the next release asks again', async t => {
+  const w = world(t, { accepts: true });
+  w.node.beforeEnd = () => { throw Object.assign(new Error('writes_stopped'), { code: 'writes_stopped' }); };
+  const answer = await w.check();
+  assert.equal(answer.status, 'cancelled');
+  assert.deepEqual(w.delivery.releaseRecord(args), { operationId, complete: true, delivery: { state: 'retired', requestHash: w.requestHash } });
+  assert.deepEqual(w.releases, []);
+  const ended = endAgreement({ ...w.buyer, db: w.db, why: 'expired' });
+  assert.deepEqual(ended, { state: 'ended', page: 'agreement', retired: true, missingClaim: true });
+  assert.match(purchaseEndedText(ended), /saved claim can no longer be recorded/);
+  assert.doesNotMatch(purchaseEndedText(ended), /fetched/i);
+  w.node.beforeEnd = null;
+  assert.equal((await w.release()).state, 'free');
+  assert.deepEqual(w.releases, [operationId]);
+});
+
+test('a lane that already holds a copy of the order skips the chain read, and a lane changed during the read saves nothing', async t => {
+  for (const record of [
+    { stage: 'prepared', approved: { logicalAddress } },
+    { stage: 'signed', signedTransaction: { content: { to: nativeAddress } } },
+    { stage: 'authorized', authorizedTransaction: { content: { to: nativeAddress } } },
+  ]) {
+    const existing = world(t);
+    existing.node.record = record;
+    await existing.check();
+    assert.deepEqual(existing.reads, []);
+    existing.held();
+  }
+  for (const record of [
+    { stage: 'prepared', approved: { logicalAddress } },
+    { stage: 'signed', signedTransaction: { content: { to: nativeAddress } } },
+    { stage: 'authorized', authorizedTransaction: { content: { to: nativeAddress } } },
+  ]) {
+    const racing = world(t);
+    racing.node.before = message => { if (message === 'getStorageProof') racing.node.record = record; };
+    await racing.check();
+    assert.equal(racing.reads.includes('getStorageProof'), true);
+    racing.held();
+  }
 });
 
 test('waiting, silent, incomplete, unused, other chain and matching order reads keep the claim', async t => {
@@ -266,7 +308,7 @@ test('the installed client reads the same plan and holds its wallet on a retired
   assert.deepEqual(page.sent, []);
 });
 
-test('the page and chat explain the reserved wallet and both network outcomes', () => {
+test('the page and chat explain the reserved wallet and both network outcomes', async t => {
   for (const text of [outcomeUnknownText(operationId, false), outcomeUnknownText(operationId),
     walletReleaseText({ state: 'record-unreadable', purchaseId: operationId }), purchaseEndedText({ state: 'record-unreadable' })]) {
     assert.match(text, /whether a wallet received this order request/i);
@@ -275,5 +317,73 @@ test('the page and chat explain the reserved wallet and both network outcomes', 
     assert.match(text, /order is found on the network/);
     assert.match(text, /check again later/i);
     assert.doesNotMatch(text, /nothing was sent|no transaction was signed|nothing was paid/i);
+  }
+  assert.doesNotMatch(outcomeUnknownText(operationId, false), /The time to approve this purchase is over/);
+  assert.match(outcomeUnknownText(operationId, true), /^The time to approve this purchase is over\. /);
+  const fetchedText = outcomeUnknownText(operationId, true, { request: 'fetched' });
+  assert.match(fetchedText, /A wallet fetched this order request\./);
+  assert.doesNotMatch(fetchedText, /cannot tell you whether a wallet received/i);
+  assert.match(fetchedText, /Check again later\./);
+  const anchoredText = outcomeUnknownText(operationId, true, { request: 'anchored' });
+  assert.match(anchoredText, /Its order was already found on the network\./);
+  assert.doesNotMatch(anchoredText, /cannot tell you whether|until the order is found|Check again/i);
+  for (const request of ['unreadable', 'fetched']) {
+    const chatText = outcomeUnknownText(operationId, false, { request, chat: true });
+    assert.match(chatText, /Check it again on its page\./);
+    assert.doesNotMatch(chatText, /Check again later\./);
+  }
+  const claimHeld = walletReleaseText({ state: 'claim-not-freed', purchaseId: operationId });
+  assert.match(claimHeld, /cannot free the wallet from it yet/);
+  assert.doesNotMatch(claimHeld, /fetched|check again|another transaction/i);
+
+  const w = world(t);
+  const future = new Date(Date.now() + 3_600_000).toISOString();
+  const past = new Date(Date.now() - 3_600_000).toISOString();
+  const op = { ...w.load(), id: 'pur_test', status: 'agreement_pending', expiresAt: future, handoffExpiresAt: future, termsHash: 'h',
+    terms: { ...w.load().terms, rail: 'dem-native', seller: { claim: 'did:demos:agent:' + '2'.repeat(64), payee: '0x' + '2'.repeat(64) },
+      approvalExpiresAt: future, listing: { listingId: 'l', version: 1, contentHash: 'c' }, price: { amount: '1', amountOs: '1' } } };
+  let shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'unreadable' };
+  const server = createMcpServerFactory({
+    config: { publicOrigin: 'https://plugin.test', sdkPurchases: 'on' },
+    logger: { info() {}, error() {} },
+    services: {
+      accounts: { resolveFromToken: () => ({ id: accountId }) },
+      ops: { get: () => op, history: () => [], list: () => [op] },
+      shownPurchase: () => shownAnswer,
+      purchases: {
+        prepare: async () => ({ operation: op, created: false, approvalUrl: null }),
+        status: () => ({ operation: op, approval: null, approvalUrl: null, coordinates: null, history: [], recoveryHeld: false }),
+        verifyDeal: async () => ({ operation: op, verification: {} }),
+        cancel: async () => ({ operation: op, cancelled: false }),
+        portalEvidence: () => ({ protocol: { stage: 'agreement-signing', layers: {} } }),
+      },
+    },
+  })();
+  t.after(() => server.close());
+  const auth = { http: { authInfo: { scopes: ['dacs.account.read', 'dacs.purchases.write'], extra: { issuer: 'i', subject: 's' } } } };
+  const calls = [
+    () => server._registeredTools.prepare_purchase.handler({ listingId: 'l', version: 1, seller: op.terms.seller.claim, idempotencyKey: 'k', protocol: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1' }, auth),
+    () => server._registeredTools.get_purchase_status.handler({ operationId: op.id }, auth),
+    () => server._registeredTools.verify_deal.handler({ operationId: op.id }, auth),
+    () => server._registeredTools.cancel_wallet_handoff.handler({ operationId: op.id }, auth),
+  ];
+  for (const call of calls) {
+    const res = await call();
+    assert.doesNotMatch(res.content[0].text, /The time to approve this purchase is over/);
+    assert.match(res.content[0].text, /Check it again on its page\./);
+  }
+  op.expiresAt = past;
+  shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'fetched', timeOver: true };
+  for (const call of calls) {
+    const res = await call();
+    assert.match(res.content[0].text, /The time to approve this purchase is over/);
+    assert.match(res.content[0].text, /A wallet fetched this order request\./);
+    assert.match(res.content[0].text, /Check it again on its page\./);
+  }
+  op.status = 'cancelled';
+  shownAnswer = { status: 'cancelled', outcomeUnknown: true, request: 'unreadable' };
+  for (const call of calls) {
+    const res = await call();
+    assert.doesNotMatch(res.content[0].text, /The time to approve this purchase is over/);
   }
 });
