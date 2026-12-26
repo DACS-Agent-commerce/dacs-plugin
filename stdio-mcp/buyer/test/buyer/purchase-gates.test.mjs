@@ -8,6 +8,7 @@ import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { addBinding, addIntent, closeSlots, keptRequest, largestRest, markIssued, MAX_APPROVAL_SECTION_BYTES } from '../../src/approval-records.mjs';
@@ -156,7 +157,7 @@ test('a purchase request has one spelling and every other form names its field',
 
 test('refusal texts come from the closed code and details and never from the message of an error', () => {
   const id = idOf(1), secret = 'private-value', error = (code, details) => new OperationError(code, secret, details);
-  const unpaid = 'Nothing was signed or paid for this new request.', paying = "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent.";
+  const unpaid = 'Nothing was signed or paid for this new request.', paying = 'No payment was signed or sent for this purchase. The fee for starting it was already spent.';
   const texts = {
     payment: `This wallet is blocked by an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows that it was paid, restart this server to free the wallet. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
     anchor: `This wallet is blocked by purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, the wallet is free again. If it was never sent, restart this server and try again: the wallet is free if the saved records prove that. You can buy with another wallet. `,
@@ -725,12 +726,7 @@ test('a purchase needs an HTTPS node address and a set daily limit', t => {
 
 test("the client's own address rule gets the origin and the network, and its refusal for that network stays the cause", async t => {
   // The installed client takes an HTTPS origin under any network name, so a rule that looks at the name stands in for it here.
-  const rule = `export const seen = [];
-    export function assertNodeRpcEndpoint(input) {
-      seen.push(input);
-      if (!['testnet', 'mainnet'].includes(input.network)) throw Object.assign(Error('rpc_endpoint_invalid'), {code: 'rpc_endpoint_invalid'});
-      return input.rpcUrl;
-    }`, url = `data:text/javascript,${encodeURIComponent(rule)}`;
+  const url = new URL('../helpers/gate-endpoint.mjs', import.meta.url).href;
   const hook = registerHooks({ resolve: (specifier, context, next) => context.parentURL?.endsWith('/rpc-binding.mjs?rule') && specifier === '@kynesyslabs/dacs-client/rpc-endpoint'
     ? { url, shortCircuit: true } : next(specifier, context) });
   t.after(() => hook.deregister());
@@ -746,61 +742,15 @@ test("the client's own address rule gets the origin and the network, and its ref
 });
 
 test('the address check reads no file, clock or setting and the limit check reads no env, clock or network on early refusals', async () => {
-  const child = `
-    import fs from 'node:fs';
-    import {syncBuiltinESMExports} from 'node:module';
-    const {assertPurchaseRpcEndpoint, assertApprovedRpcEndpoint} = await import(process.env.RPC_BINDING), {assertDailyLimit} = await import(process.env.DAILY_LIMIT);
-    const touched = [], watch = (owner, label) => { for (const name of Object.keys(owner)) if (typeof owner[name] === 'function' && !/^[A-Z_]/.test(name)) owner[name] = () => { touched.push(label + name); }; };
-    const write = process.stdout.write.bind(process.stdout);
-    watch(fs, 'fs.'); watch(fs.promises, 'fs.promises.'); syncBuiltinESMExports();
-    Date.now = () => { touched.push('Date.now'); };
-    process.env = new Proxy({}, {get(_, name) { touched.push('env ' + String(name)); }, has() { touched.push('env'); return false; }});
-    globalThis.fetch = () => { touched.push('fetch'); };
-    for (const url of ['https://node.example.com', 'http://node.example.com', 'wss://node.example.com', '']) {
-      try { assertPurchaseRpcEndpoint(url, {network: 'testnet'}); } catch {}
-      try { assertApprovedRpcEndpoint(url, {network: 'testnet'}); } catch {}
-    }
-    for (const bad of [{stateDir: 'relative', keystorePath: '/none', dailyCapOs: 1n}, {stateDir: '/none', keystorePath: '', dailyCapOs: 1n}, {stateDir: '/none', keystorePath: '/none', dailyCapOs: undefined}]) {
-      try { assertDailyLimit(bad, () => new Date(0)); } catch {}
-    }
-    write(JSON.stringify(touched));`;
+  const child = fileURLToPath(new URL('../helpers/gate-inputs.mjs', import.meta.url));
   const at = name => new URL(`../../src/${name}`, import.meta.url).href;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', child], { env: { ...process.env, RPC_BINDING: at('rpc-binding.mjs'), DAILY_LIMIT: at('daily-limit.mjs') }, timeout: 60_000 });
+  const { stdout } = await promisify(execFile)(process.execPath, [child], { env: { ...process.env, RPC_BINDING: at('rpc-binding.mjs'), DAILY_LIMIT: at('daily-limit.mjs') }, timeout: 60_000 });
   assert.deepEqual(JSON.parse(stdout), []);
 });
 
 test('the reading path needs nothing that Node 20.19 lacks', async () => {
-  const child = `
-    delete Promise.withResolvers;
-    delete URL.parse;
-    const load = name => import(new URL(name, process.env.SOURCE)), out = {}, code = error => error.causeCode ?? error.code ?? error.message;
-    const attempt = async (name, read) => { try { out[name] = await read(); } catch (error) { out[name] = code(error); } };
-    const {createTestnetAdmission, createTestnetReader, DEC16_TESTNET} = await load('admission.mjs');
-    const {createChainReader} = await load('chain-reader.mjs'), {createDirectoryClient, fetchDirectoryJson, parseDirectoryOrigin} = await load('directory.mjs');
-    const rpcUrl = 'https://node.example.com/', origin = 'https://directory.example.com', answer = (url, body, status = 200) => Object.defineProperty(Response.json(body, {status}), 'url', {value: url});
-    const chain = hash => async (url, init) => {
-      const {message} = JSON.parse(init.body).params[0];
-      return answer(url, message === 'getAddressNonce' ? {result: 200, response: 7}
-        : {result: 200, response: {id: 1, number: 0, hash, status: 'confirmed', content: {}}, require_reply: false, extra: ''});
-    };
-    const good = createTestnetAdmission({rpcUrl, fetchImpl: chain(DEC16_TESTNET.chainIdentity)}), silent = () => new Promise(() => {});
-    await attempt('admission', () => good.admit());
-    // Two at once take turns.
-    await attempt('turns', async () => (await Promise.all([good.admit(), good.admit()])).join());
-    await attempt('admission refused', () => createTestnetAdmission({rpcUrl, fetchImpl: chain('0'.repeat(64))}).admit());
-    await attempt('block timeout', () => createTestnetReader({rpcUrl, fetchImpl: silent, timeoutMs: 20}).getBlockByNumber(1, {cache: 'no-store', redirect: 'error'}));
-    const reads = fetchImpl => createChainReader({admission: good, rpcUrl, fetchImpl, timeoutMs: 20}).addressInfo('0x' + 'a'.repeat(64));
-    await attempt('chain', async () => (await reads(chain())).nonce);
-    await attempt('chain timeout', () => reads(silent));
-    const json = (url, from = origin) => fetchDirectoryJson(url, {origin, fetchImpl: async () => answer(from + '/list', {rows: 1}), timeoutMs: 1000, maxBytes: 1000});
-    await attempt('directory', async () => (await json(origin + '/list')).rows);
-    await attempt('directory address', () => json('no address'));
-    await attempt('directory other answer', () => json(origin + '/list', 'https://other.example.com'));
-    await attempt('origin', () => parseDirectoryOrigin(origin));
-    for (const wrong of ['no address', 'http://directory.example.com', origin + '/', 7]) await attempt('origin ' + wrong, () => parseDirectoryOrigin(wrong));
-    await attempt('client', () => typeof createDirectoryClient({origin, fetchImpl: silent}));
-    process.stdout.write(JSON.stringify(out));`;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', child], { env: { ...process.env, SOURCE: new URL('../../src/', import.meta.url).href }, timeout: 60_000 });
+  const child = fileURLToPath(new URL('../helpers/gate-reads.mjs', import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [child], { env: { ...process.env, SOURCE: new URL('../../src/', import.meta.url).href }, timeout: 60_000 });
   const invalid = 'directory_origin_invalid', other = 'directory_origin_mismatch';
   assert.deepEqual(JSON.parse(stdout), { admission: true, turns: 'true,true', 'admission refused': 'identity_mismatch', 'block timeout': 'rpc_timeout', chain: 7,
     'chain timeout': 'chain_rpc_timeout', directory: 1, 'directory address': other, 'directory other answer': other, origin: 'https://directory.example.com',

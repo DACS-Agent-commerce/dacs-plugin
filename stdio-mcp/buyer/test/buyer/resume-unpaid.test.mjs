@@ -58,10 +58,11 @@ test('a no to the continued payment ends the purchase like a no to the first cal
   assert.deepEqual([value, value.outcome.cause, kinds(world), (await world.saved(id)).entry.payment], [given.value, 'approval_declined', ['pay-approval'], 'failed']);
 });
 
-test('the question that was already asked is never asked again, and only this hold has its text', async t => {
-  assert.equal(APPROVAL_ASKED_HELD_TEXT, 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. This version cannot end the purchase yet.');
+test('the question that was already asked is never asked again, and only this hold has its text, until the client can end the purchase', async t => {
+  assert.equal(APPROVAL_ASKED_HELD_TEXT, 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. This call could not confirm that the purchase ended.');
   const { world, id } = await open(t), driver = driverAs(world);
   world.on('service.issueApprovalChallenge', async () => { throw coded('rpc_unavailable'); });
+  world.on('service.cancel', async () => { throw coded('rpc_unavailable'); });
   const asked = await resume(world, id, driver);
   assert.deepEqual([asked.value.message, kinds(world)], [null, ['pay-approval']]);
   world.on('service.issueApprovalChallenge');
@@ -71,6 +72,8 @@ test('the question that was already asked is never asked again, and only this ho
     assert.deepEqual([code, value.outcome.class, value.outcome.code, value.message], [null, 'unknown', 'approval_write_spent', APPROVAL_ASKED_HELD_TEXT], turn);
     assert.deepEqual(await standing(world, id), before, turn);
   }
+  world.on('service.cancel');
+  assert.deepEqual([(await resume(world, id, driver)).value.outcome.code, world.readers.operation(id).status, kinds(world)], ['order_recorded_never_paid', 'cancelled', ['pay-approval']]);
 });
 
 test('a stop that appears while a continued order waits for the lock reads and asks nothing, and the call after the stop pays once', async t => {

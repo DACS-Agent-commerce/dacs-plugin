@@ -2,6 +2,7 @@
 // Approval 2 before Pay. A renewal ('R') replaces only the seller session delegation. The guard rebuilds each message from
 // the saved purchase, compares it byte for byte and stores the request before the wallet signs. The two paid writes go
 // through approval-paid-writes.mjs, which uses the same checks.
+import os from 'node:os';
 import {canonicalize, fixedPriceAgreementSignedBytes, sha256Hex} from '@kynesyslabs/dacs';
 import {buildUnsignedIdentityBundle, normalizeDemAmount, purchaseApprovalChallengeText} from '@kynesyslabs/dacs-client';
 import {sellerSessionDelegationSigningBytes} from '@kynesyslabs/dacs/wire';
@@ -114,7 +115,7 @@ const CHECKS = {
     return message && {message, expiresAt: Infinity};
   },
   [PROOF]({material: {challengeFields: fields}, operation, approved}) {
-    return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) &&
+    return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) && isPaymentLimit(operation, approved.feeCeilingOs) &&
       {message: purchaseApprovalChallengeText(fields), expiresAt: Date.parse(fields.expiresAt)};
   },
 };
@@ -129,15 +130,17 @@ const CHECKS = {
  *   claimed only with exactly that limit, and the SDK's own write-fee-cap passes unchanged when nothing is left.
  *   Before the first approval of a purchase, a large journal moves its finished approvals to the archive.
  * - recordReapproval(owner, renewal) uses up the page selection first, then resolves {revision, round, payloadHash}.
+ * - startPaymentClock(owner, purchaseId) samples time before the approval page. limitPaymentTime(owner, purchaseId, signBy)
+ *   applies the signing deadline to that same clock in each payment step.
  * - beginStep(owner, {purchaseId, operationId, deadlineAt, approval, stillCovers}) returns {end()}. One step is open at a time.
  *   deadlineAt is a calendar time in milliseconds.
  * - expect(owner, input) checks and remembers one request. approve(request) resolves true for exactly that request.
  * - recordPreparedWrite(owner, {purchaseId, approval, kind, operationId, content, material, originalRequest}) resolves {revision} once
  *   the wallet's preview of a paid write is stored. A stored one refuses every repeat, identical bytes included.
  * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. A payment that was
- *   approved on an earlier connection and never claimed may be replaced in a new step too. Only the height, the network fee and its totals
- *   may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be the current one. The buyer approves
- *   each preview first.
+ *   approved in an earlier step and never claimed may be replaced in a new step too, unless its claim was tried on this connection. Only the
+ *   height, the network fee and its totals may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be
+ *   the current one. The buyer approves each preview first.
  * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once a payment is marked `issued` or an order
  *   record `claimed`. A step tries it once, after the permit and right before the wallet request. Later the write is only read back in this
  *   step, or on this connection.
@@ -183,8 +186,34 @@ export function createApprovalGuard(ports) {
     checkLocal();
   }
   const wall = () => readClock(() => clock.now()), steady = () => readClock(monotonic);
+  // System uptime includes sleep. Keep the first sample across steps, including the wait for the approval page.
+  const paymentClocks = new Map();
+  const uptime = () => readClock(() => os.uptime()) * 1000;
+  function startPaymentClock(owner, purchaseId) {
+    demand(journal.isLive(owner), 'purchase_lane_owner_required');
+    if (paymentClocks.has(purchaseId)) return;
+    const start = uptime();
+    paymentClocks.set(purchaseId, {start, last: start, from: wall()});
+  }
+  function checkPaymentTime(step, approved) {
+    if (step.approval !== 2) return;
+    const timer = paymentClocks.get(step.purchaseId);
+    demand(timer, 'unavailable');
+    const now = wall(), sample = uptime();
+    timer.last = sample >= timer.last ? sample : NaN;
+    // Uptime can be reported in whole seconds. Round the elapsed interval up by one second for the signing check.
+    const latest = Math.max(now, timer.from + (timer.last - timer.start) + 1000);
+    demand(Number.isFinite(latest), 'unavailable');
+    const until = step.signBy ?? Math.min(step.deadlineAt, approved.expiresAt, Date.parse(approved.challenge.expiresAt));
+    demand(latest < until, 'approval_expired');
+  }
+  function limitPaymentTime(owner, purchaseId, signBy) {
+    demand(current && current.owner === owner && current.purchaseId === purchaseId && current.approval === 2, 'approval_step_required');
+    current.signBy = Math.min(current.signBy ?? current.deadlineAt, signBy);
+    checkPaymentTime(current);
+  }
   const checkPayee = payee => demand(assertPayeeAllowed(payee) === undefined, 'purchase_payee_not_allowed');
-  // Written so that a time which is not a number counts as past.
+  // Written so that a time which is not a number counts as past. A calendar that cannot be read marks whichever step is open.
   function checkUnexpired(expiresAt, code = 'approval_expired') {
     const now = wall();
     if (Number.isNaN(now) && current) current.clocksParted = true;
@@ -213,15 +242,15 @@ export function createApprovalGuard(ports) {
   // checkClocks compares the two and refuses a counter that ran backwards.
   function timeLeft(step) {
     const {deadlineAt, endsAt} = step, counter = steady(), now = wall();
-    // A counter that ran backwards never extends the timer; checkClocks still runs last and refuses the step.
+    // A counter that ran backwards never extends the timer, and marks the step: checkClocks, which refuses it, may read it right again.
     const left = Math.min(endsAt - Math.max(counter, step.lastSteady), deadlineAt - now);
-    if (Number.isNaN(left)) step.clocksParted = true;
+    if (Number.isNaN(left) || counter < step.lastSteady) step.clocksParted = true;
     demand(left > 0, 'unavailable');
     step.lastSteady = Math.max(step.lastSteady, counter);
     return left;
   }
   // The clocks started together. If they moved apart, a clock could not be read or the counter ran backwards, the time of the step is
-  // not known. The step remembers that, so it stays refused when the clocks come together again.
+  // not known. The step remembers that, so it stays refused when the clocks come together again. Time that ran out is not remembered.
   function checkClocks(step) {
     const {deadlineAt, endsAt} = step, counter = steady(), gap = (endsAt - counter) - (deadlineAt - wall());
     if (!(counter >= step.lastSteady && Math.abs(gap) <= MAX_CLOCK_GAP_MS)) step.clocksParted = true;
@@ -260,6 +289,7 @@ export function createApprovalGuard(ports) {
       try { checkCovered(step, ['payment']); } catch (error) { if (error.code !== 'purchase_reservation_unbound') throw error; }
     }
     checkClocks(step);
+    if (step.signBy !== undefined) checkPaymentTime(step);
     return open;
   }
 
@@ -343,6 +373,7 @@ export function createApprovalGuard(ports) {
       await journal.archiveApprovals(owner, isOver, purchaseId);
       checkOpen();
     } else if (approval === 2 && !record) {
+      startPaymentClock(owner, purchaseId);
       await makeRoom(owner, purchaseId);
       checkOpen();
     }
@@ -377,7 +408,7 @@ export function createApprovalGuard(ports) {
       return Buffer.byteLength(text) <= MAX_SIGN_BYTES && JSON.parse(text, (_, member) => Object.freeze(member));
     });
     requireTextSizes('delegation', {payload: canonicalize(payload), request: canonicalize({method: 'sign', address: payload.buyer, message})});
-    const {sessionPublicKey} = payload, selected = {payload, message, sessionPublicKey, purchaseId, operationId};
+    const {sessionPublicKey} = payload, selected = {payload, message, sessionPublicKey, purchaseId, operationId, expiresAt};
     demand(consumeApprovedSelection(approvedSelection, selected) === undefined, 'approval_selection_invalid');
     /** Everything the renewal rests on. Returns the approved terms and the text of the saved delegation. */
     function check() {
@@ -473,6 +504,7 @@ export function createApprovalGuard(ports) {
     const open = checkNow(step, null);
     checkUnexpired(checkMaterial(kind, copy, {purchaseId, ...open}).expiresAt, BAD_MATERIAL);
     demand(journal.liveView().revision === saved.revision, CONFLICT);
+    checkPaymentTime(step, open.approved);
     return true;
   }
 
@@ -486,6 +518,7 @@ export function createApprovalGuard(ports) {
     if (current.approval === 'R') checkCovered(current, STAGES);
     paid.checkClaimed(current, open, phase);
     checkClocks(current);
+    if (phase === 'sign') checkPaymentTime(current, open.approved);
     // The caller may act from here on.
     if (ahead !== true) current.paid.passed.push(phase);
   }
@@ -546,6 +579,7 @@ export function createApprovalGuard(ports) {
   const inStep = () => current?.purchaseId, ofInput = input => input?.purchaseId;
   return Object.freeze({
     recordApproval1: noted((owner, input) => recordApproval(owner, 1, input)), recordApproval2: noted((owner, input) => recordApproval(owner, 2, input)),
+    startPaymentClock, limitPaymentTime,
     recordReapproval: noted(recordReapproval), beginStep: noted(beginStep), expect: noted(expect), closeBinding: noted(closeBinding),
     resumeFull: noted(resumeFull), recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
     withdrawPreparedWrite: paid.withdraw,

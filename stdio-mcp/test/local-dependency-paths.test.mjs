@@ -67,7 +67,8 @@ for (const file of locks) {
   });
 }
 
-for (const line of ['*.tgz', '/kynesyslabs-dacs-0.1.0-alpha.2.tgz', 'vendor/', 'sdk-candidate/', '!archives/core.tar'])
+const coreVersion = JSON.parse(read('package-lock.json')).packages['node_modules/' + CORE].version;
+for (const line of ['*.tgz', `/kynesyslabs-dacs-${coreVersion}.tgz`, 'vendor/', 'sdk-candidate/', '!archives/core.tar'])
   test(`the ignore line ${line} is reported`, () => {
     assert.deepEqual(archiveLines(`${line}\n${read('.gitignore')}`), [line]);
   });

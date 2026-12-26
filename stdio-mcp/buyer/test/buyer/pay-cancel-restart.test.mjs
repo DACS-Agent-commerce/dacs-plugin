@@ -1,0 +1,49 @@
+// A restart reads the saved cancellation of a payment before settling its reservation.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmodSync, copyFileSync, mkdtempSync, realpathSync, rmSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { copyHome } from '../helpers/pay-release.mjs';
+import { createPayWorld } from '../helpers/pay-world.mjs';
+
+test('a restart after cancellation releases the unsigned payment once and keeps the recorded order charged', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'pay-cancel-')));
+  chmodSync(home, 0o700);
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const { error, log } = await new Promise(resolve => execFile(process.execPath,
+    [fileURLToPath(new URL('../helpers/pay-cancel-child.mjs', import.meta.url)), home],
+    { env, signal: t.signal, timeout: 540_000 }, (error, stdout, stderr) => resolve({ error, log: stderr + stdout })));
+  assert.equal(error?.signal, 'SIGKILL', log);
+  unlinkSync(join(home, 'wallet.purchase-lock'));
+
+  await t.test('the same cancellation with the earlier open approval keeps both amounts', async t => {
+    const earlier = copyHome(t, home);
+    copyFileSync(join(earlier, 'before-claim.json'), join(earlier, 'wallet.purchases.json'));
+    const world = await createPayWorld(t, { home: earlier, allowAnchorHold: true }), { id } = world.newest();
+    const saved = await world.saved(id);
+    assert.equal(saved.approval2.closed, false);
+    assert.equal(saved.slots['2:payment'].writeState, 'approved');
+    assert.deepEqual(saved.held, ['anchor', 'payment']);
+    assert.equal(world.reconciliation.heldStep(id), 'payment-readback-unavailable');
+  });
+
+  const world = await createPayWorld(t, { home, allowAnchorHold: true }), { id } = world.newest();
+  assert.equal(world.readers.operation(id).status, 'cancelled');
+  assert.deepEqual(world.history(id).slice(-3), ['protocol_native_wallet_guard_issued', 'seller_suspended', 'cancelled']);
+  const saved = await world.saved(id), payment = saved.debits.find(row => row.stage === 'payment');
+  assert.deepEqual([saved.approval2.closed, saved.active, saved.held], [true, null, ['anchor']]);
+  assert.equal(payment.released, true);
+  assert.equal(payment.settlements.length, 1);
+  assert.match(payment.settlements[0].id, /:revoked$/);
+
+  const view = await world.buyer.resume({ purchaseId: id });
+  assert.deepEqual([view.status, view.outcome.code, view.outcome.class], ['cancelled', 'cancelled', 'readback-only']);
+  assert.deepEqual((await world.saved(id)).debits, saved.debits);
+  const { keystoreEntries, signatures, confirms, broadcasts, pages } = world.effects();
+  assert.deepEqual([keystoreEntries, signatures, confirms, broadcasts, pages, world.count('service.cancel')], [0, 0, 0, 0, 0, 0]);
+});

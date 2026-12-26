@@ -6,6 +6,7 @@ import {once} from 'node:events';
 import fs from 'node:fs';
 import {isBuiltin, syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {dirname, join} from 'node:path';
 import ts from 'typescript';
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
@@ -381,6 +382,26 @@ test('the wallet seam checks stop and funded hold before purchase effects', asyn
   assert.equal(fs.existsSync(budget), false);
 });
 
+test('a wallet that was opened over a link follows that link for its stop files and keeps the folder it was opened in', async t => {
+  const {open, dir, key, link} = await fixture(t), wallet = await open(link), other = join(dir, 'other');
+  const leadTo = path => { fs.unlinkSync(link); fs.symlinkSync(path, link); }, stopped = () => wallet.guards.stopCheck();
+  fs.mkdirSync(other);
+  fs.writeFileSync(join(other, 'key'), '');
+  fs.writeFileSync(join(other, 'STOP'), '');
+  assert.equal(stopped(), false);
+  leadTo(join(other, 'key'));
+  assert.equal(stopped(), true);
+  fs.unlinkSync(join(other, 'STOP'));
+  assert.equal(stopped(), false);
+  fs.writeFileSync(join(dir, 'KILL'), '');
+  assert.equal(stopped(), true);
+  fs.unlinkSync(join(dir, 'KILL'));
+  leadTo(join(dir, 'missing'));
+  assert.equal(stopped(), true);
+  leadTo(key);
+  assert.equal(stopped(), false);
+});
+
 test('the wallet seam keeps a stored purchase record across a real reopen', async t => {
   for (const write of ['payment', 'agreementAnchor']) {
     const {openStored, journal, bytes} = await fixture(t);
@@ -412,21 +433,14 @@ test('the wallet checks every retained field before asking the ledger for credit
   assert.deepEqual(bytes(), before);
 });
 
-test('two seam wallets on one keystore share one journal lock', async t => {
+test('two seam wallets on one keystore share one journal lock', {timeout: 60_000}, async t => {
   const {openStored, key, link, bytes} = await fixture(t);
   const a = await openStored(), b = await openStored(link), before = bytes(), id = purchase('one');
-  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
-    import {createPurchaseJournal} from '${new URL('./journal.mjs', runtime)}';
-    const journal = createPurchaseJournal({keystorePath: process.argv[1]});
-    await journal.open();
-    await journal.withLock(() => new Promise(resolve => {
-      process.once('message', resolve);
-      process.send('locked');
-    }));
-  `, key], {stdio: ['ignore', 'ignore', 'inherit', 'ipc']});
-  const exit = once(child, 'exit');
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./journal-lock-child.mjs', import.meta.url)), key],
+    {stdio: ['ignore', 'ignore', 'inherit', 'ipc']});
+  const exit = once(child, 'exit', {signal: t.signal});
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
-  const [message] = await Promise.race([once(child, 'message'), exit]);
+  const [message] = await Promise.race([once(child, 'message', {signal: t.signal}), exit]);
   assert.equal(message, 'locked');
   assert.ok(fs.existsSync(key + '.purchase-lock'));
   await assert.rejects(b.store.savePurchase(id, record), {code: 'journal_locked'});
@@ -435,20 +449,22 @@ test('two seam wallets on one keystore share one journal lock', async t => {
   assert.deepEqual(await exit, [0, null]);
   assert.equal(await b.store.savePurchase(id, record), 1);
   assert.deepEqual(await a.store.getPurchase(id), record);
-  const ids = [purchase('two'), purchase('three')];
-  const results = await Promise.allSettled([a.store.savePurchase(ids[0], record), b.store.savePurchase(ids[1], record)]);
+  const second = purchase('two'), third = purchase('three');
+  const results = await Promise.allSettled([a.store.savePurchase(second, record), b.store.savePurchase(second, record)]);
   const loser = results.findIndex(result => result.status === 'rejected');
   assert.notEqual(loser, -1);
   assert.equal(results[loser].reason.code, 'purchase_journal_conflict');
   assert.deepEqual(results[1 - loser], {status: 'fulfilled', value: 2});
-  assert.deepEqual(await a.store.listPurchases(), [id, ids[1 - loser]].map(purchaseId => ({purchaseId, record})));
-  assert.equal(await [a, b][loser].store.savePurchase(ids[loser], record), 3);
-  assert.equal((await a.store.listPurchases()).length, 3);
+  assert.deepEqual(await a.store.listPurchases(), [id, second].map(purchaseId => ({purchaseId, record})));
+  assert.equal(await [a, b][loser].store.savePurchase(second, record), 3);
+  assert.deepEqual(await Promise.all([a.store.savePurchase(id, {status: 'started'}), b.store.savePurchase(third, record)]), [4, 5]);
+  assert.deepEqual(await a.store.listPurchases(), [{purchaseId: id, record: {status: 'started'}},
+    {purchaseId: second, record}, {purchaseId: third, record}]);
   assert.deepEqual(bytes(), before);
 });
 
 test('a failed or rejected journal open rejects the seam factory before any payload is built', async t => {
-  const earlier = key => `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${key}.purchases.json and ${key}.purchase-initialized aside together, with ${key}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${key}.purchase-only in place: it stops the other server from signing with this keystore.`;
+  const earlier = key => `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers. Check on the chain whether the last payment went out. Do not buy the same thing again until you know. Move ${key}.purchases.json and ${key}.purchase-initialized aside together. Include ${key}.purchase-approvals.json, ${key}.purchases.sqlite, ${key}.purchases.sqlite-wal, ${key}.purchases.sqlite-shm, ${key}.wallet-journal.sqlite, ${key}.wallet-journal.sqlite-wal and ${key}.wallet-journal.sqlite-shm whenever present. Keep the files together. Leave ${key}.purchase-only and ${key}.purchase-budget in place. The purchase-only marker stops the other server from signing with this keystore. Then start this server again.`;
   const code = 'purchase_journal_unreadable';
   for (const [content, {earlier: text, ...error}] of [['{', {code}], ['{"version":1}', {code, earlier}], ['{"version":2}', {code, earlier}], [null, {code: 'journal_locked'}]]) {
     const {open, key, bytes, file, journal, budget} = await fixture(t);

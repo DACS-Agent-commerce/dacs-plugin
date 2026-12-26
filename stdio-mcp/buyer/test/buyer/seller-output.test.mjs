@@ -89,7 +89,7 @@ function baseView(overrides = {}) {
 
 test('the answer for a held purchase names no command while the command cannot open the wallet', async t => {
   const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. '
-    + 'It cannot be resolved by hand yet. Do not buy it again.';
+    + 'Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.';
   const now = Date.now(), operation = { id: PID, status: 'agreement_pending', createdAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString(),
     terms: { protocol: {}, domain: { chainIdentity: 'c'.repeat(64) } }, state: { protocol: { stage: 'identity' } } };
   let step, thrown;
@@ -140,6 +140,12 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.ok(Object.isFrozen(OUTPUT_FIELDS) && Object.isFrozen(OUTWARD_REFUSALS));
   assert.ok(Number.isSafeInteger(MAX_TOOL_RESULT_CODE_POINTS) && MAX_TOOL_RESULT_CODE_POINTS >= 1_048_576);
 
+  const directory = readFileSync(new URL('./dacs/directory.mjs', import.meta.resolve('@kynesyslabs/dacs-client')), 'utf8');
+  for (const [name, pattern] of Object.entries({ LISTING_ID, CLAIM })) {
+    assert.ok(directory.includes(`export const ${name} = ${pattern};`), name);
+  }
+  for (const paths of Object.values(OUTPUT_FIELDS)) assert.ok(Object.isFrozen(paths));
+
   // Built validators match local copies on positive and negative samples.
   for (const id of ['report', 'a.b', '..', '.', 'x'.repeat(129)]) {
     const projected = projectSellerOutput('dacs_search', {
@@ -165,7 +171,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   }
   for (const [status, helpText] of Object.entries(PURCHASE_STATUS_HELP)) {
     const projected = projectSellerOutput('dacs_purchase_status', baseView({ status, labels: { network: NETWORK_LABEL, status: helpText } }));
-    assert.deepEqual([projected.status, projected.labels.status], [status, helpText]);
+    assert.deepEqual([projected.status, projected.labels.status], [status, expectedHelp(helpText)]);
   }
 
   // Deep-frozen input is unchanged; repeat and concurrent calls share no output object with input or each other.
@@ -179,6 +185,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
       transactionReadiness: { disposition: 'unassessed', reason: 'unassessed seller text' },
     }],
   });
+  const original = structuredClone(input);
   const first = toToolResult('dacs_search', input);
   const second = toToolResult('dacs_search', input);
   const [concA, concB] = await Promise.all([
@@ -196,11 +203,18 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
     assert.equal(res.structuredContent.listings[0].transactionReadiness.disposition, 'unassessed');
     assert.equal(decodeEnvelope(res.structuredContent.listings[0].transactionReadiness.reason), 'unassessed seller text');
   }
+  assert.deepEqual(input, original);
   const inputObjs = collectObjects(input);
   const firstObjs = collectObjects(first);
   const secondObjs = collectObjects(second);
   const concAObjs = collectObjects(concA);
   const concBObjs = collectObjects(concB);
+  for (const output of [secondObjs, concAObjs, concBObjs]) {
+    for (const obj of output) assert.equal(inputObjs.has(obj), false);
+  }
+  for (const concurrent of [concAObjs, concBObjs]) {
+    for (const obj of concurrent) assert.ok(!firstObjs.has(obj) && !secondObjs.has(obj));
+  }
   for (const obj of firstObjs) {
     assert.equal(inputObjs.has(obj), false, 'output must not share objects with input');
     assert.equal(secondObjs.has(obj), false, 'repeated calls must not share output objects');
@@ -236,12 +250,12 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal('verified' in buyWithVerified, false);
   assert.equal('approvalUrl' in buyWithVerified, false);
 
-  // No unproven claim (F20): all 25 fixed texts(purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
+  // No unproven claim (F20): all 26 fixed texts (purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 25);
-  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  assert.equal(fixedEntries.length, 26);
+  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   const beforeApprovalCodes = new Set(['approval_record_full', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
@@ -559,13 +573,21 @@ const CONTRACT_PROBLEMS = ['revocation_missing', 'revocation_on_active_row', 'tr
 const LISTING_REASONS = [...new Set([...resultCodes('dacs_get_listing').filter(code => !CHECK_NAMES.includes(code) && code !== 'directory_cause_unknown'), ...CONTRACT_PROBLEMS,
   ...computedCodes('listing.mjs'), 'directory_unavailable', 'funded_purchase_unavailable'])];
 const DIRECTORY_CAUSES = words('required invalid mismatch').map(name => 'directory_origin_' + name).concat(words('timeout network_failed http_status redirect_refused content_type_invalid encoding_invalid json_invalid response_too_large list_oversize listing_not_found listing_ambiguous response_invalid cause_unknown').map(name => 'directory_' + name));
+const localHelp = {
+  awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.',
+  approved: 'You approved the payment. Check the saved purchase status before taking any further action.',
+  payment_handoff: 'The payment was handed to your wallet once. Check the saved purchase status. Do not pay again.',
+  broadcast_reported: 'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.',
+  payment_uncertain: 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.',
+};
+const expectedHelp = text => localHelp[Object.keys(PURCHASE_STATUS_HELP).find(key => PURCHASE_STATUS_HELP[key] === text)] ?? text;
 const STATUSES = [...Object.keys(PURCHASE_STATUS_HELP), 'order_recorded_never_paid'], FLAG = [[true, false], ['true', 1]], COUNT = [[0, 7], [-1, 1.5, '0']];
 const APPROVAL_STATES = [words('none open approved'), ['given', true, HOSTILE]], REASONS = [LISTING_REASONS, ['listing_ineligible', 'directory_timeout', ...CHECK_NAMES, HOSTILE]];
 const VIEW_RULES = {
   purchaseId: [[PID], ['pur_short', PID + 'x', HOSTILE]],
   'outcome.class': [OUTCOME_CLASSES, ['sold', 'Result', HOSTILE]],
   'outcome.code': [[...Object.keys(OUTWARD_REFUSALS), ...resultCodes('dacs_buy').filter(code => !code.startsWith('stop_check_') && !['plugin_held', 'paid_approval_stale'].includes(code))], ['session_gone_reapprove', 'seller_unlisted', HOSTILE]],
-  'outcome.cause': [words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined'), ['seller_moved', 'approval_declined ', HOSTILE]],
+  'outcome.cause': [words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale paid_approval_height approval_declined'), ['seller_moved', 'approval_declined ', HOSTILE]],
   'outcome.reason': [['kill', 'plugin_held'], ['paused', HOSTILE]],
   'outcome.retry': [['none', 'resume', 'explicit-new'], ['later', HOSTILE]],
   'outcome.transportInvoked': FLAG,
@@ -616,7 +638,7 @@ test('every exact path that a tool may show raw has its closed values, and any o
     const ownRules = VIEW_TOOLS.includes(tool) ? ['message', 'blockingPurchaseId', 'delivery.deliverableRefOmitted', 'delivery.report'] : [];
     assert.deepEqual([...Object.keys(rules), ...ownRules].sort(), [...OUTPUT_FIELDS[tool]].sort(), tool);
     for (const [path, [kept, wrapped]] of Object.entries(rules)) {
-      for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...beside(path, value), [path]: value })), path), value, `${tool} ${path} ${value}`);
+      for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...beside(path, value), [path]: value })), path), path === 'labels.status' ? expectedHelp(value) : value, `${tool} ${path} ${value}`);
       for (const value of wrapped) assert.deepEqual(decodeEnvelope(readAt(await show(tool, answerWith({ ...BESIDE[path], [path]: value })), path)), value, `${tool} ${path} ${value}`);
       if (path !== 'listing.*') assert.equal(readAt(await show(tool, answerWith({ [path]: null })), path), null, `${tool} ${path} null`);
     }

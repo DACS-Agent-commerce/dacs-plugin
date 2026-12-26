@@ -35,8 +35,11 @@ export function dayChangeTests(what, write) {
     const { w, cuts, count } = await cutWorld(t, write, moment, { at: MIDNIGHT - 1_000, ms: 1_001 }), { adapter } = await w.factory.get(), { value: view, error } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.deepEqual([cuts, view?.status, view?.outcome.class === 'settled'], [[moment], status, false], error?.stack ?? JSON.stringify(view));
-    const refusal = coverage.mock.calls.find(call => call.error);
-    assert.deepEqual([refusal?.arguments[1], refusal?.error.code], [write.stage, 'purchase_reservation_day_changed']);
+    const refusals = coverage.mock.calls.filter(call => call.error).map(call => [call.arguments[1], call.error.code]);
+    // Reconciliation checks both reservations after the write's own check.
+    const stages = [write.stage];
+    if (write.stage === 'payment' || moment === SIGNED) stages.push('payment', 'anchor');
+    assert.deepEqual(refusals, stages.map(stage => [stage, 'purchase_reservation_day_changed']));
     assert.deepEqual(count(), counts, 'the write was signed and not sent');
     const id = view.purchaseId, held = () => [countedOf(w, id), amountsOf(w, id).map(({ day }) => day)], kept = [BOTH_HELD, [FIRST_DAY, FIRST_DAY]];
     assert.deepEqual(held(), kept, 'both amounts still count toward their own day');

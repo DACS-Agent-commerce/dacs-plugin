@@ -321,7 +321,7 @@ test('an order record whose intent was never claimed gets its amount back exactl
       assert.deepEqual([w.bytes(), w.record(id, 'anchor').settlements.map(row => row.id), w.intents(id).map(row => row.state)], [after, [settlementId], ['done']], `${drop}, after a restart: ${again}`);
     }
   }
-  // Only the dropped intent may follow the cancel. The client writes this other event when it could not release the plan.
+  // A dropped intent may follow cancellation. An empty release refusal leaves the anchor reserved.
   const {w, id} = await endedStart(t, {intent: 'unclaimed'}), before = w.bytes();
   w.ops().record(id, 'protocol_wallet_anchor_release_refused', {});
   await w.run();
@@ -939,9 +939,11 @@ test('the client is asked again only about a claimed payment without a result, a
 
 test('every write a run can cause is on the list, and only a run releases a payment', async () => {
   const READ = 'read', calls = {'lane.settleStage': 'settlement', 'lane.reconcileAtOpen': 'settlement', 'journal.releaseIssuedPayment': 'release after its settlement', 'lane.coverage': READ,
+    'journal.updateUnderOwner': 'withheld confirmation proof and its review',
     'journal.updateApprovals': 'the closing mark of an unsent order record, and its close; the close of the approvals of a paid purchase', 'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
   const text = source('reconcile.mjs');
   assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
+  assert.equal(text.match(/journal\.updateUnderOwner\(/g).length, 2);
   assert.deepEqual(text.match(/ledger\.release\([^)]*\)/g), ["ledger.release('')"]);
   assert.ok(text.indexOf('await lane.settleStage(') < text.indexOf('await journal.releaseIssuedPayment('));
   assert.deepEqual(Object.keys(reconcileModule).sort(), ['SETTLEMENT_RETRY_LIMIT', 'createReconciliation', 'createSettlementEvidence', 'withSettlementHistory']);

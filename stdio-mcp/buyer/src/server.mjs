@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
 import { wireEntryShutdown } from './entry-events.mjs';
-import { isSellerAnswer, markRefusalProof, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { blockedWalletDetails, isSellerAnswer, markRefusalProof, noteRefusal, ownData, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** How `main` closes the purchase parts of a server. A server without purchases has no entry. */
@@ -24,25 +24,44 @@ const buyInput = z.object({
 
 const PURCHASE_TOOLS = new Set(['dacs_buy', 'dacs_purchase_status']), NO_MODE_REFUSAL = Object.freeze({});
 const noModeResult = () => ({ content: [{ type: 'text', text: '{"code":"wallet_mode_required"}' }], structuredContent: { code: 'wallet_mode_required' }, isError: true });
-const ownData = (obj, key) => { const d = obj && typeof obj === 'object' ? Object.getOwnPropertyDescriptor(obj, key) : null; return d && 'value' in d ? d.value : undefined; };
-const isPurchaseEnvelope = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 2
-  && Object.hasOwn(v, 'result') && Object.hasOwn(v, 'isError') && typeof v.isError === 'boolean';
+function purchaseEnvelope(value) {
+  try {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Reflect.ownKeys(value).length !== 2) return null;
+    const result = Object.getOwnPropertyDescriptor(value, 'result'), isError = ownData(value, 'isError');
+    if (result && 'value' in result && typeof isError === 'boolean') return { result: result.value, isError };
+  } catch { /* an unreadable answer has no result */ }
+  return null;
+}
 
 let ownTextsPromise;
 const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs'), import('./engine-pay.mjs')])
-  .then(([{ endingTexts, KEPT, keptTexts, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
+  .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, KEPT, keptTexts, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
-    ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source } = {}) {
+    ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source, statusLabel } = {}) {
+      if (statusLabel) return endingTexts(purchaseId);
       // The text that this very answer was given about one Start, and every fixed text of its state.
       const out = ownStartTexts(source);
-      if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code));
+      if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code, source));
       if (view) out.push(...startOwnTexts({ code, view, source }));
       // The two holds of a continued purchase, each only with its own code.
       const held = view?.outcomeClass !== 'unknown' ? null : code === 'unavailable' ? APPROVAL_TIME_HELD_TEXT : code === 'approval_write_spent' ? APPROVAL_ASKED_HELD_TEXT : null;
       if (held) out.push(held, `${held} ${KEPT}`);
       if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT, `${PAYMENT_FEES_ROSE_TEXT} ${KEPT}`);
-      if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) out.push(walletBlockedText(blockingPurchaseId, s, p));
+      if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) {
+        const text = walletBlockedText(blockingPurchaseId, s, p);
+        out.push(text);
+        if (view && p) out.push(`${text} ${KEPT}`);
+      }
       if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
+      // A live fee-change or height-refusal message names its cause and whether the purchase ended.
+      const ended = view?.ending || view?.status === 'cancelled' || view?.status === 'expired';
+      if (view && source.outcome) return out.filter(text => {
+        if (text === FEE_CHANGED_TEXT || text === `${FEE_CHANGED_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && Boolean(ended);
+        if (text === FEE_CHANGED_OPEN_TEXT || text === `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && !ended;
+        if (text === HEIGHT_REFUSED_TEXT || text === `${HEIGHT_REFUSED_TEXT} ${KEPT}`) return view.cause === 'paid_approval_height' && Boolean(ended);
+        if (text === HEIGHT_REFUSED_OPEN_TEXT || text === `${HEIGHT_REFUSED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_height' && !ended;
+        return true;
+      });
       return out;
     },
   }));
@@ -53,8 +72,9 @@ async function blockedCatchResult(name, error) {
   try { code = ownData(error, 'code'); } catch { return null; }
   if (code !== 'purchase_wallet_blocked') return null;
   try {
-    const details = ownData(error, 'details'), blockingPurchaseId = ownData(details, 'blockingPurchaseId'), stage = ownData(details, 'stage'), paying = ownData(details, 'paying');
-    if ((stage === 'anchor' || stage === 'payment') && typeof paying === 'boolean' && typeof blockingPurchaseId === 'string') {
+    const details = blockedWalletDetails(error);
+    if (details) {
+      const { blockingPurchaseId, stage, paying } = details;
       const { ownTexts, formatBlocked } = await loadOwnTexts(), message = formatBlocked(blockingPurchaseId, stage, paying);
       if (message) return toToolResult(name, { code, message, blockingPurchaseId }, { isError: true, ownTexts });
     }
@@ -90,7 +110,10 @@ function register(name, server, schema, handler, options = {}) {
       return (await blockedCatchResult(name, error)) ?? toToolError(name, error, isPurchase ? 'load' : undefined);
     }
     if (isNoMode && value === NO_MODE_REFUSAL) return noModeResult();
-    if (isPurchase) return isPurchaseEnvelope(value) ? toToolResult(name, value.result, { isError: value.isError, ownTexts: (await loadOwnTexts()).ownTexts }) : toToolError(name, null);
+    if (isPurchase) {
+      const answer = purchaseEnvelope(value);
+      return answer ? toToolResult(name, answer.result, { isError: answer.isError, ownTexts: (await loadOwnTexts()).ownTexts }) : toToolError(name, null);
+    }
     return toToolResult(name, value);
   };
   server.registerTool(name, { ...meta, inputSchema: checkedInput(schema) }, run);

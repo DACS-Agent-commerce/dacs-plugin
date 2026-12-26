@@ -192,13 +192,12 @@ export function createPaymentReads(closeSignal, limitMs = PAYMENT_READS_MS) {
 }
 
 /**
- * True only when `dailyCapOs` is a non-negative bigint and the saved record that `asked` names or repeats (never a new purchase)
+ * True only when the saved record that `asked` names or repeats (never a new purchase)
  * shows a payment that was handed out. Unreadable or absent records return false. Opens no lock and writes nothing.
  */
 export async function isPaidContinuation(config, asked) {
   if (!asked || asked.newPurchase === true || asked.new_purchase === true) return false;
-  if (typeof config?.dailyCapOs !== 'bigint' || config.dailyCapOs < 0n) return false;
-  const { keystorePath } = config;
+  const keystorePath = config?.keystorePath;
   if (typeof keystorePath !== 'string' || !keystorePath) return false;
   const { purchaseId = null, ...listing } = asked;
   let saved;
@@ -484,8 +483,9 @@ export function createPurchaseFactory(config, seams = {}) {
       disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), recordsOnly: [undefined, true].includes(seams.recordsOnly), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
-    const paid = (!seams.recordsOnly || typeof config.dailyCapOs !== 'bigint') && await isPaidContinuation(config, asked);
-    if ((!seams.recordsOnly || typeof config.dailyCapOs !== 'bigint') && !paid) assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
+    const paid = !seams.recordsOnly && await isPaidContinuation(config, asked);
+    const hasCap = typeof config.dailyCapOs === 'bigint' && config.dailyCapOs >= 0n;
+    if (!paid && (!seams.recordsOnly || !hasCap)) assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
     const assertPayeeAllowed = createPayeeAllowlist(config.recipientAllowlist);
     requireAll({ stateDir: isText(config.stateDir) && isAbsolute(config.stateDir), keystorePath: isText(config.keystorePath) && isAbsolute(config.keystorePath),
       walletMode: config.walletMode === 'keystore', directoryOrigin: isOriginUrl(config.directoryOrigin),
@@ -497,7 +497,8 @@ export function createPurchaseFactory(config, seams = {}) {
     if (!isFn(seams.stepFeeCeilings)) throw invalid('stepFeeCeilings');
     if ((await import('./guards.mjs')).createGuards({ stateDir: config.stateDir, keystorePath: config.keystorePath }).stopCheck()) throw refusal('writes_stopped');
     if (!seams.recordsOnly && !paid) passphraseOf(config);
-    const capOs = config.dailyCapOs < DAILY_CAP_CEILING_OS ? config.dailyCapOs : DAILY_CAP_CEILING_OS, buyerMandateCapOs = capOs.toString();
+    // An issued payment can be read back with no spending allowance.
+    const capOs = !hasCap ? 0n : config.dailyCapOs < DAILY_CAP_CEILING_OS ? config.dailyCapOs : DAILY_CAP_CEILING_OS, buyerMandateCapOs = capOs.toString();
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
       { openPurchaseStore, buildPurchaseService, createAuthorityJobLookup }, { readWalletJournalIdentity, recordWalletJournalIdentity },
@@ -533,6 +534,7 @@ export function createPurchaseFactory(config, seams = {}) {
         return Object.freeze({ operation, history, approval1: Object.freeze({ purchaseId, operationId: operation.id, closed: true, revision: rec.closedRevision }) });
       };
       const { journal, ledger, guards: walletGuards, lane, settlementEvidence } = await createKeystoreWalletActions({ config: { ...config, dailyCapOs: capOs }, stateDir: config.stateDir,
+        stopSignal: AbortSignal.any([closeSignal, seams.disconnect.signal]),
         settlementEvidence: ({ journal, ledger }) => createSettlementEvidence({ readers: forwardingReaders, journal, ledger }),
         readUnsentStart, purchaseStore: forwardingStore, now: () => new Date(clock.now()), admitTestnet, bindTestnet: () => nodeAdmission.bind(), fences: nodeAdmission.fences });
       const clientGone = () => seams.disconnect.signal.aborted;

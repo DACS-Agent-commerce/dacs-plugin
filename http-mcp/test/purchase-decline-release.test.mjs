@@ -1,5 +1,5 @@
 // A payment the wallet stopped, from the page's report to the buyer's cancel and the next purchase, over the enabled app. The
-// wallet is freed only on the relay's answer that it took no signed step for that payment; every doubt keeps it held.
+// wallet is freed only on saved proof. Every doubt keeps it held.
 import './helpers/lift-purchase-hold.mjs';
 import { transport } from './helpers/signed-transport-calls.mjs';
 import test from 'node:test';
@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs'), { toolRaw } = await import('./helpers/flows.mjs');
 const { verifiedOffer } = await import('./helpers/admitted-session.mjs'), { recordOf } = await import('./helpers/payment-close-world.mjs');
+const { postJson, readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 
 // Longer than the client's 30-second signature lease.
@@ -57,7 +58,17 @@ test('a payment the wallet stops at the fee read is released the same way', asyn
   }
 });
 
-test('once the relay took a signed step the wallet stays held', async (t) => {
+function assertClosedBeforeSigning(w, order) {
+  const { payloadHash, nonceFence } = w.coordinates(order);
+  assert.deepEqual(w.events(order, 'payment_close_checked'), [{ payloadHash, nonceFence }]);
+  assert.equal(w.events(order, 'cancelled').length, 1);
+  const grant = w.h.app.db.prepare(`SELECT expires_at, lease_hash, confirmed_hash,
+    EXISTS(SELECT 1 FROM relay_capabilities r WHERE r.capability_hash=g.capability_hash) AS live
+    FROM signed_relay_grants g WHERE operation_id=? AND kind='pay'`).get(order.id);
+  assert.deepEqual({ ...grant }, { expires_at: 0, lease_hash: null, confirmed_hash: null, live: 0 });
+}
+
+test('the relay records a close before signing or keeps the payment held', async (t) => {
   // The step the wallet stops after, whether the node's answer to it is lost, and what the payment left at the relay and the node.
   const stops = {
     'after bind': { last: 'bind', relayed: 1, sent: [0, 0] },
@@ -77,8 +88,12 @@ test('once the relay took a signed step the wallet stays held', async (t) => {
       const seen = w.seen();
       assert.deepEqual(seen, { dialogs: 1, signatures: last === 'bind' ? 0 : 1, relayed, confirms: Array(confirms).fill(hash), broadcasts: Array(broadcasts).fill(hash) });
       t.mock.timers.tick(PAST_LEASE_MS);
-      assert.deepEqual([(await w.report(a, 'user_rejected')).status, await w.cancel(a)], ['payment_uncertain', HELD]);
+      const closes = last === 'bind' && readsClaimedCreate(w.captured.serviceOptions.at(-1).protocol);
+      assert.equal((await w.report(a, 'user_rejected')).status, 'payment_uncertain');
       await assert.rejects(w.prepare('next'), unresolved(a));
+      assert.deepEqual(await w.cancel(a), closes ? FREED : HELD);
+      if (closes) assertClosedBeforeSigning(w, a);
+      else await assert.rejects(w.prepare('next'), unresolved(a));
       assert.equal(w.laneOf(a), 'signed');
       assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
       if (!lost) return;
@@ -156,16 +171,31 @@ test('the failed hash of an earlier payment frees nothing for a later payment wi
     // The signature lease ends, and the wallet's next request gives its node connection back.
     t.mock.timers.tick(PAST_LEASE_MS);
     assert.equal((await p.steps.bind()).status, 200);
-    return { w, a, p, failed, hash };
+    return { w, a, p, failed, hash, lost: options.lost };
   }
   // The failed hash is reported on the later payment, whose cancel then frees nothing.
-  async function assertHeld({ w, p, failed }) {
-    await w.reportHash(p, failed);
-    assert.equal((await w.recheck(p)).status, 'payment_uncertain');
-    assert.deepEqual(reportedOf(w, p), [failed, failed, 'failed', null]);
+  async function assertHeld({ w, p, failed, hash, lost }) {
+    const rejects = readsClaimedCreate(w.captured.serviceOptions.at(-1).protocol);
+    assert.equal((await w.reportHash(p, failed)).status, 'payment_uncertain');
+    if (rejects) {
+      assert.deepEqual(w.events(p, 'pointer_rejected'), [{ txHash: failed, reason: "the failed transaction is not shown to be this purchase's own payment" }]);
+      assert.deepEqual(reportedOf(w, p), [null, failed, undefined, null]);
+      if (lost) {
+        assert.equal((await w.recheck(p)).status, 'broadcast_reported');
+        assert.deepEqual(reportedOf(w, p), [hash, hash, undefined, null]);
+      } else {
+        const { status, body } = await postJson(w.h, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token });
+        assert.deepEqual([status, body.error], [409, 'payment_recovery_uncertain']);
+        assert.deepEqual(reportedOf(w, p), [null, failed, undefined, null]);
+      }
+    } else {
+      assert.equal((await w.recheck(p)).status, 'payment_uncertain');
+      assert.deepEqual(reportedOf(w, p), [failed, failed, 'failed', null]);
+    }
     const seen = w.seen();
-    for (const time of ['first', 'second']) assert.deepEqual(await cancelText(w, p), HELD_ANSWER, `the ${time} cancel`);
-    assert.deepEqual([w.status(p), w.laneOf(p), w.events(p, 'cancelled').length], ['payment_uncertain', 'signed', 0]);
+    const status = rejects && lost ? 'broadcast_reported' : 'payment_uncertain';
+    for (const time of ['first', 'second']) assert.deepEqual(await cancelText(w, p), { ...HELD_ANSWER, status }, `the ${time} cancel`);
+    assert.deepEqual([w.status(p), w.laneOf(p), w.events(p, 'cancelled').length], [status, 'signed', 0]);
     await assert.rejects(w.prepare('next'), unresolved(p));
     assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
   }
@@ -244,9 +274,16 @@ test('a cancel that the store refuses for want of proof is answered as a payment
   // The sentence for a payment that the client keeps open itself.
   const bound = await declinedPaymentWorld(t), signed = await bound.handedOut('first');
   await bound.pay(signed, { last: 'bind' });
-  const held = await cancelText(bound, signed);
-  assert.deepEqual([held.isError, held.status, held.cancelled], [false, 'payment_uncertain', false]);
-  assert.match(held.text, /^Not cancelled: .*<id> is read back only/);
+  const closes = readsClaimedCreate(bound.captured.serviceOptions.at(-1).protocol);
+  const answer = await cancelText(bound, signed);
+  if (closes) {
+    assert.deepEqual(answer, { isError: false, ...FREED, text: 'Cancelled <id>.' });
+    assertClosedBeforeSigning(bound, signed);
+  } else {
+    assert.deepEqual([answer.isError, answer.status, answer.cancelled], [false, 'payment_uncertain', false]);
+    assert.match(answer.text, /^Not cancelled: .*<id> is read back only/);
+  }
+  const held = closes ? HELD_ANSWER : answer;
 
   await t.test('a payment that the wallet source refused, with its number used by another transaction', async (t) => {
     const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), { clientJournal: journal, ops } = w.h.app.services;
@@ -310,6 +347,7 @@ test('one wallet\'s signature keeps no other buyer waiting for a cancel or a sta
     assert.deepEqual(await timed('cancel of a declined payment', () => declined.cancel(c)), FREED);
     assert.deepEqual(await timed('cancel of a sent payment', () => sent.cancel(b)), HELD);
     assert.equal(await timed('status', () => sent.readStatus(b)), 'payment_uncertain');
+    assert.deepEqual([sent.events(b, 'payment_uncertain').length, sent.events(b, 'cancelled').length], [1, 0]);
     // This recheck needs the connection. It gives up after its own time limit, and proves and records nothing.
     assert.equal((await sent.recheck(b)).status, 'broadcast_reported');
     const { reportedTxHash, verifiedAt, observation } = sent.coordinates(b);

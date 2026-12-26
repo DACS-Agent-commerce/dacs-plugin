@@ -101,6 +101,13 @@ test('each saved purchase is shown as saved and never as verified, on any node a
       assert.deepEqual([view.verified, view.labels.verification], [false, LABELS[address]], name);
       assert.ok([view, view.labels, view.outcome].every(Object.isFrozen), name);
       const projected = JSON.parse(JSON.stringify(view));
+      const help = {
+        awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.',
+        approved: 'You approved the payment. Check the saved purchase status before taking any further action.',
+        broadcast_reported: 'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.',
+        payment_uncertain: 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.',
+      };
+      if (Object.hasOwn(help, view.status)) projected.labels.status = help[view.status];
       if (name === 'renewal') projected.outcome.code = sellerData(projected.outcome.code);
       expectResult(await call('dacs_purchase_status', {purchaseId: id}), projected);
     }
@@ -322,7 +329,7 @@ test('any number of status reads leaves a held purchase held, with its debit and
   assert.deepEqual(heldView.outcome, {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null});
   assert.equal(heldView.next, 'none');
   assert.equal(heldView.verified, false);
-  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.');
+  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.');
   await read();
   assert.deepEqual(facts(), held);
 });

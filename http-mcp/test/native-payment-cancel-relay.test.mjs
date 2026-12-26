@@ -204,8 +204,10 @@ test('a recorded signature lease holds the payment through report, recheck and a
   await checkAndPrepare(app, payment, 'payment_uncertain', saved);
   const cancel = await world.cancelTool(order);
   assert.deepEqual([cancel.cancelled, cancel.status], [false, 'payment_uncertain']);
-  assert.equal(cancel.text, `Not cancelled: the wallet had already started sending this payment, so it may be on its way. ${order.id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`);
+  assert.equal(cancel.text, `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${order.id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`);
   await assertHeld(app, payment, 'payment_uncertain', saved);
+  assert.deepEqual(await world.cancelTool(order), cancel);
+  assert.deepEqual(world.events(order, 'cancelled'), []);
   await assert.rejects(world.prepare('next'), { code: 'unresolved_payment', details: { operationId: order.id, status: 'payment_uncertain' } });
   await assertHeld(app, payment, 'payment_uncertain', saved);
 });

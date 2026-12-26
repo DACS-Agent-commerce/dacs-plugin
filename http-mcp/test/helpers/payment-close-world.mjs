@@ -105,8 +105,8 @@ function requests({ wallet, now, lane }) {
 /** Another buyer's purchase in the same store, in its payment handoff with a pay grant of its own. Its relay requests are real. */
 export async function otherBuyer({ db, id = OTHER_ID, accountId = OTHER_ACCOUNT, wallet = createEphemeralWallet(), now, network, admission = null }) {
   const at = new Date(now()).toISOString(), payee = '0x' + '7'.repeat(64), amountOs = '3000000000';
-  seedPurchase(db, { operationId: id, accountId, wallet: wallet.address, handoffExpiresAt: now() + 60 * MINUTE });
-  const terms = { buyer: { accountId, wallet: wallet.address }, seller: { payee }, price: { amountOs }, network }, termsHash = contentHash(terms);
+  const approvalExpiresAt = seedPurchase(db, { operationId: id, accountId, wallet: wallet.address, handoffExpiresAt: now() + 60 * MINUTE });
+  const terms = { approvalExpiresAt, buyer: { accountId, wallet: wallet.address }, seller: { payee }, price: { amountOs }, network }, termsHash = contentHash(terms);
   const content = { type: 'native', from: wallet.address, to: payee, amount: amountOs, data: ['native', { nativeOperation: 'send', args: [payee, amountOs] }], nonce: 1, timestamp: now() };
   const payload = JSON.stringify({ content, signature: null, hash: '', status: '', blockNumber: null });
   const run = (sql, ...args) => db.prepare(sql).run(...args);

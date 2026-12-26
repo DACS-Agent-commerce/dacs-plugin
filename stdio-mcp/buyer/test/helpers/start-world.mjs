@@ -23,7 +23,7 @@ const { SpendLedger } = await import('../../dist/spend.js');
 const { createApprovalGuard } = await import('../../src/approval-guard.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const adapter = await import('../../src/buyer-adapter.mjs');
-const { createPurchaseJournal } = await import('../../src/journal.mjs');
+const { createPurchaseJournal, recordWalletJournalIdentity } = await import('../../src/journal.mjs');
 const { consumeApprovedSelection, createPageApproval } = await import('../../src/page.mjs');
 const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = await import('../../src/purchase-store.mjs');
 const { createReconciliation, createSettlementEvidence } = await import('../../src/reconcile.mjs');
@@ -184,6 +184,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
 
   const journal = createPurchaseJournal({ keystorePath }), keystoreRealPath = realpathSync(keystorePath);
   await journal.open();
+  await journal.withLock(owner => recordWalletJournalIdentity(journal, owner, durableJournal.journalId));
   opened = await journal.withLock(owner => openPurchaseStore({ owner, journal, keystoreRealPath, clock }));
   const chain = { network, pinnedIdentity: chainIdentity, networkIdentity: async () => ({ identity: chainIdentity, mode: 'public-chain-read' }), getAddressBalance: async () => 10n ** 20n,
     getAddressNonce: async () => node.nonce, getTransactionFees: async () => (1n + BigInt(node.networkFee) + BigInt(node.rpcFee)) * DEM };

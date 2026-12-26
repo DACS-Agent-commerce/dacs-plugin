@@ -128,7 +128,9 @@ const allowed = {
   // The child notes what the server loads without a wallet mode. The other preload answers one Directory search.
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},
-  'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
+  'test/buyer/handler-result.test.mjs': {replaces: 'the purchase tool factory used by the server',
+    names: ['../../src/server.mjs', './buyer-adapter.mjs'], preloads: []},
+  'test/helpers/no-mode-output.mjs': {replaces: 'nothing, records which modules load without a wallet mode', names: [], preloads: []},
   // It gives the shipped entry an observed module for seven of its own imports and counts permit entries in the pinned client module.
   'test/helpers/entry-observation/loader.mjs': {replaces: 'one line of the pinned client permit gate, to count entries, while observing the entry and step registration and holding the clock fixed during each wallet pass',
     names: ['../../../src/runtime.mjs', '../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
@@ -154,7 +156,7 @@ const allowed = {
   'test/buyer/listing-coverage.test.mjs': {replaces: 'node:test, to record the titles two files register',
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
   'test/buyer/purchase-gates.test.mjs': {replaces: "the client's RPC endpoint rule, for the network name check only",
-    names: ['/rpc-binding.mjs?rule', '@kynesyslabs/dacs-client/rpc-endpoint', 'data:text/javascript,*'], preloads: []},
+    names: ['../helpers/gate-endpoint.mjs', '/rpc-binding.mjs?rule', '@kynesyslabs/dacs-client/rpc-endpoint'], preloads: []},
   'test/helpers/keystore-sign-hook.mjs': {replaces: "one line of the installed client's signing gate, to count ordinary messages",
     names: ['./effect-boundary.mjs', './test-counts.mjs', '@kynesyslabs/dacs-client/node-wallet', 'module',
       'signature = await signer.sign(bytes, { signal });', 'utf8'], preloads: []},

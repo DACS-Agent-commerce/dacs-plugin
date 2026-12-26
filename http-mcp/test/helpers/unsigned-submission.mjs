@@ -4,7 +4,7 @@ import { OperationError } from '@kynesyslabs/dacs-client';
 export function rethrowUnsignedSubmission(error) {
   if (error instanceof OperationError && error.code === 'invalid_state' &&
       error.message === 'sign the Agreement first' && error.cause === undefined && error.details === undefined) {
-    throw new Error('invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
+    throw new Error('invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3', { cause: error });
   }
   throw error;
 }

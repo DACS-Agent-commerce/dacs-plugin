@@ -45,8 +45,8 @@ function feeReader(networkFeeOs) {
 
 /** Adds `wallet`'s linked account and its purchase 'purchase', whose Agreement is ready to sign. */
 export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'testnet', jobId = 'job-purchase' }) {
-  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt, linkId: 'link-challenge' });
-  const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId } };
+  const approvalExpiresAt = seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt, linkId: 'link-challenge' });
+  const terms = { approvalExpiresAt, buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId } };
   db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
   db.prepare('UPDATE wallets SET linked_at = ? WHERE address = ?').run(new Date(at).toISOString(), wallet.address);
@@ -192,7 +192,7 @@ export function installedBridge(world, held, id = 'purchase', journal = held.jou
 export function rethrowProtocolUnavailable(error) {
   if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' && error.cause === undefined && error.details === undefined &&
       error.message === 'source-bound DACS protocol purchases are not configured on this server; nothing was prepared') {
-    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
+    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.3', { cause: error });
   }
 }
 

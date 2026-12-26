@@ -485,27 +485,30 @@ async function pendingLane(t) {
   // Only A's request is held, so a request from B would go on and fail an assertion rather than wait.
   world.hooks.beforeWalletRequest = async () => { world.hooks.beforeWalletRequest = undefined; reached.release(); await held.promise; };
   const anchoredA = a.bridge.anchor(a.input).then((value) => ({ value }), (error) => ({ error }));
-  await reached.promise;
+  await Promise.race([reached.promise, anchoredA.then(({ value, error }) => {
+    if (error) throw error;
+    assert.fail(`the anchor ended before the wallet request: ${JSON.stringify(value)}`);
+  })]);
   return { world, a, b, anchoredA, release: () => held.release() };
 }
 
 test('a pending wallet request on one purchase fences another on the shared buyer lane through the session protocol', async (t) => {
   const { world, b, anchoredA, release } = await pendingLane(t);
-  assert.equal(world.counters.walletRequests, 1, "A's request is pending at the wallet");
-  const journal = world.h.app.services.clientJournal;
-  const before = JSON.stringify(await journal.entries());
-  await assert.rejects(b.bridge.anchor(b.input), { code: 'wallet-fenced' });
-  assert.equal(world.counters.walletRequests, 1, "B's wallet is never asked");
-  assert.equal(JSON.stringify(await journal.entries()), before, "A's retained intent is unchanged");
-  release();
-  await anchoredA;
+  try {
+    assert.equal(world.counters.walletRequests, 1, "A's request is pending at the wallet");
+    const journal = world.h.app.services.clientJournal;
+    const before = JSON.stringify(await journal.entries());
+    await assert.rejects(b.bridge.anchor(b.input), { code: 'wallet-fenced' });
+    assert.equal(world.counters.walletRequests, 1, "B's wallet is never asked");
+    assert.equal(JSON.stringify(await journal.entries()), before, "A's retained intent is unchanged");
+  } finally { release(); await anchoredA; }
 });
 
 test('readback on the first purchase keeps its retained intent and sends no second request', async (t) => {
   const { world, a, b, anchoredA, release } = await pendingLane(t);
-  await assert.rejects(b.bridge.anchor(b.input), { code: 'wallet-fenced' });
-  release();
-  await anchoredA;
+  try {
+    await assert.rejects(b.bridge.anchor(b.input), { code: 'wallet-fenced' });
+  } finally { release(); await anchoredA; }
   const journal = world.h.app.services.clientJournal;
   const retained = JSON.stringify(await journal.entries());
   assert.ok(retained.includes('dacs-test:a'), "A's intent is retained");

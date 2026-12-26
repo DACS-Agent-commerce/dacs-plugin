@@ -25,6 +25,14 @@ const OWNER_APPROVALS = [
       { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2', integrity: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w==' },
     ],
   },
+  {
+    hash: '88e134e90a7ac64bb2c68e68156c01e01fbb590ea812b20c67f2193b34a18fdb',
+    packages: [
+      { name: '@kynesyslabs/dacs', version: '0.1.0-alpha.3', integrity: 'sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q==' },
+      { name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.3', integrity: 'sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg==' },
+      { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.3', integrity: 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg==' },
+    ],
+  },
 ];
 const [REFUSED, UNVERIFIABLE] = [1, 2];
 const FLAGS = ['--approval-record', '--repo', '--candidate-dir'];

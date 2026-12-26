@@ -1,20 +1,20 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile, execFileSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, posix} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import ts from 'typescript';
 
 const candidates = [
-  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.2',
-    integrity: 'sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg=='},
-  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.2',
-    integrity: 'sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ=='},
-  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2',
-    integrity: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w=='},
+  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.3',
+    integrity: 'sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q=='},
+  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.3',
+    integrity: 'sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg=='},
+  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.3',
+    integrity: 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg=='},
 ];
 const buyer = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = relative => JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8'));
@@ -111,7 +111,13 @@ function packedBuyer(t) {
   assert.deepEqual(readJson('../../package.json').files.toSorted(), [...built, ...files]);
   assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), [...built, 'package.json', ...files]);
   const {dir} = unpackBuyer(t);
-  return source => execFileSync(process.execPath, ['--input-type=module', '-e', source], {cwd: dir, timeout: 30_000});
+  return mode => execFileSync(process.execPath, [consumer(dir), mode], {cwd: dir, timeout: 30_000});
+}
+
+function consumer(dir) {
+  const probe = join(dir, 'packed-consumer.mjs');
+  copyFileSync(new URL('../helpers/packed-consumer.mjs', import.meta.url), probe);
+  return probe;
 }
 
 test('every file of the packed buyer loads in its own process with only the installed dependencies', async t => {
@@ -124,11 +130,11 @@ test('every file of the packed buyer loads in its own process with only the inst
     .filter(name => !modules.includes(resolveIn(path, name))).map(name => path + ' -> ' + name));
 
   // The symlinks stay unresolved, so no package is found through the repository's own folders.
+  const probe = consumer(dir);
   const failed = [], queue = [...modules];
   async function load() {
     for (let path; (path = queue.shift());) {
-      const program = `await import(${JSON.stringify(pathToFileURL(join(dest, path)).href)})`;
-      await promisify(execFile)(process.execPath, ['--preserve-symlinks', '--input-type=module', '-e', program],
+      await promisify(execFile)(process.execPath, ['--preserve-symlinks', probe, 'load', join(dest, path)],
         {cwd: dir, env: {PATH: process.env.PATH, HOME: dir, TMPDIR: dir}, timeout: 60_000})
         .catch(error => failed.push(path + ': ' + (/^\w*Error\b.*$/m.exec(error.stderr)?.[0] ?? error.message)));
     }
@@ -191,35 +197,11 @@ test('no published module reaches the demo, the simulated seller, the simulated 
 });
 
 test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
-  packedBuyer(t)(`
-    import 'dacs-stdio-offline-buyer/src/activation.mjs';
-    import 'dacs-stdio-offline-buyer/src/guards.mjs';
-    import 'dacs-stdio-offline-buyer/src/fees.mjs';
-  `);
+  packedBuyer(t)('imports');
 });
 
 test("The packed buyer reserves both canonical stage keys without the parent package", t => {
-  packedBuyer(t)(`
-    import assert from 'node:assert/strict';
-    import {writeFileSync} from 'node:fs';
-    import {createPurchaseJournal} from 'dacs-stdio-offline-buyer/src/journal.mjs';
-    import {createReservationLane} from 'dacs-stdio-offline-buyer/src/reservation-lane.mjs';
-    writeFileSync('wallet', 'fixture');
-    const journal = createPurchaseJournal({keystorePath: 'wallet'});
-    await journal.open();
-    const records = [];
-    const ledger = {keyedAll: () => records, keyed: key => records.find(r => r.key === key), check() {}, checkDebitLock() {},
-      reserveKeyed(key, parts) {
-        const [purchaseId, stage] = JSON.parse(key);
-        const row = {key, parts, purchaseId, stage, revision: 0, moves: [], settlements: []};
-        records.push(row);
-        return row;
-      }};
-    const lane = createReservationLane({ledger, journal, clock: () => new Date(0)});
-    const purchaseId = 'purchase';
-    await journal.withLock(o => lane.reserveForPurchase(o, {purchaseId, priceOs: 1n, storageReserveOs: 2n}));
-    assert.deepEqual(records.map(r => r.key), ['anchor', 'payment'].map(stage => JSON.stringify([purchaseId, stage])));
-  `);
+  packedBuyer(t)('reserve');
 });
 
 test('the packed buyer holds the wallet, its seam, its lane and every source module they import', () => {

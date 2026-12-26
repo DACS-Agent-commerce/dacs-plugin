@@ -24,7 +24,7 @@ test('a seller refusal at begin accept or a declined anchor page ends Start, clo
   await each(t, {
     async 'a seller refusal'(t) {
       const run = await runStart(t, { before: refuseBegin });
-      assertUnsent(run, 'context_generated_at', { attempted: false });
+      assertUnsent(run, 'buyer_operation_refused', { attempted: false });
       assert.deepEqual([endsOf(run.world), Object.hasOwn(run.operation.state.protocol, 'walletAnchor')], [['service.cancel', 'guard.closeBinding', 'lane.releaseUnsentStart'], false]);
       const [[, closed]] = run.world.argsOf('guard.closeBinding'), [[, freed]] = run.world.argsOf('lane.releaseUnsentStart');
       assert.deepEqual([closed, freed], [{ purchaseId: run.id, approval: 1 }, { purchaseId: run.id, operationId: run.id, bindingClosedRevision: run.saved.approval1.closedRevision }]);
@@ -33,12 +33,12 @@ test('a seller refusal at begin accept or a declined anchor page ends Start, clo
       const run = await runStart(t, { before(world) { world.seller.refuse('begin', { ...REFUSAL, error: 'seller_not_ready' }); } });
       assert.ok(run.operation.state.protocol.sessionBegin.body.buyerProof.signature);
       assert.ok(run.world.history(run.id).includes('protocol_seller_session_refused'));
-      assertUnsent(run, 'seller_not_ready', { attempted: false });
+      assertUnsent(run, 'buyer_operation_refused', { attempted: false });
       assert.deepEqual(endsOf(run.world), ['service.cancel', 'guard.closeBinding', 'lane.releaseUnsentStart']);
     },
     async 'a seller refusal of a purchase whose anchor intent is saved as null'(t) {
       const run = await runStart(t, { before(world) { refuseBegin(world); world.on('service.cancel', run => { world.changeSaved(protocol => { protocol.walletAnchor = null; }); return run(); }); } });
-      assertUnsent(run, 'context_generated_at', { attempted: false });
+      assertUnsent(run, 'buyer_operation_refused', { attempted: false });
       assert.equal(run.operation.state.protocol.walletAnchor, null);
     },
     async 'a declined page'(t) {
@@ -386,9 +386,9 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
     },
     async 'a seller that answers with our words'() {
       const { view } = await runStart(t, { before(world) { world.seller.refuse('begin', { status: 409, error: CLOSED, message: ENDED }); } });
-      assert.deepEqual([view.outcome.code, view.outcome.transportInvoked, view.message], [CLOSED, true, ENDED]);
+      assert.deepEqual([view.outcome.code, view.outcome.transportInvoked, view.message], ['buyer_operation_refused', true, ENDED]);
       const { outcome, message } = await shown(view);
-      assert.deepEqual([isMarked(outcome.code), message], [true, ENDED], 'the code is the word of the seller, and the text is our own');
+      assert.deepEqual([outcome.code, message], ['buyer_operation_refused', ENDED]);
     },
   });
 });
@@ -510,7 +510,7 @@ test('an open Start whose first contact fails keeps both holds and offers nothin
       const run = await runStart(t, { before(world) {
         world.on('service.agreementBeginAccept', async () => { world.stop('kill'); throw answer('failed-bootstrap'); });
       } });
-      await assertOpenHold(run, { class: 'refused', code: 'seller_not_ready', retry: 'none', transportInvoked: true }, { stopped: true });
+      await assertOpenHold(run, { class: 'refused', code: 'buyer_operation_refused', retry: 'none', transportInvoked: true }, { stopped: true });
       assert.equal(run.world.count('service.cancel'), 0);
     },
     async 'ending the Start fails'(t) {
@@ -518,14 +518,14 @@ test('an open Start whose first contact fails keeps both holds and offers nothin
         world.on('service.agreementBeginAccept', async () => { throw answer('failed-bootstrap'); });
         world.on('service.cancel', async () => { throw coded('cancel_failed'); });
       } });
-      await assertOpenHold(run, { class: 'unknown', code: 'seller_not_ready', retry: 'none', transportInvoked: null },
+      await assertOpenHold(run, { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: null },
         { diagnostics: { ended: false, plan: 'none', reservation: 'cancel_failed' } });
       assert.equal(run.world.count('service.cancel'), 1);
     },
     async 'ended failed-bootstrap still answers explicit-new'(t) {
       const run = await runStart(t, { before(world) { world.on('service.agreementBeginAccept', async () => { throw answer('failed-bootstrap'); }); } });
-      assertUnsent(run, 'seller_not_ready', { attempted: false });
-      assert.deepEqual(run.view.outcome, { class: 'refused', code: 'seller_not_ready', retry: 'explicit-new', transportInvoked: true });
+      assertUnsent(run, 'buyer_operation_refused', { attempted: false });
+      assert.deepEqual(run.view.outcome, { class: 'refused', code: 'buyer_operation_refused', retry: 'explicit-new', transportInvoked: true });
     },
   });
 });

@@ -1,7 +1,7 @@
 // What the answers say about a Start that has not finished or that ended with nothing sent, word for word.
 
 /** The sentence about an amount that stays reserved. */
-const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+const KEPT = 'The reserved amount still counts toward a daily limit.';
 /** The sentence with the saved end of a purchase, given in milliseconds. */
 export const freeFrom = end => `From ${new Date(end).toISOString()} (UTC) on, it does not block a new purchase.`;
 /** The message of a Start whose order record was never claimed, while its amounts stay reserved. */
