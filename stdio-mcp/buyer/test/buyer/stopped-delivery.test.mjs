@@ -7,6 +7,7 @@ import { after, mock, test } from 'node:test';
 import { createPaymentWorld, holdTime, PAYMENTS, secondsUntil } from '../helpers/start-payment-world.mjs';
 
 const { HOST_STOPS, stoppedDelivery } = await import('../../src/purchase-store.mjs');
+const { PAYMENT_SELLER_ANSWER_MS } = await import('../../src/runtime.mjs');
 const world = await createPaymentWorld({ after, mock }), { node, seller } = world, stopFile = join(world.stateDir, 'STOP');
 const id = await world.pay(0, { mode: 'hidden', leaves: true });
 world.keep('open');
@@ -163,7 +164,8 @@ test('a seller that never answers holds the start up only as long as the one lim
   holdTime(t);
   const opening = world.start(), { seconds, answer } = await secondsUntil(t, world, opening.get());
   assert.equal(answer.code, null);
-  assert.ok(seconds <= 10, `${seconds} s`);
+  // One question to the seller, with the time that it has to answer, and three seconds for the rest of the start.
+  assert.ok(seconds <= PAYMENT_SELLER_ANSWER_MS / 1_000 + 3, `${seconds} s`);
   assert.deepEqual([(await answer.value.adapter.status(id)).outcome, seller.asked.length], [STOPPED, 1]);
   await secondsUntil(t, world, opening.close());
   assertPaidOnce(left);
