@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import './helpers/lift-purchase-hold.mjs';
 
@@ -50,7 +51,7 @@ test('a process killed after restart_delivery_started and before the seller answ
 
   // Put the purchase in seller-committed stage before payment settlement, and keep its handoff token.
   const { ops } = p.services(), { db } = p.w.h.app;
-  const { state } = ops.get(p.accountId, p.operationId);
+  const { state, terms } = ops.get(p.accountId, p.operationId);
   db.prepare('UPDATE operations SET state = ? WHERE id = ?')
     .run(JSON.stringify({ ...state, protocol: { ...state.protocol, stage: 'seller-committed' } }), p.operationId);
   const token = ops.handoffTokenFor(p.operationId);
@@ -98,7 +99,7 @@ test('a process killed after restart_delivery_started and before the seller answ
   child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
 
-  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const exited = once(child, 'exit', { signal: t.signal }).then(([code, signal]) => ({ code, signal }));
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), 15_000); timer.unref(); });
   const outcome = await Promise.race([
@@ -107,6 +108,7 @@ test('a process killed after restart_delivery_started and before the seller answ
     timeout,
   ]).finally(() => clearTimeout(timer));
   assert.equal(outcome, 'hit', `worker did not reach seller delivery (${outcome}): ${stderr}`);
+  assert.deepEqual(sellerRequests, [{ operationId: p.operationId, jobId: terms.protocol.jobId, txHash: p.signed.hash, stage: 'seller-committed' }]);
 
   // Kill the child immediately before the seller answers.
   child.kill('SIGKILL');

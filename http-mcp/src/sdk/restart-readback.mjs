@@ -180,7 +180,10 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (!verifiedAt && !hasJournalCopy && !savedCopy) return 'no_signed_copy';
     // The client's settlement would also close another open payment of this wallet; both stay held instead.
     if (!verifiedAt && coordinates.unresolvedForSender(wallet, operationId, UNVERIFIED).length > 0) return 'another_payment_open';
-    if (bindingChanged && (stopMet(operationId) || !await chainProven(operationId, signal))) return 'chain_unproven';
+    if (bindingChanged) {
+      if (stopMet(operationId)) return 'readback_only';
+      if (!await chainProven(operationId, signal)) return 'chain_unproven';
+    }
     const reader = readerOf(signal, { operationId, wallet, allowUnretained: Boolean(!verifiedAt && !hasJournalCopy && savedCopy) });
     const request = { accountId, operationId, txHash, attachOnly: true }, copy = copyOf(db, operationId);
     // The copy hands out no link, so its secret is a placeholder.

@@ -114,6 +114,6 @@ test('a brief stop before the network check counts once and starts another pass'
     close: async () => { await check.close(); closed = true; } });
   t.after(end);
   await until(() => closed);
-  assert.deepEqual([outcomes, check.stopsMet(), proofs], [['chain_unproven', 'verified'], 1, 1]);
+  assert.deepEqual([outcomes, check.stopsMet(), proofs], [['readback_only', 'verified'], 1, 1]);
   assert.deepEqual(delivered, [p.operationId]);
 });
