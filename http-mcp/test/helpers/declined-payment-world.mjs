@@ -11,6 +11,7 @@ import { transaction } from '../../src/store/database.mjs';
 import { admittedSessionWorld } from './admitted-session.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 import { tokenFrom, toolRaw } from './flows.mjs';
+import { saveSessionEnd } from './session-end.mjs';
 import { buyerRequests, createRequest, fee, finish, lane, signedNode } from './signed-relay-world.mjs';
 import { postJson } from './switch-on-world.mjs';
 
@@ -107,6 +108,7 @@ export async function declinedPaymentWorld(t, { beside = null, settings = {}, ap
     const nonceFence = nonceOf(node, address), expectedNonce = nonceFence + 1;
     const payload = buildNativeTransferPayload({ from: address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: h.config.demAmountEncoding });
     const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address, accountId, binding: { operation: id } }), signature = wallet.signHex(message);
+    saveSessionEnd(db, id);
     const proof = portal().signedAdmission?.preparePaymentGrant({ operationId: id });
     const relay = transaction(db, () => {
       challenges.verifyAndConsume({ challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { operation: id }, signature, consumedBy: id });

@@ -70,23 +70,32 @@ the legacy gate.
     node scripts/check-embedded-wallet-package.mjs [--candidate-manifest FILE] [--keep] \
       [--overall-timeout-ms N]
 
+For a local install check, export `DACS_SDK_CANDIDATE_DIR` as described in
+[CI.md](CI.md#install-checks-from-the-sdk-candidate). The optional
+`--candidate-manifest` compares source asset sizes and digests before packing.
+It supplies no install archives.
+
 1. Runs `npm pack --ignore-scripts` into a new task directory. Records the tarball
    SHA-256 and confirms npm's reported sha512 integrity matches the file.
 2. Reads the tarball itself (gzip + tar, header checksums verified). The
    embedded-wallet file set and bytes must equal the source, including every
    declared runtime chunk. The packed runtime graph must satisfy the contract
    above, and none of the excluded files above may ship.
-3. Installs the tarball into a new project with lifecycle scripts off, TLS
-   verification on, two fresh empty npm configs and a fresh cache. `HOME` is not
-   changed. Confirms the installed package's lockfile integrity is this tarball,
-   that the installed files and bytes equal the tarball, and that the installed
-   runtime graph is closed.
-4. Starts the **installed** bin on `127.0.0.1` with fresh cookie keys, a fresh data
-   directory and no directory, RPC or external-issuer configuration. It then checks:
+3. Installs the tarball offline into a new project with lifecycle scripts off, TLS
+   verification on, two empty npm configs and a cache seeded from the candidate and
+   the locked production archives. It leaves `HOME` unchanged. It verifies the
+   installed package's lockfile integrity against the tarball, compares the
+   installed files with the tarball and checks the installed runtime graph.
+4. Starts the **installed** bin on `127.0.0.1` with purchases off, a fresh cookie
+   key and a private data directory. It leaves the directory service, RPC and
+   external issuer unconfigured and checks the following results.
    - `/health` reports `directory`, `chain` and `externalIssuer` all `configured: false`.
-   - MCP initialize and `tools/list` over Streamable HTTP return exactly the 14 named tools.
-   - Every asset above, and every declared runtime chunk (eager and lazy), returns
-     200 with the exact MIME, `nosniff` and a SHA-256 equal to the packed artifact.
+   - MCP initialization succeeds and `tools/list` matches `EXPECTED_TOOLS` exactly.
+   - The plugin version matches the installed package. The reported SDK entry and
+     the digest of all installed SDK lock entries match the candidate.
+   - The server returns 200 for every disabled portal asset and every declared
+     runtime chunk (eager and lazy), with the exact MIME, `nosniff` and a SHA-256
+     equal to the packed artifact.
    - The downloaded runtime graph satisfies the contract above. Undeclared extra
      files cannot be listed over HTTP; the tarball and installed listings cover them.
 5. Sends SIGTERM and requires exit 0 within 15 s. Checks that the cookie key never
@@ -140,7 +149,9 @@ The script:
 - requires the `--package-root` source to have every wallet asset and a closed
   runtime graph;
 - runs the same health, MCP, asset and downloaded-graph checks as the package
-  check, comparing bytes with that source;
+  check against a private snapshot made before the first request. The report lists
+  each disabled asset's packed path, byte count and SHA-256 from the snapshot.
+  The checker removes the snapshot when the run ends;
 - labels each result `[cold-start]`, or `[restart]` when `--restart-cycle` is given.
   The two phases are separate runs and reports. A restart pass shows that the same
   image restarts on its existing volume. It is not a clean-install or persistence-of-user-data claim.
@@ -190,6 +201,17 @@ imports, an undeclared local import, declared edges that differ from the bytes,
 an unreachable declared file, identity pins and a missing or unreadable
 manifest. It also checks the real shipped graph. These are source-aware
 functional tests, not a security review.
+
+## Installed and served assets
+
+`test/served-assets-installed.test.mjs` and
+`test/served-assets-binding-installed.test.mjs` each require the complete
+candidate directory. Each file packs and installs once and checks separate
+copies against the same frozen tarball. The installed asset test also starts
+the testnet profile with a reserved `.invalid` RPC origin. It checks health,
+the refused startup binding, the wallet profile and the served intent graph.
+The expected hook output comes from the frozen package's own hook definitions
+and portal files. This additional start runs only in the test.
 
 ## Scope of the evidence
 

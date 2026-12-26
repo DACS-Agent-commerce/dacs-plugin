@@ -37,7 +37,7 @@ test('after a start under the stop file with another node address the click ends
   const { p, h, moved, stop, click, paused, refused, assertHeld } = await movedWorld(t);
   stop.put();
   moved.move();
-  assert.equal(await p.restart(), 'chain_unproven', 'under the stop the node is not asked for its chain');
+  assert.equal(await p.restart(), 'readback_only', 'under the stop the node is not asked for its chain');
   assert.ok(moved.origins.includes(OTHER_ORIGIN), 'the server reads the node at its new address');
   assert.deepEqual([(await p.state()).status, paused()], ['broadcast_reported', true]);
   await refused('writes_stopped');

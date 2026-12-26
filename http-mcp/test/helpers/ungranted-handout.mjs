@@ -9,6 +9,7 @@ import { PURPOSES } from '../../src/wallet/challenges.mjs';
 import { transaction } from '../../src/store/database.mjs';
 import { tokenFrom, toolRaw } from './flows.mjs';
 import { portalHarness } from './portal-auto-harness.mjs';
+import { saveSessionEnd } from './session-end.mjs';
 import { postJson } from './switch-on-world.mjs';
 
 const { buildNativeTransferPayload } = await import(new URL('./dacs/wallet-transactions.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
@@ -36,6 +37,7 @@ export async function handOutWithoutGrant(w, key, { status = 'payment_handoff' }
   });
   const { challengeId, message } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address, accountId, binding: { operation: id } });
   const signature = wallet.signHex(message);
+  saveSessionEnd(db, id);
   transaction(db, () => {
     challenges.verifyAndConsume({ challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { operation: id }, signature, consumedBy: id });
     db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, address, termsHash, signature, new Date().toISOString());

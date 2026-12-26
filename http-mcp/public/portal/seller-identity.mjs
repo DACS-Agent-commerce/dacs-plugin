@@ -1,6 +1,8 @@
+import { sellerTextLine } from './seller-text.mjs';
+
 /** Shows the identities a seller linked. Their names and URLs are the seller's own text, so they are never links. */
 export function sellerIdentityPanel(identity, el) {
-  const named = (name, url) => [el('span', {}, name), ' · ', el('span', {}, url)];
+  const named = (name, url) => [el('span', {}, sellerTextLine(name)), ' · ', el('span', {}, sellerTextLine(url))];
   if (!identity) return null;
   const rows = [];
   if (identity.status === 'observed' && identity.identities) {

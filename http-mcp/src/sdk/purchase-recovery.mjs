@@ -23,7 +23,7 @@ const text = value => typeof value === 'string' && value.length > 0;
 export function validRecoveryId(id) { return text(id) && id.length <= MAX_OPERATION_ID; }
 const operationOf = row => ({ status: row.status, terms: JSON.parse(row.terms), state: JSON.parse(row.state) });
 /** Returns the refusal of a purchase without a recovery row. Only `prepare` writes a row, so such a purchase is older than that. */
-export const rowMissing = () => new OperationError('recovery_held', earlierVersionText({ held: purchasePathHeld() }), { cause: 'recovery_row_missing' });
+export const rowMissing = () => new OperationError('recovery_held', earlierVersionText({ held: purchasePathHeld(), canDecline: false }), { cause: 'recovery_row_missing' });
 
 /** Returns a digest stable across connections. Invalid binding fields fail canonicalization. */
 export function bindingDigestOf({ profile, recordDigest, local: { endpoint, transportAuthority } }) {

@@ -9,7 +9,8 @@ import { renderShowcaseProgress, showcaseProgressHtml } from '../../public/porta
 // a changed template gets a new URI (hosts cache by URI), and every referring
 // tool imports the constant below so all consumers stay consistent.
 import { PURCHASED_REPORT_SCRIPT, PURCHASED_REPORT_STYLE, renderPurchasedReport, reportFromResult } from '../../public/portal/purchased-report.mjs';
-import { ACCOUNT_PRICE_PROSE } from './seller-content.mjs';
+import { sellerTextLine } from '../../public/portal/seller-text.mjs';
+import { ACCOUNT_PRICE_PROSE, SELLER_DATA_MAX } from './seller-content.mjs';
 
 const PROTOCOL_VERSION = '2026-01-26';
 // v2: listing text fields arrive as seller-data envelopes ({label, text}); the
@@ -20,6 +21,8 @@ const PROTOCOL_VERSION = '2026-01-26';
 export const LISTINGS_RESOURCE_URI = 'ui://dacs/listings-v3.html';
 // v6: GitHub repository names and URLs are decoded from their seller-data envelopes and shown as text, not as links.
 export const SIGNALS_LISTINGS_RESOURCE_URI = 'ui://dacs/listings-v6.html';
+// v7: both listing tools label seller text and mark previews, with optional identity signals.
+export const CURRENT_LISTINGS_RESOURCE_URI = 'ui://dacs/listings-v7.html';
 // v2: a result with an agentId renders as an onboarding card. No current tool
 // answers one.
 // v5: an over-long price renders as plain prose on the purchase and account
@@ -87,6 +90,57 @@ function render(d){const el=document.getElementById('app');if(!d){el.textContent
 const listing = listings();
 export const LISTINGS_RENDER = SELLER_IDENTITY_RENDER + functions(listing.sd, listing.render);
 
+// Keep the cached v3 and v6 templates above byte-for-byte readable.
+function sellerListings(document, sd) {
+  function render(d) {
+    const el = document.getElementById('app');
+    if (!d) { el.textContent='No data.'; return; }
+    function line(value) {
+      const raw = sd(value) ?? '';
+      // Identity entries and the detail price can also arrive as plain strings.
+      if (typeof raw === 'string' && raw.length > SELLER_DATA_MAX) {
+        let end = 0;
+        for (let n = 0; n < SELLER_DATA_MAX && end < raw.length; n++) end += raw.codePointAt(end) > 0xffff ? 2 : 1;
+        if (end < raw.length) return sellerTextLine(raw.slice(0, end)) + '…';
+      }
+      return sellerTextLine(raw) + (value?.truncated ? '…' : '');
+    }
+    const field = (value, fallback = '') => '<bdi>' + esc(line(value) || fallback) + '</bdi>';
+    function identity(i) {
+      if (!i) return '';
+      const signals = s => !s ? '' : ' <span>' + esc(s.label) + '</span> ' + (s.stars?.top || []).map(r =>
+        field(r.name) + ' · ' + field(r.url) + ': ' + esc(r.stars) + ' stars' + (r.archived ? ' (archived)' : '')).join('; ');
+      const entries = i.identities ? Object.entries(i.identities).map(([kind, items]) => '<div>' + esc(kind) + ': ' +
+        (items.map(e => field(e.value) + ' · ' + field(e.url) + (e.punycode ? ' (punycode / IDNA A-label)' : '') + signals(e.signals)).join('; ') || 'None observed') + '</div>').join('') +
+        '<div>' + esc(i.otherAssociations) + ' other associations not displayed; ' + esc(i.unrecognizedEntries) + ' unrecognized entries omitted.</div>' : '';
+      const evidence = i.evidence;
+      return '<div class="muted"><b>Identities of the directory-asserted seller claim</b><div>' + esc(i.label) + '</div>' + entries +
+        '<div>' + esc(evidence.mode) + '; configured network ' + esc(evidence.network) + '; RPC ' + esc(evidence.rpcOrigin) + '; server-local observation ' + esc(evidence.observedAt) +
+        '</div><div>' + esc(evidence.note) + '</div><div>' + esc(evidence.readLimits.authority) + '</div></div>';
+    }
+    if (Array.isArray(d.results)) {
+      el.innerHTML='<p class="muted">Directory hints from ' + esc(d.directoryOrigin) + ' (' + esc(d.evidenceMode) + '). Not yet verified.</p>' +
+        '<table><tr><th>Service</th><th>Seller</th><th>Price hint</th></tr>' + d.results.map(r =>
+          '<tr><td>Seller-provided title: <b>' + field(r.title) + '</b><div class="muted">' + esc(r.listingId) + ' v' + esc(r.version) +
+          (r.category ? ' · Seller-provided category: ' + field(r.category) : '') + '</div></td><td>' +
+          (!line(r.sellerName) ? '' : '<p>Seller-provided name (not verified): ' + field(r.sellerName) + '</p>') +
+          '<div class="muted"><code>' + esc(r.sellerIdentity ? r.seller : r.seller.slice(0, 28)) + (r.sellerIdentity ? '' : '…') + '</code></div>' +
+          identity(r.sellerIdentity) + '</td><td>Seller-provided price hint: ' + field(r.priceHint, '?') + ' ' + field(r.currency) + '</td></tr>').join('') + '</table>';
+      return;
+    }
+    const title = line(d.title);
+    el.innerHTML='<div class="card"><div class="row"><b>' + (title ? 'Seller-provided title: <bdi>' + esc(title) + '</bdi>' : esc(d.listingId)) +
+      '</b><span class="' + (d.transactable ? 'ok' : 'bad') + '">' + (d.transactable ? 'Verified' : 'Not transactable') + '</span></div>' +
+      (d.price ? '<div>Seller-provided price: ' + field(d.price.amount) + ' DEM</div>' : '') +
+      (d.description ? '<div class="muted">Seller-provided description: ' + field(d.description) + '</div>' : '') + '</div>' +
+      '<div class="card">' + (d.checks || []).map(c => '<div class="' + (c.ok ? 'ok' : 'bad') + '">' + (c.ok ? '✓' : '✗') + ' ' + esc(c.name) +
+        (c.detail ? ' <span class="muted">' + esc(c.detail) + '</span>' : '') + '</div>').join('') +
+      '<div class="muted">Evidence mode: ' + esc(d.evidence?.chainMode) + '</div></div>';
+  }
+  return render;
+}
+const currentListingsRender = `const SELLER_DATA_MAX=${SELLER_DATA_MAX};` + functions(sellerTextLine, listing.sd, sellerListings());
+
 // Classification order: a result with an agentId (no current tool answers one)
 // before purchase operations (operationId) before account. Chain verification is shown only when the
 // result explicitly says onChainVerified: true; absence means not verified.
@@ -135,6 +189,8 @@ export const UI_RESOURCES = [
   },
 ];
 
+UI_RESOURCES.push({ ...UI_RESOURCES[0], uri: CURRENT_LISTINGS_RESOURCE_URI, render: currentListingsRender });
+
 // The App renders the report from structuredContent alone, the same labelled
 // copy the model gets (purchased-report.mjs reportFromResult); no tool result
 // carries it in _meta. The status App also renders account, agent and refused
@@ -151,7 +207,7 @@ function render(d){const el=document.getElementById('app');
 }
 const report = reportView();
 const REPORT_STATUS_RENDER = PURCHASED_REPORT_SCRIPT + STATUS_RENDER.replace('function render(d)', 'function renderStatus(d)') + functions(report.toolErrorCode, report.render);
-const REPORT_UI_RESOURCES = [UI_RESOURCES[0], { ...UI_RESOURCES[1], uri: REPORT_STATUS_RESOURCE_URI, render: REPORT_STATUS_RENDER, reportView: true }];
+const REPORT_UI_RESOURCES = [UI_RESOURCES[0], { ...UI_RESOURCES[1], uri: REPORT_STATUS_RESOURCE_URI, render: REPORT_STATUS_RENDER, reportView: true }, UI_RESOURCES[2]];
 
 const REPORT_BRIDGE = BRIDGE
   .replace('render(m.params?.structuredContent??null)', 'render(m.params?.isError?{toolFailed:true,code:toolErrorCode(m.params)}:m.params?.structuredContent??null)');
@@ -187,7 +243,7 @@ export const SHOWCASE_UI_RESOURCES = UI_RESOURCES.map((resource) => resource.uri
 
 // The views the three view switches select. The ledger and the report view each
 // replace the status view, so the pair is refused here as by loadConfig and
-// createApp; the signals listings view composes over either. All off: UI_RESOURCES.
+// createApp; the cached signals view stays available with either. All off: UI_RESOURCES.
 export function uiResources({ ledger = false, reportView = false, signalsOn = false } = {}) {
   if (ledger && reportView) throw new TypeError('the showcase report view and the showcase ledger cannot be enabled together');
   const base = ledger ? SHOWCASE_UI_RESOURCES : reportView ? REPORT_UI_RESOURCES : UI_RESOURCES;
@@ -199,6 +255,7 @@ export function uiResources({ ledger = false, reportView = false, signalsOn = fa
 /** Render a tool result into a supplied document using the functions embedded in its resource. */
 export function renderToolResult(document, uri, result) {
   const data = result?.structuredContent ?? null;
+  if (uri === CURRENT_LISTINGS_RESOURCE_URI) return sellerListings(document, listing.sd)(data);
   if (uri === LISTINGS_RESOURCE_URI || uri === SIGNALS_LISTINGS_RESOURCE_URI) {
     return listings(document, uri === LISTINGS_RESOURCE_URI ? legacyIdentity : sellerIdentityHtml).render(data);
   }

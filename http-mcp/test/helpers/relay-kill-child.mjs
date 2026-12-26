@@ -40,7 +40,7 @@ const binding = await bindTp1Profile({ record: TP1_APPROVED_IDENTITY_RECORD, loc
 const feeCeilingOs = client.PAID_WRITE_FEE_CEILING_OS, stopped = () => false;
 const { nativeTransport } = await client.createKeylessSignedRelayTransport({ admission: { binding, currentLocal: owner.currentLocal }, owner, journal, stopped, feeCeilingOs });
 const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery: { effectAuthority: () => ({ ok: false }), events: () => [] }, signedLane: createSignedLaneReader({ db }),
-  registeredNativeTransport: nativeTransport, currentBinding: () => ({ current: true, binding }), stopped, clientNamespace: client, feeCeilingOs, now });
+  registeredNativeTransport: nativeTransport, journalOf: () => journal, currentBinding: () => ({ current: true, binding }), stopped, clientNamespace: client, feeCeilingOs, now });
 const endAt = (point) => {
   if (stop !== point) return;
   writeSync(1, `${point}\n`);

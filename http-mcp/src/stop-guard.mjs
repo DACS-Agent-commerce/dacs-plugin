@@ -59,16 +59,17 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   let lastAsked = -Infinity;
   const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
-  const getRow = db.prepare('SELECT observed_at, cause FROM stop_suspensions WHERE operation_id = ?');
-  // A stop met while a row exists renews its time and cause, so that a click of another server process that began before it
-  // leaves it. The row keeps the route where the pause began. A refused click renews none.
-  const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
-    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO UPDATE SET observed_at = excluded.observed_at, cause = excluded.cause
+  // Give each observation its own SQLite rowid, also after a deletion within the same clock tick.
+  // Read all 64 bits as text. A renewal keeps the route where the pause began.
+  const getRow = db.prepare('SELECT CAST(rowid AS TEXT) AS saved_id, observed_at, cause, route FROM stop_suspensions WHERE operation_id = ?');
+  const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route, rowid)
+    VALUES (?, ?, ?, ?, random()) ON CONFLICT(operation_id) DO UPDATE SET observed_at = excluded.observed_at, cause = excluded.cause,
+      rowid = CASE WHEN operation_id = '*' THEN rowid ELSE excluded.rowid END
     WHERE excluded.cause <> 'resume_refused'`);
   // A suspension that is still saved and is only seen again is no new stop: it saves a pause where none is, and renews none.
-  const insertMissingRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
-    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
-  const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
+  const insertMissingRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route, rowid)
+    VALUES (?, ?, ?, ?, random()) ON CONFLICT(operation_id) DO NOTHING`);
+  const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND rowid = ? AND observed_at = ? AND cause = ? AND route = ?');
   const deleteGeneralRow = db.prepare("DELETE FROM stop_suspensions WHERE operation_id = '*'");
   // The saved pauses without those of purchases that are finished: closed, or paid with every protocol step done and the buyer's copy
   // read back. A purchase whose saved text cannot be read is not finished.
@@ -130,7 +131,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   // In this server that row does not count, so the page's polls join the work; a row that was renewed or noted since does.
   function isSuspended(operationId) {
     const row = operationId ? getRow.get(operationId) : null, click = working.get(operationId);
-    return Boolean(row) && !(click && click.row.observed_at === row.observed_at && click.row.cause === row.cause && click.pauses === pausesSeen(operationId));
+    return Boolean(row) && !(click && click.row.saved_id === row.saved_id && click.row.observed_at === row.observed_at && click.row.cause === row.cause && click.row.route === row.route && click.pauses === pausesSeen(operationId));
   }
   function checkEffect({ operationId, route = 'unknown', automatic = false }) {
     if (stoppedNow()) throw new WritesStopped('writes_stopped', { operationId, route });
@@ -160,8 +161,8 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       ended() { if (working.get(operationId) === click) working.delete(operationId); },
       taken() {
         if (overtaken()) return;
-        // Only the row that this click read: one that another server process renewed has another time or cause.
-        deleteExactRow.run(operationId, row.observed_at, row.cause);
+        // Match every saved field of the row read at the click.
+        deleteExactRow.run(operationId, row.saved_id, row.observed_at, row.cause, row.route);
       },
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });

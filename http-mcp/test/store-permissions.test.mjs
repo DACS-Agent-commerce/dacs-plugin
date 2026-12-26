@@ -175,7 +175,7 @@ for (const entry of ['directory', 'state.sqlite', 'state.sqlite-wal', 'state.sql
     mockFs(t, 'lstatSync', stat);
     const message = entry === 'directory'
       ? `The database directory belongs to another user. ${separate}`
-      : 'The state database or a side file belongs to another user. Start as its owner. Existing files are set to mode 0600.';
+      : 'The state database or a side file belongs to another user. Start as its owner. The server will then set existing files to mode 0600.';
     if (entry === 'directory') {
       assert.throws(() => checkStoreDirectories({ dataDir: dir, databasePath: path }), {
         code: 'state_database_permissions',
@@ -221,6 +221,15 @@ for (const rights of [0o700, 0o755]) {
     assert.equal(mode(dir), rights);
   });
 }
+
+test('a linked data directory with mode 0755 gives one warning for its database directory', t => {
+  const root = folder(t), dir = join(root, 'data'), link = join(root, 'link');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  fs.chmodSync(dir, 0o755);
+  fs.symlinkSync(dir, link, 'dir');
+  assert.equal(checkStoreDirectories({ dataDir: link, databasePath: join(dir, 'state.sqlite') }), warning);
+  assert.equal(mode(dir), 0o755);
+});
 
 test('the data directory is checked before creating a database at a separate path', async t => {
   const dir = folder(t), other = folder(t);

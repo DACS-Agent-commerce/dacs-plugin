@@ -95,8 +95,9 @@ export function buyerRequests({ wallet, clock, origin: target, publicOrigin, sen
 
 /** Opens the world for a new buyer wallet or the given one, its router without signed options if `signed` is false; `restart()` reopens it all over the same files. `post(path,
  * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag, how often the router
- * `asked` for it, the verdict and `account`, the account each request is signed in as. With `stopFile` the stop is the stop file in `dir` in place of that flag. */
-export async function signedWorld(t, { signed = true, wallet, stopFile = false } = {}) {
+ * `asked` for it, the verdict and `account`, the account each request is signed in as. With `stopFile` the stop is the stop file in `dir` in place of that flag.
+ * `journalLimits` are the limits its wallet journal is opened with, and `journalOf` replaces what gives the admission that journal. */
+export async function signedWorld(t, { signed = true, wallet, stopFile = false, journalLimits = {}, journalOf } = {}) {
   // The relay checks RPC authentication against the wall clock, so the test clock starts there and moves only by hand.
   const dir = mkdtempSync(join(tmpdir(), 'signed-relay-')), clock = testClock(Date.now()), node = signedNode(), logger = recordingLogger();
   const state = { stopped: false, asked: 0, verdict: null, account: 'acct-relay', opened: [], headers: [] };
@@ -114,14 +115,14 @@ export async function signedWorld(t, { signed = true, wallet, stopFile = false }
     const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'signed-relay-test', fetchImpl: node.fetch }), local = owner.currentLocal();
     const binding = await bindTp1Profile({ record: TP1_APPROVED_IDENTITY_RECORD, local,
       readAuthority: async () => ({ local, chainIdentity: CHAIN, provenance: 'signed-relay-test', sessionId: null, participants: [] }) });
-    const journal = openDurableWalletJournal({ path: join(dir, 'journal.sqlite'), mode: seed ? 'create' : 'open' }), admitted = { binding, currentLocal: owner.currentLocal };
+    const journal = openDurableWalletJournal({ path: join(dir, 'journal.sqlite'), mode: seed ? 'create' : 'open', ...journalLimits }), admitted = { binding, currentLocal: owner.currentLocal };
     const { nativeTransport } = await clientNamespace.createKeylessSignedRelayTransport({ admission: admitted, owner, journal, stopped, feeCeilingOs: CEILING });
     const bound = () => {
       try { if (owner.currentLocal() === local) return { current: true, binding }; } catch { /* The connection has closed. */ }
       return { current: false, code: 'tp1_local_binding_changed' };
     };
     const admission = createSignedRelayAdmission({ db: delivery.db, relayAccess: delivery.relayAccess, accounts: delivery.accounts, delivery: delivery.delivery,
-      signedLane, registeredNativeTransport: nativeTransport, currentBinding: () => state.verdict ?? bound(), stopped, clientNamespace, feeCeilingOs: CEILING, now: clock.now });
+      signedLane, registeredNativeTransport: nativeTransport, currentBinding: () => state.verdict ?? bound(), stopped, clientNamespace, feeCeilingOs: CEILING, journalOf: journalOf ?? (() => journal), now: clock.now });
     // Passive readback only, checked as the mounted resolver does: the retained association before the read and after it.
     async function nativeTransportFor({ operationId, wallet: address }, request) {
       if (request.phase !== 'readback') throw new RelayAccessError();
@@ -135,6 +136,7 @@ export async function signedWorld(t, { signed = true, wallet, stopFile = false }
     const server = http.createServer(express().use(createWalletRpcRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, logger, relayAccess: delivery.relayAccess,
       requestAccount: async () => state.account, operations: delivery.ops, accounts: delivery.accounts, nativeProfile: {}, nativeTransportFor, signedAdmission: signed ? admission : null, signedTransport: signed ? nativeTransport : null,
       stoppedNow: () => { state.asked += 1; return stopped(); } })));
+    server.keepAliveTimeout = 0;
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     state.opened.push(() => owner.close(), () => delivery.close(), () => journal.close(), () => nativeTransport.close(),
       () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -150,7 +152,9 @@ export async function signedWorld(t, { signed = true, wallet, stopFile = false }
 export function approvePayment(w, { nonce = 2 } = {}) {
   const address = w.wallet.address, at = new Date(START).toISOString(), terms = { ...w.load().terms, network: NETWORK, seller: { payee: PAYEE }, price: { amountOs: AMOUNT_OS } };
   const payload = JSON.stringify({ content: paymentContent(address, { nonce, unsigned: true }), signature: null, hash: '', status: '', blockNumber: null });
-  w.db.prepare("UPDATE operations SET status='payment_handoff', terms=? WHERE id='purchase'").run(canonicalize(terms));
+  const handoffEnd = Date.parse(w.db.prepare("SELECT handoff_expires_at FROM operations WHERE id='purchase'").get().handoff_expires_at);
+  const state = { protocol: { ...w.load().state?.protocol, sessionCommandCapability: { expiresAt: handoffEnd } } };
+  w.db.prepare("UPDATE operations SET status='payment_handoff', terms=?, state=? WHERE id='purchase'").run(canonicalize(terms), JSON.stringify(state));
   w.db.prepare("INSERT INTO challenges VALUES ('approve','nonce','approve',null,'{}','approval',?,?,null,null)").run(at, new Date(START + 600000).toISOString());
   w.db.prepare("INSERT INTO approvals VALUES ('approval','purchase','approve',?,'terms','fixture',?)").run(address, at);
   w.db.prepare(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
@@ -284,7 +288,7 @@ export async function routes(t, s, { admission = s.w.admission, payload = { tran
   const w = s.w, config = { publicOrigin: PUBLIC_ORIGIN };
   w.purchases.prepareHandoff = async () => ({ operation: w.load(), payload });
   const server = http.createServer(express().use(createAgreementCreateRouter({ ...w, signedAdmission: admission, config, now: w.clock.now }))
-    .use(createPortalRouter({ config, db: w.db, purchases: w.purchases, logger: recordingLogger(), relayAccess: w.relayAccess, createDelivery: w.delivery,
+    .use(createPortalRouter({ config, db: w.db, purchases: w.purchases, logger: recordingLogger(), relayAccess: w.relayAccess, createDelivery: w.delivery, journal: w.journal,
       requestAccount: async () => s.state.account, operations: w.ops, accounts: w.accounts,
       timeline: { record() {} }, nativeTransportFor: async () => { throw new RelayAccessError(); }, nativeProfile: {}, signedAdmission: admission, signedTransport: w.nativeTransport })));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

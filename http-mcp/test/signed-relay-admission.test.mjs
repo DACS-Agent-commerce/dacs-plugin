@@ -15,7 +15,7 @@ import { createStartIntents } from '../src/portal/start-intent.mjs';
 import { createStopFileCheckSync } from '../src/stop-file.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { RelayAccessError, RELAY_PHASES } from '../src/wallet/relay-access.mjs';
-import { createSignedLaneReader, createSignedRelayAdmission, journalFits } from '../src/wallet/signed-relay-admission.mjs';
+import { createSignedLaneReader, createSignedRelayAdmission, journalFits, PAYMENT_REPORT_MARGIN_MS } from '../src/wallet/signed-relay-admission.mjs';
 import * as checks from '../src/wallet/signed-relay-request.mjs';
 import { deliveryWorld } from './helpers/create-delivery-world.mjs';
 import { mountEvidence } from './helpers/create-evidence-world.mjs';
@@ -24,6 +24,7 @@ import { installLoopbackOnlyGuard } from './helpers/embedded-wallet-flow-fixture
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, digest } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { OTHER_WALLET, TX_HASH, START, seedPurchase } from './helpers/relay-world.mjs';
 import { secondGrant } from './helpers/signed-relay-world.mjs';
+import { emptyJournalOf } from './helpers/empty-journal.mjs';
 
 installLoopbackOnlyGuard();
 globalThis.window ??= globalThis;
@@ -63,7 +64,7 @@ function setup(t, options = {}) {
   t.after(w.close);
   const { db, accounts, delivery, relayAccess, clock, wallet } = w;
   const signedLane = createSignedLaneReader({ db }), registeredNativeTransport = { forwards: 0 };
-  const ports = { db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport, currentBinding: () => w.binding(),
+  const ports = { db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport, journalOf: emptyJournalOf, currentBinding: () => w.binding(),
     stopped: () => w.stop(), clientNamespace, feeCeilingOs, now: clock.now };
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -100,8 +101,9 @@ function payment(w, fee = fees(1)) {
 }
 function approve(w) {
   const { payload } = payment(w), address = w.wallet.address;
-  w.run("UPDATE operations SET status='payment_handoff', terms=? WHERE id='purchase'",
-    canonicalize({ ...w.load().terms, seller: { payee }, price: { amountOs } }));
+  const state = { protocol: { ...w.load().state?.protocol, sessionCommandCapability: { expiresAt: START + 3_600_000 } } };
+  w.run("UPDATE operations SET status='payment_handoff', terms=?, state=? WHERE id='purchase'",
+    canonicalize({ ...w.load().terms, seller: { payee }, price: { amountOs } }), JSON.stringify(state));
   w.run("INSERT INTO challenges VALUES ('challenge','nonce','approve',null,'{}','approval',?,?,null,null)", iso(START), iso(START + 600000));
   w.run("INSERT INTO approvals VALUES ('approval','purchase','challenge',?,'terms','fixture',?)", address, iso(START));
   w.run(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
@@ -235,7 +237,7 @@ test('the lane reader and payment grant share one durable signed predicate', t =
     'DELETE FROM wallets', "INSERT INTO accounts SELECT 'other',auth_issuer,'other',null,created_at FROM accounts LIMIT 1; UPDATE wallets SET account_id='other'"]) {
     rollback(w, () => {
       db.exec(sql);
-      denies(() => w.api.grantPayment({ operationId, relay, proof }));
+      denies(() => w.api.grantPayment({ operationId, relay, proof }), sql.includes('handoff_expires_at') ? 'payment_window_ended' : 'refused');
       assert.equal(w.grant(relay), undefined);
     });
   }
@@ -270,7 +272,9 @@ async function createBounds(t) {
     const c = lane(w, relayAccess, 'create');
     c.send(c.bind);
     w.clock.at += limit;
-    denies(() => c.send(c.bind, {}));
+    // An ended capability is refused first. Otherwise the wallet's own signature is checked before the time of the grant.
+    denies(() => c.send(c.bind, {}), cap === limit ? 'refused' : 'header_invalid');
+    c.refuse(c.bind);
     denies(() => issue(w, 'create'), 'recovery_unavailable');
   }
 }
@@ -381,17 +385,20 @@ test('a grant expires at the shortest of the capability handoff start and relay 
   for (const [cap, handoff, limit] of [[100, 200, 100], [200, 100, 100], [800000, 900000, 600000]]) {
     const w = setup(t), proof = w.api.preparePaymentGrant({ operationId });
     approve(w);
-    const relay = w.mint(START + cap);
-    w.run('UPDATE operations SET handoff_expires_at=?', iso(START + handoff));
+    const relay = w.mint(START + cap + PAYMENT_REPORT_MARGIN_MS);
+    w.run('UPDATE operations SET handoff_expires_at=?, expires_at=? WHERE id=?',
+      iso(START + handoff + PAYMENT_REPORT_MARGIN_MS), iso(START + handoff + PAYMENT_REPORT_MARGIN_MS), operationId);
     for (const expiresAt of ['bad', iso(START)]) denies(() => w.api.grantPayment({ operationId, relay: { capabilityHash: relay.capabilityHash, expiresAt }, proof }));
-    w.api.grantPayment({ operationId, relay, proof });
-    const p = lane(w, relay);
+    w.run('UPDATE operations SET handoff_expires_at=? WHERE id=?', iso(START + handoff + PAYMENT_REPORT_MARGIN_MS), operationId);
+    const shortRelay = w.mint(START + cap);
+    w.api.grantPayment({ operationId, relay: shortRelay, proof });
+    const p = lane(w, shortRelay);
     assert.equal(p.grant().expires_at, START + limit);
     p.send(p.bind);
     rollback(w, () => { w.relayAccess.revokeOperation(operationId); p.refuse(p.bind); });
     w.clock.at += limit;
-    p.refuse(p.bind);
-    denies(() => w.api.grantPayment({ operationId, relay }), 'recovery_unavailable');
+    p.refuse(p.bind, limit === handoff ? 'payment_window_ended' : 'refused');
+    denies(() => w.api.grantPayment({ operationId, relay: shortRelay }), 'recovery_unavailable');
   }
 });
 
@@ -830,8 +837,11 @@ test('a payment and its agreement share one fee ceiling and a repeat counts once
   const again = lane(restart(t, p.w), p.relay);
   again.refuse(confirm(tx), 'already_forwarded', p.w.header());
   again.send(p.claim(tx.hash), p.w.header());
-  again.send(broadcast(tx), p.w.header());
   again.refuse(broadcast(withFees(tx, fees(11))), 'fee_refused', p.w.header());
+  again.send(broadcast(tx), p.w.header());
+  // After the broadcast only the transaction that went out is recognized. One with another fee is a different request.
+  again.refuse(broadcast(withFees(tx, fees(11))), 'request_mismatch', p.w.header());
+  again.refuse(broadcast(tx), 'already_forwarded', p.w.header());
   over(await purchase(t, fixture, { fee, tx: withFees(fixture.tx, fees(2, 3, '1')) }));
   const two = await purchase(t, await accepted(t, true, 10240), { fee });
   over(two);

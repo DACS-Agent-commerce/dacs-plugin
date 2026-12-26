@@ -23,10 +23,9 @@ export const WALLET_RELEASE_STATES = Object.freeze(['free', ...Object.keys(RELEA
 export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
 
 /**
- * Returns the text of a purchase from before recovery rows were written by `prepare`. The server doesn't know how far it got, so it
- * says no more. `held` is the purchase hold, which refuses the No.
+ * Returns the text of a purchase from before recovery rows were written by `prepare`. The page can offer No only when it shows the action.
  */
-export const earlierVersionText = ({ held = false } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
+export const earlierVersionText = ({ held = false, canDecline = true } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held || !canDecline ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
 const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {}) => {
   const request = requestFetched === true ? 'A wallet fetched the Agreement request.'
     : requestFetched === false ? 'No wallet fetched the Agreement request.'
@@ -49,7 +48,7 @@ export const restartHeldText = ({ requestFetched = null, paymentHandedOut = null
 export const pausedCancelText = ({ requestFetched = null, paymentHandedOut = null } = {}) =>
   `this purchase is paused, so it was not cancelled; ${restartProofText({ requestFetched, paymentHandedOut })} The purchase page shows where it stands, and No there ends it only while that button is shown and no wallet has fetched the Agreement request`;
 
-/** Returns one plain sentence for a paused purchase, stating only what saved records prove. While it is `held` or a stop is on (`stopped`), it offers no step. */
+/** Describes a paused purchase from saved records. Only an active stop adds the reminder to check again when writes resume. */
 export const suspendedPurchaseText = ({ requestFetched = null, paymentHandedOut = null, held = false, stopped = false } = {}) => {
   const request = requestFetched === true ? 'a wallet fetched its Agreement request'
     : requestFetched === false ? 'no wallet fetched its Agreement request'
@@ -60,7 +59,7 @@ export const suspendedPurchaseText = ({ requestFetched = null, paymentHandedOut 
   const action = requestFetched === false && paymentHandedOut === false && !held && !stopped
     ? 'open its page to continue or end it'
     : 'open its page to check where it stands and do not pay again';
-  return `This purchase is paused and cannot go on by itself; ${request} ${payment}, so ${action}${stopped ? '; this server has stopped purchase steps for now' : ''}.`;
+  return `This purchase is paused and cannot go on by itself; ${request} ${payment}, so ${action}${stopped && !held ? '; this server has stopped purchase steps for now. When writes resume, check the purchase page again' : ''}.`;
 };
 
 /** Returns the fixed text of a purchase refusal code, or null for a code that keeps the client's message. */

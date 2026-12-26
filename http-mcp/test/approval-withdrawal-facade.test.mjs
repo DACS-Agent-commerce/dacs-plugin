@@ -42,6 +42,10 @@ test('the shipped facade refuses approval and payment of a withdrawn purchase', 
   const seed = async (status) => {
     const seeded = await world.seedPurchase({ ...buyer, status });
     saveRow(world.h, { operationId: seeded.operationId, accountId, wallet: buyer.wallet });
+    // A purchase at these steps has a saved seller session. Its end is part of the time to pay, which is checked before both steps.
+    const { db } = world.h.app, { state, expires_at: ends } = db.prepare('SELECT state, expires_at FROM operations WHERE id = ?').get(seeded.operationId), saved = JSON.parse(state);
+    saved.protocol.sessionCommandCapability = { expiresAt: Date.parse(ends) };
+    db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(saved), seeded.operationId);
     return seeded;
   };
 
