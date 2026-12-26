@@ -206,7 +206,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
   } else {
     need(delivery.state === 'claimed' && started && text(delivery.claimed_at) && Number.isFinite(Date.parse(delivery.claimed_at))
       && hash(delivery.journal_capability_hash) && (issuing ? !grant && !stages.length : grant));
-    if (stages.some(({ kind, body }) => kind !== 'retirement' || parse(body).hash != null)) {
+    if (stages.some(({ kind, body }) => !['retirement', 'pass'].includes(kind) || parse(body).hash != null)) {
       need(grant?.lane_stage === 'signed' && hash(grant.lease_hash));
     }
   }

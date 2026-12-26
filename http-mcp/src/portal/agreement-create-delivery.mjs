@@ -451,6 +451,10 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       if (plan.stage === 'verified' && validHash(plan.transactionHash)) return 'observe';
       if (['handoff-issued', 'authorization-issued'].includes(plan.stage) && readableSignature(record, request, wallet)) return 'observe';
       if (plan.stage !== 'handoff-issued' || 'authorizedTransaction' in plan || !gates.readRequestProof) return null;
+      const laneHasOrder = entry => entry?.approved?.logicalAddress === logicalAddress
+        || entry?.signedTransaction?.content?.to === nativeAddress
+        || entry?.authorizedTransaction?.content?.to === nativeAddress;
+      if (laneHasOrder(record)) return null;
       const snapshot = canonicalize(plan);
       // readRequestProof takes its input synchronously, before opening the source. Keep no candidate across the await.
       let reading;
@@ -460,9 +464,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       if (!spentProofMatches(proofs, content)) return null;
       return await view.withWalletLock(lane, async () => {
         if (canonicalize(await journal.get(key)) !== snapshot) return null;
-        const latest = await view.get(lane);
-        if (latest?.approved?.logicalAddress === logicalAddress || latest?.signedTransaction?.content?.to === nativeAddress
-          || latest?.authorizedTransaction?.content?.to === nativeAddress) return null;
+        if (laneHasOrder(await view.get(lane))) return null;
         return transaction(db, () => {
           if (!current()) return null;
           const accountId = purchase.get(operationId).account_id;
@@ -513,7 +515,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
           if (!missingClaim) return await readBack();
           const outcome = await checkClaim(missingClaim, journal);
           if (outcome === 'retired') {
-            await gates.endPurchase?.({ accountId: operation.account_id, operationId, why: 'fetched' });
+            try { await gates.endPurchase?.({ accountId: operation.account_id, operationId, why: 'fetched' }); } catch {}
             return await readBack();
           }
           if (outcome !== 'observe' || !createRecord(operationId).missingClaim || gate() || gates.recoveryHeld?.(operationId)) return await readBack();
