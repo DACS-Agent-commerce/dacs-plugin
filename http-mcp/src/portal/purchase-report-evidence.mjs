@@ -69,12 +69,12 @@ export function createPurchaseReportRecorder({ db, ops, now = () => Date.now() }
     if (operation.handoffExpiresAt !== row.handoff_expires_at || !access) throw refused;
     const wallet = operation.terms?.buyer?.wallet;
     if (typeof wallet !== 'string' || !wallet) throw refused;
-    return { operation, admittedAt, access };
+    return { operation, admittedAt };
   }
 
   function record({ operationId, token, txHash, walletError, walletErrorCode }) {
-    const { operation, admittedAt, access } = admit(operationId, token);
-    if (access !== 'readback' && !REPORTABLE_STATUSES.has(operation.status)) throw invalidReport(`a purchase that is ${operation.status} takes no wallet report`);
+    const { operation, admittedAt } = admit(operationId, token);
+    if (!REPORTABLE_STATUSES.has(operation.status)) throw invalidReport(`a purchase that is ${operation.status} takes no wallet report`);
     const report = readReport({ txHash, walletError, walletErrorCode });
     const digest = sha256Hex(canonicalize(report));
     const walletReports = transaction(db, () => {

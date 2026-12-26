@@ -30,7 +30,7 @@ export function purchaseLinkAccess(operation, now) {
   try { business = now(); wall = Date.now(); } catch { return null; }
   if (![business, wall, expiry].every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms <= 8640000000000000)) return null;
   if (expiry > Math.max(business, wall)) return 'live';
-  if (expiry <= Date.parse(operation.createdAt)) return null;
+  if (!(expiry > handoffExpiry(operation.createdAt))) return null;
   if (PAYMENT_OPEN_STATUSES.includes(operation.status)) return 'readback';
   const stage = operation.state?.protocol?.stage;
   return operation.status === 'settled_verified' && operation.terms?.protocol && typeof stage === 'string' && stage
