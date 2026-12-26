@@ -49,7 +49,7 @@ export const restartHeldText = ({ requestFetched = null, paymentHandedOut = null
 export const pausedCancelText = ({ requestFetched = null, paymentHandedOut = null } = {}) =>
   `this purchase is paused, so it was not cancelled; ${restartProofText({ requestFetched, paymentHandedOut })} The purchase page shows where it stands, and No there ends it only while that button is shown and no wallet has fetched the Agreement request`;
 
-/** Returns one plain sentence for a paused purchase, stating only what saved records prove. While it is `held` or a stop is on (`stopped`), it offers no step. */
+/** Describes a paused purchase from saved records. Only an active stop adds the reminder to check again when writes resume. */
 export const suspendedPurchaseText = ({ requestFetched = null, paymentHandedOut = null, held = false, stopped = false } = {}) => {
   const request = requestFetched === true ? 'a wallet fetched its Agreement request'
     : requestFetched === false ? 'no wallet fetched its Agreement request'
@@ -60,7 +60,7 @@ export const suspendedPurchaseText = ({ requestFetched = null, paymentHandedOut 
   const action = requestFetched === false && paymentHandedOut === false && !held && !stopped
     ? 'open its page to continue or end it'
     : 'open its page to check where it stands and do not pay again';
-  return `This purchase is paused and cannot go on by itself; ${request} ${payment}, so ${action}${stopped ? '; this server has stopped purchase steps for now' : ''}.`;
+  return `This purchase is paused and cannot go on by itself; ${request} ${payment}, so ${action}${stopped && !held ? '; this server has stopped purchase steps for now. When writes resume, check the purchase page again' : ''}.`;
 };
 
 /** Returns the fixed text of a purchase refusal code, or null for a code that keeps the client's message. */

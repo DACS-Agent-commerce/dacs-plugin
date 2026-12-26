@@ -13,7 +13,7 @@
 //
 // Narrow by construction:
 //  - one fixed destination (the configured chain RPC), no redirects, timeout,
-//    request and response byte caps, no retry;
+//    64 KiB request bodies and 4 MiB responses at most, no retry;
 //  - only the SDK calls the embedded wallet makes: nodeCall getNetworkInfo,
 //    getNetworkParameters, getAddressNonce, getLastBlockNumber, getTweet, and execute
 //    confirmTx/broadcastTx (native send, identity change and the
@@ -167,7 +167,7 @@ function embeddedProfileAnswer(config) {
 // signed admission and the registered
 // transport. Then each one is admitted once at its turn in the purchase's queue and sent to that transport in the same tick;
 // the purchase hold refuses them first. Bodies are capped at 64 KiB, except a live Agreement CREATE grant on
-// DEVNET_NATIVE_RPC_PATH while writes are open (up to AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES);
+// DEVNET_NATIVE_RPC_PATH while writes are open (up to 200 KiB, AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES);
 // failures are never 502/503/504, never retried, and never logged with a capability.
 // With a resolver, as the app mounts it, it also answers the embedded-wallet profile route; with a fixed transport, only
 // for the testnet pin (tp1ProfileAnswer).
@@ -436,7 +436,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       return relayFailure(res, error, (cause) => ({ error: cause.code ?? 'network_binding_unavailable', message: 'native transport binding/readback is held; nothing is retried' }));
     }
   });
-  // Passive pre-parse check for DEVNET_NATIVE_RPC_PATH: larger limit applies only to a live Agreement CREATE grant
+  // On DEVNET_NATIVE_RPC_PATH the request body limit rises from 64 KiB to 200 KiB only for a live Agreement CREATE grant
   // owned by this request's account and wallet. Uses up, admits and saves nothing; full checks run after parsing.
   // While writes are stopped it reads no account and answers false. signedRelayed takes this answer of the stop.
   async function allowsLargeCreateRpc(req, res) {

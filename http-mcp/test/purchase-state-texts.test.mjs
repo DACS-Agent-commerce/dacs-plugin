@@ -14,7 +14,7 @@ const { postJson, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { NODE_CHANGED_TEXT, paymentOutcomeUnknownText } = await import('../src/sdk/purchase-refusals.mjs');
 
 const PAUSED = 'This purchase is paused and cannot go on by itself; no wallet fetched its Agreement request and no payment was handed out, so ';
-const STOPPED = `${PAUSED}open its page to check where it stands and do not pay again; this server has stopped purchase steps for now.`;
+const STOPPED = `${PAUSED}open its page to check where it stands and do not pay again; this server has stopped purchase steps for now. When writes resume, check the purchase page again.`;
 
 /** Saves the recovery row of `id` with another startup binding, as a start with another node finds it. */
 function otherBinding(h, id) {
