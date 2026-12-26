@@ -265,6 +265,8 @@ test('a payment withheld before its send can be cancelled, and an uncertain one 
     await clientJournal.put(key, { ...lease, claims: lease.claims.map((claim) => ({ ...claim, expiresAt: new Date(0).toISOString() })) });
     await locked();
     await assertShownUnknown(w, order, 'payment_uncertain');
+    assert.equal(w.events(order, 'payment_uncertain').length, 1);
+    assert.deepEqual(w.events(order, 'cancelled'), []);
     assert.deepEqual(left(w, p), stopped);
   });
 });
@@ -322,7 +324,8 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
   });
   const cases = {
     'the wallet signed and the answer was lost': { stop: {}, change({ w, answer }) { w.node.applied.delete(answer.data.hash); }, sent: true },
-    'a hash was reported': { change({ w, order }) { w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run('e'.repeat(64), order.id); } },
+    // A reported hash beside a grant that no wallet request signed makes the lane unknown.
+    'a hash was reported': { bound: true, change({ w, order }) { w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run('e'.repeat(64), order.id); } },
     'a hash was reported for a payment that its wallet bound': { stop: { stopAfter: 'bind' }, bound: true,
       change({ w, order }) { w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run('e'.repeat(64), order.id); } },
     'the relay\'s records cannot be read': { after({ w }) { w.h.app.db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants'); }, unreadable: true },

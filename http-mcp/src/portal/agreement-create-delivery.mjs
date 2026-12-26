@@ -25,6 +25,9 @@ const REQUEST_LIMIT = 64 * 1024, HISTORY_LIMIT = 64;
 export const CLOSED_PURCHASE_STATUSES = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 const fail = code => { throw new OperationError(code, code); };
 const view = row => row && ({ id: row.delivery_id, state: row.state, requestHash: row.request_hash, feeCeilingOs: row.fee_ceiling_os });
+// A claimed CREATE can remain pending for readback after the client refused its authorization.
+export const authorizationRefused = protocol => protocol?.walletAnchorClaimed === true && protocol.attempts?.some(
+  attempt => attempt.step === 'agreement' && attempt.reason === 'agreement-anchor: authorization-required');
 const capabilityHash = value => sha256Hex(`dacs-create-journal:${value}`);
 const refused = code => ({ success: false, error: { code } });
 // The text of a positive whole number of OS, at most 19 digits. The browser's readFeeLimit has the same rule.
@@ -254,6 +257,20 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };
   }
+  // A saved record that does not read as one whole request is `delivery_unbound`. After a refused authorization, or while a call
+  // for the purchase runs, it is a conflict.
+  function requireMatchingRequest(operation, row) {
+    const protocol = JSON.parse(operation.state)?.protocol;
+    if (row.terms_hash !== operation.terms_hash || row.wallet !== JSON.parse(operation.terms).buyer.wallet) fail('claim_conflict');
+    if (protocol?.walletAnchorClaimed) {
+      const claims = createClaims.all(operation.id);
+      if (!claims.length || claims.some(({ data }) => JSON.parse(data).requestHash !== row.request_hash)) fail('claim_conflict');
+      if (authorizationRefused(protocol) && (row.state !== 'issued' || claims.length !== 1)) fail('claim_conflict');
+      if (!releaseRecord({ accountId: operation.account_id, operationId: operation.id }).complete) {
+        fail(authorizationRefused(protocol) || [...asking].some(call => call.operationId === operation.id) ? 'claim_conflict' : 'delivery_unbound');
+      }
+    }
+  }
   function bindStart({ operationId, start, beforeBind = null }) {
     try {
       return transaction(db, () => {
@@ -261,6 +278,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         const row = stored.get(operationId), operation = purchase.get(operationId);
         if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
         if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
+        requireMatchingRequest(operation, row);
         beforeBind?.();
         if (!rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes) return false;
         gates.followStart?.(operationId, start.id);
@@ -326,6 +344,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         : !live(operation, start) || row.start_record_id !== start.id || row.claim_expires_at <= now() ? 'expired' : null;
       if (state) return { delivery: { id: row.delivery_id, state } };
       if ([...asking].some(call => call.operationId === operationId)) fail('claim_conflict');
+      requireMatchingRequest(operation, row);
       if (createRecord(operationId).lane !== 'unsigned') fail('delivery_unbound');
       consume();
       const journalCapability = random(32).toString('base64url');

@@ -300,7 +300,7 @@ test('a failed Start leaves no plugin seller key to dispose', async (t) => {
     fail(world);
     assert.notEqual((await world.start()).status, 200);
     assert.deepEqual([world.record(), world.starts.current('TEST-other')], [null, other], 'only this request\'s record is gone');
-    assert.deepEqual(Object.keys(world.starts).sort(), ['admit', 'current', 'get', 'issue', 'mount', 'revoke'], 'a Start store holds records and nothing that signs');
+    assert.deepEqual(Object.keys(world.starts).sort(), ['admit', 'check', 'current', 'get', 'issue', 'mount', 'restarted', 'revoke'], 'a Start store holds records and nothing that signs');
     assert.deepEqual(Object.keys(other).sort(), ['accountId', 'arrival', 'expiresAt', 'id', 'operationId', 'renewal', 'resume', 'stage', 'termsHash', 'wallet']);
   }
 });

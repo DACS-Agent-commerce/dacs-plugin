@@ -78,6 +78,9 @@ test('a mark from an earlier run does not speak for a later handout without a gr
   assert.equal(laneOf(w, order), 'unknown');
   assertPageHeldUnknown(await readPage(w, order), order.id, 'payment_handoff');
   assert.deepEqual(await w.cancel(order), HELD);
+  assertPageHeldUnknown(await readPage(w, order), order.id, 'payment_uncertain');
+  assert.deepEqual(await w.cancel(order), HELD);
+  assert.deepEqual([w.events(order, 'payment_uncertain').length, w.events(order, 'cancelled').length], [1, 0]);
   await assert.rejects(w.prepare('after-cancel'), unresolved(order));
   await w.restart();
   assert.equal(laneOf(w, order), 'unknown');

@@ -17,7 +17,7 @@ import { WORLD_NETWORK_FEE_OS } from './create-delivery-world.mjs';
 import { databaseRows } from './database-rows.mjs';
 import { openInstalledPurchases } from './installed-purchases.mjs';
 import { limitKeepingWallet } from './limit-keeping-wallet.mjs';
-import { bridgeReads, nodeRead, openHeldTransport } from './relay-world.mjs';
+import { nodeRead, openHeldTransport } from './relay-world.mjs';
 import { FIXTURE_CHAIN, NODE_ORIGIN, tp1Node } from './switch-on-world.mjs';
 
 const AGREEMENT_MODE = 'dacs-sr2-wallet-agreement', NOT_ISSUED = 'protocol_wallet_anchor_not_issued';
@@ -83,7 +83,7 @@ function loadingRefusal(root) {
 
 /** The held transport opens on the installed Demos SDK, and the same loading modules refuse a changed copy of it. */
 export async function reviewedDemosSdk(t) {
-  const held = await openHeldTransport({ readNode: bridgeReads });
+  const held = await openHeldTransport();
   t.after(() => held.close());
   assert.deepEqual(await held.transport.readRpc('/', nodeRead), { result: 200, response: { chainId: 1 }, require_reply: false, extra: null });
   const root = changedDemosCopy(t);
