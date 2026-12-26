@@ -21,7 +21,7 @@ const jobId = 'job-purchase', logicalAddress = 'agreement', artifact = { artifac
 const agreementHash = contentHash(artifact), envelopeHash = sha256Hex(canonicalize(artifact)), planId = sha256Hex('plan');
 const intent = 'protocol_wallet_anchor_intent', claimed = 'protocol_wallet_anchor_claimed';
 
-function world(t, { path, previous, accepts = false } = {}) {
+function world(t, { path, previous, accepts = false, autoRelease = true } = {}) {
   const w = deliveryWorld({ path, seed: !previous, wallet: previous?.wallet, clock: previous?.clock });
   t.after(w.close);
   const { db, ops, clock, wallet: signer } = w, { address: wallet, claim: writer } = signer;
@@ -45,7 +45,16 @@ function world(t, { path, previous, accepts = false } = {}) {
     createRecoveryRows({ db, now }).create({ ...args, wallet, accounts: { ...w.accounts, walletLinkGeneration: () => 'linked' },
       currentBindingDigest: () => sha256Hex('binding') });
   }
-  const journal = { async get(key) { assert.equal(key, 'sr2/adapter/' + planId); return plan; },
+  const journal = {
+    async withWalletLock(key, work) {
+      assert.equal(key, 'sr2/wallet/' + JSON.stringify([network, chainIdentity, wallet]));
+      return work();
+    },
+    async get(key) {
+      if (key === 'sr2/adapter/' + planId) return plan;
+      assert.equal(key, 'sr2/wallet/' + JSON.stringify([network, chainIdentity, wallet]));
+      return node.record;
+    },
     async entries() { return [['sr2/adapter/' + planId, plan]]; } };
   const reads = [], releases = [], node = { status: 'found', tx: signedTransfer(signer, nonce), pins: { network, chainIdentity } };
   const source = { pins: node.pins, close() {}, chainReader: () => ({
@@ -66,7 +75,7 @@ function world(t, { path, previous, accepts = false } = {}) {
   } };
   const gates = { ...w.gates, readRequestProof: id => fetched.readRequestProof(id),
     endRetired: data => endRetired({ ...data, ops, signedLane, now }),
-    endPurchase: async data => ({ ended: end(data), walletRelease: await release() }) };
+    endPurchase: async data => ({ ended: end(data), walletRelease: autoRelease && await release() }) };
   const delivery = createAgreementCreateDelivery({ db, starts: w.starts, now, signedLane, gates });
   const fetched = createFetchedRequestCheck({ delivery, journalOf: () => journal, now, stopped: gates.stopped, openSource: async () => source });
   const buyer = { ...args, wallet, ops, delivery, now, signedLane };
@@ -78,6 +87,7 @@ function world(t, { path, previous, accepts = false } = {}) {
       assert.deepEqual(delivery.releaseRecord(args), { operationId, complete: true, delivery: { state: 'retired', requestHash } });
       releases.push(operationId);
       if (!accepts) throw Object.assign(Error('held'), { code: 'agreement_delivery_unproven' });
+      await Promise.resolve();
       const { protocol } = w.load().state, { status } = w.load();
       ops.transition(operationId, status, status, { state: { protocol: { ...protocol, walletAnchor: null } },
         event: 'protocol_wallet_anchor_not_issued', data: { logicalAddress, agreementHash, reason: 'request-not-fetched' } });
@@ -137,6 +147,15 @@ test('one included transaction and an empty order address retire the claim once 
   assert.equal(w.ops.history(operationId).filter(e => e.type === 'cancelled').length, 1);
 });
 
+test('two releases of the same retired claim make one client call', async t => {
+  const w = world(t, { accepts: true, autoRelease: false });
+  await w.check();
+  const results = await Promise.all([w.release(), w.release()]);
+  assert.equal(results.filter(result => result?.state === 'free').length, 1);
+  assert.deepEqual(w.releases, [operationId]);
+  assert.equal(walletHolder(w.buyer), null);
+});
+
 test('a client requiring an issued request keeps the wallet after the host saves the proof', async t => {
   const w = world(t);
   await w.check();
@@ -158,6 +177,7 @@ test('waiting, silent, incomplete, unused, other chain and matching order reads 
     w => { w.node.tx = signedTransfer(w.wallet, nonce, { content: { data: w.plan.payload.content.data } }); },
     w => { w.plan.payload.content.nonce++; },
     w => { w.node.before = message => { if (message === 'getStorageProof') w.gateState.stopped = true; }; },
+    w => { w.node.before = message => { if (message === 'getStorageProof') w.plan.stage = 'verified'; }; },
   ]) {
     const w = world(t);
     change(w);
@@ -169,12 +189,14 @@ test('waiting, silent, incomplete, unused, other chain and matching order reads 
 test('a recorded order continues through client readback without retiring the claim by number', async t => {
   const w = world(t);
   w.node.tx = signedTransfer(w.wallet, nonce, { content: w.plan.payload.content });
+  w.node.record = { stage: 'broadcast-accepted', nonce, approved: w.request, signedTransaction: w.node.tx, hash: w.node.tx.hash };
   w.node.observe = () => {
     const { protocol } = w.load().state;
     w.ops.transition(operationId, 'agreement_pending', 'awaiting_approval', { state: { protocol: { ...protocol, agreement: artifact } } });
   };
   await w.check();
   assert.equal(w.load().status, 'awaiting_approval');
+  assert.deepEqual(w.reads, []);
   assert.equal(walletHolder(w.buyer), null);
   assert.equal(w.releases.length, 0);
   assert.equal(w.delivery.forOperation(operationId), null);
@@ -196,6 +218,7 @@ test('the installed client reads the same plan and holds its wallet on a retired
       const { request } = delivery.unsignedRequest(operationId);
       assert.equal(agreementRequestHash(request), purchase.history(claimed)[0].requestHash);
       checks++;
+      if (checks === 1) return null;
       const { nonce, to } = request.transaction.content;
       return { nonce: { planned: nonce, transaction: { hash: sha256Hex('included'), blockNumber: 8 } },
         absence: { storageAddress: to, blockNumber: 9 } };
@@ -206,6 +229,11 @@ test('the installed client reads the same plan and holds its wallet on a retired
   assert.equal(delivery.releaseRecord(owned).complete, false);
   await delivery.askClient({ operationId: id, journal, ask: purchase.recheck, readBack: purchase.read });
   assert.equal(checks, 1);
+  assert.equal(purchase.status(), 'agreement_pending');
+  assert.equal(delivery.releaseRecord(owned).complete, false);
+  assert.equal(purchase.history(claimed).length, 1);
+  await delivery.askClient({ operationId: id, journal, ask: purchase.recheck, readBack: purchase.read });
+  assert.equal(checks, 2);
   assert.equal(delivery.releaseRecord(owned).delivery.state, 'retired');
   await assert.rejects(service.retireUnsentAgreementPlan(owned), { code: 'agreement_delivery_unproven' });
   assert.equal((await journal.get('sr2/adapter/' + purchase.history(claimed)[0].planId)).stage, 'handoff-issued');

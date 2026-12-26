@@ -404,11 +404,16 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (held() || gates.recoveryHeld?.(operationId) || row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
     try {
       const request = JSON.parse(Buffer.from(row.request_bytes)), { content } = request.transaction;
-      const { nonce, stage, hash, approved, signedTransaction: signed } = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));
-      return !(nonce > content.nonce || (['broadcast-started', 'sr2-readback-pending', 'broadcast-accepted'].includes(stage) && ['owner', 'logicalAddress', 'contentHash', 'envelopeHash', 'artifactKind'].every(key => approved[key] === request[key])
-        && canonicalize(approved.transaction.content) === canonicalize(content) && signed.hash === hash && sha256Hex(JSON.stringify(signed.content)) === hash
-        && signed.signature.type === 'ed25519' && verifyDemosSignature({ address: row.wallet, message: hash, signature: signed.signature.data })));
+      const record = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));
+      return !(record?.nonce > content.nonce || readableSignature(record, request, row.wallet));
     } catch { return true; }
+  }
+  function readableSignature({ stage, hash, approved, signedTransaction: signed } = {}, request, wallet) {
+    return ['broadcast-started', 'sr2-readback-pending', 'broadcast-accepted'].includes(stage)
+      && ['owner', 'logicalAddress', 'contentHash', 'envelopeHash', 'artifactKind'].every(key => approved[key] === request[key])
+      && canonicalize(approved.transaction.content) === canonicalize(request.transaction.content) && signed.hash === hash
+      && sha256Hex(JSON.stringify(signed.content)) === hash && signed.signature.type === 'ed25519'
+      && verifyDemosSignature({ address: wallet, message: hash, signature: signed.signature.data });
   }
   /**
    * Ends an open purchase whose approval was withdrawn and whose request no wallet fetched, and frees its wallet. Resolves whether
@@ -431,31 +436,43 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       && signedLane({ operationId, kind: 'pay' }) === 'unsigned'
       && canonicalize(createRecord(operationId).missingClaim ?? null) === canonicalize(binding);
     try {
-      if (!current() || !gates.readRequestProof) return false;
-      const plan = await journal.get('sr2/adapter/' + planId);
+      if (!current()) return null;
+      const key = 'sr2/adapter/' + planId, plan = await journal.get(key);
+      const view = createLaneView({ journal }), lane = walletLane({ network, chainIdentity, address: wallet });
+      const record = await view.get(lane);
       const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network, owner: plan.writer,
         artifactKind: 'Agreement', jobId, logicalAddress, contentHash: agreementHash, envelopeHash: plan.envelopeHash, transaction: plan.payload };
       const { content } = request.transaction;
-      if (plan.stage !== 'handoff-issued' || plan.authorizationProfile !== 'embedded-storage-anchor-create' || 'authorizedTransaction' in plan
+      if (plan.authorizationProfile !== 'embedded-storage-anchor-create'
         || plan.planId !== planId || plan.owner !== wallet || plan.writer !== 'did:demos:agent:' + wallet.slice(2)
         || plan.logicalAddress !== logicalAddress || plan.hash !== agreementHash || plan.nonce !== nonce || plan.nativeAddress !== nativeAddress
         || content.from !== wallet || content.nonce !== nonce || content.to !== nativeAddress || content.chainIdentity !== chainIdentity
-        || content.network !== network || agreementRequestHash(request) !== requestHash || !current()) return false;
+        || content.network !== network || agreementRequestHash(request) !== requestHash || !current()) return null;
+      if (plan.stage === 'verified' && validHash(plan.transactionHash)) return 'observe';
+      if (['handoff-issued', 'authorization-issued'].includes(plan.stage) && readableSignature(record, request, wallet)) return 'observe';
+      if (plan.stage !== 'handoff-issued' || 'authorizedTransaction' in plan || !gates.readRequestProof) return null;
+      const snapshot = canonicalize(plan);
       // readRequestProof takes its input synchronously, before opening the source. Keep no candidate across the await.
       let reading;
       checkingClaim = { operationId, request, wallet };
       try { reading = gates.readRequestProof(operationId); } finally { checkingClaim = null; }
       const proofs = await reading;
-      if (!spentProofMatches(proofs, content)) return false;
-      return transaction(db, () => {
-        if (!current()) return false;
-        const accountId = purchase.get(operationId).account_id;
-        if (gates.endRetired?.({ accountId, operationId, missingClaim: true }) !== true) return false;
-        append(binding.deliveryId, 'retirement', { state: 'retired', hash: null, claim: sha256Hex(canonicalize(binding)), proofs });
-        if (createRecord(operationId).retiredClaim !== requestHash) fail('evidence_conflict');
-        return true;
+      if (!spentProofMatches(proofs, content)) return null;
+      return await view.withWalletLock(lane, async () => {
+        if (canonicalize(await journal.get(key)) !== snapshot) return null;
+        const latest = await view.get(lane);
+        if (latest?.approved?.logicalAddress === logicalAddress || latest?.signedTransaction?.content?.to === nativeAddress
+          || latest?.authorizedTransaction?.content?.to === nativeAddress) return null;
+        return transaction(db, () => {
+          if (!current()) return null;
+          const accountId = purchase.get(operationId).account_id;
+          if (gates.endRetired?.({ accountId, operationId, missingClaim: true }) !== true) return null;
+          append(binding.deliveryId, 'retirement', { state: 'retired', hash: null, claim: sha256Hex(canonicalize(binding)), proofs });
+          if (createRecord(operationId).retiredClaim !== requestHash) fail('evidence_conflict');
+          return 'retired';
+        });
       });
-    } catch { return false; }
+    } catch { return null; }
   }
   // Whether `earlier`, which never rejects, is over within the limit of a wait.
   const isOver = earlier => new Promise(resolve => {
@@ -494,11 +511,12 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         if (!call.firstRequest && !protocol?.agreement) {
           const { missingClaim } = createRecord(operationId);
           if (!missingClaim) return await readBack();
-          if (await checkClaim(missingClaim, journal)) {
+          const outcome = await checkClaim(missingClaim, journal);
+          if (outcome === 'retired') {
             await gates.endPurchase?.({ accountId: operation.account_id, operationId, why: 'fetched' });
             return await readBack();
           }
-          if (!createRecord(operationId).missingClaim || gate() || gates.recoveryHeld?.(operationId)) return await readBack();
+          if (outcome !== 'observe' || !createRecord(operationId).missingClaim || gate() || gates.recoveryHeld?.(operationId)) return await readBack();
           // With its saved claim event the client observes the retained plan, including a recorded Agreement.
         }
       }

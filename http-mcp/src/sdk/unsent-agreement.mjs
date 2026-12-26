@@ -6,6 +6,7 @@
 import { transaction } from '../store/database.mjs';
 
 const ANCHOR_INTENT = 'protocol_wallet_anchor_intent', ANCHOR_NOT_ISSUED = 'protocol_wallet_anchor_not_issued', FENCED = 'wallet-fenced';
+const retiringClaims = new WeakMap();
 const NOTHING_HELD = 'agreement_plan_missing';
 const ENDED = new Set(['cancelled', 'expired', 'agreement_rejected']);
 const PAYMENT_OPEN = new Set(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
@@ -161,7 +162,6 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
       if (isAnchored(operation)) return unread;
       const args = { accountId, operationId: operation.id };
       let ended = ENDED.has(operation.status), fetched = fetchState(delivery, args);
-      if (fetched === 'retired' && !anchorStands(event) && operation.state.protocol?.walletAnchor === null) continue;
       if (payLaneState(signedLane, operation.id) !== 'unsigned') fetched = 'unreadable';
       if (fetched === 'fetched' && await retireFetched(operation.id)) [ended, fetched] = [true, fetchState(delivery, args)];
       if (!ended && !elapsed(operation, now)) continue;
@@ -175,13 +175,23 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
         if (state === 'record-unreadable') unread ??= tell(state);
         if (state !== 'ended') continue;
       }
+      const missing = fetched === 'retired' && delivery.forOperation?.(operation.id) === null;
+      if (missing && !anchorStands(event) && operation.state.protocol?.walletAnchor === null) continue;
+      if (missing) {
+        if (!retiringClaims.has(ops)) retiringClaims.set(ops, new Set());
+        const pending = retiringClaims.get(ops);
+        if (pending.has(operation.id)) return tell('try-again');
+        pending.add(operation.id);
+      }
       try {
         const { retired } = await act('retireUnsentAgreementPlan', args);
         const answer = tell(retired === true ? 'free' : 'uncertain');
         return answer.state === 'free' && unread ? unread : answer;
       } catch (error) {
         // A client that does not know `retired` takes the record of a spent request for an unproven one.
-        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && delivery.forOperation?.(operation.id) && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
+        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && !missing && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
+      } finally {
+        if (missing) retiringClaims.get(ops).delete(operation.id);
       }
     }
     return unread;
