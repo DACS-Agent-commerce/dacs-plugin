@@ -122,7 +122,12 @@ for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]
     assert.equal((await w.fetchRequest()).error, 'claim_conflict');
     assert.equal(await nextPurchase(w), 'create');
 
+    // While the saved request is not the purchase's own, its record ends nothing and frees nothing. The whole record does.
+    const matching = w => run(w, 'UPDATE agreement_create_deliveries SET terms_hash = ? WHERE operation_id = ?', w.purchase.read().termsHash, w.purchase.id);
     const { w: cancelling } = await mismatched(t, step);
+    const heldRecord = onRecord(cancelling), held = await cancelling.post('decline', { page: 'agreement' });
+    assert.deepEqual([held.http, held.status, held.ended?.state, held.walletRelease, cancelling.ended, onRecord(cancelling)], [200, 'agreement_pending', 'record-unreadable', undefined, [], heldRecord]);
+    matching(cancelling);
     const cancelled = await cancelling.post('decline', { page: 'agreement' });
     assert.deepEqual([cancelled.http, cancelled.status, cancelled.ended?.state, cancelled.walletRelease],
       [200, 'cancelled', 'ended', { state: 'free', purchaseId: cancelling.purchase.id }]);
@@ -134,7 +139,16 @@ for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]
     assert.equal(cancelling.second.read().terms.listing.listingId, cancelling.purchase.read().terms.listing.listingId);
     assert.deepEqual([await nextPurchase(cancelling), cancelling.requests], ['nothing', 2]);
 
+    const { w: lapsing } = await mismatched(t, step);
+    const lapsedAt = Date.parse(lapsing.purchase.read().expiresAt);
+    run(lapsing, 'UPDATE operations SET handoff_expires_at = ? WHERE id = ?', new Date(lapsedAt + 3600_000).toISOString(), lapsing.purchase.id);
+    lapsing.clock.at = lapsedAt;
+    const lapsed = await lapsing.post('view');
+    assert.deepEqual([lapsed.http, lapsed.status, lapsed.evidence?.outcomeUnknown, lapsed.walletRelease, lapsing.ended, lapsing.sent()], [200, 'agreement_pending', true, undefined, [], [0, 0]]);
+    assert.equal(await startFreshPurchase(lapsing, '5'.repeat(26)), 'create');
+
     const { w: expiring } = await mismatched(t, step);
+    matching(expiring);
     const over = Date.parse(expiring.purchase.read().expiresAt), later = new Date(over + 3600_000).toISOString();
     run(expiring, 'UPDATE operations SET handoff_expires_at = ? WHERE id = ?', later, expiring.purchase.id);
     expiring.clock.at = over;
