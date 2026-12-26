@@ -79,7 +79,7 @@ test('A purchase through the server waits for each terminal write and local deci
   const rows = new Map(question.card.rows);
   assert.equal(rows.get('Listing'), LISTING_ID + ' v1');
   assert.equal(rows.get('Network'), purchaseLabels(op).network);
-  assert.equal(rows.get('Answer before'), op.expiresAt);
+  assert.equal(rows.get('Signing deadline'), `Sign before ${new Date(question.expiresAt).toISOString()}. Later approvals cannot be used.`);
   const proof = world.argsOf('guard.expect').find(([, input]) => input.kind === 'approval-proof')[1];
   assert.equal(proof.walletRequest.address, world.address);
   assert.deepEqual(world.argsOf('wallet.request')[4][0], { method: 'sign', params: [proof.walletRequest.message] });
