@@ -5,8 +5,8 @@
 // charged and the payment `issued`. Nothing here signs, sends, resends or asks a seller, and no lapse of time decides anything. `release`
 // ends a purchase whose order record is saved as claimed and not as issued: its first request never started, and from then on none can.
 import {isDeepStrictEqual} from 'node:util';
-import {fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
-import {agreementRequestHash, readAnchorReservedWriteId} from '@kynesyslabs/dacs-client';
+import {canonicalize, fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
+import {agreementRequestHash, PAID_WRITE_FEE_CEILING_OS, readAnchorReservedWriteId} from '@kynesyslabs/dacs-client';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {closeOpenApprovals, closeSlots, endClaim, operationIsOver, purchaseRecords} from './approval-records.mjs';
 import {withheldOrder} from './journal.mjs';
@@ -265,6 +265,10 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  *   their original day. It resolves true on closure, false on insufficient proof. An already closed slot returns true only for `unsent`.
  *   It needs `service`, `accountId` and `walletRecords`, the reader of all dispatch records of the wallet. Before the first save it
  *   requires `stopped()` to return false.
+ * - completeOrder(owner, purchaseId) saves the journal entry of an order that the client has read back, when a process ended before it saved its
+ *   own. The client's saved receipt, its claim, the issued slot and the wallet's signed bytes must name the same order, and nothing of a payment
+ *   may be there. It reads no node, frees no amount, and needs `walletRecords` and `savedPurchases`. It saves nothing unless `stopped()` returns
+ *   false. It resolves true once the entry is saved, and false on insufficient proof. The full run tries it for each purchase.
  * - readAgreementDelivery(request) is what that client asks before it gives up a plan. It names a request only while `release` ends it.
  * - recheckPayments(owner, purchaseId?) lets the client read the chain again for each payment, or that one, that was claimed and has no result.
  *   The client looks only for the hash that it or the wallet's own journal saved, and signs and sends no transaction. A read that fails
@@ -273,7 +277,7 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  *   A paid purchase whose delivery a stop held back is asked about again in the same way, each time until the seller's answer is saved.
  * - `paymentReads` runs each of these reads, `read(work, owner)`, and starts that time limit, `startRound(owner)`. Without it there is none.
  */
-export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, tokenOf, walletRecords, stopped, paymentReads = {startRound() {}, read: work => work()}} = {}) {
+export function createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, accountId, tokenOf, walletRecords, savedPurchases, stopped, paymentReads = {startRound() {}, read: work => work()}} = {}) {
   requirePorts({journal, ledger, lane, readers});
   const parts = evidenceParts.get(settlementEvidence);
   if (parts?.journal !== journal || parts.ledger !== ledger) throw invalidPorts();
@@ -398,6 +402,52 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     return true;
   }
 
+  /** Whether the client's receipt, its one claim, the slot of this journal and the wallet's signed bytes all name the same order. */
+  function isSameOrder(operation, receipt, slot, history, rows) {
+    const {planned, walletAnchorClaimed} = operation.state.protocol, claims = history.filter(({type}) => type === 'protocol_wallet_anchor_claimed'), claim = claims[0]?.data;
+    // The wallet files the same signed bytes once for each pass. The hash in the receipt names their whole content.
+    const signed = rows.filter(({kind, state}) => kind === 'create' && state === 'signed').map(({bytes, artifactHash}) => {
+      try {
+        const saved = Buffer.from(bytes, 'base64'), {hash, content} = JSON.parse(saved.toString('utf8'));
+        return sha256Hex(saved) === artifactHash && sha256Hex(JSON.stringify(content)) === hash && hash === receipt.transactionRef.value ? content : null;
+      } catch { return null; }
+    }).find(Boolean);
+    if (walletAnchorClaimed !== true || claims.length !== 1 || !signed || !history.every(({seq}, i) => seq === i + 1)) return false;
+    const {nonce, data: [, program]} = signed, address = fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId);
+    return receipt.state === 'finalized' && [receipt, claim, program.metadata].every(({logicalAddress}) => logicalAddress === address)
+      && [receipt.contentHash, program.metadata.contentHash, planned?.plan?.agreementHash].every(hash => hash === claim.agreementHash)
+      && receipt.nativeAddress === claim.nativeAddress && receipt.nativeAddress === program.storageAddress
+      && receipt.nonce === String(claim.nonce) && nonce === claim.nonce && sha256Hex(canonicalize(program)) === slot.materialHashes?.createPreimage;
+  }
+  async function completeOrder(owner, purchaseId) {
+    const view = journal.liveView(), {records, slots} = purchaseRecords(journal.approvalView(owner), purchaseId), slot = slots[ANCHOR_SLOT];
+    if (!savedPurchases || !walletRecords || slot?.writeState !== 'issued' || Object.hasOwn(view.entries, purchaseId) || records[2] || slots['2:payment']
+      || view.withheldOrders?.some(own(purchaseId))) return false;
+    const operation = readers.operation(purchaseId), {agreement, walletAnchorReceipt, sellerReceipt} = operation?.state?.protocol ?? {}, receipt = agreement?.anchorReceipt ?? walletAnchorReceipt;
+    if (operation?.id !== purchaseId || !receipt || !agrees(purchaseId)) return false;
+    const {termsHash, terms: {price: {amountOs}, seller: {payee}}} = operation, binding = bindingOf(view, purchaseId, 'anchor');
+    const [reserved, ...more] = view.reservations.filter(row => own(purchaseId)(row) && row.stage === 'payment'), {priceOs, networkFeeOs} = reserved?.parts ?? {};
+    if (more.length || reserved?.state !== 'linked' || reserved.binding || priceOs !== amountOs || networkFeeOs !== PAID_WRITE_FEE_CEILING_OS
+      || binding?.operationId !== purchaseId || binding.reservedWriteId !== readAnchorReservedWriteId(operation)) return false;
+    const proven = await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({laneOwner, readChecked}) => {
+      if (!laneOwner) return false;
+      const own = await readChecked(), history = readers.history(purchaseId);
+      return !own.some(({kind}) => kind === 'native') && !paymentTraced(operation, history) && isSameOrder(operation, receipt, slot, history, await walletRecords());
+    });
+    // The same record as the one that the Start saves, in the same order.
+    const record = Object.freeze({state: 'started', agreementAnchor: 'done', payment: 'approved', termsHash, amountOs, feeCeilingOs: networkFeeOs, payee, reservation: purchaseId});
+    const row = proven ? await savedPurchases.getPurchase(purchaseId, {owner}) : null;
+    if (!proven || (row && canonicalize(row) !== canonicalize(record)) || stopped?.() !== false) return false;
+    await journal.updateUnderOwner(owner, doc => {
+      if (doc.revision !== view.revision) throw refusal(STALE);
+      doc.entries[purchaseId] = {...record};
+    });
+    if (!row) await savedPurchases.savePurchase(purchaseId, record, {owner});
+    // A close that fails changes no outcome. A later end of this purchase repeats it.
+    if (sellerReceipt || operationIsOver(operation)) await closeApproval(owner, {purchaseId, approval: 1}).catch(() => {});
+    return true;
+  }
+
   async function recheckPayments(owner, purchaseId) {
     const {useIntents} = journal.approvalView(owner);
     paymentReads.startRound(owner);
@@ -516,6 +566,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     for (const purchaseId of purchases) {
       // What a release cannot prove or finish is held below.
       if (!withheld.has(purchaseId)) await release(owner, purchaseId).catch(() => {});
+      if (!withheld.has(purchaseId)) await completeOrder(owner, purchaseId).catch(() => {});
       // A withheld purchase is looked at too: after its repair, what may have been sent before this start must still hold it.
       const found = await readPurchase(owner, purchaseId, debits, !withheld.has(purchaseId)), blocked = withheld.has(purchaseId) || found.unmatched ? UNMATCHED : undefined;
       if (blocked ?? found.missing ?? found.anchor) next.set(purchaseId, {blocked, payment: found.missing, anchor: found.anchor});
@@ -560,5 +611,5 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (step) throw incomplete(step);
     if (named) served = true;
   }
-  return Object.freeze({run, requireReconciled, heldStep, release, readAgreementDelivery, recheckPayments});
+  return Object.freeze({run, requireReconciled, heldStep, release, completeOrder, readAgreementDelivery, recheckPayments});
 }

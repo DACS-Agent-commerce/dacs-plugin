@@ -200,14 +200,15 @@ export async function sayStart(view, read) {
     return say(`This purchase ${NOT_FINISHED}. ${start.endsAt ? `Nothing was paid. ${freeFrom(start.endsAt)}` : 'The seller was not paid.'} ${KEPT}`);
   } catch { return view; }
 }
-/** What the saved records prove about a recorded order waiting for its payment approval, `{endsAt}`, or null once payment may have begun. */
+/** What the saved records prove about a recorded order waiting for the seller or for its payment approval, `{endsAt, state}`, or null once payment may have begun. */
 function awaitingApproval({ id, status, expiresAt, state }, history, { entries = {}, approvals = {}, useIntents = {} }) {
   const { nativePaymentLaneIssued, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = slotsOf(useIntents, id);
-  if (status !== 'awaiting_approval' || !agreement || nativePaymentLaneIssued === true || approvals[id]?.[2] || slots['2:payment']
+  const isUnconfirmed = status === 'agreement_pending' && Boolean(agreement?.anchorReceipt) && entries[id]?.agreementAnchor === 'done';
+  if (!(status === 'awaiting_approval' || isUnconfirmed) || !agreement || nativePaymentLaneIssued === true || approvals[id]?.[2] || slots['2:payment']
     || ![undefined, 'approved'].includes(entries[id]?.payment)
     || !Array.isArray(history) || !history.length || history.some(entry => ['payment_handoff', ...PAYMENT_TRACES].includes(entry?.type))) return null;
   const end = Date.parse(expiresAt);
-  return Number.isSafeInteger(end) && new Date(end).toISOString() === expiresAt ? { endsAt: expiresAt } : null;
+  return Number.isSafeInteger(end) && new Date(end).toISOString() === expiresAt ? { endsAt: expiresAt, state: isUnconfirmed ? 'is recorded and waiting for the seller' : 'is waiting for its payment approval' } : null;
 }
 /** Note on the client's refusal of a new purchase which open Start or awaiting-approval order it is about. Without the proof for it the refusal stays as it is. */
 export function nameOpenStart(refusal, { operation, history, snapshot }) {
@@ -217,7 +218,7 @@ export function nameOpenStart(refusal, { operation, history, snapshot }) {
     return refusal;
   }
   const waiting = awaitingApproval(operation, history, snapshot);
-  if (waiting) openStarts.set(refusal, { id, message: `Purchase ${id} is waiting for its payment approval until ${waiting.endsAt} (UTC), so no other purchase can start yet. The order record fee was spent, and nothing was paid to the seller. Ordering the same Listing after ${waiting.endsAt} (UTC) ends it.${isReserved(snapshot, id) ? ` ${KEPT}` : ''}` });
+  if (waiting) openStarts.set(refusal, { id, message: `Purchase ${id} ${waiting.state} until ${waiting.endsAt} (UTC), so no other purchase can start yet. The order record fee was spent, and nothing was paid to the seller. Ordering the same Listing after ${waiting.endsAt} (UTC) ends it.${isReserved(snapshot, id) ? ` ${KEPT}` : ''}` });
   return refusal;
 }
 

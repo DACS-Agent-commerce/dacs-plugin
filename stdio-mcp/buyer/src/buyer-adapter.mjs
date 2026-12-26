@@ -779,6 +779,14 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     });
   }
 
+  /** Another process can have ended after the client saved the receipt of an order and before the wallet's journal had its entry. When that order is
+   * what takes the wallet, save the entry on the saved proof. Otherwise throw the refusal. */
+  async function completeOrder(refusal) {
+    const { blockingPurchaseId: id, stage } = refusal?.details ?? {};
+    if (refusal?.code !== 'purchase_wallet_blocked' || stage !== 'anchor' || !isPurchaseId(id)
+      || await journal.withLock(async owner => reconciliation.completeOrder(owner, id)).catch(() => false) !== true) throw refusal;
+  }
+
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. Resolves the exact Listing that was checked and its price. */
   async function requirePurchasable(request) {
     let isHeld = false, isDuplicate = false;
@@ -1020,7 +1028,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
       if (!isKnown) {
         if (guard.paymentClockReady() !== true) throw beforeApproval(new OperationError('payment_clock_unavailable', 'payment_clock_unavailable'));
         requirePassword();
-        await gates.beforeNew();
+        await gates.beforeNew().catch(async error => { await completeOrder(error); return gates.beforeNew(); });
         requireLimit(0n);
         const { listing, price } = await requirePurchasable(request);
         await requireAdmitted(listing);
