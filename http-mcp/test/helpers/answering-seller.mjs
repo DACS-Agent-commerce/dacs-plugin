@@ -202,7 +202,7 @@ export async function seedDelegatedPurchase({ db, ops, clock }, held, seller, { 
       transportBinding: transport.transportBinding, ...protocolTerms } };
   const protocol = { stage: 'agreement-signing', listing, buyerBundle, ...await seller.openSession({ buyer: wallet, jobId }),
     planned: { draft, plan, agreementMessage, anchorAddress: fixedPriceAgreementLogicalAddress(jobId), anchorMessage: null } };
-  const { operation: { id }, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending', terms, termsHash: 'terms',
+  const { operation: { id }, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending', terms, termsHash: contentHash(terms),
     expiresAt: new Date(now + 2 * HOUR).toISOString(), state: { protocol } });
   // The client saves this approval when the session begins and the wallet signs the delegation, and checks it before each seller request.
   const { sessionBegin, sessionDelegation } = protocol, deadline = now + 2 * HOUR;

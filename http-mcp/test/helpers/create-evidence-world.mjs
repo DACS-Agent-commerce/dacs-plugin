@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { createSdkWalletSession, DEVNET_SETTLEMENT_POLICY } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
-import { canonicalize, sha256Hex, createFixedPriceAgreementSigningPlan, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt,
+import { canonicalize, contentHash, sha256Hex, createFixedPriceAgreementSigningPlan, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt,
   fixedPriceAgreementSignedBytes } from '@kynesyslabs/dacs';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { TP1_APPROVED_IDENTITY_RECORD as identity } from '@kynesyslabs/dacs/wire';
@@ -46,7 +46,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(address, accountId, at, 'linked-' + address);
   const terms = { buyer: { accountId, wallet: address }, network, protocol: { jobId } };
   const { operation, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId,
-    request: { jobId }, status: 'agreement_pending', terms, termsHash: 'terms', expiresAt, state: { protocol: { stage: 'agreement-signing' } } });
+    request: { jobId }, status: 'agreement_pending', terms, termsHash: contentHash(terms), expiresAt, state: { protocol: { stage: 'agreement-signing' } } });
   const { id } = operation;
   db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, id);
   const plan = { contentHash: sha256Hex(jobId), envelopeHash: sha256Hex(id), logicalAddress: `dacs3:agreement:${jobId}` };
@@ -58,7 +58,10 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   else assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');
   const start = starts.issue(operation, address);
   assert.ok(delivery.bindStart({ operationId: id, start }));
-  const claimed = delivery.claim({ operationId: id, start, consume() {}, mintRelay() {} });
+  const { mintRelay } = testCreateAdmission({ db, relayAccess: h.app.services.switchOn.relayAccess,
+    accounts: h.app.services.accounts, delivery, signedLane: h.app.services.switchOn.signedLane,
+    gates: { stopped: () => false, recoveryHeld: () => false }, now: clock.now });
+  const claimed = delivery.claim({ operationId: id, start, consume() {}, mintRelay: () => mintRelay(id, start.expiresAt) });
   const capability = claimed.journalCapability;
   const lane = JSON.stringify([network, chainIdentity, address]), key = 'sr2/wallet/' + lane;
   const hash = record?.hash ?? sha256Hex('transaction-' + jobId);

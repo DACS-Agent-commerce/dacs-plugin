@@ -13,6 +13,7 @@ import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { createAnsweringSeller, payableParts, seedDelegatedPurchase } from './answering-seller.mjs';
 import { deliveryWorld, serveDelivery, signedClaim, composedProtocol, serviceParts, recordWalletCalls, hashOf } from './create-delivery-world.mjs';
 import { claimEvidence, evidenceApp, issueCreate, mountEvidence, signedCreateRecord } from './create-evidence-world.mjs';
+import { testCreateAdmission } from './create-grant.mjs';
 import { bridgeReads, openHeldTransport, testClock } from './relay-world.mjs';
 import { assertSellerRedirected, SELLER_ENDPOINT, serveSeller } from './seller-connection.mjs';
 import { spentProof } from './spent-proof.mjs';
@@ -47,7 +48,8 @@ export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
   const dir = mkdtempSync(join(tmpdir(), 'create-service-')), journal = openDurableWalletJournal({ path: join(dir, 'journal.db'), mode: 'create' });
   const w = deliveryWorld({ clock, network: held.transport.pins.network }), calls = recordWalletCalls(w.delivery), parts = serviceParts(w, held, endpoint);
   t.after(() => { w.close(); journal.close(); rmSync(dir, { recursive: true, force: true }); });
-  const post = await serveDelivery(t, w);
+  const { admission } = testCreateAdmission({ ...w, now: clock.now });
+  const post = await serveDelivery(t, { ...w, signedAdmission: admission });
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
   const evidence = await mountEvidence(t, { ...w, journal, recorder, now: clock.now, readPurchase: (id, token) => ({ ...w.purchases.portalOperation(id, token), kind: 'purchase' }),
     readRequestProof: async id => spentProof(w.db, id) });
