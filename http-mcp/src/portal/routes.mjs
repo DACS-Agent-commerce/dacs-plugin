@@ -147,7 +147,7 @@ function sameSecret(expected, given) {
 // endPurchase({ accountId, operationId, why }): with SDK purchases on, ends a purchase whose request no wallet fetched and
 // frees its wallet. Without it the decline route is not mounted and a page that ran out only shows its status.
 // shownPurchase({ accountId, operationId, status }): with SDK purchases on, how a purchase read as `status` is shown.
-// signedLane({ operationId, kind }): with SDK purchases on, the signed relay's own reader, 'signed' or 'unsigned'.
+// signedLane({ operationId, kind }): with SDK purchases on, the signed relay's own reader, 'signed', 'unsigned' or 'unknown'.
 // journal: the client's wallet journal, which createDelivery reads before the client is asked about a fetched CREATE request.
 // requestAccount(req, res): the existing account the request's own sign-in or bearer names, or null; it rejects for a failed or
 // a second one. The link routes and, with `operations` (the operation store) and `accounts`, the native wallet relay ask it.
@@ -541,9 +541,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     resume?.taken();
     return result;
   }));
-  // What a withdrawal says about an Agreement that is not recorded yet. Nothing is said of a record that cannot be read, and the withdrawal stays saved.
+  // A mounted delivery store can report an incomplete record. The withdrawal stays saved either way.
   const withdrawalNote = ({ id: operationId, accountId, state }, held) => {
-    if (state?.protocol?.agreement) return '';
+    if (!createDelivery || state?.protocol?.agreement) return '';
     try {
       const saved = createDelivery?.releaseRecord?.({ accountId, operationId }), pathHeld = purchasePathHeld();
       if (saved?.complete !== true) return 'It is not known whether your wallet signed or sent this request. Do not approve it again.';

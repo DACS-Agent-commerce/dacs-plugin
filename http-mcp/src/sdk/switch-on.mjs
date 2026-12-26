@@ -1179,7 +1179,15 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitAction(name, args), invoke = () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
-  const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
+  const end = args => {
+    let paymentSigned = false;
+    const ended = endAgreement({ ...args, db, ops, delivery, now, signedLane(input) {
+      const lane = signedLane(input);
+      paymentSigned = lane === 'signed';
+      return lane;
+    } });
+    return paymentSigned ? { ...ended, paymentSigned } : ended;
+  };
   const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, retireFetched: fetchedRequest.retireFetched, delivery, signedLane, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
   // When this cannot be read or saved the cancel ends here with that error, and the client is not asked.
@@ -1203,8 +1211,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
           || (purchase.status === 'agreement_pending' && !delivery.releaseRecord({ operationId, accountId }).complete))) {
         throw new OperationError('recovery_held', 'It is not known whether the wallet signed or sent this request. Do not approve it again.');
       }
-      if (paymentIsOut(purchase?.status) && !hasPayGrant(db, operationId)
-        && signedLane({ operationId, kind: 'pay' }) !== 'unsigned') {
+      if (paymentIsOut(purchase?.status) && signedLane({ operationId, kind: 'pay' }) === 'unknown') {
         return keepPaymentHeld(args, new OperationError('recovery_held', 'The payment outcome is unknown.'));
       }
       closeHandout(operationId);

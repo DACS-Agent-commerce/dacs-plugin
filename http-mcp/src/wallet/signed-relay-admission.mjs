@@ -62,8 +62,8 @@ function payGrant(db, operationId) {
 export const hasPayGrant = (db, operationId) => Boolean(db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay'").get(operationId));
 
 /**
- * Returns the durable signed state reader. A payment handed out without a grant is 'unsigned' when its saved history shows
- * that no page got it (payment-handout-mark.mjs), else 'unknown'. Invalid lane arguments and database errors throw.
+ * Reads the purchase, request, grant and admissions together through relayRecord.
+ * Returns 'unsigned', 'signed' or 'unknown'. Invalid lane arguments and database errors throw.
  */
 export function createSignedLaneReader({ db, now = Date.now }) {
   return ({ operationId, kind }) => {

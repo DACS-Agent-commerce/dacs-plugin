@@ -105,10 +105,11 @@ export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase can
   : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
-export function purchaseEndedText({ state, page, retired = false, provable = false }) {
+export function purchaseEndedText({ state, page, retired = false, provable = false, paymentSigned = false }) {
   // A wallet had the request, so this says what the chain shows and nothing about a signature.
   if (state === 'ended' && retired) return 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
   if (state === 'ended') return 'No transaction was signed and nothing was paid. This purchase has ended.';
+  if (state === 'record-unreadable' && paymentSigned) return 'The wallet started signing the payment. Nothing was ended, and this wallet stays locked. Do not approve it again.';
   if (state === 'record-unreadable') return `It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
   if (state !== 'already-started') return null;
   return page === 'start' ? 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.'
