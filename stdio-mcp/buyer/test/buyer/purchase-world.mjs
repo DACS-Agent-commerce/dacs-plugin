@@ -158,7 +158,15 @@ export async function commitAgreement(world, operation) {
   const saved = {hash, nativeAddress, createHash: createHash_, commitment, calls: {}, unread: false};
   doubles.agreements.set(locator, saved);
   doubles.agreements.set(jobId, saved);
+  // What the client saves with its first session request (`sessionBeginRequestOnce` in its protocol-purchases.mjs), for this world's own connection.
+  // The wallet journal of this world is bound to no wallet, so the client has no recovery digest for it.
+  const {feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs} = world.input, buyer = world.wallet.claim, digest = value => sha256Hex(canonicalize(value));
+  const originalDeadline = Date.parse(terms.approvalExpiresAt), currentDeadline = Date.parse(operation.expiresAt), expiresAt = Math.min(originalDeadline, currentDeadline);
+  const approvalSnapshot = {purchaseId: id, buyer, bindingDigest: digest(world.input.admission.binding), recoveryDigest: null,
+    valuesDigest: digest({terms, termsHash: operation.termsHash, feeLimits: {feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs}}), holder: null,
+    originalDeadline, currentDeadline, expiresAt, signedRev: null, approved: null};
   const members = {
+    sessionBegin: {scope: {buyer, seller: SELLER.claim, jobId, agreementHash: null, expiresAt}, approvalSnapshot},
     stage: 'seller-committed',
     agreement: {hash, ref: {anchor: {kind: 'storage-program', locator}, contentHash: hash}, anchorReceipt: {nativeAddress, transactionRef: {value: createHash_}},
       signedProjection: {hash: createHash_, content}, terms: {payee: terms.seller.payee, price: {amountOs: terms.price.amountOs}}, artifact: {jobId}},

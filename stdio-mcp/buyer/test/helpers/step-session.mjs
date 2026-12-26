@@ -13,6 +13,7 @@ import { entropyToMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { encryptMnemonic, writeKeystore } from '../../../dist/keystore.js';
 import { blockAt } from '../buyer/fixture-node.mjs';
+import { NODE_VERSION } from './node-version.mjs';
 
 const { OS_IDENTITY } = await import(new URL('./wallet/holder-incarnation.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
 /** Locks in the wallet journal carry the computer's time, also when a test gives `Date.now` a time of its own. */
@@ -49,7 +50,7 @@ function createScriptedNode() {
     getLastBlockNumber: () => accepted(node.height),
     getAddressNonce: () => accepted(node.nonce),
     getNetworkParameters: () => accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }),
-    getNetworkInfo: () => accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
+    getNetworkInfo: () => accepted({ chainId: 1, nodeVersion: NODE_VERSION, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
     searchStoragePrograms: () => accepted([]),
   };
   function answer(call) {

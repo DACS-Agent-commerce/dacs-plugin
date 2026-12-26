@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { DEC16_TESTNET } from '../../../src/admission.mjs';
 import { BLOCK_ONE_HASH } from '../block-one.mjs';
 import { signEnrollmentAnswer } from '../enrollment-proof-fixture.mjs';
+import { NODE_VERSION } from '../node-version.mjs';
 import { addressForClaim } from '../../../src/listing.mjs';
 import { LOCATOR, record, row, signedListing } from '../../buyer/fixtures/listing.mjs';
 
@@ -89,7 +90,7 @@ function nodeAnswer({ method, url, body, headers }, state, target) {
   if (message === 'getAddressNonce') return ['getAddressNonce', accepted(state.nonce)];
   if (message === 'getAddressInfo') return ['getAddressInfo', accepted({ balance: String(10n ** 20n) })];
   if (message === 'getNetworkParameters') return ['getNetworkParameters', accepted({ networkFee: state.networkFee, rpcFee: state.rpcFee, additionalFee: 0 })];
-  if (message === 'getNetworkInfo') return ['getNetworkInfo', accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } })];
+  if (message === 'getNetworkInfo') return ['getNetworkInfo', accepted({ chainId: 1, nodeVersion: NODE_VERSION, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } })];
   if (message === 'getStorageProgram' && data.storageAddress === target.locator) {
     const bodyValue = target.custom ? accepted({ storageAddress: target.locator, owner: target.sellerAddress, data: target.listing }) : { result: 200, response: record(target.listing) };
     return ['getStorageProgram', bodyValue];

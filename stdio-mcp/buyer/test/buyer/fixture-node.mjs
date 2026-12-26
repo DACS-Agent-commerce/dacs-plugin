@@ -2,6 +2,7 @@
 import {once} from 'node:events';
 import {existsSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
+import {NODE_VERSION} from '../helpers/node-version.mjs';
 
 /** The endpoint the wallet and the admission are bound to. Requests to it are answered by the fixture. */
 export const FIXTURE_ENDPOINT = 'https://rpc.example.invalid/';
@@ -75,7 +76,7 @@ export async function createFixtureNode({identityRecord, countsPath, port = 0}) 
     getLastBlockNumber: () => accepted(settings().height ?? 1),
     getAddressNonce: () => accepted(0),
     getNetworkParameters: () => accepted({networkFee: settings().networkFee ?? 1, rpcFee: 0, additionalFee: 0}),
-    getNetworkInfo: () => accepted({chainId: 1, nodeVersion: {version: '0.9.8'}, forks: {osDenomination: {activated: true}, signatureDomain: {activated: false}}}),
+    getNetworkInfo: () => accepted({chainId: 1, nodeVersion: NODE_VERSION, forks: {osDenomination: {activated: true}, signatureDomain: {activated: false}}}),
     searchStoragePrograms: () => accepted([]),
   };
   function answer({method, params}, headers) {
