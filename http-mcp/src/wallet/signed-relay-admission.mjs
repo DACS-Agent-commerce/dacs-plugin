@@ -274,7 +274,10 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   function grant(operationId, relay, kind, issuer, proof) {
-    if (kind === 'create') requireRelay(delivery.claiming?.(operationId) === true, 'signed_relay_recovery_unavailable');
+    // A CREATE is granted only inside its open claim. Outside it a withdrawn purchase whose record says unsigned is refused as withdrawn.
+    if (kind === 'create' && delivery.claiming?.(operationId) !== true) {
+      throw refusal(isWithdrawn(purchase.get(operationId)) && signedLane({ operationId, kind }) === 'unsigned' ? APPROVAL_WITHDRAWN : 'signed_relay_recovery_unavailable');
+    }
     const lane = kind === 'create'
       ? relayRecord(db, operationId, kind, { at: now(), issuing: true }).lane : signedLane({ operationId, kind });
     requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
