@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
+import { makeTempRoot } from '../lib/gate-fixtures.mjs';
 
 const names = ['@kynesyslabs/dacs', '@kynesyslabs/dacs-client', '@kynesyslabs/dacs-node'];
 const registry = 'https://registry.npmjs.org/';
@@ -14,7 +14,7 @@ const integrityOf = (text) => 'sha512-' + createHash('sha512').update(text).dige
 const checkout = new URL('../../', import.meta.url);
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'package-candidate-'));
+  const dir = makeTempRoot('package-candidate-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const packages = { '': {}, 'node_modules/dev': { dev: true }, 'node_modules/optional': { optional: true } };
   for (const name of [...names, '@kynesyslabs/demosdk', 'dependency']) {
