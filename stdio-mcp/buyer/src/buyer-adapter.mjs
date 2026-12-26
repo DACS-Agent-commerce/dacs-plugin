@@ -388,11 +388,12 @@ const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreemen
 /** Where the client keeps the signed refusal of each of its three session requests. */
 const KEPT_REFUSALS = Object.freeze({ agreementBeginAccept: ({ sessionBegin }) => sessionBegin?.refusal, agreementDelegation: ({ sessionDelegation }) => sessionDelegation?.bootstrapRefusal,
   agreementIdentityAccept: ({ sessionDelegation }) => sessionDelegation?.identityRefusal });
-const LOCAL_START_REFUSALS = new WeakSet();
+const LOCAL_START_REFUSALS = new WeakSet(), expiredSaves = new WeakMap();
 const unsentText = (code, isLocal) => isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
 /** Fixed Start-step sentences allowed for a projected view state, each also with KEPT behind it. Local-only refusal sentences require a locally produced view. */
 export function startOwnTexts({ code, view, source } = {}) {
   if (!view) return [];
+  if (code === 'approval_expired' && expiredSaves.has(source)) return [expiredSaves.get(source)];
   const out = [];
   // Until the seller's commitment is read back, a recorded order is still saved as agreement_pending, and no payment can follow.
   if (view.isPostCreate && !view.ending && ['progress', 'suspended'].includes(view.outcomeClass) && UNPAID.includes(view.status)) {
@@ -429,8 +430,12 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
         agreement: { priceOs: terms.price.amountOs, payee: terms.seller.payee, rail: terms.rail, deadlineAt: challengeScope.generatedAt + listing.terms.deadlineSecAfterCommit * 1000,
           parties: [{ role: 'buyer', primaryClaim: buyer }, { role: 'seller', primaryClaim: seller }] }, expiresAt: approvalDeadlineMs(operation) });
     } catch (error) {
-      if (error?.code === 'approval_expired' && !isSellerAnswer(error)) throw new FirstApprovalExpired(error.code, error.code);
-      throw error;
+      if (error?.code !== 'approval_expired' || isSellerAnswer(error)) throw error;
+      // The guard checks the time again when it reads back the saved approval.
+      const saved = journal.approvalView(owner).approvals[purchaseId]?.[1];
+      if (saved?.closed === false && !isStopped()) await guard.closeBinding(owner, { purchaseId, approval: 1 });
+      throw new FirstApprovalExpired(error.code, saved ? 'Your approval expired as it was saved. Nothing was signed or paid.'
+        : 'Your approval could not be saved in time. Nothing was signed or paid.');
     }
     await lane.reserveForPurchase(owner, { purchaseId, priceOs, storageReserveOs: BigInt(CREATE_STORAGE_RESERVE_OS) });
     const reservedWriteId = orRefuse(() => readAnchorReservedWriteId(readers.operation(purchaseId)), cause => new OperationError('purchase_reservation_unbound', 'purchase_reservation_unbound', undefined, { cause }));
@@ -834,8 +839,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     let view = mapPurchaseView(readers.operation(purchaseId), { clientResult: error });
     // The order was recorded in this call. Name the refused payment step alongside the saved outcome.
     if (paying.has(purchaseId) && ['purchase_payee_not_allowed', 'purchase_wallet_blocked'].includes(view.outcome.code)) {
-      const { code, message, blockingPurchaseId } = toolRefusal(error);
-      if (code === view.outcome.code && message) view = Object.freeze({ ...view, message, ...(blockingPurchaseId && { blockingPurchaseId }) });
+      const { message, blockingPurchaseId } = toolRefusal(error);
+      if (message) view = Object.freeze({ ...view, message, ...(blockingPurchaseId && { blockingPurchaseId }) });
     }
     return isKept(purchaseId) ? withKept(view) : view;
   }
@@ -868,21 +873,23 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     return answer;
   }
 
-  /** The view of a purchase that ended without a yes, or null when its history or state shows more than the first approval or its records do not match. */
-  function unansweredView(operation, code, retry) {
+  /** The view of a purchase without a usable approval, or null when its history or state shows more than the first approval or its records do not match. */
+  function unansweredView(operation, code, retry, expiryText) {
     const view = mapPurchaseView(operation);
     if (view.outcome.code === 'purchase_held_unmatched') return null;
     const history = historyOf(readers, operation.id)?.filter(({ type }) => !['cancelled', 'expired'].includes(type)), kept = operation.state.protocol;
     if (earlierAttemptsOf(history).possibleDispatch || kept.sessionBegin?.body || kept.sessionDelegation || kept.planned || kept.walletAnchor) return null;
-    return markRefusalProof(Object.freeze({ ...view, outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) }), 'before-signing');
+    const answer = markRefusalProof(Object.freeze({ ...view, outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: expiryText ?? plainRefusal(code) }), 'before-signing');
+    if (expiryText) expiredSaves.set(answer, expiryText);
+    return answer;
   }
-  /** Cancel a purchase that got no yes. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
-  async function endPurchase(operationId, code) {
+  /** Cancel a purchase without a usable approval. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
+  async function endPurchase(operationId, code, expiryText) {
     let isSettled = true;
     try { await service.cancel({ accountId, operationId }); } catch (error) { isSettled = error?.code === 'invalid_state'; }
     const operation = readers.operation(operationId), { status } = operation;
     if (['settled_verified', 'payment_failed', 'payment_mismatch'].includes(status)) return mapPurchaseView(operation);
-    return unansweredView(operation, code, isSettled && PURCHASE_FINISHED_STATUSES.includes(status) ? 'explicit-new' : 'none') ?? mapPurchaseView(operation, { clientResult: new OperationError(code, code) });
+    return unansweredView(operation, code, isSettled && PURCHASE_FINISHED_STATUSES.includes(status) ? 'explicit-new' : 'none', expiryText) ?? mapPurchaseView(operation, { clientResult: new OperationError(code, code) });
   }
   /** Whether the journal has the first approval of a purchase as open. It takes no lock. */
   const isFirstOpen = async purchaseId => (await journal.read()).approvals?.[purchaseId]?.[1]?.closed === false;
@@ -1024,7 +1031,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
         }
         return started;
       } catch (error) {
-        if (error instanceof FirstApprovalExpired && !isStopped()) return endPurchase(id, error.code);
+        if (error instanceof FirstApprovalExpired && !isStopped()) return endPurchase(id, error.code, error.message);
         // An amount that stays reserved is named too, also when nothing can have left.
         const left = leftView(id, error) ?? (isKept(id) ? withKept(mapPurchaseView(readers.operation(id), { clientResult: error })) : null);
         if (left) return left;

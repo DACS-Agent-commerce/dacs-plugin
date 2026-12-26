@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { KEPT } from '../../src/outcomes.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
 import { createBuyerServer } from '../../src/server.mjs';
@@ -47,6 +48,9 @@ test('purchase registrations require a result and a boolean error flag and keep 
       const details = { blockingPurchaseId: purchaseId, stage, paying };
       handler = () => { throw Object.assign(Error('private'), { code, details }); };
       expectResult(await read(), { code, message: walletBlockedText(purchaseId, stage, paying), blockingPurchaseId: purchaseId }, true);
+      const message = `${walletBlockedText(purchaseId, stage, paying)} ${KEPT}`;
+      handler = () => ({ result: { code, blockingPurchaseId: purchaseId, message }, isError: true });
+      expectResult(await read(), { code, message: OUTWARD_REFUSALS[code] }, true);
       handler = () => { throw Object.assign(Error('private'), { code, details: { ...details, paying: 'true' } }); };
       expectResult(await read(), { code, message: OUTWARD_REFUSALS[code] }, true);
     }

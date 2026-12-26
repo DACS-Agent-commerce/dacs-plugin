@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createPayWorld } from '../helpers/pay-world.mjs';
+import { connectTools } from '../helpers/tool-client.mjs';
+
+const { createBuyerServer } = await import('../../src/server.mjs');
+const { FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT } = await import('../../src/outcomes.mjs');
+const { OperationError } = await import('@kynesyslabs/dacs-client');
+
+for (const [route, status, message] of [
+  ['page', 'order_recorded_never_paid', `${FEE_CHANGED_TEXT} ${KEPT}`],
+  ['wallet', 'cancelled', FEE_CHANGED_TEXT],
+  ['open', 'payment_handoff', `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`],
+]) {
+  test(`dacs_buy explains three fee changes with the saved status and reservation on the ${route} route`, async t => {
+    let pages = 0;
+    const change = w => { w.node.height++; w.node.networkFee++; };
+    const world = await createPayWorld(t, {
+      answer(page, w) {
+        if (page.kind === 'payment' && (++pages > 1 || route !== 'wallet')) change(w);
+        return 'approve';
+      },
+    });
+    if (route === 'wallet') world.on('wallet.request', (run, request) => {
+      if (pages && request.method === 'sendTransaction') change(world);
+      return run();
+    });
+    if (route === 'open') world.on('service.cancel', () => { throw new OperationError('cancel_lost', 'cancel_lost'); });
+    const fail = async () => assert.fail('unexpected discovery call');
+    const call = await connectTools(t, createBuyerServer({
+      buyer: world.buyer, directoryClient: { search: fail }, getListing: fail, projectListing: fail,
+    }));
+    const result = await call('dacs_buy', world.requestOf()), view = result.structuredContent;
+    assert.equal(result.isError, false);
+    assert.deepEqual(JSON.parse(result.content[0].text), view);
+    const op = world.newest(), saved = await world.saved(op.id);
+    assert.deepEqual([pages, world.count('service.cancel'), world.node.broadcasts, world.rig.counts().signatures], [3, 1, 1, 1]);
+    assert.deepEqual([world.count('service.nativePaymentLane'), world.count('guard.withdrawPreparedWrite')], route === 'wallet' ? [1, 1] : [0, 0]);
+    assert.equal(op.status, route === 'open' ? 'payment_handoff' : 'cancelled');
+    assert.deepEqual(saved.held, route === 'page' ? ['anchor'] : ['anchor', 'payment']);
+    assert.deepEqual([view.purchaseId, view.status, view.outcome.cause, view.outcome.retry, view.next], [op.id, status, 'paid_approval_stale', 'none', 'none']);
+    if (route !== 'open') assert.equal(view.outcome.code, status);
+    assert.equal(view.message, message);
+  });
+}

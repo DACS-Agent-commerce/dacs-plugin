@@ -65,7 +65,7 @@ export function walletBlockedText(id, stage, paying) {
       'restart this server and try again: the wallet is free if the saved records prove that.'];
   return `This wallet is blocked by ${blocked} Check it with dacs_purchase_status and that purchase ID. If the network shows ${freed} `
     + `If it was never sent, ${unsent} You can buy with another wallet. `
-    + (paying ? "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent." : 'Nothing was signed or paid for this new request.');
+    + (paying ? 'No payment was signed or sent for this purchase. The fee for starting it was already spent.' : 'Nothing was signed or paid for this new request.');
 }
 
 /** The text for a refusal of these checks that a person can act on, made from its closed code and details and never from its message.
