@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, readlink, realpath, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, readlink, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,8 @@ const NPM_TIMEOUT_MS = 300_000;
 const MAX_INSTALLED_FILE_BYTES = 256 * 1024 * 1024;
 const INSTALL_ARGS = ['ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund'];
 const DIST = 'stdio-mcp/dist';
+// The build copies the files of DIST that the buyer imports into this folder.
+const STAGED_DIST = 'stdio-mcp/buyer/dist';
 const CHECKER = 'stdio-mcp/scripts/check-thin-plugin.mjs';
 const NPM_OUTPUT_BYTES = 1024 * 1024;
 
@@ -424,6 +426,21 @@ async function generatedOf(sourceRoot, plugin) {
   return { root: DIST, entries, producer: { command: 'npm run build', node: process.version, cwd: 'stdio-mcp' } };
 }
 
+// Every staged file must be a regular file with the bytes of the same file in DIST. Anything else stops the preparation.
+async function removeStagedCopies(sourceRoot, installRoots) {
+  const staged = sourcePath(sourceRoot, STAGED_DIST);
+  const buyer = path.dirname(staged);
+  if (!await exists(staged)) return;
+  if (!(await lstat(buyer)).isDirectory()) throw mismatch('the buyer folder is not a directory');
+  const built = new Map((await outputEntries(sourceRoot, DIST, mismatch)).map((row) => [row[0], row]));
+  for (const row of await outputEntries(sourceRoot, STAGED_DIST, mismatch)) {
+    if (row[1] !== 'f' || !isDeepStrictEqual(row, built.get(row[0]))) throw mismatch(`${STAGED_DIST}/${row[0]} is not a copy of the built file`);
+  }
+  await rm(staged, { recursive: true });
+  // In a source without a buyer the build made this folder. It has to be empty now.
+  if (!installRoots.includes('stdio-mcp/buyer')) await rmdir(buyer);
+}
+
 function identityOf({ target, plugin, mode, runtime, source, candidatePreparation, archives, installations, parser, generated }) {
   const metadataRows = (changes) => changes.map(({ path, beforeSha256, afterSha256 }) => [path, beforeSha256, afterSha256]);
   const candidate = candidatePreparation;
@@ -453,6 +470,7 @@ async function runNpm(cwd, args, env, signal, cause) {
 
 /**
  * Binds and installs fresh inputs with bindImportSource's options and builds stdio.
+ * The staged copies of the build are compared with DIST and removed, so only DIST holds built files.
  * Returns { runDir, sourceRoot, record } only on completion. Rejects with a GateInputError
  * for binding, install, parser or build failures, including interruption.
  */
@@ -462,7 +480,9 @@ export async function prepareImportInputs(options) {
     const { signal } = options;
     const { plugin, cacheDir, installRoots } = binding;
     const env = { ...isolatedNpmEnv(path.dirname(cacheDir)), npm_config_cache: cacheDir };
-    if (plugin === 'stdio' && await exists(sourcePath(sourceRoot, DIST))) throw mismatch('stdio already has build output');
+    if (plugin === 'stdio') {
+      for (const built of [DIST, STAGED_DIST]) if (await exists(sourcePath(sourceRoot, built))) throw mismatch('stdio already has build output');
+    }
     const rows = await readRows(sourceRoot, { limits: loadConfig().limits });
     if (filesDigestOf(rows) !== binding.source.filesDigest) throw mismatch('source changed before installation');
     const installations = [];
@@ -471,7 +491,10 @@ export async function prepareImportInputs(options) {
       installations.push(await installationOf(sourceRoot, root));
     }
     const parser = await parserOf(sourceRoot, installations, 'parser-unavailable');
-    if (plugin === 'stdio') await runNpm(path.join(sourceRoot, 'stdio-mcp'), ['run', 'build'], env, signal, 'build-nonzero');
+    if (plugin === 'stdio') {
+      await runNpm(path.join(sourceRoot, 'stdio-mcp'), ['run', 'build'], env, signal, 'build-nonzero');
+      await removeStagedCopies(sourceRoot, installRoots);
+    }
     const generated = await generatedOf(sourceRoot, plugin);
     checkInterrupted(signal);
     return { runDir, sourceRoot, record: completeRecord(binding, installations, parser, generated) };

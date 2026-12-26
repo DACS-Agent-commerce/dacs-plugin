@@ -6,11 +6,12 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { readShard, shareOf } from '../../http-mcp/scripts/run-test-files.mjs';
 import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
+import { REDIRECT_DEADLINE_MS, delayedRedirect, malformedLocators, redirectCases } from '../lib/buyer-archive-cases.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle, makeTgz, withOneByteChanged } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, git, makeTempDir, makeTempRoot, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
 import {
   BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
-  jobsOf, lockSdkPackage, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, setApprovedPackages, stepsOf, withoutNetwork, workflows,
+  jobsOf, lockSdkPackage, lockedPackages, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, setApprovedPackages, stepsOf, withoutNetwork, workflows,
 } from '../lib/workflow-fixtures.mjs';
 
 const GATE_WORKFLOW = 'public-gate.yml';
@@ -864,8 +865,11 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const suiteOf = (job) => stepsOf(job).filter((step) => /\bnpm run test:buyer(?!:installed|:floor)/.test(step)).map(parseStep).map(({ run, env }) => ({ run, env }));
     const limitOf = (job) => /^ {4}timeout-minutes: (\d+)$/m.exec(job)?.[1];
     const automatic = jobsOf(readWorkflow(BUYER_WORKFLOW))['buyer-tests'];
-    const whole = { run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}' } };
-    assert.deepEqual(suiteOf(automatic), [{ ...whole, run: `${whole.run} -- --shard \${{ matrix.shard }}/2` }]);
+    const whole = { run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/buyer-npm-cache' } };
+    assert.deepEqual(suiteOf(automatic), [{
+      run: `${whole.run} -- --shard \${{ matrix.shard }}/2`,
+      env: { ...whole.env, DACS_BUYER_CANDIDATE_DIR: '${{ runner.temp }}/stdio-sdk-candidate', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/stdio-buyer-npm-cache' },
+    }]);
     assert.deepEqual(suiteOf(jobs.buyer), [whole]);
     assert.equal(limitOf(automatic), '45');
     assert.equal(limitOf(jobs.buyer), limitOf(automatic));
@@ -915,6 +919,13 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     writeFileSync(path.join(checkout, VERIFIER), `process.stdout.write(${JSON.stringify(`${receipt}\n`)});\n`);
     for (const job of BUYER_JOBS) assert.deepEqual([(await runBuyerJob(job, checkout, record)).verify.stdout], [`${receipt}\n`], job);
   });
+
+  await Promise.all(running);
+});
+
+test('the buyer jobs check the record structure and compare approved packages with the locks', { concurrency: 4 }, async (t) => {
+  const running = [];
+  const subtest = (name, run) => running.push(t.test(name, run));
 
   subtest('a record without exactly the two approved owner-line hashes, in their order, is refused with its own line', async () => {
     const [first, second] = FIXTURE_OWNER_LINES;
@@ -1098,6 +1109,13 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     }
   });
 
+  await Promise.all(running);
+});
+
+test('the buyer jobs validate additional packages and package addresses in the locks', { concurrency: 4 }, async (t) => {
+  const running = [];
+  const subtest = (name, run) => running.push(t.test(name, run));
+
   const fourth = (root, key, name) => ({ editJson }) => editJson(root, 'package-lock.json', (lock) => { lock.packages[key] = registryEntry({ name, version: '1.0.0', integrity: integrityOf(name) }); });
 
   subtest('a fourth DACS package in a buyer lock without its own line refuses the install', async () => {
@@ -1188,6 +1206,13 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     await refusesInBothJobs({ plant: ({ editJson }) => editJson('stdio-mcp/buyer', 'package.json', (manifest) => { manifest.dependencies[CLIENT] = OTHER_VERSION; }), status: 2, lines: ['the SDK input is unavailable: stdio-mcp/buyer lock-version-mismatch'] });
   });
 
+  await Promise.all(running);
+});
+
+/** Register each download check independently so the stream limit can be measured on its own. */
+function registerBuyerArchiveTests() {
+  const buyerText = readWorkflow(ARCHIVES_WORKFLOW);
+
   /** Builds a disposable checkout whose locks and real .tgz archives match, with a fetch plan serving every archive. */
   const makeDownloadFixture = ({ extra = [], approve = 'all', bundleOptions = {} } = {}) => {
     const base = [
@@ -1230,7 +1255,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     return { ...run, verify: run.step(VERIFY_STEP), requests: fetchDouble.requests(), calls, candidateDir: run.env.DACS_BUYER_CANDIDATE_DIR };
   };
 
-  subtest('an approval whose list does not name any version or digest, one of the packages, or the locked digest of one package installs nothing', async () => {
+  test('an approval whose list does not name any version or digest, one of the packages, or the locked digest of one package installs nothing', async () => {
     const { checkout: emptyCheckout, sdkItems, record: emptyRec, plan: emptyPlan } = makeDownloadFixture({ approve: [] });
     for (const job of BUYER_JOBS) {
       const run = await runBuyerWithPlan(job, emptyCheckout, emptyRec, emptyPlan);
@@ -1259,7 +1284,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     assert.equal(ctrl.requests.length, 4);
   });
 
-  subtest('an archive that holds another package name or another version stops the whole install, also when its bytes match the approval and every lock', async () => {
+  test('an archive that holds another package name or another version stops the whole install, also when its bytes match the approval and every lock', async () => {
     for (const name of [CORE, DEMOSDK]) for (const [label, fields] of [['another name', { name: `${name}-other` }], ['another version', { version: OTHER_VERSION }]]) {
       const { checkout, record, plan, bundle } = makeDownloadFixture({ bundleOptions: { inside: { [name]: fields } } });
       const item = bundle.find((entry) => entry.name === name);
@@ -1287,7 +1312,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
   };
 
   for (const name of [CORE, CLIENT, NODE, DEMOSDK]) {
-    subtest(`both buyer jobs stop before any later step when the archive of ${name} is missing, changed by one byte, cut short, behind another host or late`, async () => {
+    test(`both buyer jobs stop before any later step when the archive of ${name} is missing, changed by one byte, cut short, behind another host or late`, async () => {
       const { checkout, bundle, record, demoUrl, plan } = makeDownloadFixture();
       const { file, version } = bundle.find((item) => item.name === name);
       const line = record.packages.find((candidate) => candidate.name === name);
@@ -1314,7 +1339,43 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     });
   }
 
-  subtest('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async () => {
+  test('both buyer jobs check each record address and follow the permitted redirects within one deadline', async () => {
+    const { checkout, plan, record, demoUrl, bundle } = makeDownloadFixture();
+    for (const [index, line] of record.packages.entries()) {
+      for (const locator of malformedLocators(line.locator)) {
+        const given = structuredClone(record);
+        given.packages[index].locator = locator;
+        await bothJobsStop(checkout, given, 2, [`approval record: malformed package line ${index + 1}`], locator);
+      }
+    }
+    for (const { name } of bundle) {
+      const url = record.packages.find((line) => line.name === name)?.locator ?? demoUrl;
+      for (const { responses, requests, status, problem } of redirectCases(plan, url)) {
+        for (const job of BUYER_JOBS) {
+          const run = await runBuyerWithPlan(job, checkout, record, { ...plan, ...responses }, { passNpm: status === 0 });
+          if (status === 0) {
+            assert.equal(run.verify.status, 0, run.verify.stderr);
+            assert.equal(run.steps.find((step) => step.run === BUYER_SDK_INPUT).status, 0);
+          } else {
+            assertFailed(run, status, `${quoted(name)}: ${problem}`, job);
+          }
+          assert.deepEqual(run.requests.sort(), requests, `${job} ${name}`);
+          for (const step of run.steps) assert.doesNotMatch(step.stdout + step.stderr, /redirect-query/);
+        }
+      }
+    }
+    replaceOnce(checkout, VERIFIER, 'const FETCH_DEADLINE_MS = 30_000;', `const FETCH_DEADLINE_MS = ${REDIRECT_DEADLINE_MS};`);
+    for (const url of Object.keys(plan)) {
+      const { responses, requests } = delayedRedirect(plan, url);
+      for (const job of BUYER_JOBS) {
+        const run = await runBuyerWithPlan(job, checkout, record, responses);
+        assertFailed(run, 2, 'archive download timed out', job);
+        assert.deepEqual(run.requests.sort(), requests, url);
+      }
+    }
+  });
+
+  test('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async (t) => {
     // Missing (404), valid archive with right package.json and other content (sha512 mismatch), cut short, endless stream over 256 MiB
     const base = makeDownloadFixture();
     const coreUrl = base.record.packages.find((line) => line.name === CORE).locator;
@@ -1334,8 +1395,10 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
       ['over the size limit', { [coreUrl]: { kind: 'stream', endless: true } }, `${quoted(CORE)}: archive exceeds ${MAX_ARCHIVE_BYTES} bytes`],
     ]) {
       for (const job of BUYER_JOBS) {
+        const started = performance.now();
         const run = await runBuyerWithPlan(job, base.checkout, base.record, { ...base.plan, ...override });
         assertFailed(run, 2, expectedLine, `${job} ${label}`);
+        if (override[coreUrl]?.kind === 'stream') t.diagnostic(`${job} archive size check took ${Math.round(performance.now() - started)} ms`);
       }
     }
 
@@ -1427,12 +1490,26 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     assert.deepEqual(emptyPlanDouble.requests(), []);
   });
 
-  subtest('a record that agrees with every lock fetches and verifies every archive and reaches both installs', async () => {
+  test('a record that agrees with every lock fetches and verifies every archive and reaches both installs', async () => {
     const fixture = makeDownloadFixture();
+    const assertDelivery = ({ checkout, record, plan }, run) => {
+      const demo = readJson(path.join(checkout, STDIO_LOCK)).packages[`node_modules/${DEMOSDK}`];
+      const items = [...lockedPackages(checkout), { name: DEMOSDK, version: demo.version, integrity: demo.integrity }].sort((a, b) => (a.name < b.name ? -1 : 1));
+      const archives = items.map(({ name, version, integrity }) => ({ name, version, sha512: Buffer.from(integrity.slice('sha512-'.length), 'base64').toString('hex') }));
+      const expected = { revision: record.revision, candidateDir: run.candidateDir, archives };
+      assert.equal(run.verify.stdout, `${JSON.stringify(expected)}\n`);
+      assert.deepEqual(run.requests.sort(), Object.keys(plan).sort());
+      const files = items.map(candidateArchiveName);
+      assert.deepEqual(readdirSync(run.candidateDir).sort(), [...files].sort());
+      assert.equal(run.steps.find((step) => step.run === BUYER_SDK_INPUT).status, 0);
+      assert.deepEqual(run.calls.filter((line) => line.includes(' cache add ')).map((line) => line.split(' cache add ')[1].split(' --cache ')[0]), files.map((file) => path.join(run.candidateDir, file)));
+      assert.deepEqual(run.calls.filter((line) => line.includes(' ci ')).map((line) => path.relative(checkout, line.split(' ci ')[0])), BUYER_ROOTS);
+    };
     const expectedFiles = fixture.bundle.map(({ filename }) => filename).sort();
     for (const job of BUYER_JOBS) {
       const run = await runBuyerWithPlan(job, fixture.checkout, fixture.record, fixture.plan, { passNpm: true });
       assert.equal(run.verify.status, 0, `${job}: ${run.verify.stderr}`);
+      assertDelivery(fixture, run);
       assert.equal(run.requests.length, 4, `${job}: one request per archive`);
       const receipt = JSON.parse(run.verify.stdout);
       assert.equal(receipt.revision, fixture.record.revision);
@@ -1453,6 +1530,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const fourthRuns = () => Promise.all(BUYER_JOBS.map((job) => runBuyerWithPlan(job, fourthFix.checkout, fourthFix.record, fourthFix.plan, { passNpm: true })));
     for (const fourthRun of await fourthRuns()) {
       assert.equal(fourthRun.verify.status, 0, fourthRun.verify.stderr);
+      assertDelivery(fourthFix, fourthRun);
       assert.equal(fourthRun.requests.length, 5);
       assert.equal(JSON.parse(fourthRun.verify.stdout).archives.length, 5);
       assert.deepEqual(readdirSync(fourthRun.candidateDir).sort(), fourthFix.bundle.map(({ filename }) => filename).sort());
@@ -1477,7 +1555,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
       assert.deepEqual(removedRun.calls, []);
     }
   });
-  subtest('the committed approved owner entry covers only the three pinned archives, refuses any changed version, digest or fourth package before fetch, and leaves demosdk on its own lock rule', async () => {
+  test('the committed approved owner entry covers only the three pinned archives, refuses any changed version, digest or fourth package before fetch, and leaves demosdk on its own lock rule', async () => {
     const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19'];
     const makeCommittedCheckout = (plant) => {
       const dir = makeBuyerCheckout(plant);
@@ -1535,8 +1613,9 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     assert.deepEqual([resDemo.verify.status, resDemo.verify.stderr, resDemo.requests], [2, `approval record: ${quoted(DEMOSDK)} takes no line\n`, []]);
     assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8').match(/const OWNER_APPROVALS = \[[\s\S]*?\n\];/)[0], /demosdk/);
   });
-  await Promise.all(running);
-});
+}
+
+registerBuyerArchiveTests();
 
 const PIN_FILES = ['stdio-mcp/buyer/test/buyer/install.test.mjs', 'stdio-mcp/buyer/test/installed/install-archive.test.mjs', 'stdio-mcp/scripts/thin-plugin.config.json', 'stdio-mcp/test/thin-plugin-inventory.test.mjs'];
 /** The two places that name earlier archives on purpose; each value there must differ from every digest of today's set. */

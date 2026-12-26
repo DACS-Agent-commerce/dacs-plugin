@@ -7,6 +7,7 @@ import { isReleaseReadyKnownFindings, readKnownFindings } from '../../scripts/ci
 import { candidateArchiveName, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
 import { MATRIX, ROW_DEADLINES_MS } from '../../scripts/ci/test-all.mjs';
 import { fixture as installedClient } from '../../stdio-mcp/test/thin-plugin-fixture.mjs';
+import { REDIRECT_DEADLINE_MS, delayedRedirect, malformedLocators, redirectCases } from '../lib/buyer-archive-cases.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle, makeTgz, withOneByteChanged } from '../lib/buyer-fetch-double.mjs';
 import { watchGate } from '../lib/buyer-gate-watch.mjs';
 import { REPO_ROOT, makeTempDir } from '../lib/gate-fixtures.mjs';
@@ -634,6 +635,94 @@ test('the local buyer row runs the whole list of buyer tests: the shards of stdi
   for (const text of [...BUYER_ROW.commands, ...BUYER_ROW.commands.map((command) => scripts[command.slice('npm run '.length)])]) assert.ok(text && !text.includes('--shard'), `no shard in: ${text}`);
 });
 
+const BUYER_MANIFEST = 'stdio-mcp/package.json';
+const BUYER_LISTS = ['expected', 'known'].map((name) => `stdio-mcp/buyer/${name}-failures.json`);
+const BUYER_TESTS = 'stdio-mcp/buyer/test/buyer';
+const FULL_BUYER_SCRIPTS = {
+  'test:buyer': 'node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs',
+  'test:buyer:installed': 'node --test buyer/test/installed/install-archive.test.mjs buyer/test/installed/config-pack.test.mjs',
+};
+
+/** Names each script or file that keeps the full buyer suite from being ready. */
+function buyerSuiteProblems(read, list) {
+  const problems = [];
+  const check = (file, inspect, optional = false) => {
+    try {
+      inspect(JSON.parse(read(file)));
+    } catch (error) {
+      if (!optional || error.code !== 'ENOENT') problems.push(file);
+    }
+  };
+  const names = (dir) => {
+    try {
+      return list(dir);
+    } catch (error) {
+      if (error.code !== 'ENOENT') problems.push(dir);
+      return [];
+    }
+  };
+  check(BUYER_MANIFEST, ({ scripts }) => {
+    for (const [name, command] of Object.entries(FULL_BUYER_SCRIPTS)) {
+      if (scripts?.[name] !== command) problems.push(name);
+    }
+  });
+  const empty = (value) => Array.isArray(value) && value.length === 0;
+  for (const file of BUYER_LISTS) check(file, (entries) => {
+    if (!empty(entries)) problems.push(file);
+  }, true);
+  for (const name of names(BUYER_TESTS)) {
+    if (!name.endsWith('-owed.json')) continue;
+    const file = `${BUYER_TESTS}/${name}`;
+    check(file, (record) => {
+      if (!empty(record?.cases)) problems.push(file);
+    });
+  }
+  const parked = `${BUYER_TESTS}/owed`;
+  for (const name of names(parked)) problems.push(`${parked}/${name}`);
+  return problems;
+}
+
+test('the buyer suite inventory checks the full commands, both failure lists and all parked cases', () => {
+  const problems = buyerSuiteProblems((file) => readFileSync(path.join(REPO_ROOT, file), 'utf8'), (dir) => readdirSync(path.join(REPO_ROOT, dir)));
+  const row = MATRIX.find(({ suite }) => suite === BUYER);
+  const expected = path.join(REPO_ROOT, BUYER_LISTS[0]);
+  const outstanding = existsSync(expected) ? JSON.parse(readFileSync(expected, 'utf8')) : [];
+  assert.ok(Array.isArray(outstanding));
+  assert.deepEqual(problems, row.pending && outstanding.length ? [BUYER_LISTS[0]] : []);
+});
+
+test('the buyer suite inventory identifies each changed command, unreadable input and remaining case by name', () => {
+  const manifest = (scripts) => JSON.stringify({ scripts });
+  const empty = { [BUYER_MANIFEST]: manifest(FULL_BUYER_SCRIPTS), [BUYER_LISTS[0]]: '[]', [BUYER_LISTS[1]]: '[]' };
+  const inspect = (changes) => {
+    const files = { ...empty, ...changes };
+    const read = (file) => {
+      if (files[file] === undefined) throw Object.assign(new Error(file), { code: 'ENOENT' });
+      if (files[file] instanceof Error) throw files[file];
+      return files[file];
+    };
+    return buyerSuiteProblems(read, (dir) => Object.keys(files).filter((file) => path.dirname(file) === dir).map((file) => path.basename(file)));
+  };
+  assert.deepEqual(inspect({}), []);
+  assert.deepEqual(inspect({ [BUYER_LISTS[0]]: undefined, [BUYER_LISTS[1]]: undefined }), []);
+  for (const name of Object.keys(FULL_BUYER_SCRIPTS)) {
+    for (const command of [undefined, 'node --test buyer/test/buyer/install.test.mjs']) {
+      assert.deepEqual(inspect({ [BUYER_MANIFEST]: manifest({ ...FULL_BUYER_SCRIPTS, [name]: command }) }), [name]);
+    }
+  }
+  const denied = Object.assign(new Error('unreadable'), { code: 'EACCES' });
+  for (const value of [undefined, '{', 'null', denied]) assert.deepEqual(inspect({ [BUYER_MANIFEST]: value }), [BUYER_MANIFEST]);
+  for (const file of BUYER_LISTS) {
+    assert.deepEqual(inspect({ [file]: undefined }), []);
+    for (const value of ['[{"test":"remaining"}]', 'null', '{}', '{', denied]) assert.deepEqual(inspect({ [file]: value }), [file]);
+  }
+  const [first, second, parked] = ['listing-owed.json', 'another-owed.json', 'owed/one.test.mjs'].map((file) => `${BUYER_TESTS}/${file}`);
+  const cases = '{"cases":["one"]}';
+  for (const value of [cases, '{}', 'null', '{"cases":{}}', '{', denied]) assert.deepEqual(inspect({ [first]: value }), [first]);
+  assert.deepEqual(inspect({ [first]: cases, [second]: cases }), [first, second]);
+  assert.deepEqual(inspect({ [first]: '{"cases":[]}', [parked]: '' }), [parked]);
+});
+
 const BUYER_STEPS = ['verify', 'sdk-input', 'cache:core', 'cache:client', 'cache:node', 'cache:demosdk', 'install:stdio', 'install:buyer', 'build:stdio', 'buyer:test', 'buyer:installed'];
 const SELLER = '@kynesyslabs/dacs-seller';
 const LABELS = { [CORE]: 'core', [CLIENT]: 'client', [NODE]: 'node', [DEMOSDK]: 'demosdk', [SELLER]: 'seller' };
@@ -1246,10 +1335,44 @@ test('the buyer runner with the real verifier: an approval covers only what it n
     });
   }
 
+  subtest('the buyer runner checks each record address and follows the permitted redirects within one deadline', async () => {
+    const project = makeRealDownloadRunnerFixture();
+    const { fixture, plan, recordObj } = project;
+    const original = fixture.env.DACS_BUYER_APPROVAL_RECORD;
+    for (const [index, line] of recordObj.packages.entries()) {
+      for (const locator of malformedLocators(line.locator)) {
+        const record = structuredClone(recordObj);
+        record.packages[index].locator = locator;
+        fixture.env.DACS_BUYER_APPROVAL_RECORD = JSON.stringify(record);
+        const stopped = await stopsAtVerifier(project, plan, UNAVAILABLE, `approval record: malformed package line ${index + 1}`, locator);
+        assert.deepEqual(stopped.requests, []);
+      }
+    }
+    fixture.env.DACS_BUYER_APPROVAL_RECORD = original;
+    for (const { name } of project.bundle) {
+      for (const { responses, requests, status, problem } of redirectCases(plan, locatorOf(project, name))) {
+        const answers = { ...plan, ...responses };
+        const run = status === 0
+          ? await runPlanned(project, answers, BUYER_PASS, NPM_STEPS)
+          : await stopsAtVerifier(project, answers, status === 1 ? REFUSED : UNAVAILABLE, `${quoted(name)}: ${problem}`, name);
+        assert.deepEqual(run.requests.sort(), requests, name);
+        assert.doesNotMatch(run.stderr, /redirect-query/);
+      }
+    }
+    replaceOnce(fixture.projectRoot, VERIFIER, 'const FETCH_DEADLINE_MS = 30_000;', `const FETCH_DEADLINE_MS = ${REDIRECT_DEADLINE_MS};`);
+    for (const url of Object.keys(plan)) {
+      const { responses, requests } = delayedRedirect(plan, url);
+      const run = await stopsAtVerifier(project, responses, UNAVAILABLE, 'archive download timed out', url);
+      assert.deepEqual(run.requests.sort(), requests, url);
+    }
+  });
+
   subtest('the buyer runner stops before npm when an archive is another complete one, over the size limit, at an unsafe address, behind a fourth redirect or without its approved wire record', async () => {
     const project = makeRealDownloadRunnerFixture();
     const coreUrl = locatorOf(project, CORE);
+    const started = performance.now();
     await stopsAtVerifier(project, { ...project.plan, [coreUrl]: { kind: 'stream', endless: true } }, UNAVAILABLE, `${quoted(CORE)}: archive exceeds ${MAX_ARCHIVE_BYTES} bytes`, 'over the size limit');
+    t.diagnostic(`Buyer runner archive size check took ${Math.round(performance.now() - started)} ms`);
     const other = path.join(makeTempDir('other-archive'), 'other.tgz');
     writeFileSync(other, makeTgz({
       'package/package.json': JSON.stringify({ name: CORE, version: itemOf(project, CORE).version, exports: { './wire': './wire.js' } }),

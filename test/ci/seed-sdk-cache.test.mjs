@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import path from 'node:path';
 import { test } from 'node:test';
 import { makeTempDir } from '../lib/gate-fixtures.mjs';
-import { makeJobCheckout } from '../lib/workflow-fixtures.mjs';
+import { candidateArchiveName } from '../../scripts/ci/sdk-input.mjs';
+import { DEMOSDK, commandOf, integrityOf, jobsOf, lockSdkPackage, lockedPackages, makeJobCheckout, readJson, readWorkflow, runSteps, stepsOf } from '../lib/workflow-fixtures.mjs';
 
 const CORE = '@kynesyslabs/dacs';
 /** A core version that only the lock of the test checkout names. */
@@ -59,4 +60,21 @@ test('the seed step takes every archive name from the lock and stops on a missin
   assert.notEqual(noRecord.status, 0);
   assert.match(noRecord.stderr, /@kynesyslabs\/dacs-node/);
   assert.deepEqual(noRecord.calls, []);
+});
+
+test('buyer cache additions follow package name order across both locks', () => {
+  const checkout = makeJobCheckout(({ editJson }) => {
+    lockSdkPackage(editJson, 'stdio-mcp/buyer', { name: '@kynesyslabs/dacs-seller', version: '1.0.0', integrity: integrityOf('seller') });
+  });
+  const demo = readJson(path.join(checkout, 'stdio-mcp/package-lock.json')).packages[`node_modules/${DEMOSDK}`];
+  const packages = [...lockedPackages(checkout), { name: DEMOSDK, version: demo.version }];
+  assert.deepEqual(packages.map(({ name }) => name), [CORE, '@kynesyslabs/dacs-client', '@kynesyslabs/dacs-node', '@kynesyslabs/dacs-seller', DEMOSDK]);
+  const folder = makeTempDir('buyer-cache');
+  const files = packages.map((item) => path.join(folder, candidateArchiveName(item)));
+  for (const file of files) writeFileSync(file, 'fixture');
+  const job = jobsOf(readWorkflow('buyer-archives.yml')).buyer;
+  const steps = stepsOf(job).filter((step) => commandOf(step)?.startsWith('node scripts/ci/seed-sdk-cache.mjs '));
+  const { runs, npmCalls } = runSteps(checkout, job, steps, { RUNNER_TEMP: folder, DACS_BUYER_CANDIDATE_DIR: folder }, { allowCacheAdd: true });
+  assert.deepEqual(runs.map(({ status }) => status), [0]);
+  assert.deepEqual(npmCalls.trimEnd().split('\n'), files.map((file) => `cache add ${file} --cache ${path.join(folder, 'buyer-npm-cache')}`));
 });

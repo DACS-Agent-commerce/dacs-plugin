@@ -9,6 +9,7 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { listenKeyless } from './http_transport.js';
 import { loadConfig, readPassphrase, writeBlocker } from './config.js';
+import { pluginPurchaseMode } from './purchase-entry.js';
 import { SecretGuard } from './secrets.js';
 import { installConsoleGuard, log } from './log.js';
 import { DemosChain } from './chain.js';
@@ -148,6 +149,7 @@ async function serveHttp(): Promise<void> {
 
 async function serve(): Promise<void> {
   const config = loadConfig();
+  pluginPurchaseMode(config);
   const guard = processGuard;
   installConsoleGuard(guard);
   const chain = new DemosChain(config.rpcUrl, guard);

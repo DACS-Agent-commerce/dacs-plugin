@@ -254,8 +254,17 @@ test('package.json: the scripts CI runs are the typecheck, unit tests, thin-plug
     'tsc -p tsconfig.json --noEmit',
     'tsx --test test/unit/*.test.ts',
     'node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs test/local-dependency-paths.test.mjs',
-    'tsc -p tsconfig.json',
+    'tsc -p tsconfig.json && node buyer/scripts/stage-config.mjs',
   ]);
+  assert.equal(scripts.prepack, 'npm run build');
+  for (const command of ['start:buyer', 'resolve:purchase', 'test:buyer', 'test:buyer:expected', 'test:buyer:floor', 'test:buyer:installed']) {
+    assert.equal(scripts['pre' + command], 'node buyer/scripts/stage-config.mjs', command);
+  }
+  const workflow = fs.readFileSync(path.join(dir, '../.github/workflows/stdio-buyer.yml'), 'utf8');
+  const suite = workflow.split('npm run test:buyer:expected')[1]!.split('\n\n')[0]!;
+  const lines = suite.split('\n');
+  assert.ok(lines.includes('          DACS_BUYER_CANDIDATE_DIR: ${{ runner.temp }}/stdio-sdk-candidate'));
+  assert.ok(lines.includes('          DACS_BUYER_NPM_CACHE: ${{ runner.temp }}/stdio-buyer-npm-cache'));
   // The whole folder, so that a new floor test runs in the buyer workflow without another change.
   assert.equal(scripts['test:buyer:floor'], 'node --test --test-concurrency=1 buyer/test/floor/*.test.mjs');
   // A project .npmrc can set script-shell or node-options, so that every npm run exits 0.

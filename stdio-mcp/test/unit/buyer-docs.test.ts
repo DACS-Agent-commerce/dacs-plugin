@@ -346,3 +346,15 @@ test('buyer guide states the seller receipt range rule, single Start reservation
   assert.doesNotMatch(guide, /\bbuyerMandateCapOs\b/);
   assert.doesNotMatch(guide, /\bsimulated-only\b|\b3 DEM\b.*\bprototype\b|\bprototype\b.*\b3 DEM\b/i);
 });
+
+test('both guides describe the plugin buyer options and local buyer installation', () => {
+  for (const file of ['README.md', GUIDE]) {
+    const guide = read(file);
+    for (const name of ['wallet_mode', 'buyer_wallet_mode', 'directory_origin', 'chain_rpc_url', 'trusted_node_public_key']) {
+      assert.ok(guide.includes('`' + name + '`'), file + ' ' + name);
+    }
+    assert.match(guide, /^npm --prefix buyer ci /m);
+    assert.ok(guide.includes('npm run build'));
+    assert.ok(guide.includes('Install the plugin again'));
+  }
+});
