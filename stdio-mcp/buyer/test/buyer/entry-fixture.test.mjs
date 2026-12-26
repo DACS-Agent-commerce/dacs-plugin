@@ -1,6 +1,8 @@
 // Checks the loader that starts the two real entries for a test: its options, the private folder, the terminal, and that nothing stays behind.
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import {lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {test} from 'node:test';
@@ -77,10 +79,11 @@ test('the loader refuses wrong options before it makes a file or starts a proces
 });
 
 test('the hooks load in their order, and a fault or an omission changes only its own hook', () => {
-  const order = text => [...text.matchAll(/--import="file:[^"]*\/([^/"]+)"/g)].map(([, name]) => name), hooks = ['entry-node-hook.mjs', 'keystore-sign-hook.mjs', 'entry-observe-hook.mjs'];
+  const order = text => [...text.matchAll(/--import="file:[^"]*\/([^/"]+)"/g)].map(([, name]) => name);
+  const hooks = ['entry-node-hook.mjs', 'keystore-sign-hook.mjs', 'seller-connector-hook.mjs', 'entry-observe-hook.mjs'];
   assert.deepEqual(order(preloadOptions({activation: 'none'})), hooks);
   assert.deepEqual(order(preloadOptions({activation: 'held'})), ['activation-hook.mjs', ...hooks]);
-  for (const [index, omit] of ['node', 'sign', 'observe'].entries()) assert.deepEqual(order(preloadOptions({activation: 'none', omit: [omit]})), hooks.toSpliced(index, 1));
+  for (const [index, omit] of ['node', 'sign', 'seller', 'observe'].entries()) assert.deepEqual(order(preloadOptions({activation: 'none', omit: [omit]})), hooks.toSpliced(index, 1));
   const env = options => entryEnvironment({...HELD, ...options}, '/root'), plain = env({});
   const changes = other => Object.keys({...plain, ...other}).filter(name => plain[name] !== other[name]);
   assert.deepEqual([changes(env({preloadFault: 'drop-node-options'})), order(env({preloadFault: 'drop-node-options'}).NODE_OPTIONS)], [['NODE_OPTIONS'], hooks]);
@@ -161,7 +164,7 @@ test('each state folder option is in place after the start, and the first folder
 
 test('the standalone entry starts, lists its tools and refuses a held purchase before any page', async t => {
   const folder = workFolder(t);
-  await inPairs(['held', 'testnet-tp1'], activation => withEntry({activation}, async ({client, countsPath, page, close}) => {
+  await inPairs(['held', 'testnet-tp1', 'none'], activation => withEntry({activation}, async ({client, countsPath, page, close}) => {
     const root = dirname(countsPath), {listingPin: {listingId, version}, seller} = JSON.parse(readFileSync(join(root, 'scenario.json'), 'utf8'));
     assert.equal(client.initializeResult.serverInfo.name, 'dacs-stdio-buyer');
     assert.deepEqual((await client.listTools()).tools.map(({name}) => name), TOOL_NAMES);
@@ -186,23 +189,42 @@ test('the standalone entry starts, lists its tools and refuses a held purchase b
 
 test('the plugin entry starts and lists its tools, and the purchase tools are not among them yet', async t => {
   const folder = workFolder(t);
-  await inPairs([['held', true], ['testnet-tp1', false]], ([activation, legacyRpcOnly]) => withEntry({entry: 'plugin', activation, legacyRpcOnly}, async ({client, countsPath, page}) => {
+  const cases = [['held', true], ['testnet-tp1', false], ['none', false]];
+  await inPairs(cases, ([activation, legacyRpcOnly]) => withEntry({entry: 'plugin', activation, legacyRpcOnly}, async ({client, countsPath, page, close}) => {
     const names = (await client.listTools()).tools.map(({name}) => name);
     assert.equal(client.initializeResult.serverInfo.name, 'demos-mcp');
     assert.ok(names.includes('demos_network_info'));
     assert.deepEqual(TOOL_NAMES.filter(name => names.includes(name)), []);
     assert.deepEqual([page.seen, readBuyerTestCounts(countsPath), readBuyerTestEvents(countsPath)], [0, ZERO, {armed: {network: true, staging: true, seller: false}, events: []}]);
+    const closing = close();
+    assert.equal(close(), closing);
+    await closing;
+    await assert.rejects(client.listTools(), {message: 'the test entry is closed'});
+    await assert.rejects(soon(page.approve(1)), unavailable);
   }));
   nothingLeft(folder);
 });
 
 test('a start whose activation is missing or another one is refused, and leaves nothing behind', async t => {
   const folder = workFolder(t), cases = ['standalone', 'plugin'].flatMap(entry => ['held', 'testnet-tp1'].flatMap(activation => ['drop-node-options', 'swap-activation'].map(preloadFault => ({entry, activation, preloadFault}))));
+  const {spawn} = childProcess, starts = [];
+  const spy = t.mock.method(childProcess, 'spawn', (...args) => {
+    const child = spawn(...args), methods = [], {write} = child.stdin;
+    starts.push(methods);
+    t.mock.method(child.stdin, 'write', function (chunk, ...rest) {
+      methods.push(JSON.parse(chunk).method);
+      return write.call(this, chunk, ...rest);
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports(); });
   await inPairs(cases, async options => {
     const error = await startEntry({...HELD, ...options}).then(() => assert.fail('it started'), refused => refused);
     assert.deepEqual([error.message, error.cleanup], ['the activation read back is not the one asked for', undefined]);
   });
   nothingLeft(folder);
+  assert.deepEqual(starts, cases.map(() => ['initialize', 'notifications/initialized']));
   assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
 });
 

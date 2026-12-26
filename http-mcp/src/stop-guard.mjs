@@ -147,8 +147,10 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   // `kept()`, after a refusal or a failure, leaves the row as it is, saves one if another click removed it, and counts as a pause for
   // the clicks that wait. A call that only read calls neither. None of them writes anything for a purchase that was not suspended.
   // `still()`, for a click that waits, refuses once this server saved a pause of this purchase since; an older one does not count.
-  function beginResume({ operationId, route }) {
-    afterAuthorization({ operationId, route });
+  function beginResume({ operationId, route, inTransaction = false }) {
+    // Inside a claim, the router saves the stop once the delivery transaction has rolled back.
+    if (inTransaction) checkEffect({ operationId, route });
+    else afterAuthorization({ operationId, route });
     const count = () => pausesSeen(operationId), row = operationId ? getRow.get(operationId) ?? null : null, suspended = Boolean(row), seen = stopsSeen, opSeen = count();
     const overtaken = () => !row || stoppedNow() || stopsSeen !== seen || count() !== opSeen, click = { row, pauses: opSeen };
     return Object.freeze({

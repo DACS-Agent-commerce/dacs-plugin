@@ -61,6 +61,7 @@ const hooks = new Map();
 const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href; hooks.set('activation', `--import="${activationHook}"`);
 const nodeHook = new URL('../helpers/entry-node-hook.mjs', import.meta.url).href; hooks.set('node', `--import="${nodeHook}"`);
 const signHook = new URL('../helpers/keystore-sign-hook.mjs', import.meta.url).href; hooks.set('sign', `--import="${signHook}"`);
+const sellerHook = new URL('../helpers/seller-connector-hook.mjs', import.meta.url).href; hooks.set('seller', `--import="${sellerHook}"`);
 const observeHook = new URL('../helpers/entry-observe-hook.mjs', import.meta.url).href; hooks.set('observe', `--import="${observeHook}"`);
 
 /** The NODE_OPTIONS text of a child. It leaves out the hooks named in `omit`, and the activation hook when the shipped value is used. */

@@ -991,6 +991,7 @@ test('driveStartApproval verifies proof and delegation dialogs and refuses misma
     `Request ID: ${proofExpected.requestId}`, `Route: ${fx.scope.route}`,
     `Context scope hash: ${fx.scope.contextScopeHash}`,
     `Valid until: ${new Date(fx.scope.expiresAt).toISOString()}`,
+    `Scope: ${canonicalize(fx.scope)}`,
     `Exact proof: ${fx.proofMessage}`,
   ].join('\n');
 
@@ -1018,6 +1019,19 @@ test('driveStartApproval verifies proof and delegation dialogs and refuses misma
   const p4 = mockPage([{ content: proofContent, buttons: ['approve', 'reject'] }, { content: delContent, buttons: ['approve', 'reject'] }]);
   await assert.rejects(driveStartApproval({ page: p4, expected: proofExpected, decision: 'approve' }), /expected exactly 1/);
   assert.deepEqual(p4.clicked, []);
+
+  for (const [label, expected, content] of [
+    ['scope', { ...proofExpected, scope: { ...fx.scope, agreementHash: 'a'.repeat(64) } }, proofContent],
+    ['request', proofExpected, proofContent.replace(`Request ID: ${proofExpected.requestId}`, 'Request ID: different')],
+    ['proof', proofExpected, proofContent + 'x'],
+    ['version', delExpected, delContent.replace(`version ${common.listingPin.version}`, `version ${common.listingPin.version}0`)],
+    ['key', delExpected, delContent.replace(delExpected.sessionPublicKey, delExpected.sessionPublicKey + '0')],
+    ['authority', delExpected, delContent.replace('it does not send payment.', '')],
+  ]) {
+    const page = mockPage([{ content, buttons: ['approve', 'reject'] }]);
+    await assert.rejects(driveStartApproval({ page, expected, decision: 'approve' }), /missing expected/, label);
+    assert.deepEqual(page.clicked, [], label);
+  }
 
   // Canonical delegation vector check (exact 821-byte wire vector and SHA-256).
   const local = { endpoint: 'https://rpc.example.invalid/', transportAuthority: 'vector-authority', connectionId: 'vector-conn-1' };

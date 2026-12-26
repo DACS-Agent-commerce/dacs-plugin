@@ -23,10 +23,12 @@
 // are known; the final JSON is printed on completion or deadline.
 //
 // Exit 0 all checks pass, 1 any check fails or the deadline passes, 2 usage error.
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { assetsFor } from './served-graph.mjs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MAX_OVERALL_MS, boundedSignal, checkRunningServer, checkRuntimeGraphFiles, formatResult, readSourceFiles, sha256, startBackstop, walletAssetsFor } from './check-embedded-wallet-package.mjs';
+import { MAX_OVERALL_MS, boundedSignal, checkRunningServer, checkRuntimeGraphFiles, formatResult, readSourceFiles, sha256, startBackstop, walletAssetsFor, writeFrozenRoot } from './check-embedded-wallet-package.mjs';
 
 const DEFAULT_STARTUP_MS = 60_000;
 const MAX_STARTUP_MS = 180_000;
@@ -90,15 +92,26 @@ export async function runContainerCheck({ origin, packageRoot, restartCycle = fa
   };
   const overall = AbortSignal.timeout(overallTimeoutMs);
 
-  const sourceFiles = existsSync(join(packageRoot, 'package.json')) ? readSourceFiles(packageRoot) : new Map();
-  const runtimeProblems = checkRuntimeGraphFiles(sourceFiles);
-  const missing = walletAssetsFor(sourceFiles).filter((p) => !sourceFiles.has(p));
-  add('package-root source has every wallet asset and a complete, closed runtime module graph', missing.length === 0 && runtimeProblems.length === 0,
-    [...missing.map((p) => `missing ${p}`), ...runtimeProblems].slice(0, 10).join('; '));
+  const frozenRoot = mkdtempSync(join(tmpdir(), 'portal-snapshot-'));
+  let sourceFiles, health;
+  try {
+    if (!existsSync(join(packageRoot, 'package.json'))) throw new Error('asset_missing: package.json');
+    sourceFiles = readSourceFiles(packageRoot, assetsFor('disabled').map(d => d.packedPath));
+    writeFrozenRoot(sourceFiles, frozenRoot);
+    const runtimeProblems = checkRuntimeGraphFiles(sourceFiles);
+    const missing = walletAssetsFor(sourceFiles).filter((p) => !sourceFiles.has(p));
+    add('package-root source has every wallet asset and a complete, closed runtime module graph', missing.length === 0 && runtimeProblems.length === 0,
+      [...missing.map((p) => `missing ${p}`), ...runtimeProblems].slice(0, 10).join('; '));
 
-  const health = await waitForHealth(origin, startupTimeoutMs, { signal: overall });
-  add(`container answers /health within ${startupTimeoutMs}ms`, health.ok, health.ok ? `${health.waitedMs}ms` : health.detail);
-  if (health.ok) await checkRunningServer({ origin, expectedFiles: sourceFiles, add, label: 'container', signal: overall });
+    health = await waitForHealth(origin, startupTimeoutMs, { signal: overall });
+    add(`container answers /health within ${startupTimeoutMs}ms`, health.ok, health.ok ? `${health.waitedMs}ms` : health.detail);
+    if (health.ok) await checkRunningServer({ origin, expectedFiles: sourceFiles, frozenRoot, configuration: 'disabled', add, label: 'container', signal: overall });
+  } catch (error) {
+    add('container assets', false, error.message);
+    return { phase, status: 'fail', results, expectedAssets: [] };
+  } finally {
+    rmSync(frozenRoot, { recursive: true, force: true });
+  }
   add(`run finished within the ${overallTimeoutMs}ms overall deadline`, !overall.aborted);
 
   return {

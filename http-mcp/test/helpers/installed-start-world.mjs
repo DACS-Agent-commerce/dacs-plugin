@@ -44,8 +44,10 @@ function completeRow({ opened: { db }, purchase, seller }) {
   const fullTerms = { ...terms, listing: { ...terms.listing, anchor: { kind: 'storage-program', locator: fixtureLocator(seller.wallet.address) } }, protocol: { ...terms.protocol, wireProfile: tp1WireProfile() } };
   const requestId = 'c0ffee00-0000-4000-8000-000000000001', { presentation, ...bundle } = p.buyerBundle, { sessionNonce } = bundle;
   assert.equal(presentation.signatures.length, 1);
+  const scope = { ...p.sessionBegin.scope, route: '/dacs/v1/sessions/begin' }, { jobId, buyer, seller: sellerClaim, listingPin, expiresAt } = scope;
+  const proofPayload = { requestId, jobId, buyer, seller: sellerClaim, listingPin, expiresAt, scopeHash: sha256Hex(canonicalize(scope)) };
   const protocol = { ...p, delegationMessage: DELEGATION_PREFIX + canonicalize(payload), challengeScope: { generatedAt },
-    sessionBegin: { ...p.sessionBegin, requestId, claim: `did:demos:agent:${payload.sessionPublicKey}`, proofPayload: { requestId }, buyerProofMessage: 'TEST-begin-proof' },
+    sessionBegin: { ...p.sessionBegin, scope, requestId, claim: `did:demos:agent:${payload.sessionPublicKey}`, proofPayload, buyerProofMessage: `dacs-session-begin:v1:${canonicalize(proofPayload)}` },
     identity: { bundle, message: `dacs-bundle-presentation:v1:${sha256Hex(canonicalize(bundle))}` }, challenge: { sessionNonce, expiresAt: payload.expiresAt },
     contextChallenge: { answer: { sessionNonce } }, contextAcceptance: { requestId: 'TEST-context', resolved: { disposition: 'present' } } };
   db.prepare('UPDATE operations SET terms = ?, terms_hash = ?, state = ? WHERE id = ?').run(JSON.stringify(fullTerms), sha256Hex(canonicalize(fullTerms)), JSON.stringify({ ...state, protocol }), purchase.id);

@@ -23,12 +23,26 @@ import {createListingVerifier} from '../../src/listing.mjs';
 import {readBuyerTestCounts} from './test-counts.mjs';
 
 const {DACS_BUYER_TEST_COUNTS: countsPath, DACS_BUYER_TEST_DIRECTORY: scenarioPath, DACS_CHAIN_RPC_URL: endpoint, DACS_DIRECTORY_ORIGIN: origin} = process.env;
-const {chainIdentity} = TP1_APPROVED_IDENTITY_RECORD, scenario = JSON.parse(readFileSync(scenarioPath, 'utf8'));
+const {chainIdentity} = TP1_APPROVED_IDENTITY_RECORD, scenarioText = readFileSync(scenarioPath, 'utf8'), scenario = JSON.parse(scenarioText);
 const {publicKey, privateKey} = generateKeyPairSync('ed25519'), identity = `ed25519:0x${publicKey.export({format: 'der', type: 'spki'}).subarray(-32).toString('hex')}`;
 const signed = text => sign(null, Buffer.from(text), privateKey).toString('hex'), sha256 = text => createHash('sha256').update(text).digest('hex');
 const boundaryPart = name => import(new URL(name, import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')).href);
 const cleanups = [];
+const steps = JSON.parse(process.argv[2]);
 let stamps = 0;
+
+// Compare the bytes before the clients parse the two identity scenarios.
+const exchanges = {requests: [], replies: []};
+if (steps.at(-1)?.[0] === 'exchanges') {
+  const answer = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    exchanges.requests.push([request.method, request.url, sha256(await request.clone().text())]);
+    const response = await answer(request);
+    exchanges.replies.push(await response.clone().text());
+    return response;
+  };
+}
 
 function openOwner(fetchImpl = globalThis.fetch) {
   const owner = createNodeTransportOwner({endpoint, transportAuthority: 'fixture', fetchImpl});
@@ -98,6 +112,9 @@ async function probeWrapper() {
 }
 
 const actions = {
+  async exchanges() {
+    return {...exchanges, scenario: sha256(scenarioText), pin: process.env.DACS_TRUSTED_NODE_PUBLIC_KEY};
+  },
   /** Sends a body as it is through the client's connection. */
   send: body => post(body),
   /** Sends a network read whose text is this many bytes long. */
@@ -162,7 +179,7 @@ const actions = {
 
 const seen = [readBuyerTestCounts(countsPath)];
 try {
-  for (const [name, input = {}] of JSON.parse(process.argv[2])) {
+  for (const [name, input = {}] of steps) {
     const result = await actions[name](input).then(value => ({value}), error => ({refused: error.code ?? error.message}));
     seen.push({...result, counts: readBuyerTestCounts(countsPath)});
   }

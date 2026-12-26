@@ -95,6 +95,9 @@ jobs:
         run: node ../scripts/ci/sdk-input.mjs --prepare http-mcp --candidate-dir "$RUNNER_TEMP/http-mcp-sdk-candidate"
       - name: Seed the SDK archives in a fresh npm cache
         run: node ../scripts/ci/seed-sdk-cache.mjs http-mcp "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-npm-cache"
+      - name: Complete the offline package candidate
+        timeout-minutes: 10
+        run: node ../scripts/ci/package-check-candidate.mjs "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"
       - run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/http-mcp-npm-cache"
       - name: Validate the SDK input before the wallet-build install
         run: node ../scripts/ci/sdk-input.mjs --prepare http-mcp
@@ -155,6 +158,7 @@ jobs:
             export DACS_TEST_DOWNLOAD_PARENT="$HOME/dacs-test-downloads"
             # The clean-install test takes the unpublished SDK from these archives, checked against the lockfile.
             export DACS_SDK_ARCHIVE_DIR="$RUNNER_TEMP/http-mcp-sdk-candidate"
+            export DACS_SDK_CANDIDATE_DIR="$RUNNER_TEMP/http-mcp-sdk-candidate"
             exec npm run test:ci
           '
       - name: Upload per-file results

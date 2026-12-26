@@ -39,7 +39,7 @@ export function signedAnswers(p, delivery) {
   const answer = { id: p.id, status: 'agreement_pending', terms: view.terms, termsHash: view.termsHash, delivery, expiresAt: view.expiresAt };
   return { sign: answer, start: { ...answer, paidWriteFeeCeilingOs: p.feeCeilingOs, start: { intent, listing, delegation: { payload, message: 'dacs-seller-http:v1:delegation' }, wallet,
     resume: { kind: 'signed', identity: { bundle: p.bundle }, challenge: { sessionNonce: p.bundle.sessionNonce }, challengeScope: { generatedAt: p.generatedAt },
-      context: { vetRefs: p.vetRefs }, agreement: { draft: p.draft }, delivery } } } };
+      context: { vetRefs: p.vetRefs }, agreement: { draft: p.draft }, delivery: delivery && { id: delivery.id, state: delivery.state } } } } };
 }
 
 /**
@@ -76,7 +76,10 @@ export async function openServedPage(t, d, { onSession = (session) => session, i
     return json;
   };
   w.click = (p, options = {}) => {
-    const answers = options.answers === undefined ? signedAnswers(p, d.ports.delivery.forOperation(p.id)) : options.answers, base = `/portal/api/purchase/${p.id}/intent`;
+    // The scripted answer is the one from before a claim, as a page has it whose Start was answered while another one claimed.
+    // After a claim the server answers with a recovery Start instead: a test that needs it gives those answers itself.
+    const beforeClaim = () => { const known = d.ports.delivery.forOperation(p.id); return signedAnswers(p, known && { ...known, state: 'issued' }); };
+    const answers = options.answers === undefined ? beforeClaim() : options.answers, base = `/portal/api/purchase/${p.id}/intent`;
     if (answers) w.scripts.set(`${base}/start`, answers.start).set(`${base}/sign`, answers.sign);
     return module.run({ id: p.id, token: p.token, address: d.address, api: options.api ?? w.api, log: options.log ?? (() => {}), recheck: options.recheck });
   };
