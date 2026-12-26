@@ -12,6 +12,7 @@ import { SECRET_RULE_ID, SEMVER } from './secret-scan.mjs';
 
 /** Every output route. All output leaves through this module on one of these; later checkers register theirs. */
 export const DIAGNOSTIC_ROUTES = Object.freeze({ 'gate.stdout': 'stdout', 'gate.report-file': 'file', 'gate.stderr': 'stderr', 'check-report.stderr': 'stderr', 'install-gitleaks.stderr': 'stderr', 'rules-eval-child.stderr': 'stderr', 'sdk-input.stdout': 'stdout', 'sdk-input.stderr': 'stderr', 'test-all.stdout': 'stdout', 'verify-buyer-archives.stdout': 'stdout', 'verify-buyer-archives.stderr': 'stderr',
+  'provenance.stdout': 'stdout', 'provenance.stderr': 'stderr',
   'import-check.stdout': 'stdout', 'import-check.stderr': 'stderr', 'import-check.evidence-file': 'file',
   'import-check.http-report-file': 'file', 'import-check.stdio-report-file': 'file', 'import-check.manifest-file': 'file',
   'import-check.state-file': 'file', 'import-check.config-file': 'file', 'import-check.mapping-file': 'file',
