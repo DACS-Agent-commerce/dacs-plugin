@@ -1,6 +1,7 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as installedClient from '@kynesyslabs/dacs-client';
 
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
@@ -28,12 +29,68 @@ test('cancel keeps the payment held while the relay table is unreadable and rele
   db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants');
   assert.equal((await w.report(order, 'upstream_unavailable')).status, 'payment_uncertain');
   await assertHeld(w, order);
-  const warning = w.h.logs.map(line => JSON.parse(line)).find(entry => entry.event === 'purchase_recovery_lane_unreadable');
-  assert.deepEqual([warning?.level, warning?.operationId, warning?.cause], ['warn', order.id, 'ERR_SQLITE_ERROR']);
+  assertWarning(w, order, 'ERR_SQLITE_ERROR');
   db.exec('ALTER TABLE unreadable_grants RENAME TO signed_relay_grants');
   assert.equal(w.laneOfApp(order), 'unsigned');
   assert.deepEqual(await w.cancel(order), { cancelled: true, status: 'cancelled' });
   assert.equal(w.events(order, 'cancelled').length, 1);
   assert.equal((await w.prepare('next')).created, true);
   assert.deepEqual(w.seen(), { dialogs: 0, signatures: 0, relayed: 0, confirms: [], broadcasts: [] });
+});
+
+function assertWarning(w, order, code) {
+  const warning = w.h.logs.map(line => JSON.parse(line)).find(entry => entry.event === 'purchase_recovery_lane_unreadable');
+  assert.deepEqual([warning?.level, warning?.operationId, warning?.cause], ['warn', order.id, code]);
+}
+
+async function heldWithLease(t, inject) {
+  let armed = true;
+  const purchaseClientNamespace = {
+    ...installedClient,
+    createPurchaseService(options) {
+      const service = installedClient.createPurchaseService(options);
+      return {
+        ...service,
+        async cancel(args) {
+          const answer = await service.cancel(args);
+          if (armed) {
+            armed = false;
+            inject(options);
+          }
+          return answer;
+        },
+      };
+    },
+  };
+  const w = await declinedPaymentWorld(t, { appOptions: { purchaseClientNamespace } }), order = await w.handedOut('first');
+  assert.equal((await w.pay(order, { last: 'signature' })).refused, null);
+  assert.equal((await w.report(order, 'upstream_unavailable')).status, 'payment_uncertain');
+  const seen = w.seen();
+  await assertHeld(w, order);
+  assertWarning(w, order, 'read_unavailable');
+  assert.equal(w.laneOfApp(order), 'signed');
+  const { content, structuredContent } = await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: order.id });
+  assert.deepEqual(structuredContent, { operationId: order.id, status: 'payment_uncertain', cancelled: false });
+  assert.deepEqual(content.map(item => item.text), [
+    `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${order.id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`,
+  ]);
+  assert.deepEqual(w.events(order, 'cancelled'), []);
+  assert.deepEqual(w.seen(), seen);
+}
+
+function unreadable() {
+  throw Object.assign(new Error('store detail'), { code: 'read_unavailable' });
+}
+
+test('one unavailable lane read keeps the payment held and the next cancel reports its lease', async t => {
+  await heldWithLease(t, ({ db }) => {
+    const prepare = db.prepare;
+    const read = t.mock.method(db, 'prepare', function (sql, ...args) {
+      if (sql.includes('FROM signed_relay_grants') && sql.includes("lane_stage='signed'")) {
+        read.mock.restore();
+        unreadable();
+      }
+      return prepare.call(this, sql, ...args);
+    });
+  });
 });

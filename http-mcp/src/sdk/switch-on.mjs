@@ -1248,9 +1248,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       throw refusal;
     }
     const coords = coordinates.get(id);
-    if (answer && (coords?.reportedTxHash || signedLane({ operationId, kind: 'pay' }) === 'unsigned')) return { ...answer, operation };
     let message = paymentKeptText(id);
     try {
+      if (answer && (coords?.reportedTxHash || signedLane({ operationId, kind: 'pay' }) === 'unsigned')) return { ...answer, operation };
       if (coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash)) {
         message = `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
       }
