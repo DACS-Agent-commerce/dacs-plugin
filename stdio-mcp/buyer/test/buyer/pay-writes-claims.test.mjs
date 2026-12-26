@@ -69,13 +69,18 @@ test('33w-6b: a preview for another wallet, network or chain opens no page and i
   }
 });
 
-test('33w-7: a height change after the claim refuses paid_approval_mismatch before signing, and the claim is taken back before a fresh permit', async t => {
+test('33w-7: a new block and a changed fee after the claim refuse paid_approval_mismatch before signing, and the claim is taken back before a fresh permit', async t => {
   const { world, anchored } = await openFromTemplate(t, await getTpl(t));
   const seen = [];
   world.on('guard.claimPreparedWrite', async (run, owner, input) => {
     const out = await run();
     if (input.kind === 'payment' && world.count('guard.claimPreparedWrite') === 1) world.node.height++;
     return out;
+  });
+  world.on('wallet.request', async (run, request) => {
+    if (request.method !== 'sendTransaction' || world.count('guard.claimPreparedWrite') !== 1) return run();
+    world.node.networkFee++;
+    try { return await run(); } finally { world.node.networkFee--; }
   });
   world.on('guard.withdrawPreparedWrite', async (run, owner, input) => {
     seen.push(input.refusal, world.rig.counts().signatures, world.node.confirms);
@@ -88,6 +93,7 @@ test('33w-7: a height change after the claim refuses paid_approval_mismatch befo
   });
   const res = await world.pay(anchored);
   assert.equal(res.code, null, res.message);
+  assert.deepEqual([world.count('guard.claimPreparedWrite'), world.count('guard.withdrawPreparedWrite'), world.effects().signatures, world.node.confirms], [2, 1, 1, 1]);
   assert.deepEqual(seen, ['paid_approval_mismatch', 0, 0, null, 'approved']);
   assert.equal(payPages(world).length, 1);
   assert.equal(world.count('wallet.preparePaidWrite'), 2);
