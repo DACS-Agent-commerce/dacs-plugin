@@ -768,10 +768,10 @@ test('a saved unknown or unmatched confirmation refuses recovery without changin
   }
 });
 
-test('a pass or retirement event without a hash leaves an unleased CREATE grant unsigned, while a hashed event or browser stage makes it unknown', async t => {
+test('a pass or retirement event without a hash leaves an unleased CREATE grant unsigned, a hashed pass marks it signed, and other hashed events or browser stages make it unknown', async t => {
   for (const [kind, body, expected] of [
     ['pass', { startRecordId: 's', expiresAt: 1, hash: null }, 'unsigned'],
-    ['pass', { startRecordId: 's', expiresAt: 1, hash: SIGNED_HASH }, 'unknown'],
+    ['pass', { startRecordId: 's', expiresAt: 1, hash: SIGNED_HASH }, 'signed'],
     ['retirement', { state: 'pending', hash: null }, 'unsigned'],
     ['retirement', { state: 'pending', hash: SIGNED_HASH }, 'unknown'],
     ['browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH }, 'unknown'],
