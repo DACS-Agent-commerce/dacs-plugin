@@ -110,7 +110,7 @@ test('portal purchase hooks show the report in receipt and status branches, with
 });
 
 test('portal failed status reads clear the shown report for transport, HTTP and JSON errors; successful unavailable projection also clears it', async () => {
-  const dom = reportDocument(), context = vm.createContext({ document: dom.document, showcaseReportView: true,
+  const dom = reportDocument(), context = vm.createContext({ document: dom.document, showcaseReportView: true, sellerTextLine,
     $: () => dom.app, fetch: async () => { throw new Error('TEST transport unavailable'); } });
   vm.runInContext(`${PURCHASED_REPORT_SCRIPT}${slice('async function api(path, body)', '// Re-check DACS steps')}`, context);
   context.p = reportProjection();
@@ -122,7 +122,7 @@ test('portal failed status reads clear the shown report for transport, HTTP and 
     assert.match(dom.app.innerHTML, /Fresh purchase status read failed/);
   }
   for (const path of ['view', 'report', 'protocol/recheck']) {
-    fresh(); context.fetch = async () => ({ ok: true, json: async () => ({ evidence: { protocol: { stage: 'payment-evidenced', lastAttempt: { reason: 'TEST fresh read absent' } } } }) });
+    fresh(); context.fetch = async () => ({ ok: true, json: async () => ({ status: 'broadcast_reported', evidence: { protocol: { stage: 'payment-evidenced', lastAttempt: { reason: 'TEST fresh read absent' } } } }) });
     await vm.runInContext(`api('/portal/api/purchase/TEST/${path}',{})`, context);
     assert.doesNotMatch(dom.app.innerHTML, /TEST signed report text|[0-9a-f]{64}/);
     assert.match(dom.app.innerHTML, /TEST fresh read absent/);

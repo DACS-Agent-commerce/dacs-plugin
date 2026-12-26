@@ -29,7 +29,11 @@ const reads = {
   getStorageProgram: ({storageAddress}) => accepted(Object.hasOwn(scenario.programs, storageAddress) ? scenario.programs[storageAddress] : null),
   getParticipantEnrollmentProof({version, ...request}) {
     const {participantClaim, nonce} = request, {seller: sellerClaim, participants, listingPin} = scenario;
-    const isExpected = version === 1 && isDeepStrictEqual(request, {sellerClaim, participantClaim, listingPin, nonce}) && participants.includes(participantClaim)
+    const {listingId, version: listingVersion, contentHash} = listingPin ?? {};
+    const isExpected = version === 1 && typeof listingId === 'string' && listingId.length > 0 && listingId.length <= 256
+      && Number.isSafeInteger(listingVersion) && listingVersion > 0 && typeof contentHash === 'string' && /^[0-9a-f]{64}$/.test(contentHash)
+      && isDeepStrictEqual(listingPin, {listingId, version: listingVersion, contentHash})
+      && isDeepStrictEqual(request, {sellerClaim, participantClaim, listingPin, nonce}) && participants.includes(participantClaim)
       && typeof nonce === 'string' && /^[0-9a-f]{64}$/.test(nonce) && !nonces.has(nonce);
     if (!isExpected) return undefined;
     nonces.add(nonce);
@@ -77,16 +81,18 @@ function parsed(text) {
   let body;
   try { body = JSON.parse(text); } catch { /* It is refused below. */ }
   const call = Array.isArray(body?.params) && body.params.length === 1 ? body.params[0] : null;
-  return call !== null && typeof call === 'object' ? {method: body.method, call} : refuse('POST malformed');
+  return call !== null && typeof call === 'object' ? {body, method: body.method, call} : refuse('POST malformed');
 }
 /** Counts and records a node request before it is answered. A signed request is answered once: the same stamp again is a replay. */
 function answerNode(text, headers) {
-  const {method, call} = parsed(text), label = value => typeof value === 'string' && /^[A-Za-z]{1,64}$/.test(value) ? value : 'other';
+  const {body, method, call} = parsed(text), label = value => typeof value === 'string' && /^[A-Za-z]{1,64}$/.test(value) ? value : 'other';
   const stage = method === 'execute' ? {confirmTx: 'confirm', broadcastTx: 'broadcast'}[call.extra] : undefined;
   const name = `${label(method)}/${label(method === 'execute' ? call.extra : call.message)}`, authenticated = ['identity', 'timestamp', 'signature'].every(key => headers.get(key));
   countNodeRequest({authenticated, stage});
   recordBuyerTestEvent({kind: 'request', channel: 'node', name, authenticated});
-  if (method === 'nodeCall' && Object.hasOwn(reads, call.message)) return reads[call.message](call.data ?? {}) ?? refuse(name);
+  if (method === 'nodeCall' && call.message === 'getParticipantEnrollmentProof'
+    && !isDeepStrictEqual(body, {method, params: [{message: call.message, data: call.data}]})) return refuse(name);
+  if (method === 'nodeCall' && typeof call.message === 'string' && Object.hasOwn(reads, call.message)) return reads[call.message](call.data ?? {}) ?? refuse(name);
   if (!stage) return refuse(name);
   const transaction = stage === 'confirm' ? call.data : call.data?.response?.data?.transaction;
   const content = transaction?.signature?.data ? transaction.content : undefined;

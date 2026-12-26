@@ -28,7 +28,7 @@ function world(over = {}) {
   const served = { challengeId: `chl_${'c'.repeat(16)}`, expiresAt, delivery, message: renderChallengeMessage({
     origin: ORIGIN, purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, address: intent.wallet, nonce: 'n'.repeat(22), issuedAt: new Date(NOW).toISOString(), expiresAt: String(expiresAt),
     binding: { operation: intent.purchase, 'terms-hash': intent.termsHash, 'agreement-hash': AGREEMENT, start: intent.record, delivery: delivery.id, 'request-hash': delivery.requestHash,
-      'delivery-expires': String(intent.expiresAt), account: intent.account } }) };
+      'delivery-expires': String(over.deliveryExpires ?? intent.expiresAt), account: intent.account } }) };
   const claimed = { delivery: { id: delivery.id, state: 'claimed', requestHash: w.requestHash, kind: 'agreement-create', feeCeilingOs: delivery.feeCeilingOs },
     request: Buffer.from(w.requestText).toString('base64'), journalCapability: JOURNAL, relayAccess: { ...RELAY } };
   const answers = {
@@ -261,4 +261,93 @@ test('a lost report changes nothing, and a purchase that cannot be read gives no
   }
   const more = world({ view: () => ({ ...fullView(), delivery: { id: 'd' }, canDecline: true }) });
   assert.deepEqual((await more.run()).view, { ...fullView(), delivery: { id: 'd' }, canDecline: true });
+});
+
+test('the last millisecond of a delivery is usable only before its expiry, even with a longer challenge', async () => {
+  const deliveryExpires = NOW + 1000;
+  const live = world({ deliveryExpires, now: deliveryExpires - 1 });
+  done(live, 'submitted', null)(await live.run());
+  assert.deepEqual(live.steps, WHOLE);
+  for (const now of [deliveryExpires, deliveryExpires + 1]) {
+    const w = world({ deliveryExpires, now });
+    await assert.rejects(w.run(), { name: 'IntentMismatch', field: 'expiry' });
+    assert.deepEqual(w.steps, ['read', 'challenge']);
+    assert.equal(await w.saved(), null);
+  }
+});
+
+test('the claimed bytes must decode exactly even when converting them to different text would match the hash', async () => {
+  const text = canonicalize({ value: '\uFFFD' });
+  const bytes = Buffer.from(text);
+  const offset = bytes.indexOf('\uFFFD');
+  const malformed = Buffer.concat([bytes.subarray(0, offset), Buffer.from([0xff]), bytes.subarray(offset + 3)]);
+  const prefixed = Buffer.from('\uFEFF' + text);
+  for (const request of [malformed, prefixed]) {
+    assert.equal(new TextDecoder().decode(request), text);
+    const w = world({ requestText: text, claimed: (claim) => ({ ...claim, request: request.toString('base64') }) });
+    done(w, 'readback_only', 'claim_request_invalid')(await w.run());
+    assert.deepEqual(w.steps, [...CLAIMED, 'view']);
+    assert.equal(await w.saved(), null);
+  }
+});
+
+test('binding waits for the descriptor commit to finish before the wallet is asked', async () => {
+  const w = world(), commit = w.descriptors.commit;
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  w.descriptors.commit = async (record) => {
+    entered.resolve();
+    await release.promise;
+    await commit(record);
+  };
+  const running = w.run();
+  try {
+    await Promise.race([entered.promise, running]);
+    assert.deepEqual(w.steps, CLAIMED);
+    assert.equal(await w.saved(), null);
+  } finally { release.resolve(); }
+  done(w, 'submitted', null)(await running);
+  assert.deepEqual(w.steps, WHOLE);
+});
+
+test('a saved claim whose commit answer was lost is only read back on the next Start', async () => {
+  const w = world();
+  w.idb.loseAnswerAt(() => true, new Error('answer lost'));
+  done(w, 'readback_only', 'descriptor_commit_failed')(await w.run());
+  assert.deepEqual(w.steps, [...CLAIMED, 'view']);
+  const saved = await w.saved();
+  assert.equal(saved.operationId, PURCHASE);
+  const next = world({ idb: w.idb });
+  done(next, 'readback_only', 'claim_already_made')(await next.run());
+  assert.deepEqual(next.steps, ['read', 'view']);
+  assert.deepEqual(await next.saved(), saved);
+});
+
+test('a matching nonce must be a nonnegative safe integer before a CREATE result is reported', async () => {
+  const matching = (nonce) => world({
+    requestText: JSON.stringify({ transaction: { content: { nonce } } }),
+    answer: () => ({ success: true, data: { hash: HASH, nonce }, error: null }),
+  });
+  for (const nonce of [0, Number.MAX_SAFE_INTEGER]) {
+    const w = matching(nonce);
+    done(w, 'submitted', null)(await w.run());
+    assert.deepEqual(w.steps, WHOLE);
+  }
+  for (const nonce of [-1, 0.5]) {
+    const w = matching(nonce);
+    done(w, 'unknown', 'outcome_unknown')(await w.run());
+    assert.deepEqual(w.steps, WHOLE.filter((step) => step !== 'result'));
+  }
+  const unsafe = matching(Number.MAX_SAFE_INTEGER + 1);
+  done(unsafe, 'readback_only', 'claim_request_invalid')(await unsafe.run());
+  assert.deepEqual(unsafe.steps, [...CLAIMED, 'view']);
+});
+
+test('an unknown CREATE uses only the public answer and the current request pair', async () => {
+  let reads = 0;
+  const pair = { hash: HASH, nonce: NONCE };
+  const error = { code: 'outcome_unknown', get cause() { reads++; return 'confirm_rejected'; } };
+  const w = world({ answer: () => ({ success: false, error, data: { state: 'withheld', history: pair } }) });
+  done(w, 'unknown', 'outcome_unknown')(await w.run());
+  assert.equal(reads, 0);
+  assert.deepEqual(w.steps, WHOLE.filter((step) => step !== 'result'));
 });

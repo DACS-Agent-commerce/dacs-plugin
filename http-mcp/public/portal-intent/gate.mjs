@@ -183,7 +183,9 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   // Resolves false for an empty lane. `step`: the step the server asks for now. With the wallet's own record of it, the server did
   // not keep that signature: resolves `again`, or `last` for its last send, when this Start may send it once more, else throws, as for any other record.
   async function readLane(lane, operationId, rev, hash, step) {
-    const answer = await session.request({ method: 'readEffectHistory', params: [{ lane }] });
+    let answer;
+    try { answer = await session.request({ method: 'readEffectHistory', params: [{ lane }] }); }
+    catch { answer = null; }
     if (answer?.success !== true || !plain(answer.data)) throw unknownMismatch('step', operationId, 'wallet signature history could not be read');
     const h = answer.data;
     if (exactKeys(h, ['hash', 'identity', 'lane', 'records']) && h.lane === lane && h.identity === null && h.hash === null && Array.isArray(h.records) && h.records.length === 0) return false;
@@ -212,6 +214,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   async function gatedApprove(request) {
     // A kept signature is sent only for the step this Start armed it for; every other such request is refused, whatever the Start state.
     if (!(messageToken?.kept && messageToken.armed) && request?.method === 'sign' && typeof request.message === 'string' && request.message.startsWith(RETAINED_SIGNATURE_PREFIX)) {
+      if (messageToken) messageToken.revoked = true;
       refusal = new IntentMismatch('step', 'a retained wallet signature is never sent again; read back the purchase status instead');
       return false;
     }
@@ -583,9 +586,13 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       announce?.({ type: START_ANNOUNCEMENT, wallet: next.wallet });
       const ok = await approve({ method: INTENT_APPROVAL_METHOD, address: next.wallet, purpose: `Approve one bounded purchase start. Each later purchase signature is checked automatically against exactly these values${next.steps?.includes('agreementCreate') ? '; the operator RPC auth signatures listed with the Agreement record are built by the wallet itself' : ''}.`, message: describeIntent(next) });
       alive(mine);
-      opening = null;
-      if (ok !== true) throw Object.assign(new IntentMismatch('rejected', 'you did not approve the purchase start'), { byBuyer: ok === 'rejected' });
-      const rev = await approvalRevision(next);
+      let rev;
+      try {
+        if (ok !== true) throw Object.assign(new IntentMismatch('rejected', 'you did not approve the purchase start'), { byBuyer: ok === 'rejected' });
+        rev = await approvalRevision(next);
+      } finally {
+        if (mine === generation) opening = null;
+      }
       alive(mine);
       if (!session || session.isLocked() || session.getPublicAccount()?.address !== next.wallet || now() >= next.expiresAt) throw new IntentMismatch('wallet', 'the wallet was locked or replaced, or the start expired, during approval');
       intent = next;
@@ -638,31 +645,33 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         || typeof parsed.requestId !== 'string' || !UUID_V4.test(parsed.requestId)) bad('begin', 'the begin proof message is malformed');
       const deadline = Math.min(s.expiresAt, Date.parse(rec.expiresAt), Date.parse(view.expiresAt));
       if (!safeInt(deadline) || now() >= deadline) bad('expiry', 'the session request proof has expired');
-      if (await sha256Hex(canonicalJson(t)) !== view.termsHash) bad('terms', 'the purchase terms do not match their terms hash');
-      const scopeHash = await sha256Hex(canonicalJson(s));
-      const expected = BEGIN_PROOF_PREFIX + canonicalJson({ requestId: parsed.requestId, jobId, buyer, seller, listingPin: s.listingPin, scopeHash, expiresAt: s.expiresAt });
-      if (res.message !== expected) bad('begin', 'the begin proof message does not match the checked scope');
-      owned(fence);
-      alive(fence.generation);
+      // Reserve this Start for the checked projection before either digest, including a saved proof.
+      const scope = Object.freeze({ ...s, listingPin: Object.freeze({ ...s.listingPin }) });
       const checked = Object.freeze({
         purchase: view.id, termsHash: view.termsHash, wallet, record: rec.id, requestId: parsed.requestId,
-        scope: Object.freeze({ ...s, listingPin: Object.freeze({ ...s.listingPin }) }), message: expected, needsProof: res.needsProof, expiresAt: deadline,
+        scope, message: res.message, needsProof: res.needsProof, expiresAt: deadline,
       });
-      if (!checked.needsProof) {
-        if (!session || session.isLocked() || session.getPublicAccount()?.address !== wallet) bad('wallet', 'the wallet was locked or replaced; start again');
-        if (now() >= checked.expiresAt) bad('expiry', 'the session request proof has expired');
-        used.add('begin');
-        const answer = await submit();
-        owned(fence);
-        alive(fence.generation);
-        return answer;
-      }
       const mine = fence.generation;
       const tok = { mine, proof: true, fence, wallet, operationId: checked.purchase, revision: null, step: 'begin', purpose: 'delegation', message: checked.message, expiresAt: checked.expiresAt, lane: null, hash: null, armed: false, consented: false, dispatched: false, revoked: false };
       messageToken = tok;
       refusal = null;
       try {
+        const termsHash = await sha256Hex(canonicalJson(t));
+        assertTokenReady(tok);
+        if (termsHash !== checked.termsHash) bad('terms', 'the purchase terms do not match their terms hash');
+        const scopeHash = await sha256Hex(canonicalJson(scope));
+        assertTokenReady(tok);
+        const expected = BEGIN_PROOF_PREFIX + canonicalJson({ requestId: checked.requestId, jobId, buyer, seller, listingPin: scope.listingPin, scopeHash, expiresAt: scope.expiresAt });
+        if (checked.message !== expected) bad('begin', 'the begin proof message does not match the checked scope');
+        if (!checked.needsProof) {
+          used.add('begin');
+          const answer = await submit();
+          owned(fence);
+          alive(mine);
+          return answer;
+        }
         const rev = await beginProofRevision({ purchase: checked.purchase, termsHash: checked.termsHash, wallet, message: checked.message });
+        assertTokenReady(tok);
         const hash = await sha256Hex(checked.message);
         assertTokenReady(tok);
         tok.revision = rev;
@@ -675,9 +684,9 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
           ...(tok.kept ? ['Your wallet already signed this proof. It sends that signature once more and signs nothing new.'] : []),
           'This authorizes only the session begin request below; it does not authorize delegation, the Agreement or payment.',
           '', `Purchase: ${checked.purchase}`, `Your wallet: ${wallet}`, `Buyer: ${buyer}`, `Seller: ${seller}`,
-          `Listing: ${s.listingPin.listingId}, version ${s.listingPin.version}`, `Listing hash: ${s.listingPin.contentHash}`,
-          `Job: ${jobId}`, `Request ID: ${checked.requestId}`, `Route: ${s.route}`, `Context scope hash: ${s.contextScopeHash}`,
-          `Valid until: ${new Date(s.expiresAt).toISOString()}`, `Scope: ${canonicalJson(checked.scope)}`, `Exact proof: ${checked.message}`,
+          `Listing: ${scope.listingPin.listingId}, version ${scope.listingPin.version}`, `Listing hash: ${scope.listingPin.contentHash}`,
+          `Job: ${jobId}`, `Request ID: ${checked.requestId}`, `Route: ${scope.route}`, `Context scope hash: ${scope.contextScopeHash}`,
+          `Valid until: ${new Date(scope.expiresAt).toISOString()}`, `Scope: ${canonicalJson(checked.scope)}`, `Exact proof: ${checked.message}`,
         ].join('\n');
         announce?.({ type: START_ANNOUNCEMENT, wallet });
         const ok = await approve({ method: BEGIN_PROOF_APPROVAL_METHOD, address: wallet, purpose: 'Step 1 of 2: Approve this session request proof only. This authorizes only the session begin request and does not authorize delegation, the Agreement or payment.', message: dialogText });

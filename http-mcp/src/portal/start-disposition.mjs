@@ -1,12 +1,27 @@
 // Where a purchase stands in its seller session, read from its saved protocol state alone. Nothing here signs, sends or writes.
 import { isDeepStrictEqual } from 'node:util';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 
-const SAVED_STEPS = ['sessionBegin', 'sessionDelegation', 'challenge', 'identity', 'buyerBundle', 'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures'];
+const SAVED_STEPS = ['sessionBegin', 'sessionDelegation', 'delegationMessage', 'challenge', 'identity', 'buyerBundle', 'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures'];
 const text = (value) => typeof value === 'string' && value !== '';
-const object = (value) => value !== null && typeof value === 'object';
+const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const answered = (p, step) => { const entry = p.delegatedCommandHandoffs?.[step?.requestId]; return entry?.stage === 'answered' ? entry : null; };
+
+// The proof describes the saved begin scope, including the original expiry. A saved request carries that same proof.
+function matchesBegin({ scope, requestId, proofPayload, buyerProofMessage, body, challengeScope }) {
+  const { buyer, seller, jobId, listingPin, expiresAt, contextScopeHash } = scope;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)
+    || Object.keys(scope).length !== 8 || !object(listingPin) || Object.keys(listingPin).length !== 3
+    || ![buyer, seller, jobId, listingPin.listingId, listingPin.contentHash, contextScopeHash].every(text) || !Number.isSafeInteger(expiresAt)
+    || !Number.isSafeInteger(listingPin.version) || listingPin.version < 1 || !/^[0-9a-f]{64}$/.test(listingPin.contentHash)
+    || !/^[0-9a-f]{64}$/.test(contextScopeHash) || scope.agreementHash !== null || scope.route !== '/dacs/v1/sessions/begin') return false;
+  const proof = { requestId, buyer, seller, jobId, listingPin, expiresAt, scopeHash: sha256Hex(canonicalize(scope)) };
+  return isDeepStrictEqual(proofPayload, proof) && buyerProofMessage === `dacs-session-begin:v1:${canonicalize(proof)}`
+    && (body == null || (body.requestId === requestId && isDeepStrictEqual(body.scope, scope) && isDeepStrictEqual(body.challengeScope, challengeScope)
+      && isDeepStrictEqual(body.buyerProof?.payload, proof) && text(body.buyerProof.signature)));
+}
 
 /** Whether any step of the seller session is saved. */
 export const stepsSaved = (p) => SAVED_STEPS.some((name) => p[name] != null);
@@ -42,16 +57,19 @@ export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
   if (refusal) throw new SellerRefusedError(refusal.error, 'the seller refused this request', refusal.status);
 
   // Each saved step needs the one before it, for the same buyer, seller, job, Listing and challenge.
-  fits(object(begin?.scope) && text(begin.requestId) && text(begin.buyerProofMessage) && begin.proofPayload?.requestId === begin.requestId);
+  fits(object(begin?.scope) && text(begin.requestId) && matchesBegin(begin));
   fits(!delegation || (begin.claim && ['buyer', 'seller', 'jobId', 'listingPin'].every((name) => isDeepStrictEqual(delegation.payload?.[name], begin.scope[name]))));
-  fits(!delegation?.signature || p.delegationMessage);
+  fits(p.delegationMessage == null || (delegation && text(p.delegationMessage)));
+  fits(delegation?.signature == null || (text(delegation.signature) && p.delegationMessage));
   const { bundle } = identity ?? {}, sessionNonce = challenge?.sessionNonce, generatedAt = p.challengeScope?.generatedAt, accepted = p.contextChallenge?.answer;
   fits((!identity && !challenge) || (delegation?.signature && object(bundle) && !bundle.presentation && text(identity.message) && text(sessionNonce)
     && bundle.sessionNonce === sessionNonce && Number.isSafeInteger(generatedAt)));
-  fits((!buyerBundle || identity) && (!accepted || (buyerBundle && accepted.sessionNonce === sessionNonce)) && (!context || accepted));
-  const draft = planned?.draft, vet = (role) => draft.parties?.find((party) => party.role === role)?.vetRecordRef;
-  fits(!planned || (context?.resolved && draft?.generatedAt === generatedAt && object(vet('buyer') ?? null) && object(vet('seller') ?? null)));
-  fits((!signatures || planned) && (!delivery || signatures));
+  fits(!buyerBundle || (identity && buyerBundle.sessionNonce === sessionNonce && text(buyerBundle.presentation?.signatures?.[0]?.signature)));
+  fits((!p.sessionCommandCapability && !p.contextChallenge) || buyerBundle);
+  fits((!accepted || accepted.sessionNonce === sessionNonce) && (!context || accepted));
+  const draft = planned?.draft, vet = (role) => draft.parties.find((party) => party?.role === role)?.vetRecordRef;
+  fits(!planned || (context?.resolved && draft?.generatedAt === generatedAt && Array.isArray(draft.parties) && object(vet('buyer') ?? null) && object(vet('seller') ?? null)));
+  fits((!signatures || (planned && text(signatures.agreement))) && (!delivery || signatures));
 
   if (!delegation || !p.delegationMessage) return { kind: 'begin', message: begin.buyerProofMessage, scope: begin.scope, needsProof: !begin.body && !begin.claim };
   if (!delegation.signature) return null;

@@ -6,6 +6,7 @@
 // buyer's own request then runs through the real routes from there. Nothing is signed for the chain and nothing is sent.
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -146,7 +147,8 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const buyerDid = `did:demos:agent:${a.address.slice(2)}`;
     const scope = { ...fx.scope, buyer: buyerDid, jobId: tp1Terms.protocol.jobId };
     const challengeScope = { buyer: buyerDid, seller: tp1Terms.seller.claim, jobId: tp1Terms.protocol.jobId, listingPin: scope.listingPin, generatedAt: fx.generatedAt };
-    const proofPayload = JSON.parse(fx.proofMessage.slice('dacs-session-begin:v1:'.length));
+    const proofPayload = { requestId: UUID_V4, buyer: buyerDid, seller: scope.seller, jobId: scope.jobId, listingPin: scope.listingPin,
+      expiresAt: scope.expiresAt, scopeHash: sha256Hex(canonicalize(scope)) };
     const claimDid = `did:demos:agent:${fx.delegation.payload.sessionPublicKey}`;
     const created = h.app.services.ops.createIdempotent({
       accountId: a.accountId, kind: 'purchase', idempotencyKey: 'start-stopped-tp1', request: { key: 'start-stopped-tp1' }, status: 'agreement_pending',
@@ -172,7 +174,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
       return opened.body.start.intent.id;
     };
 
-    const beginSaved = { sessionBegin: { requestId: UUID_V4, scope, challengeScope, proofPayload, buyerProofMessage: fx.proofMessage } };
+    const beginSaved = { sessionBegin: { requestId: UUID_V4, scope, challengeScope, proofPayload, buyerProofMessage: `dacs-session-begin:v1:${canonicalize(proofPayload)}` } };
     const beginClaimed = { sessionBegin: { ...beginSaved.sessionBegin, claim: claimDid, body: { requestId: UUID_V4, scope, challengeScope, buyerProof: { payload: proofPayload, signature: 'sig' } } } };
     const draftSaved = { ...beginClaimed, sessionDelegation: { payload: { ...fx.delegation.payload, buyer: buyerDid, seller: tp1Terms.seller.claim, jobId: tp1Terms.protocol.jobId, listingPin: scope.listingPin } }, delegationMessage: fx.delegation.message };
     const presSaved = { ...draftSaved, sessionDelegation: { ...draftSaved.sessionDelegation, signature: 'del-sig' }, challenge: fx.challenge, challengeScope, identity: { bundle: fx.bundle, message: fx.identityMessage }, buyerBundle: { ...fx.bundle, presentation: { kind: 'per-claim', signatures: [{ ref: buyerDid, signature: 'pres-sig' }] } } };
