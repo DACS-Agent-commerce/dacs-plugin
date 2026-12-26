@@ -315,7 +315,7 @@ test('the kept payment holds the check through refresh, wallet request and repor
   for (const auto of [false, true]) {
     const { h, events, checked } = await keptPage(auto);
     await h.click(SEND);
-    assert.deepEqual(events, [['view', true], ['sendTransaction', true], ['report', true]]);
+    assert.deepEqual(events, [['view', true], ['wallet-check', true], ['sendTransaction', true], ['report', true]]);
     assert.equal(checked(), false);
     assert.deepEqual([h.routes(), h.methods()], [['handoff', 'report'], ['sendTransaction']]);
   }

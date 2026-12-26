@@ -135,7 +135,7 @@ test('the shipped receipt renderer progresses through claim, evidence, delivery 
 });
 
 test('recorded Agreement and bundle signatures show readback or a new explicit CREATE approval without signing again',async()=>{
-  const agreement=portalHarness(pending('agreement-signing'),async(_path,_body,enrich)=>({ok:true,data:enrich(ready())}));
+  const agreement=portalHarness({...pending('agreement-signing'),delivery:{state:'issued'}},async(_path,_body,enrich)=>({ok:true,data:enrich(ready())}));
   vm.runInContext('offlineAgreementBroker={approveOne:async()=>{throw new Error("TEST must wait for buyer");}}',agreement.context);
   await agreement.start();assert.doesNotMatch(agreement.document.getElementById('flow').text,/Sign the DACS Agreement/);assert.match(agreement.document.getElementById('flow').text,/Approve Agreement CREATE/);assert.equal(agreement.wallet.length,0);agreement.destroy();
   const h=portalHarness({...pending('awaiting-countersignature','settled_verified'),autoAdvance:{requiresSignature:true}},async(path,_body,enrich)=>path.endsWith('/completion/request')?{ok:true,data:{signRequest:{bundleHash:'TEST-bundle',bundleMessage:'TEST-bundle-message',anchorMessage:'TEST-anchor'}}}:{ok:true,data:enrich(pending(path.endsWith('/completion/countersign')?'awaiting-countersignature':'completed','settled_verified'))});
@@ -194,7 +194,7 @@ test('every enabled HTTP request has a ten-second timeout so a lost response can
 
 test('a pending CREATE approval with an unknown outcome is never repeated through its stale button',async()=>{
   let calls=0,sessions=0;
-  const h=portalHarness(pending('agreement-signing'),async(_path,_body,enrich)=>({ok:true,data:enrich(pending('agreement-signing'))}));
+  const h=portalHarness({...pending('agreement-signing'),delivery:{state:'issued'}},async(_path,_body,enrich)=>({ok:true,data:enrich({...pending('agreement-signing'),delivery:{state:'issued'}})}));
   h.context.fakeBroker={authenticate:async()=>{sessions++;},approveOne:async provider=>{calls++;await provider.request({method:'TEST-create'});throw new Error('TEST wallet outcome unknown');}};vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
   await h.start();const button=h.document.getElementById('flow').querySelector('button[data-action]');await button.fire('click');assert.equal(calls,1);assert.equal(button.disabled,true);
   await h.clock.advance(500);assert.doesNotMatch(h.document.getElementById('flow').text,/Approve Agreement CREATE/);await button.fire('click');assert.equal(calls,1);assert.equal(sessions,1);assert.deepEqual(h.wallet.map(req=>req.method),['TEST-create']);h.destroy();
@@ -323,11 +323,13 @@ test('the enabled HTML entry needs exactly one script anchor: missing, renamed o
 
 test('in the same page a lost Agreement submission keeps its broker session: the CREATE asks for no second session signature',async()=>{
   let sessions=0,creates=0;
-  const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}},recorded={...held,autoAdvance:{requiresSignature:false},evidence:{protocol:{stage:'agreement-signing',limits:{payment:'held'}}}};
+  const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}},recorded={...held,delivery:{state:'issued'},autoAdvance:{requiresSignature:false},evidence:{protocol:{stage:'agreement-signing',limits:{payment:'held'}}}};
   let submitted=false;
   const h=portalHarness(held,async(path,_body,enrich)=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
     :path.endsWith('/agreement/plan')?{ok:true,data:{signRequest:{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'}}}
     :path.endsWith('/agreement/sign')?(submitted=true,Promise.reject(new TypeError('TEST lost POST'))):{ok:true,data:enrich(submitted?recorded:held)});
+  const baseFetch=h.context.fetch;
+  h.context.fetch=async(path,options)=>path.endsWith('/view')&&submitted?baseFetch(path.replace(/\/view$/,'/auto/recheck'),options):baseFetch(path,options);
   h.context.fakeBroker={authenticate:async({sign})=>{sessions++;await sign('TEST-session');},approveOne:async provider=>{creates++;await provider.request({method:'TEST-create'});}};
   vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
@@ -357,7 +359,7 @@ test('the embedded wallet unlocked during a purchase is idle-locked; at purchase
 
 test('a CREATE refused before the broker hands it to the wallet claims nothing; the next approval opens a new session and asks once',async()=>{
   let sessions=0,claims=0;
-  const h=portalHarness(pending('agreement-signing'),async(_path,_body,enrich)=>({ok:true,data:enrich(pending('agreement-signing'))}));
+  const h=portalHarness({...pending('agreement-signing'),delivery:{state:'issued'}},async(_path,_body,enrich)=>({ok:true,data:enrich({...pending('agreement-signing'),delivery:{state:'issued'}})}));
   h.context.fakeBroker={authenticate:async()=>{sessions++;},approveOne:async provider=>{if(++claims===1)throw Object.assign(new Error('TEST broker session expired'),{code:'broker_session_missing'});await provider.request({method:'TEST-create'});return{state:'completed'};}};
   vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
   await h.start();const create=()=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>/Approve Agreement CREATE/.test(b.text));

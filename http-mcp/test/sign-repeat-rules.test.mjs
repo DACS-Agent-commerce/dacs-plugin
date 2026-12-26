@@ -142,10 +142,11 @@ test('a seller-side suspension keeps its own answers', async t => {
   assert.equal((await sign(w)).error, 'writes_suspended');
 });
 
-test('a sign step during a seller-side suspension is left to the client', async t => {
+test('a sign step during a seller-side suspension is refused as a Start is, and the client is not asked', async t => {
   const w = await waiting(t);
   patch(w, { sellerSuspension: SUSPENSION });
-  assert.deepEqual([(await sign(w)).error, asked(w)], ['intent_refused', [2, 0]]);
+  const start = await w.post('intent/start', { address: w.buyer.address, buyerClick: true }), step = await sign(w);
+  assert.deepEqual([step.http, step.error, step.message, asked(w)], [start.http, 'seller_suspended', start.message, [1, 0]]);
 });
 
 test('a signed Agreement with no saved request is left to the client', async t => {

@@ -426,7 +426,7 @@ for (const auto of [false, true]) {
       ] : []),
     ];
     for (const c of cases) {
-      const view = { status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } };
+      const view = { status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, ...(!c.signs ? { delivery: { state: 'issued' } } : {}), evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } };
       const switched = embeddedWallet({ profile });
       const change = () => setWallet(h, { provider: switched.provider });
       const first = embeddedWallet({ profile, answer: async () => { if (first.calls.length === c.onSign) change(); return { success: true, data: 'TEST-signature' }; } });

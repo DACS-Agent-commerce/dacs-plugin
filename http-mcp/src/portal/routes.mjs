@@ -110,7 +110,7 @@ function termsView(operation, status) {
 }
 
 // Purchase routes whose handler reads the purchase through the passive reader before any purchase action.
-const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
+const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'wallet-check', 'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 // Purchase effect routes guarded before body parsing and authentication while writes are stopped.
 const GUARDED_EFFECT_ROUTES = ['challenge', 'approve', 'handoff', 'native-payment/lane',
   'agreement/identity', 'agreement/plan', 'agreement/sign',
@@ -568,6 +568,20 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(shown.linkReadbackOnly ? { linkReadbackOnly: true } : {}),
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: paused,
+    agreementSignatureSaved: Boolean(operation.state?.protocol?.signatures),
+    agreementWaitingForSeller: Boolean(
+      status === 'agreement_pending'
+      && !outcomeUnknown
+      && evidence.protocol?.stage === 'agreement-signing'
+      && operation.state?.protocol?.signatures
+      && !operation.state.protocol.proposalResult
+      && !operation.state.protocol.walletAnchor
+      && !operation.state.protocol.walletAnchorClaimed
+      && answer.delivery === null
+    ),
+    // For a purchase that still waits for its Agreement: a stop that its next step would meet, and a Start that this server does not take since its restart.
+    ...(status === 'agreement_pending' && !outcomeUnknown && stopGuard?.stoppedNow() ? { writesStopped: true } : {}),
+    ...(status === 'agreement_pending' && !outcomeUnknown && answer.delivery?.state !== 'claimed' && startIntents?.restarted(operation) ? { startPossible: false } : {}),
     ...(nodeChanged ? { nodeChanged: true } : {}),
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
@@ -669,6 +683,28 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // shows a purchase past its approval window as expired.
     const read = purchases.status(current.accountId, current.id), unsent = notSent(current, read);
     return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);
+  }));
+  // What the page asks right before it asks its wallet: with the `intent` of its Start for the Agreement, without one for the payment.
+  // It reads the saved purchase and answers whether that step still waits for the wallet. It hands nothing out, saves nothing and starts nothing.
+  router.post('/portal/api/purchase/:id/wallet-check', json, readApi(async (req) => {
+    const { id } = req.params, { token: given, intent } = req.body ?? {};
+    const pathOpen = () => {
+      if (config.sdkPurchases === 'on') assertPurchasePathOpen();
+      stopGuard?.checkEffect({ operationId: id, route: 'wallet-check', automatic: true });
+    };
+    if (intent !== undefined) {
+      if (!startIntents) throw new OperationError('not_configured', 'this server runs no purchase start');
+      startIntents.check(id, given, intent, pathOpen);
+    } else {
+      const operation = purchases.portalOperation(id, given);
+      pathOpen();
+      if (isRecoveryHeld(operation)) throw new OperationError('recovery_held', 'This purchase is on hold after a restart.');
+      if (isLinkChanged(operation)) throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
+      if (operation.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Use “Re-check DACS steps” to go on.');
+      const shown = shownAs(operation, operation.status);
+      if (shown.outcomeUnknown || !['approved', 'payment_handoff'].includes(shown.status)) throw new OperationError('invalid_state', 'this purchase does not wait for its payment');
+    }
+    return { id, ready: true };
   }));
   // The buyer's No, before any wallet fetched the Agreement request. It signs nothing, so the link's token alone allows it.
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', stopMiddleware, json, api(async (req) => {

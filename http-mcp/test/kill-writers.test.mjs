@@ -44,7 +44,7 @@ const GUARDED_START_ROUTES = [
   'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign',
 ];
 const PASSIVE_ROUTES = ['view', 'native-payment/readback', 'withdraw-approval'];
-const SPECIAL_ROUTES = ['report', 'auto/recheck'];
+const SPECIAL_ROUTES = ['report', 'auto/recheck', 'wallet-check'];
 
 function listenApp(app) {
   const server = http.createServer(app);

@@ -73,7 +73,7 @@ test('a notSaved view keeps automatic polling and offers nothing to sign',async(
 
 test('the standalone Agreement CREATE is offered on a saved view only, never on a notSaved one',async()=>{
   for(const saved of [true,false]){
-    const view=agreement({stage:'agreement-signing',...(saved?{}:{notSaved})},false),h=portalHarness(view,echo(view));
+    const view={...agreement({stage:'agreement-signing',...(saved?{}:{notSaved})},false),delivery:{state:'issued'}},h=portalHarness(view,echo(view));
     h.context.fakeBroker={authenticate:async()=>{},approveOne:async()=>{throw new Error('TEST no CREATE expected');}};vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
     await h.start();await flush();
     assert.equal(buttons(h).includes('Approve Agreement CREATE'),saved,JSON.stringify(buttons(h)));assert.ok(buttons(h).includes('dacs-recheck'));
@@ -526,7 +526,8 @@ test('report view keeps saved-plan continuation free of identity signatures and 
     assert.ok(!h.requests.some(r=>r.path.endsWith('/agreement/identity')));
     const plans=h.requests.filter(r=>r.path.endsWith('/agreement/plan'));
     assert.equal(plans.length,1);assert.deepEqual(plans[0].body,{token:'TEST'});
-    assert.ok(h.requests.at(-3).path.endsWith('/view'),'status is read before the saved plan');
+    const planAt=h.requests.findIndex(r=>r.path.endsWith('/agreement/plan'));
+    assert.ok(h.requests[planAt-1].path.endsWith('/view'),'status is read before the saved plan');
     assert.match(h.document.getElementById('log').text,/The Agreement plan is saved/);
     assert.ok(h.document.getElementById('purchased-report'),'report mount remains present');
   }finally{h.destroy();}

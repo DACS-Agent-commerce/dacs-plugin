@@ -69,7 +69,10 @@ const legacy = {
   // Agreement actions follow the latest view and saved retirement.
   // Payment time follows server time, holds, stops, and updated guidance text.
   // Agreement deadline follows server time on the steady clock; hold and suspended notices stay visible.
-  'portal.js': '891a12ca8920fed5b50ab22bcf17ab5c613c2f6813daab1a7cc5797c267ab580',
+  // The waiting state appears only while the purchase waits for the seller's answer, with distinct text for issued order requests, unsaved copies, paused purchases, and automatic polling.
+  // Signed Agreement pages hide inactive action buttons, use signed-status headings, reflect paused and already-asked states without promising automatic polling, and keep the continuation button on pages that can proceed.
+  // The page asks the server right before each wallet request, reads the saved purchase after a failed signature request, and keeps the button of a paused, ready order.
+  'portal.js': 'aaac4017a323a2ae0894eec6c525b16eb159be5ffb1669450cd94eb0d500f587',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
