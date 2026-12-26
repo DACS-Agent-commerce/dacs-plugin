@@ -23,15 +23,19 @@ test('a full day leaves the move list unchanged and the question is asked only o
   const moves = () => JSON.parse(readFileSync(world.journalFile, 'utf8')).moves ?? [], before = moves();
   world.events.length = 0;
   const effects = world.effects(), first = await resume(world, id);
-  assert.deepEqual([first.code, first.value?.outcome.code], [null, 'purchase_budget_cap_exceeded']);
+  // The yes was given before the move was refused. Pay closes this order and reports the limit as its cause.
+  const ended = { code: 'order_recorded_never_paid', class: 'readback-only', retry: 'none', transportInvoked: null };
+  assert.deepEqual([first.code, first.value?.status, first.value?.outcome, first.value?.next],
+    [null, ended.code, { ...ended, cause: 'purchase_budget_cap_exceeded' }, 'none']);
   assert.deepEqual(world.names(run, gate, 'page.prepare', move, ...steps), [...checked, 'page.prepare', move]);
   assert.deepEqual([moves(), world.ledger.keyedAll(), world.effects()], [before, debits, { ...effects, pages: effects.pages + 1 }]);
   world.ledger.setUserLimit(500n * DEM);
   const files = saved(world), counts = world.effects();
   for (const turn of [1, 2]) {
     const next = await resume(world, id);
-    assert.deepEqual([next.code, next.value?.outcome.code, next.value?.outcome.class], [null, 'approval_write_spent', 'unknown'], turn);
-    assert.equal(world.count(gate), 2 + turn);
+    assert.deepEqual([next.code, next.value?.status, next.value?.outcome, next.value?.next], [null, ended.code, ended, 'none'], turn);
+    assert.equal(world.count(gate), 2);
+    assert.equal(world.count('service.cancel'), 1);
     assert.deepEqual([saved(world), world.effects(), world.count(move)], [files, counts, 1]);
   }
 });

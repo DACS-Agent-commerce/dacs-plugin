@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { createFactoryWorld, DEM } from '../helpers/factory-world.mjs';
+import { createFactoryWorld, DEM, observed } from '../helpers/factory-world.mjs';
 
 const { DACS_SELLER_HTTP_PATHS } = await import('@kynesyslabs/dacs/wire');
+const { isPaidContinuation } = await import('../../src/runtime.mjs');
 const { SpendLedger } = await import('../../dist/spend.js');
 const { OUTWARD_REFUSALS } = await import('../../src/seller-output.mjs');
 
@@ -37,10 +38,10 @@ before(async t => {
       if (dropPayment && name === 'getTransactionStatus' && world.node.broadcasts >= 2) throw new TypeError('fetch failed');
     },
   });
-  const { purchaseId, status } = await (await seed.factory.get()).adapter.buy(seed.request);
+  const { purchaseId, status, outcome } = await (await seed.factory.get()).adapter.buy(seed.request);
   await Promise.allSettled(seed.visits);
   await seed.factory.close();
-  assert.ok(['payment_handoff', 'broadcast_reported', 'payment_uncertain'].includes(status), `unexpected status: ${status}`);
+  assert.ok(['payment_handoff', 'broadcast_reported', 'payment_uncertain'].includes(status), `unexpected status: ${status} (${outcome.code}, ${outcome.cause}), pages ${seed.links.length}, broadcasts ${seed.node.broadcasts}`);
   dropPayment = false;
   seed.node.isLost = false;
   const snap = seed.saved(), dir = join(templateRoot, 'paid');
@@ -76,6 +77,35 @@ async function unpaidAnchoredWorld(t) {
   return { w, purchaseId };
 }
 
+test('a paid continuation without a daily limit builds with zero spending allowance', async t => {
+  const { w, purchaseId } = await clonePaidWorld(t);
+  const before = snapshotEffects(w);
+  const { factory } = w.openFactory({ changes: { dailyCapOs: undefined } });
+  const { adapter } = await factory.get({ purchaseId });
+  assert.equal(observed.calls.createKeystoreWalletActions.at(-1).args[0].config.dailyCapOs, 0n);
+  assert.equal(observed.calls.buildPurchaseService.at(-1).args[0].buyerMandateCapOs, '0');
+  assert.deepEqual(snapshotEffects(w), before);
+  const resumed = await adapter.resume({ purchaseId }, { isJustOpened: true });
+  assert.deepEqual([resumed.purchaseId, resumed.status], [purchaseId, 'settled_verified']);
+  const paid = snapshotEffects(w), reserved = w.reserved();
+  await assert.rejects(adapter.buy({ ...w.request, newPurchase: true }), { code: 'purchase_budget_cap_exceeded' });
+  assert.deepEqual(snapshotEffects(w), paid);
+  assert.deepEqual(w.reserved(), reserved);
+  await factory.close();
+});
+
+for (const dailyCapOs of [undefined, -1n]) {
+  test(`recordsOnly requires a valid limit for a paid purchase with dailyCapOs ${dailyCapOs}`, async t => {
+    const { w, purchaseId } = await clonePaidWorld(t);
+    const before = snapshotEffects(w);
+    const { factory, config } = w.openFactory({ changes: { dailyCapOs }, seams: { recordsOnly: true } });
+    assert.equal(await isPaidContinuation(config, { purchaseId }), true);
+    await assert.rejects(factory.get({ purchaseId }), { code: 'purchase_limit_invalid' });
+    assert.deepEqual(snapshotEffects(w), before);
+    await factory.close();
+  });
+}
+
 for (const [label, applyLimit, invalidSetting] of [
   ['lowered below used', w => setLimit(w, 1n)],
   ['used up', w => {
@@ -86,6 +116,8 @@ for (const [label, applyLimit, invalidSetting] of [
   ['zero configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = '0'; }],
   ['no configured limit', w => { delete w.env.DEMOS_DAILY_CAP_DEM; }, true],
   ['a malformed configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = 'abc'; }, true],
+  ['a negative configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = '-1'; }, true],
+  ['a comma in the configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = '1,5'; }, true],
 ]) {
   for (const [formName, argsOf] of [['by purchaseId', id => ({ purchaseId: id })], ['by repeated order', (_id, w) => w.request]]) {
     test(`paid purchase continues with ${label} (${formName})`, async t => {

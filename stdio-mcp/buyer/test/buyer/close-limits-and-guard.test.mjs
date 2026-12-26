@@ -115,7 +115,7 @@ test('factory close() stops waiting for an in-flight construction at PURCHASE_CL
   assert.deepEqual(exits, []);
 });
 
-test('a Listing waits through a factory close and for the wallet lock after the last report', async t => {
+for (const heldThroughExit of [false, true]) test(`a Listing waits through factory close with the wallet lock ${heldThroughExit ? 'held through the deadline' : 'released before the deadline'}`, async t => {
   const config = makeConfig(t), listing = makeDelay(), purchase = makeDelay(), exits = [];
   const held = Promise.withResolvers(), requested = Promise.withResolvers();
   const port = createDisplayListingVerifier(config, {
@@ -133,6 +133,14 @@ test('a Listing waits through a factory close and for the wallet lock after the 
     const listed = assert.rejects(port.close(), { code: 'purchase_close_incomplete', details: { failed: ['listingPort'] } });
     (await listing.waitForTimer()).end();
     await listed;
+    const checkDeadlines = () => {
+      t.mock.timers.tick(1);
+      assert.deepEqual(exits, [['factory', 1]]);
+      t.mock.timers.tick(499);
+      assert.deepEqual(exits, [['factory', 1]]);
+      t.mock.timers.tick(1);
+      assert.deepEqual(exits, [['factory', 1], ['listing', 1]]);
+    };
     await createPurchaseJournal(config).open({ whileLocked: async () => {
       const closed = assert.rejects(factory.close(), { code: 'purchase_close_incomplete', details: { failed: ['factory'] } });
       const timer = await purchase.waitForTimer();
@@ -146,12 +154,13 @@ test('a Listing waits through a factory close and for the wallet lock after the 
       t.mock.timers.tick(499);
       assert.equal(hasWalletLock(), true);
       assert.deepEqual(exits, [], 'lock still held after the factory report');
+      if (heldThroughExit) {
+        checkDeadlines();
+        assert.equal(hasWalletLock(), true);
+      }
     } });
     assert.equal(hasWalletLock(), false);
-    t.mock.timers.tick(1);
-    assert.deepEqual(exits, [['factory', 1]]);
-    t.mock.timers.tick(500);
-    assert.deepEqual(exits, [['factory', 1], ['listing', 1]]);
+    if (!heldThroughExit) checkDeadlines();
   } finally {
     held.resolve(Response.json({ result: 500, response: 'late' }, { status: 500 }));
     await Promise.all([ready, opening]);

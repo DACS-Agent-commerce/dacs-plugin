@@ -16,8 +16,8 @@ const id = idOf(2), slot = '1:anchor-create', both = ['anchor', 'payment'];
 const address = fixedPriceAgreementLogicalAddress(approvalsOf(id).approval1.jobId);
 function signed(logicalAddress = address, nonce = 7) {
   const content = {nonce, data: ['storageProgram', {metadata: {logicalAddress}}]};
-  return {artifactHash: sha256Hex(logicalAddress), kind: 'create', passId: 'pass', state: 'signed',
-    bytes: Buffer.from(JSON.stringify({content})).toString('base64')};
+  const bytes = Buffer.from(JSON.stringify({content}));
+  return {artifactHash: sha256Hex(bytes), kind: 'create', passId: 'pass', state: 'signed', bytes: bytes.toString('base64')};
 }
 
 async function setup(t, {earlier = false, bound = true, issued = false, prior, mismatch = false, otherJob = false} = {}) {
@@ -193,6 +193,7 @@ test('signed bytes, a client claim, an incomplete history and an unbound wallet 
     assert.deepEqual(result.held, both, reason);
     const ended = reason !== 'unknown';
     assert.deepEqual([result.closed, result.free], [ended, ended], reason);
+    if (ended) assert.equal(result.step, null, reason);
     if (reason === 'unknown') assert.deepEqual([result.closed, result.step], [false, 'anchor-readback-unavailable']);
   }
 });
@@ -243,7 +244,7 @@ test('an earlier ledger leaves the withheld proof unchanged until the ledger mat
   assert.equal(w.attempts, 1);
 });
 
-for (const state of ['closed', 'open', 'answered']) {
+for (const state of ['closed', 'open', 'answered', 'confirm-started', 'confirm-unknown', 'hash mismatch']) {
   test(`a withheld order shares a nonce with a signed order whose record is ${state}`, async t => {
     const first = await setup(t), a = recordSignature(first);
     first.refuse = state === 'open';
@@ -251,11 +252,14 @@ for (const state of ['closed', 'open', 'answered']) {
     kept(restart, !first.refuse);
     const proof = restart.document.useIntents[id][slot];
     assert.deepEqual([proof.writeState, proof.closed], ['unsent', !first.refuse]);
-    if (state === 'answered') first.records.push({...a, state: 'confirm-started'}, {...a, state: 'confirm-acknowledged'});
+    if (state === 'hash mismatch') first.records[0].artifactHash = '0'.repeat(64);
+    if (['answered', 'confirm-started', 'confirm-unknown'].includes(state)) first.records.push({...a, state: 'confirm-started'});
+    if (state === 'answered') first.records.push({...a, state: 'confirm-acknowledged'});
+    if (state === 'confirm-unknown') first.records.push({...a, state: 'confirm-unknown'});
     const next = await setup(t, {issued: true, prior: first, otherJob: true}), b = withhold(next);
     assert.notEqual(first.request.logicalAddress, next.request.logicalAddress);
     assert.equal(first.request.transaction.content.nonce, next.request.transaction.content.nonce);
-    const ends = state === 'closed';
+    const ends = ['closed', 'confirm-started', 'confirm-unknown'].includes(state);
     for (let n = 0; n < 2; n++) {
       const result = await next.open();
       kept(result, ends);

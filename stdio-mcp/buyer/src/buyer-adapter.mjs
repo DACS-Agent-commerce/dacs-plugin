@@ -8,7 +8,7 @@ import { operationIsOver } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, earlierAttemptsOf, endingOf, isClientAnswer, KEPT, limitRefusal, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
+import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, isClientAnswer, KEPT, limitRefusal, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
@@ -823,8 +823,13 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   const hasDebit = (purchaseId, isMeant, unread = true) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), unread);
   /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing: `unread` is false only when nothing can have been reserved. */
   const isKept = (purchaseId, unread) => hasDebit(purchaseId, row => !row.released, unread);
-  /** The view of a payment step. The text of a purchase that ended there says itself what happens with its amount. */
-  const paidView = (purchaseId, view) => ENDED.includes(view.status) ? view : nameKept(view, isKept(purchaseId));
+  /** A fee change can end the purchase with a reservation still counting today, including after a withdrawn payment. */
+  const paidView = (purchaseId, view) => {
+    if (view.outcome.cause === 'paid_approval_stale' && view.message === FEE_CHANGED_TEXT) {
+      return nameKept(view, hasDebit(purchaseId, row => !row.released && row.day >= new Date(clock.now()).toISOString().slice(0, 10)));
+    }
+    return ENDED.includes(view.status) ? view : nameKept(view, isKept(purchaseId));
+  };
   /** Whether an amount of this purchase can have been reserved: its first approval is saved before that, in the journal. What cannot be read counts as saved. */
   async function mayBeReserved({ id, state }) {
     if (state.protocol.sessionBegin?.body) return true;
@@ -839,8 +844,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     let view = mapPurchaseView(readers.operation(purchaseId), { clientResult: error });
     // The order was recorded in this call. Name the refused payment step alongside the saved outcome.
     if (paying.has(purchaseId) && ['purchase_payee_not_allowed', 'purchase_wallet_blocked'].includes(view.outcome.code)) {
-      const { message, blockingPurchaseId } = toolRefusal(error);
-      if (message) view = Object.freeze({ ...view, message, ...(blockingPurchaseId && { blockingPurchaseId }) });
+      const { code, message, blockingPurchaseId } = toolRefusal(error);
+      if (code === view.outcome.code && message) view = Object.freeze({ ...view, message, ...(blockingPurchaseId && { blockingPurchaseId }) });
     }
     return isKept(purchaseId) ? withKept(view) : view;
   }
