@@ -19,7 +19,7 @@ const DIAGNOSTIC_DIRS = ['scripts/public-gate', 'scripts/ci'];
 const EMITTER_FILE = path.join('scripts', 'public-gate', 'redact.mjs');
 const OUTPUT_SINK = /\bconsole\.|process\.std(?:out|err)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync)\b/;
 // Exact-byte export and materialization writers are data writes, not diagnostics; later cards list theirs here.
-const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')];
+const EXACT_BYTE_WRITERS = [path.join('scripts', 'ci', 'package-check-candidate.mjs'), path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')];
 // The eval parser child answers its parent on stdout with line numbers and fixed cause names only; its error text goes through the emitter.
 const PARENT_PIPE_WRITERS = [path.join('scripts', 'public-gate', 'rules-eval-child.mjs')];
 
@@ -227,7 +227,15 @@ test('at this PR: gate `--scope` and the gate\'s own routes; later owners add th
     assert.deepEqual(sinks, []);
   });
 
-  await t.test('the exact-byte exception covers only the preparation and test-all writers, so the import-check wrapper stays under the diagnostic-sink scan', () => {
+  await t.test('the package candidate writer emits diagnostics through the shared route', () => {
+    const file = path.join('scripts', 'ci', 'package-check-candidate.mjs');
+    assert.ok(EXACT_BYTE_WRITERS.includes(file));
+    const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
+    assert.doesNotMatch(source, /\bconsole\.|process\.std(?:out|err)\b/);
+    assert.match(source, /\bwriteDiagnostic\(/);
+  });
+
+  await t.test('the preparation and test-all writers use exact bytes and the import-check wrapper stays under the diagnostic-sink scan', () => {
     for (const file of [path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')]) {
       assert.ok(EXACT_BYTE_WRITERS.includes(file));
       assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, file), 'utf8'), /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
