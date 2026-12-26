@@ -275,8 +275,8 @@ function ownerFor(handle, config, fetchImpl) {
 
 /**
  * Returns one buyer session's chain reader: the reads of the process reader `chain`, and for a transfer, its status and its body those of
- * the session's own `sourceCapability`, which compares an included payment with the signed copy in the wallet journal. When
- * the source omits `sourceDisposition`, it compares with the confirmed payment copy saved for the session's wallet. Only these
+ * the session's own `sourceCapability`, which can compare an included payment with a signed copy in the wallet journal. When
+ * the source omits `sourceDisposition`, the purchase read also checks the purchase's saved confirmation. Only these
  * wait for the node connection, which any wallet's signature holds until its broadcast or for up to 30 seconds. Throws
  * tp1_local_binding_changed when the source's pins are not the node, network and chain of the process reader `chain`. Every read
  * refuses not_found once the session `key` is not current.
@@ -285,7 +285,12 @@ function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs, db
   const { endpoint, network, chainIdentity } = sourceCapability.pins;
   if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, chain.network, chain.pinnedIdentity])) throw bindingChanged();
   const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
-  const chainReads = { ...chain, observeTransfer, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } };
+  const chainReads = { ...chain, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; },
+    async observeTransfer(...args) {
+      const seen = await observeTransfer(...args);
+      return seen?.status === 'included' && !Object.hasOwn(seen, 'sourceDisposition') && seen.reason === undefined
+        ? { ...seen, reason: 'This read reports no comparison with a signed copy.' } : seen;
+    } };
   const confirmedCopy = (hash) => {
     const id = askingOperation.getStore();
     return createConfirmedCopyReader({ db, wallet, ...(id ? { operationId: id } : {}) })(hash);

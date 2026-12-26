@@ -81,6 +81,18 @@ test('on a loopback RPC whose process reader is marked simulated, a live session
   assert.equal(chain.evidenceMode, 'simulated-fixture');
 });
 
+test('a plain session read distinguishes inclusion from a signed copy comparison', async (t) => {
+  const p = await paidPurchase(t, { retained: false });
+  const { chain } = p.w.captured.serviceOptions.at(-1);
+  const seen = await chain.observeTransfer(p.signed.hash);
+  assert.equal(seen.status, 'included');
+  assert.equal(seen.txHash, p.signed.hash);
+  assert.equal(seen.reason, 'This read reports no comparison with a signed copy.');
+  assert.equal(Object.hasOwn(seen, 'sourceDisposition'), false);
+  assert.deepEqual(await chain.observePurchaseTransfer(p.signed.hash), { status: 'unavailable', reason: 'no signed copy to compare with' });
+  assert.deepEqual(p.node.sent, []);
+});
+
 test('a running session whose own node says the block result is not recorded yet keeps the purchase held until the next check says recorded', async (t) => {
   const p = await paidPurchase(t, { retained: false });
   const { db, services: { switchOn: { relayAccess } } } = p.w.h.app;
@@ -99,6 +111,8 @@ test('a running session whose own node says the block result is not recorded yet
   p.node.status = { state: 'included', blockNumber, checkedThroughBlock: blockNumber, resultCommittedInBlock: null };
   const first = await p.verify();
   assert.notEqual(first.verification?.outcome, 'verified');
+  assert.equal(first.verification?.outcome, 'awaiting_inclusion');
+  assert.equal(first.verification.observation.status, 'pending');
   assert.ok(p.node.asked.includes('getTransactionStatus'));
   assert.deepEqual(await p.state(), { status: 'broadcast_reported', hash: p.signed.hash, verified: false, chainMode: 'public-chain-read', lane: null, blocked: true });
   assert.deepEqual(p.node.sent, []);
