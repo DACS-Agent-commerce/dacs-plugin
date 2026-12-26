@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1480 (verbatim 361, edited 242, changed here 137, added 740).
+Files: 1481 (verbatim 361, edited 242, changed here 137, added 741).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -317,6 +317,7 @@ Files: 1480 (verbatim 361, edited 242, changed here 137, added 740).
 | `http-mcp/test/ops-timeline-tail.test.mjs` | `311bc06fc6b2213138986f1d27e93f2c7f0cb433` | added: tests bounded chunked purchase-line reading, omission notice and per-purchase cut labels, collector-prefixed lines, fuller summary selection on truncation, piped logs, concurrent writes/replacements/shrinking and non-regular paths; then changed here: tests truncated summaries paired with newer steps, cut labels beyond 1024 evicted purchases, too-long and damaged purchase line counts, head-index eviction without array shifts, real shell pipe, unended final lines and purchase text inside an over-long line |
 | `http-mcp/test/other-payment-hash.test.mjs` | `59f404971db00403902dc607091b6c9ad9dad036` | added: tests reporting another payment hash with a wallet error through the enabled app: never confirmed as paid, never frees the wallet, and leaves amount, nonce and lane unchanged while the payment's own hash settles later |
 | `http-mcp/test/paused-cancel-refusal.test.mjs` | `babe64a2ebdfefc996a550779fd4dfa7b9d1ccf2` | added: the refusal to cancel a paused purchase beside what its page shows and does in the same state, and a pause saved while the cancel waits |
+| `http-mcp/test/payment-close-boundaries.test.mjs` | `d5c475c70557883719437e7d39b3130b0af085bc` | added: check the saved lease while a buyer cancels during signing, and the handoff of a second purchase with cancelled terms |
 | `http-mcp/test/payment-close-race.test.mjs` | `1635082a75509272f9eea0d37b751f63f27c3d1c` | added: a close against a relay request, a lease, a crash and a late report in another process |
 | `http-mcp/test/payment-close.test.mjs` | `e15094e8015f581724201af523c37b886e166bdd` | added: what closes a payment that stopped before signing, what keeps it held and what the store refuses; then changed here: pass admission to otherBuyer so payGrant uses a proof from preparePaymentGrant; then changed here: move the history in two steps; then changed here: a close between the admission of a signature request and its lease; then changed here: the times, the number of admissions, the payload content and the nonces of the handoff event that a close checks; then changed here: the proof for a payment that failed, and a store whose rule for a native cancellation has another text |
 | `http-mcp/test/payment-handout-kill.test.mjs` | `ff46674a5535527de6658143004cdd19ce7b43f1` | added: a server process killed at each point of a payment handout; then changed here: the order of the saved events |
