@@ -51,3 +51,20 @@ test('a refusal of the seller with the word of an own check ends the payment as 
     assert.deepEqual(seen(), { ...ASKED_ONCE, cancels: 1 }, code);
   }
 });
+
+test('only the last client recheck at the current stage supplies the hold code', async t => {
+  const { world, anchored: { id: purchaseId } } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)));
+  const before = world.effects();
+  const record = (stage, reason) => world.ops.record(purchaseId, 'commitment_recheck_refused', { stage, reason });
+  const read = async () => (await world.buyer.resume({ purchaseId })).outcome.code;
+  record('pre-approval', 'commitment_unverified');
+  assert.equal(await read(), 'commitment_unverified');
+  record('handoff', 'agreement_unverified');
+  assert.equal(await read(), 'purchase_release_unproven');
+  record('pre-approval', 'agreement_unverified');
+  assert.equal(await read(), 'agreement_unverified');
+  record('pre-approval', 'rpc_unavailable');
+  assert.equal(await read(), 'purchase_release_unproven');
+  assert.deepEqual((await world.saved(purchaseId)).held, BOTH);
+  assert.deepEqual(world.effects(), before);
+});
