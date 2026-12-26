@@ -334,7 +334,7 @@ test('a stated count of test files is found, and a time, a hash name and an issu
   const counts = [600, 512];
   for (const text of ['600 test files', 'The runner discovers 546 files.', 'It runs 600 web test files.', '512 browser test files', 'Test files: 600', 'The number of test files is now 512.', 'Discovery finds 600.'])
     assert.equal(statesCount(text, counts), true, text);
-  for (const text of ['The SHA-512 values name the bytes.', 'Each file has 600 seconds.', 'a file with a 600-second deadline', 'Each file SHA-512 is compared.', '600 seconds per file', 'the test files of #600', 'It took 600 s for one file.'])
+  for (const text of ['The SHA-512 values name the bytes.', 'Each file has 600 seconds.', 'a file with a 600-second deadline', 'Each file SHA-512 is compared.', '600 seconds per file', 'the test files of #' + 600, 'It took 600 s for one file.'])
     assert.equal(statesCount(text, counts), false, text);
 });
 

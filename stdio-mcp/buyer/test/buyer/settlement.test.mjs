@@ -1009,6 +1009,7 @@ test('no shipped module but the lane and the reconciliation names the settlement
     const [{files}] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'],
       {cwd: root, encoding: 'utf8', timeout: 30_000}));
     for (const {path} of files) {
+      if (shipped.includes(`${name}/${path}`)) continue; // the stdio package ships the buyer's files too
       shipped.push(`${name}/${path}`);
       const text = readFileSync(join(root, path), 'utf8');
       if (/settleStage|reconcileAtOpen/.test(text)) naming.push(`${name}/${path}`);
