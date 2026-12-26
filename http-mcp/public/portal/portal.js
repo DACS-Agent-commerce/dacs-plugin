@@ -1150,7 +1150,15 @@ async function purchaseFlow(id) {
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
     // asked for, or that is proven not sent, is not unknown and offers it only while paused.
     const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
+    const decline = () => action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' });
     if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
+    if (view.status === 'expired' && writesSuspended && typeof view.canDecline === 'boolean') {
+      const notice = view.canDecline ? 'This paused purchase has expired.' : 'You cannot end this expired purchase while purchases are on hold.';
+      const wallet = view.walletHeld === true ? ' This purchase still holds your wallet.' : '';
+      const release = view.canDecline && wallet ? ' When writes resume, choose “No, end this purchase” to request release.' : '';
+      nodes.push(el('p', { class: 'warn', role: 'alert' }, notice + wallet + release));
+      if (view.canDecline) nodes.push(decline());
+    } else
     if (view.status === 'agreement_pending') {
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
       if (claimed) {
@@ -1167,7 +1175,7 @@ async function purchaseFlow(id) {
       } else if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
       // Until the Agreement is planned this is the start page's No, afterwards the Agreement page's.
-      if (view.canDecline) nodes.push(action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' }));
+      if (view.canDecline) nodes.push(decline());
     } else if (note && view.status !== 'payment_uncertain') {
       nodes.push(el('p', {}, 'No resend is offered. With the wallet of this purchase connected, this page reports the payment\'s transaction hash to the server once it knows it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (proven || notSent) {

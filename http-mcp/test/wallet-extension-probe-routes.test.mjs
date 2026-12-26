@@ -65,7 +65,7 @@ const legacy = {
   // A click that meets a changed purchase draws it again once, and a wallet that was busy before it was asked to sign is named as the reason.
   // A fetched Agreement request hides the sign button and shows its server state and how to move on.
   // The page's load error and each text of the showcase ledger are drawn as one plain line.
-  'portal.js': 'e4e67b1fddb81a36b936bcf788e6046bd463f76a3b0c4fdf992fdef37cdcdd4c',
+  'portal.js': 'e9868a1974d712ef19cace9071d88d1bebf6ad0fc24514753368ea9d55f4cc6a',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
