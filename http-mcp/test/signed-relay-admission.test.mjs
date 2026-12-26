@@ -272,7 +272,9 @@ async function createBounds(t) {
     const c = lane(w, relayAccess, 'create');
     c.send(c.bind);
     w.clock.at += limit;
-    denies(() => c.send(c.bind, {}));
+    // An ended capability is refused first. Otherwise the wallet's own signature is checked before the time of the grant.
+    denies(() => c.send(c.bind, {}), cap === limit ? 'refused' : 'header_invalid');
+    c.refuse(c.bind);
     denies(() => issue(w, 'create'), 'recovery_unavailable');
   }
 }
@@ -835,8 +837,11 @@ test('a payment and its agreement share one fee ceiling and a repeat counts once
   const again = lane(restart(t, p.w), p.relay);
   again.refuse(confirm(tx), 'already_forwarded', p.w.header());
   again.send(p.claim(tx.hash), p.w.header());
-  again.send(broadcast(tx), p.w.header());
   again.refuse(broadcast(withFees(tx, fees(11))), 'fee_refused', p.w.header());
+  again.send(broadcast(tx), p.w.header());
+  // After the broadcast only the transaction that went out is recognized. One with another fee is a different request.
+  again.refuse(broadcast(withFees(tx, fees(11))), 'request_mismatch', p.w.header());
+  again.refuse(broadcast(tx), 'already_forwarded', p.w.header());
   over(await purchase(t, fixture, { fee, tx: withFees(fixture.tx, fees(2, 3, '1')) }));
   const two = await purchase(t, await accepted(t, true, 10240), { fee });
   over(two);
