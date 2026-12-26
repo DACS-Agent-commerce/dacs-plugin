@@ -202,17 +202,43 @@ test('a recorded order continues through client readback without retiring the cl
   assert.equal(w.delivery.forOperation(operationId), null);
 });
 
-test('the installed client reads the same plan and holds its wallet on a retired claim', async t => {
+async function installedClaim(t) {
   let delivery;
   const w = await openInstalledPurchases(t, { walletAgreement: { readAgreementDelivery: input => delivery.releaseRecord(input) } });
-  const { purchase, buyer, page, clock, opened: { db, journal, ops, service, signedLane, world } } = w;
+  const { purchase, buyer, opened: { db, world } } = w;
   const { id, accountId, terms } = purchase.read(), owned = { accountId, operationId: id };
   db.prepare('UPDATE operations SET terms_hash=? WHERE id=?').run(contentHash(terms), id);
-  createRecoveryRows({ db, now: clock.now }).create({ ...owned, wallet: buyer.address,
+  createRecoveryRows({ db, now: w.clock.now }).create({ ...owned, wallet: buyer.address,
     accounts: { ...world.accounts, walletLinkGeneration: () => 'linked' }, currentBindingDigest: () => sha256Hex('binding') });
+  const makeDelivery = gates => {
+    delivery = createAgreementCreateDelivery({ db, starts: world.starts, signedLane: w.opened.signedLane,
+      now: w.clock.now, gates: { ...world.gates, ...gates } });
+    return delivery;
+  };
+  return { ...w, ...w.opened, id, owned, makeDelivery };
+}
+
+test('the installed client continues a recorded order from its retained wallet journal', async t => {
+  const { id, purchase, node, page, journal, makeDelivery } = await installedClaim(t);
+  let comparisons = 0;
+  const delivery = makeDelivery({ readRequestProof() { comparisons++; return null; } });
+  node.hide = true;
+  await purchase.submit();
+  assert.equal(purchase.status(), 'agreement_pending');
+  assert.equal(page.sent.length, 1);
+  assert.equal(delivery.forOperation(id), null);
+  node.show();
+  await delivery.askClient({ operationId: id, journal, ask: purchase.recheck, readBack: purchase.read });
+  assert.equal(purchase.status(), 'awaiting_approval');
+  assert.equal(purchase.history(claimed).length, 1);
+  assert.deepEqual([page.sent.length, comparisons], [1, 0]);
+});
+
+test('the installed client reads the same plan and holds its wallet on a retired claim', async t => {
+  const { purchase, page, id, owned, clock, journal, ops, service, signedLane, makeDelivery } = await installedClaim(t);
   page.answers.push({ success: false, error: { code: 'outcome_unknown' } });
   let checks = 0;
-  delivery = createAgreementCreateDelivery({ db, starts: world.starts, signedLane, now: clock.now, gates: { ...world.gates,
+  const delivery = makeDelivery({
     endRetired: data => endRetired({ ...data, ops, signedLane, now: clock.now }),
     readRequestProof(operationId) {
       const { request } = delivery.unsignedRequest(operationId);
@@ -223,7 +249,7 @@ test('the installed client reads the same plan and holds its wallet on a retired
       return { nonce: { planned: nonce, transaction: { hash: sha256Hex('included'), blockNumber: 8 } },
         absence: { storageAddress: to, blockNumber: 9 } };
     },
-  } });
+  });
   await purchase.submit();
   assert.equal(purchase.history(claimed).length, 1);
   assert.equal(delivery.releaseRecord(owned).complete, false);
