@@ -193,8 +193,9 @@ signature, at these moments:
   the fetched requests that it reaches. Otherwise a view of a page tries nothing.
 
 It reads its own records first and tries nothing while one names a signature: a relay
-lease that was given, a signed lane that can still get one, a stored browser stage, pass
-or wallet result, or a started retirement. Signed bytes in the wallet journal keep the
+lease that was given (unless both times of its unused return are saved), a signed lane
+that can still get one, a stored browser stage, pass or wallet result, or a started
+retirement. Signed bytes in the wallet journal keep the
 request pending too; they are read after the chain. Each server runs one try of a purchase
 at a time, and its pause before the next one grows from two seconds to one minute. Two
 servers can try at the same moment, and a restart clears the pause; the end is still saved

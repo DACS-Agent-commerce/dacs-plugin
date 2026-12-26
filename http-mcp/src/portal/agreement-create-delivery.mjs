@@ -11,6 +11,7 @@ import { canonicalWithPreserved, createLaneView, walletLane } from './agreement-
 import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
+import { leaseNeverUsed } from '../wallet/lease-return.mjs';
 import { relayRecord, spentProofMatches } from '../wallet/relay-record.mjs';
 import { transaction } from '../store/database.mjs';
 
@@ -208,14 +209,14 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     } catch {}
     return { provenSigned: false, mayBeSigned: true };
   }
-  // Whether the signed CREATE lane has no signature lease: after a withdrawal the relay refuses its every later step. False when unreadable.
+  // Whether the signed CREATE lane has no signature lease, or one that came back unused: after a withdrawal the relay refuses its every later step. False when unreadable.
   function onlyBound(operationId) {
     try {
       const { lane, grant, passSigned } = createRecord(operationId);
-      return lane === 'signed' && !passSigned && grant?.lane_stage === 'signed' && grant.lease_hash === null;
+      return lane === 'signed' && !passSigned && grant?.lane_stage === 'signed' && leaseNeverUsed(db, { operationId, kind: 'create' });
     } catch { return false; }
   }
-  // Whether the relay admitted only the bind of the CREATE lane and can give no lease any more: the purchase is withdrawn, closed or
+  // Whether no lease of the CREATE lane was used and the relay can give none any more: the purchase is withdrawn, closed or
   // out of time, and no grant outlives it.
   function neverLeased(operationId) {
     const operation = purchase.get(operationId);
@@ -224,7 +225,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   }
   /**
    * The saved request of a purchase that a wallet fetched while no record here names a signature: `{ row, jobId, request, wallet }`, or
-   * null. A lease that was given, a signed lane that can still get one, a browser stage, a result, a pass, a started retirement, a hold, a closed gate
+   * null. A lease that was given and did not come back unused, a signed lane that can still get one, a browser stage, a result, a pass, a started retirement, a hold, a closed gate
    * and a record that cannot be read each answer null, and so does a request that is retired.
    */
   function unsignedRequest(operationId) {
@@ -582,7 +583,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       // A concurrent request can finish while this one waits for the node.
       if (isSpent(row)) return { state: 'retired' };
       const { planned } = binding, proven = !gates.stopped() && provesSpent(proof, row);
-      // A signed lane passes only without a signature: its lease never came and cannot come, and the request is proven spent.
+      // A signed lane passes only without a signature: its lease never came or came back unused, none can come, and the request is proven spent.
       const unsigned = proven && hash === null && (history.length === 0 || onlySigningStarted(history)) && neverLeased(operationId);
       // A request fetched without a relay grant has no lane to read: its own records and the whole proof decide.
       if (!unsigned && createGrant.get(operationId) && signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');

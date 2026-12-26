@@ -4,6 +4,7 @@ import * as createLimits from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
+import { leaseNeverUsed } from './lease-return.mjs';
 import { createHandoutMarks, paymentHandedOut } from './payment-handout-mark.mjs';
 import { AUTH_LIMIT, AUTH_RETENTION_MS, paymentAgrees, relayRecord } from './relay-record.mjs';
 import { osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
@@ -121,6 +122,7 @@ export function transferDigest({ type, from, to, amount, data, nonce, timestamp 
  *
  * `closePayment` takes exactly CLOSE_KEYS. Step 'close' returns 'closed' only after its own transaction committed, so it
  * refuses inside another one. It sets the grant's expiry to 0 and deletes its capability; on a closed payment it changes nothing.
+ * A payment that got a lease closes only on the whole saved proof that the lease came back unused (`leaseNeverUsed`).
  * Step 'finish' returns 'checked' and only reads, inside the caller's status transaction. `ownEntry` is the source
  * journal's own cancellation entry or null; a first close takes only null. Any doubt throws OperationError
  * payment_close_refused, changes nothing and logs the cause.
@@ -133,7 +135,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
   const capability = one('SELECT * FROM relay_capabilities WHERE capability_hash=?');
   const close = db.prepare(`UPDATE signed_relay_grants SET expires_at=0 WHERE capability_hash=? AND operation_id=? AND account_id=? AND approved_hash=?
     AND kind='pay' AND issuer='handoff' AND lane_stage='signed' AND first_signed_phase='bind' AND expires_at=? AND expires_at>0
-    AND lease_hash IS NULL AND confirmed_hash IS NULL AND confirmed_canonical_hash IS NULL`);
+    AND (lease_hash IS NULL OR (given_back_at IS NOT NULL AND lease_ended_at IS NOT NULL)) AND confirmed_hash IS NULL AND confirmed_canonical_hash IS NULL`);
   const revoke = db.prepare('DELETE FROM relay_capabilities WHERE capability_hash=? AND operation_id=?');
   const need = (condition, cause) => { if (!condition) throw Object.assign(new Error(cause), { closeCause: cause }); };
 
@@ -156,6 +158,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
       && ownEntry.payloadDigest === input.payloadDigest && ownEntry.operationId === operationId
       && new Date(ownEntry.cancelledAt).toISOString() === ownEntry.cancelledAt), 'own_entry_differs');
     need(signedLane({ operationId, kind: 'pay' }) === 'signed', 'lane_unsigned');
+    need(leaseNeverUsed(db, { operationId, kind: 'pay' }), 'grant_leased');
     return record.grant;
   }
 
@@ -362,6 +365,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     requireRelay(stopped() === false && access.recheck() === true);
     const grant = grantByHash.get(access.capabilityHash), at = now();
     requireRelay(grant?.operation_id === access.operationId);
+    requireRelay(grant.given_back_at === null, 'lease_given_back');
     if (!(grant.expires_at > at)) {
       refuseAfterBroadcast(access);
       if (grant.kind === 'pay' && grant.expires_at > 0) {

@@ -16,6 +16,7 @@ const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agre
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { endAgreement, releaseUnsentAgreement } = await import('../src/sdk/unsent-agreement.mjs');
 const { createSignedLaneReader, createSignedRelayAdmission } = await import('../src/wallet/signed-relay-admission.mjs');
+const { createLeaseReturn } = await import('../src/wallet/lease-return.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { openStopGuard } = await import('./helpers/create-evidence-world.mjs');
@@ -165,6 +166,29 @@ test('a lane where only the bind was admitted is retired once its purchase is wi
     assert.equal(s.w.delivery.provenUnfetched('purchase'), true);
     assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
   });
+});
+
+test('a lane whose lease came back unused is retired like one without a lease, once both times of the return are saved', async (t) => {
+  const s = await signedWorld(t), f = await claimedFlow(s), { accountId } = s.w.load(), ask = { accountId, operationId: 'purchase', kind: 'create' };
+  const returns = createLeaseReturn({ db: s.w.db, giveBackLease: async () => ({ ended: true }), now: s.clock.now });
+  f.leaseId = await f.steps.lease();
+  over.withdrawn(s.w.db);
+  const stays = async (note, unused = false, given = {}) => {
+    const before = snapshot(s.w.db, f.deliveryId);
+    assert.deepEqual([s.w.delivery.onlyBound('purchase'), s.w.delivery.neverLeased('purchase')], [unused, unused], note);
+    const { status, body } = await retireRoute(t, { s, f }, given);
+    assert.deepEqual([status, body.error, snapshot(s.w.db, f.deliveryId)], [409, 'signed_relay_recovery_unavailable', before], note);
+    assert.equal(s.w.delivery.provenUnfetched('purchase'), false, note);
+  };
+  await stays('a lease in the wallet');
+  assert.deepEqual(returns.giveBack(ask), { givenBack: true });
+  await stays('the first time alone');
+  assert.deepEqual(await returns.endLease(ask), { ended: true });
+  await stays('no proof that the request is spent', true, { read: () => null });
+  await stays('the proof of another account number', true, { read: otherNumber });
+  assert.deepEqual((await retireRoute(t, { s, f })).body, { retirement: { state: 'retired' } });
+  assert.equal(s.w.delivery.releaseRecord({ accountId, operationId: 'purchase' }).delivery.state, 'retired');
+  assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
 });
 
 test('any other signed lane is not retired, and nothing is saved', async (t) => {
