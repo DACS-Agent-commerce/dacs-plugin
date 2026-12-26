@@ -264,7 +264,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { row, hash: row.payload_hash, expiry };
   }
 
-  // `finishSigned` says that the caller read the lane as signed in this same step.
+  // `finishSigned` says that the caller found the lane's signed grant. For a withdrawn purchase effectAuthority below needs a lane that reads as signed.
   function createRows(operation, wallet, at, finishSigned = false) {
     if (isWithdrawn(operation)) requireRelay(finishSigned, APPROVAL_WITHDRAWN);
     const row = deliveries.get(operation.id);
@@ -503,7 +503,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       if (grant?.kind !== 'create' || grant.operation_id !== access.operationId || !(grant.expires_at > at)) return false;
       const winner = holder(db, grant.operation_id, 'create');
       if (winner ? winner.capability_hash !== grant.capability_hash : grant.lane_stage !== 'unsigned') return false;
-      const retained = authority(grant.operation_id, 'create', at, Boolean(winner) && signedLane({ operationId: grant.operation_id, kind: 'create' }) === 'signed');
+      const retained = authority(grant.operation_id, 'create', at, Boolean(winner));
       return retained.accountId === grant.account_id && sameWallet(retained.wallet, grant.wallet)
         && retained.hash === grant.approved_hash;
     } catch { return false; }
