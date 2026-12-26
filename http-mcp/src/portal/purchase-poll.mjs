@@ -4,8 +4,8 @@
 // answers with the current (pending) view. Concurrent or retried polls share
 // the in-flight workflow and never start another copy. A workflow that settles
 // while no poll is waiting (between two polls) keeps its outcome, success or
-// failure, for the next poll. Readback callers can also collect a closing
-// answer for `keepMs` after settlement, including after delivery to a poll.
+// failure, for the next poll. The outcome of work that a caller gave a `context`
+// can also be collected for `keepMs` after settlement, including after delivery to a poll.
 // Nothing here retries or resends: `work` runs once per started workflow.
 export const PURCHASE_POLL_WAIT_MS = 1000;
 export const PURCHASE_POLL_KEEP_MS = 30000;
@@ -67,7 +67,8 @@ export function createPurchasePoll({ waitMs = PURCHASE_POLL_WAIT_MS, keepMs = PU
    * One `work` that saves something first and then goes on, such as a reported payment. Once `saved(result)` is true it is
    * answered like a poll, but only while the next poll of `id` joins this very work. An older outcome that nobody collected, also
    * one of an earlier report, is dropped before this work starts. While another workflow of `id` runs, this one has its own entry
-   * and is answered when it is done; it then drops what that workflow left for a poll, unless that is the outcome of a report.
+   * and is answered when it is done. An outcome that the other workflow left by then is not given to the next poll, which starts
+   * fresh work, unless it is the outcome of a report. With a `context` it stays for collection.
    */
   async function report(id, work, current, saved, { context } = {}) {
     sweep();

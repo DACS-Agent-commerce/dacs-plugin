@@ -255,6 +255,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     }
     return access;
   };
+  // The faults that a request was answered with, or that were logged when their check was collected.
+  const toldFaults = new WeakSet();
+  const logFault = (req, fault) => {
+    if (errorStatus(fault) === 500) logger.error('portal_error', { path: req.path, message: fault.message });
+  };
   const api = (handler, { read = false, beforeRead } = {}) => async (req, res) => {
     let operation = null;
     try {
@@ -293,11 +298,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const error = operation ? savedError(caught, req.params.id, req.body?.token) : caught;
       const status = errorStatus(error);
       if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
+      if (caught instanceof Error) toldFaults.add(caught);
       if (read) {
         try {
           const final = collectFinal(req);
           if (final) return res.json(final);
-        } catch { /* An unreadable or changed purchase stays closed. */ }
+        } catch (fault) { logFault(req, fault); /* An unreadable or changed purchase stays closed. */ }
       }
       // A click whose client call met the stop saves the pause, like a Start. A seller's refusal with such a code, just answered or saved, is no stop of this server.
       if (req.clicked && SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
@@ -589,7 +595,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const finalView = (initial, tok, { operation, verification }, extra = {}) => {
     if (!operations || !closingPurchase({ initial, operation, token: tok, ops: operations, accounts, now })) return null;
     const project = config.showcaseReportView === true ? savedEvidenceView : savedStateView;
-    return answerView(operation, { linkClosed: true, verification: verification ?? null,
+    // A closed purchase has no next check, so its answer names no time of one.
+    const { retryAfterMs: _unused, ...rest } = verification ?? {};
+    return answerView(operation, { linkClosed: true, verification: verification ? rest : null,
       evidence: project(closingEvidence(operation, paymentCoordinates(), operations), [...EVIDENCE_MEMBERS, 'blockNumber', 'includedAt']),
       ...(config.portalAutoAdvance === 'on' ? { autoAdvance: { requiresSignature: false } } : {}), ...extra });
   };
@@ -607,6 +615,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const collect = ({ initial }, outcome) => {
       const saved = operations.getByHandoff(id, tok);
       if (!saved) return null;
+      const fault = outcome?.error;
+      if (fault instanceof Error && !toldFaults.has(fault)) { toldFaults.add(fault); logFault(req, fault); }
       const result = outcome?.value;
       const matches = result && !readbackOnly(result.operation) && isDeepStrictEqual(result.operation, saved);
       const view = finalView(initial, tok, matches ? result : { operation: saved });

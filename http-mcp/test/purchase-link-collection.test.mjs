@@ -276,6 +276,101 @@ test('a verified closing result on one poll key takes precedence over an error o
   }
 });
 
+// Both checks answer with the saved final row, each under its own poll key.
+async function twoSettledChecks(t, key, verifications) {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  let count = 0;
+  const world = await setup(t, options => createPortalRouter({
+    ...options,
+    purchases: { ...options.purchases, verifyDeal: () => gates[count++].promise },
+  }));
+  const { seed, clock, ops, db } = world, { id, post } = seed(key, 'settled_verified', 'payment-evidenced');
+  assert.equal((await post('auto/recheck')).body.poll.pending, true);
+  clock.value += week;
+  assert.equal((await post('auto/recheck')).body.poll.pending, true);
+  assert.equal(count, 2);
+  db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.stage', 'delivered') WHERE id = ?").run(id);
+  const operation = ops.getByHandoff(id, ops.handoffTokenFor(id));
+  gates.forEach((gate, at) => gate.resolve({ operation, verification: verifications[at] }));
+  await tick();
+  return { ...world, post };
+}
+
+test('a verified closing result takes precedence over an unavailable one that carries the same saved state', async t => {
+  const { post, writeCount, seed, assertIsolated } = await twoSettledChecks(t, 'unavailable-vs-verified', [{ outcome: 'unavailable' }, { outcome: 'verified' }]);
+  const beforeWrites = writeCount();
+  const answer = await post('auto/recheck');
+  assert.deepEqual([answer.status, answer.body.linkClosed, answer.body.evidence?.protocol.stage, answer.body.verification],
+    [200, true, 'delivered', { outcome: 'verified' }]);
+  assert.deepEqual(await post('protocol/recheck'), answer);
+  assert.equal(writeCount(), beforeWrites);
+  await assertIsolated(post, () => seed('other-unavailable'), answer);
+});
+
+test('a closing answer names no time of a next check', async t => {
+  const { post } = await twoSettledChecks(t, 'no-next-check', [{ outcome: 'unavailable', retryAfterMs: 5000 }, { outcome: 'recheck_paused', retryAfterMs: 5000 }]);
+  const answer = await post('protocol/recheck');
+  assert.deepEqual([answer.status, answer.body.linkClosed, answer.body.verification], [200, true, { outcome: 'unavailable' }]);
+  assert.deepEqual(await post('auto/recheck'), answer);
+});
+
+test('a fault of a check that is collected later is logged once', async t => {
+  for (const [key, fault, lines] of [['late-fault', new Error('TEST check fault'), 1], ['late-refusal', new OperationError('unavailable', 'check unavailable'), 0]]) {
+    const { seed, changes, clock, ops, errors, reads } = await setup(t);
+    const { id, post } = seed(key), gate = Promise.withResolvers();
+    clock.value += week;
+    changes.set(id, () => gate.promise);
+    assert.equal((await post('auto/recheck')).body.poll.pending, true);
+    ops.transition(id, 'payment_uncertain', 'payment_failed');
+    gate.reject(fault);
+    await tick();
+    const stranger = seed(key + '-other');
+    assert.deepEqual(await post('auto/recheck', { token: stranger.token }), absent);
+    assert.deepEqual(errors, []);
+    const answer = await post('auto/recheck');
+    assert.deepEqual([answer.status, answer.body.linkClosed, answer.body.status, answer.body.verification], [200, true, 'payment_failed', null]);
+    assert.deepEqual(await post('protocol/recheck'), answer);
+    assert.equal(errors.length, lines);
+    if (lines) assert.deepEqual([errors[0].event, errors[0].fields.message], ['portal_error', 'TEST check fault']);
+    assert.equal(reads.length, 1);
+  }
+});
+
+test('a fault that a check already answered with is not logged again when it is collected', async t => {
+  const { seed, changes, clock, ops, errors, reads } = await setup(t);
+  const { id, post } = seed('answered-fault');
+  clock.value += week;
+  changes.set(id, () => {
+    ops.transition(id, 'payment_uncertain', 'payment_failed');
+    throw new Error('TEST check fault');
+  });
+  const answer = await post('auto/recheck');
+  assert.deepEqual([answer.status, answer.body.linkClosed, answer.body.status], [200, true, 'payment_failed']);
+  assert.deepEqual(await post('protocol/recheck'), answer);
+  assert.deepEqual(errors.map(entry => entry.fields.message), ['TEST check fault']);
+  assert.equal(reads.length, 1);
+});
+
+test('a fault while a closing answer is collected is logged and the purchase stays closed', async t => {
+  let fault = false;
+  const { seed, changes, clock, ops, errors } = await setup(t, options => createPortalRouter({
+    ...options,
+    operations: Object.assign(Object.create(options.operations), {
+      getByHandoff(id, token) {
+        if (fault) throw new Error('TEST collection fault');
+        return options.operations.getByHandoff(id, token);
+      },
+    }),
+  }));
+  const { id, post } = seed('collection-fault');
+  clock.value += week;
+  changes.set(id, row => ({ operation: ops.transition(id, row.status, 'payment_failed'), verification: { outcome: 'execution_failed' } }));
+  assert.equal((await post('auto/recheck')).body.linkClosed, true);
+  fault = true;
+  assert.deepEqual(await post('auto/recheck'), absent);
+  assert.deepEqual(errors.map(entry => entry.fields.message), ['TEST collection fault']);
+});
+
 test('when the saved final state advances, collection returns the current state without the older proof', async t => {
   const { seed, changes, clock, ops, db, reads, writeCount, assertIsolated } = await setup(t);
   const { id, post } = seed('moved-on', 'settled_verified', 'payment-evidenced');
