@@ -447,17 +447,20 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
 
 // ---------------- server API ----------------
 async function api(path, body) {
+  const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
   try {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
     // Every purchase status read carries evidence; an unreadable body (read as {} above) is a failed read.
+    if (purchaseRead && (typeof data?.status !== 'string' || !data.status)) throw new Error('The response carried no purchase status.');
     if (reportRead && !data.evidence) throw new Error('the response carried no purchase status');
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), data.evidence?.protocol);
     return data;
   } catch (error) {
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), null, `Fresh purchase status read failed: ${error.message}`);
+    if (purchaseRead) throw Object.assign(new Error(`Purchase status is unknown. ${sellerTextLine(error.message)}`, { cause: error }), { code: error.code });
     throw error;
   }
 }

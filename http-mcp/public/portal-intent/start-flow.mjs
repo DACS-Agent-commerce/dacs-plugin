@@ -20,7 +20,7 @@ const POSITIVE_OS = /^[1-9][0-9]*$/;
 const ERROR_KEYS = new Set(['error', 'message', 'cause', 'details', 'buyerFunding']);
 const FORBIDDEN_VIEW_KEYS = ['evidence', 'planRunning', 'autoAdvance', 'showcaseProgress'];
 const VIEW_REQUIRED = ['id', 'status', 'terms', 'termsHash', 'delivery', 'expiresAt'];
-const VIEW_OPTIONAL = ['sellerName', 'sellerIdentity', 'linkExpiresAt', 'canDecline'];
+const VIEW_OPTIONAL = ['sellerName', 'sellerIdentity'];
 
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
 const exactKeys = (v, keys) => plain(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
@@ -31,6 +31,8 @@ const isCause = (v) => isCode(v, false) || SELLER_UNAVAILABLE_CAUSES.has(v);
 const isErrorStatus = (s) => Number.isInteger(s) && s >= 400 && s < 600;
 const isDelegationPair = (d) => exactKeys(d, ['payload', 'message']) && plain(d.payload) && typeof d.message === 'string' && d.message.length > 0;
 const isDelivery = (d) => plain(d) && typeof d.id === 'string' && typeof d.state === 'string';
+const resumeDelivery = (d, state) => isDelivery(d) && d.state === state && (exactKeys(d, ['id', 'state'])
+  || (state === 'issued' && exactKeys(d, ['id', 'state', 'requestHash', 'feeCeilingOs', 'retirement'])));
 const isScope = (c) => exactKeys(c, ['generatedAt']) && safeInt(c.generatedAt) && c.generatedAt >= 0;
 const isNonce = (c) => exactKeys(c, ['sessionNonce']) && typeof c.sessionNonce === 'string';
 const isVetRefs = (v) => exactKeys(v, ['buyer', 'seller']) && plain(v.buyer) && plain(v.seller);
@@ -54,14 +56,14 @@ function isValidResume(r, d) {
   if (!plain(r) || typeof r.kind !== 'string') return false;
   if (r.kind === 'begin') return d === null && exactKeys(r, ['kind', 'message', 'scope', 'needsProof']) && typeof r.message === 'string' && plain(r.scope) && typeof r.needsProof === 'boolean';
   if (r.kind === 'failed') return d === null && exactKeys(r, ['kind', 'code', 'freshPurchase']) && typeof r.code === 'string' && typeof r.freshPurchase === 'boolean';
-  if (r.kind === 'create-recovery') return d === null && exactKeys(r, ['kind', 'delivery']) && isDelivery(r.delivery);
+  if (r.kind === 'create-recovery') return d === null && exactKeys(r, ['kind', 'delivery']) && resumeDelivery(r.delivery, 'claimed');
   if (r.kind === 'reuse-delegation') return isDelegationPair(d) && exactKeys(r, ['kind']);
   if (r.kind === 'pending') return isDelegationPair(d) && exactKeys(r, ['kind', 'next', 'identity', 'challenge', 'challengeScope']) && (r.next === 'presentation' || r.next === 'context') && isBundleWrap(r.identity) && isNonce(r.challenge) && isScope(r.challengeScope);
   if (r.kind === 'accepted' || r.kind === 'signed') {
     const keys = r.kind === 'signed' ? ['kind', 'identity', 'challenge', 'challengeScope', 'context', 'agreement', 'delivery'] : ['kind', 'identity', 'challenge', 'challengeScope', 'context', 'agreement'];
     return isDelegationPair(d) && exactKeys(r, keys) && isBundleWrap(r.identity) && isNonce(r.challenge) && isScope(r.challengeScope)
       && exactKeys(r.context, ['vetRefs']) && isVetRefs(r.context.vetRefs) && exactKeys(r.agreement, ['draft']) && plain(r.agreement.draft)
-      && (r.kind !== 'signed' || r.delivery === null || isDelivery(r.delivery));
+      && (r.kind !== 'signed' || r.delivery === null || resumeDelivery(r.delivery, 'issued'));
   }
   return false;
 }
@@ -71,8 +73,8 @@ const acceptStart = (json, { status } = {}) => {
   if (status !== 200 || !isStartView(json, ['start', 'paidWriteFeeCeilingOs']) || typeof json.paidWriteFeeCeilingOs !== 'string' || !POSITIVE_OS.test(json.paidWriteFeeCeilingOs)) return false;
   const s = json.start;
   const over = s?.resume?.kind === 'failed' || s?.resume?.kind === 'create-recovery';
-  const walletOk = plain(s?.wallet) && (Object.keys(s.wallet).length === 0
-    || (exactKeys(s.wallet, ['plannedNonce']) && ((over && s.wallet.plannedNonce === null) || (safeInt(s.wallet.plannedNonce) && s.wallet.plannedNonce >= 0))));
+  const walletOk = exactKeys(s?.wallet, ['plannedNonce'])
+    && ((over && s.wallet.plannedNonce === null) || (safeInt(s.wallet.plannedNonce) && s.wallet.plannedNonce > 0));
   return exactKeys(s, ['intent', 'listing', 'delegation', 'wallet', 'resume'])
     && exactKeys(s.intent, ['id', 'expiresAt']) && typeof s.intent.id === 'string' && canonicalIso(s.intent.expiresAt)
     && plain(s.listing) && walletOk
@@ -368,7 +370,9 @@ export async function runStart({
       await gate.checkChallenge(delAnswer.challenge, delAnswer.identity.bundle);
     } catch (error) {
       if (safeInt(delAnswer.challenge?.expiresAt) && now() >= delAnswer.challenge.expiresAt) {
+        stillLive();
         await postRaw('presentation', { token, intent: recordId }, acceptPresentation, DEADLINE_SIGNED_MS).catch(() => {});
+        stillLive();
       }
       throw error;
     }

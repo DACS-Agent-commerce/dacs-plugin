@@ -2,6 +2,8 @@
 // Inspects the single open embedded-wallet approval dialog, verifies every expected field,
 // clicks the requested trusted button and resolves { kind, decision } only after dismissal.
 
+import { canonicalize } from '@kynesyslabs/dacs';
+
 const DECISIONS = new Set(['approve', 'reject']);
 const KINDS = new Set(['proof', 'delegation']);
 
@@ -41,36 +43,33 @@ function detectKind(content) {
   throw new Error('could not unambiguously identify approval dialog kind from displayed content');
 }
 
-function requiredTokens(expected) {
-  const pin = expected.listingPin;
+function requiredLines(expected) {
+  const { listingPin: pin, purchase, seller } = expected;
   const common = [
-    expected.purchase,
-    expected.wallet,
-    expected.seller,
-    pin.listingId,
-    String(pin.version),
-    pin.contentHash,
-    expected.jobId,
+    `Your wallet: ${expected.wallet}`,
+    `Listing: ${pin.listingId}, version ${pin.version}`,
+    `Listing hash: ${pin.contentHash}`,
+    `Job: ${expected.jobId}`,
   ];
   if (expected.kind === 'proof') {
-    const scope = expected.scope;
     return [
       ...common,
-      'Step 1 of 2:',
-      expected.buyer,
-      expected.requestId,
-      isoString(expected.expiresAt),
-      expected.message,
-      ...(typeof scope.route === 'string' ? [scope.route] : []),
-      ...(typeof scope.contextScopeHash === 'string' ? [scope.contextScopeHash] : []),
+      `Step 1 of 2: Approve this session request proof (purchase ${purchase}).`,
+      `Buyer: ${expected.buyer}`,
+      `Seller: ${seller}`,
+      `Request ID: ${expected.requestId}`,
+      `Route: ${expected.scope.route}`,
+      `Context scope hash: ${expected.scope.contextScopeHash}`,
+      `Valid until: ${isoString(expected.expiresAt)}`,
+      `Scope: ${canonicalize(expected.scope)}`,
+      `Exact proof: ${expected.message}`,
     ];
   }
   return [
     ...common,
-    'Step 2 of 2:',
-    expected.sessionPublicKey,
-    isoString(expected.notBefore),
-    isoString(expected.expiresAt),
+    `Step 2 of 2: Confirm this purchase start (purchase ${purchase}). Once the session request proof (step 1 of 2) is in place, this allows the wallet to sign the session delegation, identity presentation, DACS Agreement and Agreement record claim below; it does not send payment.`,
+    `Seller DID: ${seller}`,
+    `App session key: ${expected.sessionPublicKey}, for this seller, Listing and job only, from ${isoString(expected.notBefore)} until ${isoString(expected.expiresAt)}`,
   ];
 }
 
@@ -95,9 +94,12 @@ export async function driveStartApproval({ page, expected, decision }) {
     throw new Error(`dialog kind mismatch: expected ${expected.kind}, observed ${observedKind}`);
   }
 
-  for (const token of requiredTokens(expected)) {
-    if (!content.includes(token)) {
-      throw new Error(`approval dialog missing expected ${expected.kind} text: ${token.slice(0, 64)}`);
+  const lines = content.split('\n');
+  for (const line of requiredLines(expected)) {
+    const label = line.slice(0, line.indexOf(':') + 1);
+    const matches = lines.filter((value) => value.startsWith(label));
+    if (matches.length !== 1 || matches[0] !== line) {
+      throw new Error(`approval dialog missing expected ${expected.kind} field ${label}`);
     }
   }
 
