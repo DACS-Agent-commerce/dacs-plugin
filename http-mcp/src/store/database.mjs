@@ -4,6 +4,7 @@
 // PurchaseStore owns every transaction, and the client's PURCHASE_STATE_SCHEMA is the only DDL for the
 // purchase tables: a new file is created from it, and an existing file must match it exactly before
 // anything is written.
+import { relayRecord } from '../wallet/relay-record.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -286,10 +287,26 @@ const isCurrentVersion = (stored) => stored === String(SCHEMA_VERSION);
 // Settings stored in the file header that a new file leaves at SQLite's defaults.
 const HEADER_PRAGMAS = ['user_version', 'application_id'];
 
-function connect(path) {
+// The stored rule still requires the close, mark or failed transaction. Each writer also reads
+// the grant's admissions and the purchase events in the transaction changing the status.
+function connect(path, initialize) {
   const db = new DatabaseSync(path);
   try {
     for (const pragma of CONNECTION_PRAGMAS) db.exec(pragma);
+    if (initialize && !initialize(db)) {
+      db.close();
+      return null;
+    }
+    db.function('payment_record_complete', id => {
+      try { return Number(relayRecord(db, id, 'pay', { cancellation: true }).lane !== 'unknown'); }
+      catch { return 0; }
+    });
+    db.exec(`CREATE TEMP TRIGGER native_payment_record BEFORE UPDATE ON main.operations
+      WHEN NEW.status = 'cancelled' AND OLD.status IS NOT 'cancelled'
+        AND ((OLD.status IN ('payment_handoff','payment_uncertain') AND json_extract(OLD.terms, '$.protocol.profile') IS '${NATIVE_PROFILE}')
+          OR EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id))
+        AND payment_record_complete(OLD.id) IS NOT 1
+      BEGIN SELECT RAISE(ABORT, 'native_payment_cancel_unproven'); END`);
   } catch (error) {
     db.close();
     throw error;
@@ -379,23 +396,18 @@ function readState(path) {
 // created it first. A crash before COMMIT leaves no schema object, so the next open creates it again.
 // Returns the open database, or null when another run's schema was already there.
 function createDatabase(path) {
-  const db = connect(path);
-  try {
+  return connect(path, db => {
     db.exec('BEGIN IMMEDIATE');
     if (db.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get().n > 0) {
       db.exec('ROLLBACK');
-      db.close();
-      return null;
+      return false;
     }
     db.exec(PURCHASE_STATE_SCHEMA);
     for (const statement of PLUGIN_SCHEMA) db.exec(statement);
     db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('schema_version', String(SCHEMA_VERSION));
     db.exec('COMMIT');
-    return db;
-  } catch (error) {
-    if (db.isOpen) db.close();
-    throw error;
-  }
+    return true;
+  });
 }
 
 const isAbsentOrEmpty = (path) => !existsSync(path) || statSync(path).size === 0;

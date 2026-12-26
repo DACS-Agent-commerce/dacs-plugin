@@ -47,7 +47,7 @@ export function beforeHandoff(operation, events) {
   return BEFORE_HANDOFF.includes(operation?.status) && Boolean(events) && !events.some(event => event.type === 'payment_handoff');
 }
 
-function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
+function checkGrant(db, operation, kind, wallet, approved, grant, at, close, cancellation) {
   need(exact(grant, GRANT) && hash(grant.capability_hash) && grant.account_id === operation.account_id
     && grant.issuer === (kind === 'pay' ? 'handoff' : 'claim') && sameWallet(grant.wallet, wallet)
     && hash(approved) && grant.approved_hash === approved && Number.isSafeInteger(grant.expires_at) && grant.expires_at >= 0, 'grant_differs');
@@ -65,6 +65,10 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
   // Earlier stores swept expired CREATE binds. A bind without a lease can only be retired on the chain's proof.
   if (kind === 'create' && !rows.length && !leased && !confirmed && grant.confirmed_canonical_hash === null
     && grant.expires_at <= at && grant.signed_at < at - 720000) return;
+  // A leased payment's admissions also age out. Only the stored rule's failed-transaction branch
+  // can cancel this grant. It cannot provide an unsigned answer or authorize a relay request.
+  if (cancellation && !rows.length && hash(grant.lease_hash) && hash(grant.confirmed_hash)
+    && hash(grant.confirmed_canonical_hash) && grant.expires_at <= at && grant.signed_at < at - 720000) return;
   need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at
     && rows.every((row, index) => exact(row, AUTH) && hash(row.auth_hash) && hash(row.request_hash)
       && Number.isSafeInteger(row.admitted_at) && row.admitted_at <= at
@@ -160,7 +164,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
 }
 
 /** Returns the lane and its checked rows. Only the close also requires an unleased signed grant. */
-export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = false } = {}) {
+export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = false, cancellation = false } = {}) {
   try {
     const operation = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'").get(id);
     need(operation && text(operation.account_id), 'purchase_state');
@@ -174,7 +178,7 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = fa
     const [grant] = grants;
     const record = kind === 'pay' ? checkPayment(db, operation, terms, wallet, events, grant, close)
       : checkCreate(db, operation, terms, state.protocol, events, grant, issuing);
-    if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close);
+    if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close, cancellation);
     if (close) need(!record.copy, 'payment_evidence');
     return { lane: grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
   } catch (error) {

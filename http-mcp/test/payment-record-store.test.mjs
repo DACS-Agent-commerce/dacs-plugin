@@ -1,0 +1,128 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
+import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
+import { AGREEMENT_PROFILE } from '../src/sdk/purchase-hold.mjs';
+import { openDatabase } from '../src/store/database.mjs';
+import { seedPurchase } from './helpers/relay-world.mjs';
+
+const schema = db => db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name').all();
+const installed = db => db.prepare("SELECT count(*) AS n FROM sqlite_temp_schema WHERE name='native_payment_record'").get().n;
+const file = t => {
+  const dir = mkdtempSync(join(tmpdir(), 'purchase-record-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, 'purchases.sqlite');
+};
+
+test('a saved database opens on every connection with the same stored schema and a local rule', t => {
+  // Lossless copy of a closed database made by the writer before the connection rule was added.
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/purchase-store.json', import.meta.url), 'utf8'));
+  const bytes = inflateSync(Buffer.from(fixture.deflate.join(''), 'base64')), path = file(t);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), fixture.sha256);
+  writeFileSync(path, bytes, { mode: 0o600 });
+  const original = new DatabaseSync(path, { readOnly: true }), saved = schema(original);
+  assert.equal(installed(original), 0);
+  original.close();
+  const first = openDatabase(path), second = openDatabase(path);
+  try {
+    assert.equal(installed(first), 1);
+    assert.equal(installed(second), 1);
+    assert.deepEqual(first.prepare('SELECT status FROM operations ORDER BY status').all().map(row => row.status),
+      ['agreement_pending', 'approved', 'cancelled', 'expired']);
+    first.exec("UPDATE operations SET status='cancelled' WHERE status='approved'");
+    assert.equal(second.prepare("SELECT count(*) AS n FROM operations WHERE status='cancelled'").get().n, 2);
+    assert.deepEqual(schema(second), saved);
+  } finally { second.close(); first.close(); }
+  const after = new DatabaseSync(path, { readOnly: true });
+  assert.deepEqual(schema(after), saved);
+  assert.equal(installed(after), 0);
+  after.close();
+});
+
+test('a connection closes when its local cancellation rule cannot be installed', t => {
+  const path = file(t), exec = DatabaseSync.prototype.exec;
+  openDatabase(path).close();
+  let attempted;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (/CREATE TEMP TRIGGER native_payment_record/.test(sql)) {
+      attempted = this;
+      throw new Error('test installation failure');
+    }
+    return exec.call(this, sql);
+  });
+  for (const name of [path, ':memory:']) {
+    attempted = null;
+    assert.throws(() => openDatabase(name), /test installation failure/);
+    assert.equal(attempted.isOpen, false);
+  }
+});
+
+test('the writable purchase database opens through the store', () => {
+  const files = [], direct = [], callers = [];
+  for (const dir of ['src', 'bin', 'scripts']) {
+    const base = new URL('../' + dir + '/', import.meta.url);
+    for (const name of readdirSync(base, { recursive: true })) {
+      if (!/\.[cm]?[jt]s$/.test(name)) continue;
+      const path = dir + '/' + name.replaceAll('\\', '/'), source = readFileSync(new URL(name, base), 'utf8');
+      if (/['"](?:node:sqlite|better-sqlite3|sqlite3)['"]/.test(source)) files.push(path);
+      for (const [, args] of source.matchAll(/new\s+DatabaseSync\s*\((.*)\)/g)) {
+        if (!/readOnly\s*:\s*true|^['"]:memory:['"]$|^IN_MEMORY$/.test(args)) direct.push([path, args]);
+      }
+      if (/(?<!function )\bopenDatabase\s*\(/.test(source)) callers.push(path);
+    }
+  }
+  assert.deepEqual(files.sort(), ['scripts/probe-candidate-contract.mjs', 'src/ops/health.mjs', 'src/store/database.mjs']);
+  assert.deepEqual(direct, [['src/store/database.mjs', 'path']]);
+  assert.deepEqual(callers.sort(), ['src/app.mjs', 'src/sdk/restart-readback.mjs']);
+});
+
+const id = 'purchase', wallet = '0x' + '3'.repeat(64), target = '0x' + '4'.repeat(64), key = '5'.repeat(64);
+const at = new Date().toISOString();
+function savedPayment(db) {
+  seedPurchase(db, { operationId: id, wallet });
+  const terms = { network: 'testnet', protocol: { profile: AGREEMENT_PROFILE }, buyer: { wallet }, seller: { payee: target }, price: { amountOs: '1' } };
+  const payload = { content: { nonce: 1, from: wallet, to: target, amount: '1' } }, payloadHash = sha256Hex(canonicalize(payload));
+  db.prepare('UPDATE operations SET terms=?,terms_hash=?').run(JSON.stringify(terms), contentHash(terms));
+  db.prepare("INSERT INTO challenges VALUES ('challenge','nonce','approve',null,'{}','approval',?,?,null,null)").run(at, at);
+  db.prepare("INSERT INTO approvals VALUES ('approval',?,'challenge',?,?,'fixture',?)").run(id, wallet, contentHash(terms), at);
+  db.prepare(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
+    VALUES (?,'dem-transfer','testnet',?,0,1,?,'1',?,?,?)`).run(id, wallet, target, JSON.stringify(payload), payloadHash, at);
+  db.prepare("INSERT INTO operation_events VALUES (?,1,?,'created','{}'),(?,2,?,'payment_handoff',?)")
+    .run(id, at, id, at, JSON.stringify({ nonceFence: 0, expectedNonce: 1, payloadHash }));
+  db.prepare(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at)
+    VALUES (?,?,'acct-relay',?,'pay',?,'handoff',5)`).run(key, id, wallet, payloadHash);
+}
+
+test('direct cancellation checks the signing time, admissions and consecutive payment events', t => {
+  const db = openDatabase(file(t));
+  t.after(() => db.close());
+  assert.equal(installed(db), 1);
+  savedPayment(db);
+  const cancel = () => db.exec("UPDATE operations SET status='cancelled'");
+  const admission = phase => db.prepare('INSERT INTO signed_relay_auth VALUES (?,?,?,?,1)').run(sha256Hex(phase), key, key, phase);
+  function refused(edit) {
+    db.exec('SAVEPOINT original');
+    edit();
+    assert.throws(cancel, { code: 'ERR_SQLITE_ERROR', errcode: 1811, message: 'native_payment_cancel_unproven' });
+    assert.equal(db.prepare('SELECT status FROM operations').get().status, 'payment_handoff');
+    db.exec('ROLLBACK TO original; RELEASE original');
+  }
+  refused(() => db.exec('UPDATE signed_relay_grants SET signed_at=1'));
+  for (const phase of ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx']) refused(() => admission(phase));
+  refused(() => db.exec('DELETE FROM operation_events WHERE seq=1'));
+  db.exec('SAVEPOINT original');
+  cancel();
+  db.exec('ROLLBACK TO original; RELEASE original');
+  db.exec("UPDATE signed_relay_grants SET lane_stage='signed',first_signed_phase='bind',signed_at=1; UPDATE signed_relay_grants SET expires_at=0");
+  db.prepare("INSERT INTO operation_events VALUES (?,3,?,'payment_close_checked','{}')").run(id, at);
+  refused(() => {});
+  admission('bind');
+  refused(() => admission('broadcast'));
+  refused(() => db.exec('UPDATE signed_relay_auth SET admitted_at=2'));
+  cancel();
+});
