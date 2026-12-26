@@ -1,6 +1,10 @@
 {
   "hidden": [
     {
+      "reason": "A configuration refusal covers several setup checks and carries no public field or message.",
+      "codes": ["purchase_configuration_refused"]
+    },
+    {
       "reason": "Composition, setup, startup and input-schema faults",
       "codes": [
         "binding_options_invalid",
@@ -61,7 +65,6 @@
         "purchase_composition_closed",
         "purchase_composition_invalid",
         "purchase_config_invalid",
-        "purchase_configuration_refused",
         "purchase_history_full",
         "purchase_only_mode_required",
         "purchase_only_operation_refused",

@@ -5,7 +5,7 @@ import { gateRefusalText } from './purchase-gates.mjs';
 import { isReserved } from './journal.mjs';
 import { HOST_STOPS as STOPS } from './purchase-store.mjs';
 import { isEntryIssued, UNSENT } from './reservation-lane.mjs';
-import { carryRefusalProof, fixedRefusalText, isSellerAnswer, OUTWARD_REFUSALS } from './seller-output.mjs';
+import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isSellerAnswer, OUTWARD_REFUSALS } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
 export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
@@ -206,9 +206,10 @@ export function toolRefusal(error) {
     if (isHeldUnmatched(error)) return { code: HELD_UNMATCHED, message: plainRefusal(HELD_UNMATCHED) };
     const open = openStarts.get(error);
     if (open) return telling({ code: 'purchase_in_progress', message: open.message, blockingPurchaseId: open.id }, open.message);
-    const { details } = error, code = codeOf(error);
+    const code = codeOf(error);
+    const details = code === 'purchase_wallet_blocked' ? blockedWalletDetails(error) : error.details;
     if (!(error instanceof OperationError || isOutward(code))) return { code: REFUSED };
-    const gateText = gateRefusalText(error), fixed = gateText ? null : fixedRefusalText(code, error), message = gateText ?? fixed;
+    const gateText = gateRefusalText({ code, details }), fixed = gateText ? null : fixedRefusalText(code, error), message = gateText ?? fixed;
     const out = { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
       ...(gateText && code === 'buy_input_invalid' && { fields: details.fields }) };
     return fixed ? carryRefusalProof(out, error) : out;
