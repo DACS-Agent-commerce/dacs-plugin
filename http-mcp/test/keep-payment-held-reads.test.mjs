@@ -55,7 +55,7 @@ async function heldWithLease(t, inject) {
           const answer = await service.cancel(args);
           if (armed) {
             armed = false;
-            inject(options);
+            inject(w.h.app);
           }
           return answer;
         },
@@ -96,7 +96,13 @@ test('one unavailable lane read keeps the payment held and the next cancel repor
 });
 
 test('one unavailable coordinate read keeps the payment held and the next cancel reports its lease', async t => {
-  await heldWithLease(t, ({ coordinates }) => {
-    t.mock.method(coordinates, 'get', unreadable, { times: 1 });
+  await heldWithLease(t, ({ services }) => {
+    t.mock.method(services.coordinates, 'get', unreadable, { times: 1 });
+  });
+});
+
+test('one unavailable operation read keeps the payment held and the next cancel reports its lease', async t => {
+  await heldWithLease(t, ({ services }) => {
+    t.mock.method(services.ops, 'get', unreadable, { times: 1 });
   });
 });

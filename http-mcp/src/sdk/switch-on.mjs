@@ -1237,7 +1237,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     AND lane_stage='signed' AND approved_hash=? AND lease_hash IS NOT NULL AND confirmed_hash IS NULL`);
   // Record an unresolved cancel once. Re-read the payment under the lock in case another action finished it.
   const keepPaymentHeld = ({ accountId, operationId }, { refusal, answer }) => transaction(db, () => {
-    const operation = ops.get(accountId, operationId), { id, status } = operation;
+    const unreadable = error => logger.warn('purchase_recovery_lane_unreadable', { operationId, code: error?.code ?? 'unknown' });
+    let operation;
+    try { operation = ops.get(accountId, operationId); }
+    catch (error) {
+      unreadable(error);
+      // Recheck only the buyer's saved operation under this lock. Its current status is required.
+      operation = ops.get(accountId, operationId);
+      if (operation?.status === 'payment_uncertain') return { operation, cancelled: false, message: paymentKeptText(operationId) };
+    }
+    const { id, status } = operation;
     if (!paymentIsOut(status)) {
       if (answer) {
         const release = answer.walletRelease ? { walletRelease: answer.walletRelease } : {};
@@ -1255,7 +1264,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         message = `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
       }
     } catch (error) {
-      logger.warn('purchase_recovery_lane_unreadable', { operationId, code: error?.code ?? 'unknown' });
+      unreadable(error);
     }
     return { ...answer, cancelled: false, message, operation: status === 'payment_uncertain' ? operation
       : ops.transition(id, status, 'payment_uncertain', { data: { reason: 'cancel refused: nothing on record proves that this payment can no longer be made; readback only' } }) };
