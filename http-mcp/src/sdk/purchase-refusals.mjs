@@ -34,7 +34,7 @@ const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {
   const payment = paymentHandedOut === true ? 'The payment was handed out.'
     : paymentHandedOut === false ? 'No payment was handed out.'
     : 'It is not known whether a payment was handed out.';
-  return `${request} ${payment}${requestFetched === null || paymentHandedOut === null ? " It is not known whether anything was signed or sent." : ""}`;
+  return `${request} ${payment}${requestFetched === null || paymentHandedOut === null ? ' It is not known whether anything was signed or sent.' : ''}`;
 };
 const NODE_CHANGED_LEAD = "This purchase is only read back, because the server's node or its settings were changed.";
 export const CHAIN_UNPROVEN_TEXT = "The server's node did not prove its network, so nothing was checked. Do not pay again.";

@@ -114,7 +114,13 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
 
   await t.test('No against the fetch, in two processes over one database file', async () => {
     const child = fork(new URL('./helpers/decline-race-child.mjs', import.meta.url), [w.h.config.databasePath]);
-    const ask = async message => { const answer = once(child, 'message'); child.send(message); return (await answer)[0]; };
+    const waiting = new AbortController();
+    const exited = once(child, 'exit').finally(() => waiting.abort());
+    const ask = async message => {
+      const answer = once(child, 'message', { signal: waiting.signal });
+      child.send(message);
+      return (await answer)[0];
+    };
     // `order` is the side that goes first, whose saved result starts the other one, or the milliseconds No starts ahead of the fetch.
     async function race(purchase, order) {
       assert.deepEqual(await ask({ bind: { operationId: purchase.operationId, accountId: buyer.accountId, wallet: buyer.wallet } }), { bound: true });
@@ -151,8 +157,8 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
       if (won) assert.deepEqual([(await decline(w, planned, 'agreement')).ended, await stageOf(planned)], [{ state: 'record-unreadable', text: UNREADABLE }, 'handoff-issued']);
       else assert.deepEqual([walletRelease, await stageOf(planned)], [released('free', planned), 'denied-unsigned']);
     } finally {
-      child.disconnect();
-      await once(child, 'exit');
+      if (child.connected) child.disconnect();
+      await exited;
     }
     t.diagnostic(`the fetch won ${wins.filter(Boolean).length} of ${rounds} rounds`);
   });

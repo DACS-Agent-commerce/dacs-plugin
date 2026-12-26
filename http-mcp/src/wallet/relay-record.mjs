@@ -29,7 +29,7 @@ export function paymentHistory(db, id) {
   const events = db.prepare('SELECT seq,type,data FROM operation_events WHERE operation_id=? ORDER BY seq').all(id);
   for (const [index, event] of events.entries()) {
     if (event.seq !== index + 1 || !text(event.type) || !text(event.data)) return null;
-    try { event.data = JSON.parse(event.data); } catch { return null; }
+    try { event.data = JSON.parse(event.data); } catch { return undefined; }
     if (!object(event.data)) return null;
     if (event.type === 'payment_handout_marked' && (!exact(event.data, ['markId']) || !text(event.data.markId))) return null;
   }
@@ -66,10 +66,13 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
   // Earlier stores swept expired CREATE binds. A bind without a lease can only be retired on the chain's proof.
   if (kind === 'create' && !rows.length && !leased && !confirmed && grant.confirmed_canonical_hash === null
     && grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS) return;
-  need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at
-    && rows.every((row, index) => exact(row, AUTH) && hash(row.auth_hash) && hash(row.request_hash)
-      && Number.isSafeInteger(row.admitted_at) && row.admitted_at <= at
-      && (!index || row.admitted_at >= rows[index - 1].admitted_at)), 'admissions_broken');
+  need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at, 'admissions_broken');
+  let previous = grant.signed_at;
+  for (const row of rows) {
+    need(exact(row, AUTH) && hash(row.auth_hash) && hash(row.request_hash) && Number.isSafeInteger(row.admitted_at)
+      && row.admitted_at <= at && row.admitted_at >= previous, 'admissions_broken');
+    previous = row.admitted_at;
+  }
   let signature = false, confirmation = false, broadcast = false, sent = false;
   for (const { phase } of rows) {
     if (phase === 'bind') continue;
@@ -108,6 +111,7 @@ function checkPayment(db, operation, terms, wallet, events, grant, close) {
     && Number.isSafeInteger(row.nonce_fence) && row.nonce_fence >= 0 && row.expected_nonce === row.nonce_fence + 1
     && (!close || (row.payload_hash === close.payloadHash && row.nonce_fence === close.nonceFence)), 'payment_differs');
   const { content } = parse(row.payload);
+  need(object(content) && content.type === 'native', 'payload_differs');
   const amount = typeof content.amount === 'string' && /^(0|[1-9][0-9]*)$/.test(content.amount) ? BigInt(content.amount)
     : Number.isSafeInteger(content.amount) && content.amount >= 0 ? BigInt(content.amount) * 1000000000n : null;
   need(content.nonce === row.expected_nonce && sameWallet(content.from, wallet) && sameWallet(content.to, row.target)
@@ -148,7 +152,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
   const started = text(delivery.start_record_id) && text(delivery.claim_expires_at) && /^[1-9][0-9]*$/.test(delivery.claim_expires_at)
     && Number.isSafeInteger(Number(delivery.claim_expires_at));
   if (delivery.state === 'issued') {
-    need(!grant && !stages.length && delivery.claimed_at === null && delivery.journal_capability_hash === null
+    need(!grant && !stages.length && !protocol.walletAnchorReceipt && !protocol.agreement && delivery.claimed_at === null && delivery.journal_capability_hash === null
       && (started || (delivery.start_record_id === null && delivery.claim_expires_at === null)));
   } else {
     need(delivery.state === 'claimed' && started && text(delivery.claimed_at) && Number.isFinite(Date.parse(delivery.claimed_at))
@@ -166,10 +170,11 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = fa
     const operation = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'").get(id);
     need(operation && text(operation.account_id), 'purchase_state');
     const terms = parse(operation.terms), wallet = terms.buyer?.wallet, state = parse(operation.state);
-    need(object(state) && text(wallet) && (terms.buyer.accountId === undefined || terms.buyer.accountId === operation.account_id), 'buyer_differs');
+    need(object(state) && (!Object.hasOwn(state, 'protocol') || object(state.protocol)) && text(wallet) && (terms.buyer.accountId === undefined || terms.buyer.accountId === operation.account_id), 'buyer_differs');
     if (close || terms.protocol?.profile) need(contentHash(terms) === operation.terms_hash, 'terms_differ');
     const events = paymentHistory(db, id);
-    need(events, 'history_broken');
+    need(events !== undefined, 'record_unreadable');
+    need(events && (events.length || !terms.protocol?.profile), 'history_broken');
     const grants = db.prepare('SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind=?').all(id, kind);
     need(grants.length <= 1, 'grant_differs');
     const [grant] = grants;
@@ -179,6 +184,7 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = fa
     if (close) need(!record.copy, 'payment_evidence');
     return { lane: grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
   } catch (error) {
+    if (error?.code?.startsWith('ERR_SQLITE')) throw error;
     if (error.closeCause || error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError || error.code === 'ERR_OUT_OF_RANGE') {
       return { lane: 'unknown', cause: error.closeCause ?? 'record_unreadable' };
     }

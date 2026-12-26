@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -124,5 +126,26 @@ test('direct cancellation checks the signing time, admissions and consecutive pa
   admission('bind');
   refused(() => admission('broadcast'));
   refused(() => db.exec('UPDATE signed_relay_auth SET admitted_at=2'));
+  cancel();
+});
+
+test('a process exit between payment events leaves only the committed event', t => {
+  const path = file(t), db = openDatabase(path);
+  savedPayment(db);
+  db.exec("DELETE FROM signed_relay_grants; UPDATE operation_events SET type='payment_handout_marked', data='{\"markId\":\"saved\"}' WHERE seq=1");
+  db.close();
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL('./helpers/payment-event-exit.mjs', import.meta.url)), path],
+    { timeout: 30000, encoding: 'utf8' });
+  assert.ifError(child.error);
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  const reopened = openDatabase(path);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.prepare('SELECT type FROM operation_events WHERE seq>=3').all().map(row => row.type), ['payment_handout_ungranted']);
+  reopened.exec("INSERT INTO operation_events VALUES ('purchase',4,'now','payment_handout_closed','{}')");
+  const cancel = () => reopened.exec("UPDATE operations SET status='cancelled'");
+  assert.throws(cancel, /native_payment_cancel_unproven/);
+  reopened.exec('DELETE FROM operation_events WHERE seq=3');
+  assert.throws(cancel, /native_payment_cancel_unproven/);
+  reopened.exec('UPDATE operation_events SET seq=3 WHERE seq=4');
   cancel();
 });

@@ -1053,9 +1053,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         if (operation?.kind !== 'purchase' || operation.accountId !== accountId || operation.terms?.buyer?.wallet !== wallet) throw notFound();
       };
       const sessionLane = (query) => {
-        const lane = signedLane(query);
-        if (lane !== 'unknown') ownPurchase(query.operationId);
-        return lane;
+        ownPurchase(query.operationId);
+        return signedLane(query);
       };
       // The closing action compares the account and the payer it is given with the purchase, so this session closes only its own payments.
       const sessionClose = Object.freeze((input) => {
@@ -1203,6 +1202,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         && (signedLane({ operationId, kind: 'pay' }) !== 'unsigned'
           || (purchase.status === 'agreement_pending' && !delivery.releaseRecord({ operationId, accountId }).complete))) {
         throw new OperationError('recovery_held', 'It is not known whether the wallet signed or sent this request. Do not approve it again.');
+      }
+      if (paymentIsOut(purchase?.status) && !hasPayGrant(db, operationId)
+        && signedLane({ operationId, kind: 'pay' }) !== 'unsigned') {
+        return keepPaymentHeld(args, new OperationError('recovery_held', 'The payment outcome is unknown.'));
       }
       closeHandout(operationId);
     }
