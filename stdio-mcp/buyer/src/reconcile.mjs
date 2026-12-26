@@ -420,7 +420,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
       && receipt.nonce === String(claim.nonce) && nonce === claim.nonce && sha256Hex(canonicalize(program)) === slot.materialHashes?.createPreimage;
   }
   async function completeOrder(owner, purchaseId) {
-    const view = journal.liveView(), {records, slots} = purchaseRecords(journal.approvalView(owner), purchaseId), slot = slots[ANCHOR_SLOT];
+    const view = journal.liveView(), {records, slots} = purchaseRecords(journal.approvalView(owner), purchaseId), slot = slots['1:anchor-create'];
     if (!savedPurchases || !walletRecords || slot?.writeState !== 'issued' || Object.hasOwn(view.entries, purchaseId) || records[2] || slots['2:payment']
       || view.withheldOrders?.some(own(purchaseId))) return false;
     const operation = readers.operation(purchaseId), {agreement, walletAnchorReceipt, sellerReceipt} = operation?.state?.protocol ?? {}, receipt = agreement?.anchorReceipt ?? walletAnchorReceipt;
