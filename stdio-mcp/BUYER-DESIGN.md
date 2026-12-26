@@ -31,17 +31,17 @@ SDK client:  prepare ──> [guarded signer] ──> transmit ──> read back
   `createProtocolPurchases`, `createKeylessSignedRelayTransport`) builds and
   transmits signed bytes and reads results back. `createDemosPublicChainReader`
   holds no key and reads testnet only; the purchase service decides settlement.
-- **Today:** `buyer/package.json` depends on `@kynesyslabs/dacs-client`, and the
-  guard and reservation lane exist as modules. `buyer/src/server.mjs` wires
-  `buyer/src/buyer-adapter.mjs`, but over `unboundPurchasePorts()`, which refuse every
-  call, not over the client purchase service or the guard. With a keystore, nothing
-  signs or sends.
+- **Today:** `buyer/src/server.mjs` checks the purchase switch before it asks
+  `createPurchaseFactory` in `buyer/src/runtime.mjs` for the buyer adapter. The
+  factory connects the adapter to the client purchase service, approval guard
+  and reservation lane. The switch is held. A status request reads the saved
+  purchase without opening the wallet or asking the node.
 
 ## Where each check runs
 
 | Check | Module | Today |
 | --- | --- | --- |
-| Pinned testnet chain | `createTestnetAdmission` (`buyer/src/admission.mjs`) | `admit` runs at keystore startup and before chain reads; `approval-guard.mjs` calls `beforeSignature`, not wired to `server.mjs` |
+| Pinned testnet chain | `createTestnetAdmission` (`buyer/src/admission.mjs`) | `admit` runs at keystore startup and before chain reads; `approval-guard.mjs` calls `beforeSignature` through the guard connected by the purchase factory |
 | Local human approval | `createBuyerServerFromEnv` (`buyer/src/server.mjs`), `page.mjs`, `approval-terminal.mjs` | Runs on `/dev/tty` and loopback HTTP; links live in memory |
 | Terms unchanged | `buyer/src/buyer-adapter.mjs` | Reads and checks the Listing again before the first approval page; the page shows the saved terms. Runs only once purchases open |
 | Single unresolved write and budget hold | `buyer/src/journal.mjs`, `buyer/src/reservation-lane.mjs` | Keystore mode opens journal and ledger; funded writes are held |
@@ -54,10 +54,12 @@ Keystore mode writes durable files beside `<keystore>` (its real path):
 lock `<keystore>.purchase-lock`), `<keystore>.purchase-initialized`,
 `<keystore>.purchase-approvals.json` (archived approvals sealed by SHA-256 in the
 journal), `<keystore>.purchase-budget/` (`SpendLedger`), and
-`<keystore>.purchase-only` (written last on first start). Purchases and the SDK
-client's operation records belong in `<keystore>.purchases.sqlite` (`0600`), which
-the journal names. `openPurchaseStore` (`buyer/src/purchase-store.mjs`) creates and
-opens it, but `buyer/src/server.mjs` doesn't call it yet.
+`<keystore>.purchase-only` (written last on first start). The factory opens the
+purchase records through `openPurchaseStore` in `buyer/src/purchase-store.mjs`.
+It creates `<keystore>.purchases.sqlite` (`0600`) once and saves its identity in
+the journal. Later opens check that identity. The file holds saved purchases,
+charges and the client’s operation records. Status uses `openSavedPurchases`
+to read an existing store without creating one.
 
 ## What a restart does
 
@@ -69,11 +71,14 @@ opens it, but `buyer/src/server.mjs` doesn't call it yet.
   `active` so nothing overwrites it: a crash after it leaves the purchase unknown,
   not refused. No write is repeated; recovery reads the chain instead, and
   no MCP tool here performs that readback.
-- An approved order record is saved as `claimed` when its approval is used, and as
-  `issued` right before its first request. If a start finds it as `claimed`,
-  `release` in `buyer/src/reconcile.mjs` saves it as `unsent`, after which no
-  request of it can start, then ends the purchase and frees the wallet. Any other
-  state, and a missing one, keeps the wallet held.
+- An order record starts as `approved`. Using the approval marks it `claimed`,
+  and the first request marks it `issued` before it leaves. For a claim,
+  `buyer/src/reconcile.mjs` checks the purchase records and wallet history for
+  requests, including those under another step with the same address or nonce.
+  Only proof that no request started lets it mark the claim `unsent`, end the
+  purchase, retire the plan and close the approval. A closed `unsent` order
+  frees the wallet only while the history still supports it. Its amount stays
+  charged. An uncertain request keeps the wallet held.
 
 ## Trust boundaries
 

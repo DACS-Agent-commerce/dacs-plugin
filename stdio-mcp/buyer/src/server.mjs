@@ -35,7 +35,7 @@ const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.m
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source } = {}) {
       // The text that this very answer was given about one Start, and every fixed text of its state.
       const out = ownStartTexts(source);
-      if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code));
+      if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code, source));
       if (view) out.push(...startOwnTexts({ code, view, source }));
       // The two holds of a continued purchase, each only with its own code.
       const held = view?.outcomeClass !== 'unknown' ? null : code === 'unavailable' ? APPROVAL_TIME_HELD_TEXT : code === 'approval_write_spent' ? APPROVAL_ASKED_HELD_TEXT : null;

@@ -89,7 +89,7 @@ function baseView(overrides = {}) {
 
 test('the answer for a held purchase names no command while the command cannot open the wallet', async t => {
   const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. '
-    + 'It cannot be resolved by hand yet. Do not buy it again.';
+    + 'Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.';
   const now = Date.now(), operation = { id: PID, status: 'agreement_pending', createdAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString(),
     terms: { protocol: {}, domain: { chainIdentity: 'c'.repeat(64) } }, state: { protocol: { stage: 'identity' } } };
   let step, thrown;
@@ -165,7 +165,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   }
   for (const [status, helpText] of Object.entries(PURCHASE_STATUS_HELP)) {
     const projected = projectSellerOutput('dacs_purchase_status', baseView({ status, labels: { network: NETWORK_LABEL, status: helpText } }));
-    assert.deepEqual([projected.status, projected.labels.status], [status, helpText]);
+    assert.deepEqual([projected.status, projected.labels.status], [status, expectedHelp(helpText)]);
   }
 
   // Deep-frozen input is unchanged; repeat and concurrent calls share no output object with input or each other.
@@ -559,6 +559,13 @@ const CONTRACT_PROBLEMS = ['revocation_missing', 'revocation_on_active_row', 'tr
 const LISTING_REASONS = [...new Set([...resultCodes('dacs_get_listing').filter(code => !CHECK_NAMES.includes(code) && code !== 'directory_cause_unknown'), ...CONTRACT_PROBLEMS,
   ...computedCodes('listing.mjs'), 'directory_unavailable', 'funded_purchase_unavailable'])];
 const DIRECTORY_CAUSES = words('required invalid mismatch').map(name => 'directory_origin_' + name).concat(words('timeout network_failed http_status redirect_refused content_type_invalid encoding_invalid json_invalid response_too_large list_oversize listing_not_found listing_ambiguous response_invalid cause_unknown').map(name => 'directory_' + name));
+const localHelp = {
+  awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.',
+  approved: 'You approved the payment. Check the saved purchase status before taking any further action.',
+  broadcast_reported: 'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.',
+  payment_uncertain: 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.',
+};
+const expectedHelp = text => localHelp[Object.keys(PURCHASE_STATUS_HELP).find(key => PURCHASE_STATUS_HELP[key] === text)] ?? text;
 const STATUSES = [...Object.keys(PURCHASE_STATUS_HELP), 'order_recorded_never_paid'], FLAG = [[true, false], ['true', 1]], COUNT = [[0, 7], [-1, 1.5, '0']];
 const APPROVAL_STATES = [words('none open approved'), ['given', true, HOSTILE]], REASONS = [LISTING_REASONS, ['listing_ineligible', 'directory_timeout', ...CHECK_NAMES, HOSTILE]];
 const VIEW_RULES = {
@@ -616,7 +623,7 @@ test('every exact path that a tool may show raw has its closed values, and any o
     const ownRules = VIEW_TOOLS.includes(tool) ? ['message', 'blockingPurchaseId', 'delivery.deliverableRefOmitted', 'delivery.report'] : [];
     assert.deepEqual([...Object.keys(rules), ...ownRules].sort(), [...OUTPUT_FIELDS[tool]].sort(), tool);
     for (const [path, [kept, wrapped]] of Object.entries(rules)) {
-      for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...beside(path, value), [path]: value })), path), value, `${tool} ${path} ${value}`);
+      for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...beside(path, value), [path]: value })), path), path === 'labels.status' ? expectedHelp(value) : value, `${tool} ${path} ${value}`);
       for (const value of wrapped) assert.deepEqual(decodeEnvelope(readAt(await show(tool, answerWith({ ...BESIDE[path], [path]: value })), path)), value, `${tool} ${path} ${value}`);
       if (path !== 'listing.*') assert.equal(readAt(await show(tool, answerWith({ [path]: null })), path), null, `${tool} ${path} null`);
     }
