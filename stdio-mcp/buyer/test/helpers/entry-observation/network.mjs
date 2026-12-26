@@ -1,4 +1,5 @@
 // Sends the two reserved addresses of the entry's settings to the local doubles. Any other request throws and is counted.
+import { getCallSites } from 'node:util';
 import { observation } from './state.mjs';
 
 if (process.env.NODE_ENV !== 'test' || process.env.DACS_TEST_ENTRY_OBSERVATION !== '1') throw new Error('test process required');
@@ -13,9 +14,11 @@ globalThis.fetch = async (input, init) => {
   }
   const headers = new Headers(init?.headers);
   if (init?.method === 'POST' || init?.body !== undefined) {
-    // Admission sends content-type first; the display authority reader and enrollment observer both send accept first,
-    // so distinguish the enrollment observer directly so the display reader still exercises its block-2 fallback.
-    const isEnrollment = Boolean(process.env.DACS_TEST_SELLER_DOUBLE) || /verified-enrollment-reader/.test(new Error().stack ?? '');
+    // The verified enrollment reader opens its own node owner over the entry owner's fetch.
+    // Other observers use the entry owner directly, including the display reader after publication.
+    const calls = getCallSites(16);
+    const isEnrollment = calls.some(({ functionName, scriptName }, i) => functionName === 'fetchImpl'
+      && scriptName.endsWith('/wallet/node-wallet-session.mjs') && calls[i + 1]?.scriptName === scriptName && calls[i + 1].functionName === 'fetchImpl');
     const reader = Object.keys(init?.headers ?? {})[0] === 'content-type' ? 'admission' : isEnrollment ? 'enrollment' : 'authority';
     headers.set('x-dacs-test-reader', reader);
   }

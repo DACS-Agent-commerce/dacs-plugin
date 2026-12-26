@@ -5,7 +5,7 @@ export const observation = {
   factories: [], ports: [], buyRefusals: [], transports: [], handlers: {}, wiring: [], leftBeforeListener: false, foreignRequests: 0, permitEntries: 0, events: [],
 };
 /** The parts behind the numbers above. They never leave this process. */
-export const live = { callbacks: new Map(), transport: null };
+export const live = { callbacks: new Map(), transport: null, walletLocks: [] };
 /** What the test asked for: `factoryClose` and `transportClose` as 'reject', `holdDone`, `holdImport`, `holdClose`. */
 export const armed = {};
 const holds = new Map();
@@ -14,7 +14,7 @@ const holds = new Map();
 export function notePermitEntry() { observation.permitEntries++; }
 
 /** Tell the test about one moment, with everything seen until then. */
-export const send = (kind, extra = {}) => { process.send({ kind, snapshot: structuredClone(observation), ...extra }); };
+export const send = (kind, extra = {}) => { process.send({ kind, snapshot: { ...structuredClone(observation), walletLocks: live.walletLocks.map(locked => locked()) }, ...extra }); };
 /** The same for one of the ordered events. */
 export function note(event) { observation.events.push(event); send(event); }
 

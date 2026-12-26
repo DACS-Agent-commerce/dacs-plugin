@@ -18,6 +18,16 @@ const networkHook = path('./network.mjs');
 const entry = path('../../../src/server.mjs');
 const LIMIT_MS = 30_000;
 
+export function beginBuy(child, args) {
+  return child.call('dacs_buy', args).catch(error => ({ error }));
+}
+
+export function purchaseEndedBefore(result, label) {
+  const answer = result?.structuredContent;
+  const code = answer?.outcome?.code ?? answer?.code ?? result?.error?.code ?? result?.error?.message ?? answer?.message;
+  return new Error(`the purchase ended before ${label} (${code ?? 'no answer'})`);
+}
+
 function settings(dir, mode) {
   if (mode === 'none') return { DEMOS_STATE_DIR: dir, DACS_DIRECTORY_ORIGIN: 'https://directory.invalid' };
   const keystore = join(dir, 'wallet.json');
@@ -31,7 +41,8 @@ function settings(dir, mode) {
  * Start the entry over the doubles. `mode` is 'keystore' or 'none', `activation` what buying is set to in this child. `flags` are further
  * test variables. With `connects` false no client joins. Every wait ends with the child, after a time limit, or when the test ends.
  */
-export async function startEntry(t, doubles, { mode = 'keystore', activation = 'held', flags = {}, connects = true, env: extraEnv = {}, prepare = null, withSeller = false, sellerDouble = null, sellerOrigin = null } = {}) {
+export async function startEntry(t, doubles, { mode = 'keystore', activation = 'held', flags = {}, connects = true, env: extraEnv = {}, prepare = null, withSeller = false, sellerDouble = null, sellerOrigin = null, limitMs } = {}) {
+  const timeout = limitMs === undefined ? undefined : { timeout: limitMs };
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'entry-'))), baseEnv = settings(dir, mode);
   chmodSync(dir, 0o700);
   const preparedEnv = prepare ? await prepare(dir, baseEnv) : null;
@@ -58,14 +69,17 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
     child.on('close', (code, signal) => { isOver = true; resolve({ code, signal, stderr, snapshot: last }); for (const waiter of waiting) waiter.look(); });
   });
   /** How the entry ended. It has to end by itself within the time limit. */
-  function end() {
+  async function end() {
     let timer;
-    const late = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(Error(`the entry did not end in time\n${stderr}`)), LIMIT_MS); });
-    return Promise.race([ended, late]).finally(() => clearTimeout(timer));
+    const late = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(Error(`the entry did not end in time\n${stderr}`)), limitMs ?? LIMIT_MS); });
+    const result = await Promise.race([ended, late]).finally(() => clearTimeout(timer));
+    // The pipe transport has no child-exit callback. Settle outstanding client calls once the entry has ended.
+    await client.close();
+    return result;
   }
-  function find(isWanted, name) {
+  function find(isWanted, name, limit = limitMs ?? LIMIT_MS) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => finish(reject, Error(`no ${name} in time\n${stderr}`)), LIMIT_MS), waiter = { look };
+      const timer = setTimeout(() => finish(reject, Error(`no ${name} in time\n${stderr}`)), limit), waiter = { look };
       function finish(settle, value) { clearTimeout(timer); waiting.delete(waiter); settle(value); }
       function look() {
         const found = seen.find(isWanted);
@@ -82,17 +96,17 @@ export async function startEntry(t, doubles, { mode = 'keystore', activation = '
     await ended;
     rmSync(dir, { recursive: true, force: true });
   });
-  const waitFor = async name => (await find(message => message.kind === name, name)).snapshot;
+  const waitFor = async (name, count, limit) => (await find(message => message.kind === name && (count === undefined || message.count === count), name, limit)).snapshot;
   async function ask(command, input) {
     const id = ++commandId;
     child.send({ id, command, input });
     return find(message => message.id === id, command);
   }
   await waitFor('entry-observation-ready');
-  if (connects) await client.connect(new StdioServerTransport(child.stdout, child.stdin));
+  if (connects) await client.connect(new StdioServerTransport(child.stdout, child.stdin), timeout);
   return {
-    keystore: env.DEMOS_KEYSTORE, waitFor, end,
-    call: (name, args, options) => client.callTool({ name, arguments: args }, undefined, options),
+    keystore: env.DEMOS_KEYSTORE, waitFor, end, ended,
+    call: (name, args, options = timeout) => client.callTool({ name, arguments: args }, undefined, options),
     snapshot: async () => (await ask('snapshot')).snapshot,
     arm: options => ask('arm', options),
     release: command => ask(command),
