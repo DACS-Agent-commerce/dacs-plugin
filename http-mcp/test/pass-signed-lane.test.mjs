@@ -98,7 +98,12 @@ test('a pass with another hash, a leased grant, a browser-stage event, or a brok
     ['browser-stage alongside hashed pass', (w, id) => insertEvent(w, id, 2, 'browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH })],
     ['retirement alongside hashed pass', (w, id) => insertEvent(w, id, 2, 'retirement', { state: 'pending', hash: null })],
     ['broken delivery request bytes', w => w.db.prepare("UPDATE agreement_create_deliveries SET request_bytes = X'7b7d'").run()],
-    ['leased grant alongside hashed pass', w => recordCreateSigning(w.db, OPERATION_ID)],
+    ['leased grant alongside hashed pass', w => {
+      recordCreateSigning(w.db, OPERATION_ID);
+      const at = w.clock.now();
+      w.db.prepare('UPDATE signed_relay_grants SET signed_at = ? WHERE operation_id = ?').run(at, OPERATION_ID);
+      w.db.prepare('UPDATE signed_relay_auth SET admitted_at = ?').run(at);
+    }],
   ]) {
     const { w, post, answer, deliveryId } = await claimed(t);
     const options = { journal: answer.journalCapability };
@@ -125,12 +130,14 @@ test('a hashed pass on an unleased CREATE grant keeps the purchase locked across
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'app.db');
   const w = makeWorld(t, { path: dbPath });
-  await w.send();
+  await w.send({ ...w.request, transaction: { content: { chainIdentity: 'c'.repeat(64), nonce: 7, to: 'stor-' + 'a'.repeat(40) } } });
   const post = await serveDelivery(t, w);
   const answer = await post('claim', await signedClaim(post, w));
   assert.equal(answer.status, 200);
   const pass = await post('pass', passBody(w, SIGNED_HASH), { journal: answer.body.journalCapability });
   assert.equal(pass.status, 200);
+  w.db.prepare('INSERT INTO operation_events (operation_id, seq, at, type, data) VALUES (?, 1, ?, ?, ?)')
+    .run(OPERATION_ID, new Date(w.clock.now()).toISOString(), 'protocol_wallet_anchor_intent', canonicalize({ logicalAddress: 'agreement', agreementHash: 'agreement-hash' }));
 
   const signedLane = createSignedLaneReader({ db: w.db, now: w.clock.now });
   assert.equal(signedLane({ operationId: OPERATION_ID, kind: 'create' }), 'signed');
@@ -159,7 +166,7 @@ test('a hashed pass on an unleased CREATE grant keeps the purchase locked across
     rawBody: Buffer.from(canonicalize(bindBody)),
     body: bindBody,
     headers: {},
-  }), { code: 'signed_relay_refused' });
+  }), { code: 'relay_access_denied' });
 
   // Approval withdrawal still refuses effect authority and never treats the pass as relay-proven.
   const withdraw = createApprovalWithdrawal({ db: w.db, now: w.clock.now });

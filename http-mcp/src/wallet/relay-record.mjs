@@ -239,7 +239,7 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = fa
       : checkCreate(db, operation, terms, state.protocol, events, grant, issuing);
     if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close);
     if (close) need(!record.copy, 'payment_evidence');
-    return { lane: record.passSigned ? 'signed' : grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
+    return { lane: record?.passSigned ? 'signed' : grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
   } catch (error) {
     if (error?.code?.startsWith('ERR_SQLITE')) throw error;
     if (error.closeCause || error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError || error.code === 'ERR_OUT_OF_RANGE') {
