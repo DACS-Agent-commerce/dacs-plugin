@@ -23,6 +23,9 @@ export const DEFAULT_NODE_BALANCE_OS = '1000000000000';
 export const TRANSPORT_AUTHORITY = 'tp1-node';
 export const HELD = 'profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0';
 
+// A protocol with this passive reader can check a claimed CREATE independently of the seller.
+export const readsClaimedCreate = protocol => typeof protocol.readClaimedCreate === 'function';
+
 const answer = (response) => new Response(JSON.stringify({ result: 200, response, require_reply: false, extra: null }), { headers: { 'content-type': 'application/json' } });
 
 /**
@@ -51,6 +54,7 @@ export function tp1Node({ chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIden
     if (node.mode === 'silent') return new Promise(() => {});
     if (node.mode === 'unreachable') throw new TypeError('fetch failed: connect ECONNREFUSED');
     if (node.mode === 'gated') await new Promise((resolve) => node.releases.push(resolve));
+    if (call?.message === 'getNetworkInfo') return answer({ forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } });
     if (call?.message === 'getNetworkParameters') return answer(node.fees);
     if (call?.message === 'getAddressInfo') return answer({ balance: node.balanceOs });
     if (call?.message !== 'getBlockByNumber') throw new Error(`the node double answers no ${call?.message}`);
@@ -172,8 +176,9 @@ export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', hand
   status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, terms = {}, state,
   row = !purchasePathHeld() || ['awaiting_approval', 'agreement_pending'].includes(status) }) {
   const { ops, accounts, switchOn } = h.app.services;
+  const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
   const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: key, request: { key },
-    status, terms: { ...terms, buyer: { accountId, wallet }, ...(protocol ? { protocol } : {}) }, termsHash: 'terms', ...(state ? { state } : {}), expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+    status, terms: { approvalExpiresAt: expiresAt, ...terms, buyer: { accountId, wallet }, ...(protocol ? { protocol } : {}) }, termsHash: 'terms', ...(state ? { state } : {}), expiresAt });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, jobId, operation.id);
   if (row && switchOn?.startupResult.ok && accounts.walletOwner(wallet) === accountId) saveRow(h, { operationId: operation.id, accountId, wallet });
   return { id: operation.id, token: handoffToken };

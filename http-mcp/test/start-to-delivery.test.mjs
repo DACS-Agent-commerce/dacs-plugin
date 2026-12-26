@@ -265,6 +265,8 @@ test('a payment withheld before its send can be cancelled, and an uncertain one 
     await clientJournal.put(key, { ...lease, claims: lease.claims.map((claim) => ({ ...claim, expiresAt: new Date(0).toISOString() })) });
     await locked();
     await assertShownUnknown(w, order, 'payment_uncertain');
+    assert.equal(w.events(order, 'payment_uncertain').length, 1);
+    assert.deepEqual(w.events(order, 'cancelled'), []);
     assert.deepEqual(left(w, p), stopped);
   });
 });

@@ -4,9 +4,14 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+const { nextPurchase } = await import('./helpers/sign-repeat-matrix.mjs');
+const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { createAgreementCreateDelivery, CLOSED_PURCHASE_STATUSES } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
+const { payableParts, seedDelegatedPurchase } = await import('./helpers/answering-seller.mjs');
+const { serviceParts } = await import('./helpers/create-delivery-world.mjs');
+const { SELLER_ENDPOINT } = await import('./helpers/seller-connection.mjs');
 
 const OPEN_GATES = { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false };
 const SUSPENSION = { id: '5d1f0f5e-0000-4000-8000-000000000001', cause: 'writes_stopped', path: '/dacs/v1/agreements/proposals', at: '2026-01-01T00:00:00.000Z' };
@@ -83,13 +88,89 @@ for (const status of ['agreement_rejected', 'cancelled', 'expired']) test(`a pur
   assert.deepEqual([asked(w), w.sent()], [[1, 1], [0, 0]], 'the client decides the re-check');
 });
 
-for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]) test(`a ${name} leaves a saved request that is not the claimed one to the client`, async t => {
+async function mismatched(t, step) {
   const w = await waiting(t);
   run(w, 'UPDATE agreement_create_deliveries SET terms_hash = ? WHERE operation_id = ?', '0'.repeat(64), w.purchase.id);
   const before = asked(w)[0] + asked(w)[1];
-  await step(w);
+  const answer = await step(w);
   assert.equal(asked(w)[0] + asked(w)[1], before + 1, 'the client was asked once');
-  assert.deepEqual([w.purchase.status(), w.requests, w.sent()], ['agreement_rejected', 1, [0, 0]]);
+  return { w, answer };
+}
+
+async function startFreshPurchase(w, jobId) {
+  const seeded = await seedDelegatedPurchase(w.opened.world, w.held, w.seller, {
+    wallet: w.buyer, jobId, accountId: w.purchase.read().accountId,
+    protocolTerms: payableParts(w.held).terms, ...serviceParts(w.opened.world, w.held, SELLER_ENDPOINT),
+  });
+  assert.equal(w.ops.get(w.purchase.read().accountId, seeded.id).terms.listing.listingId, w.purchase.read().terms.listing.listingId);
+  const askedBefore = w.requests;
+  const refused = await w.opened.service.agreementSubmit({
+    operationId: seeded.id, token: seeded.token, agreementSignature: w.buyer.signHex(seeded.agreementMessage),
+  }).then(() => w.ops.get(w.purchase.read().accountId, seeded.id).state.protocol.attempts.at(-1).reason, ({ code }) => code);
+  if (w.requests > askedBefore) return 'nothing';
+  return { 'agreement-anchor: wallet anchor: wallet-fenced: another unresolved wallet handoff owns the nonce lane': 'create', unresolved_payment: 'payment' }[refused] ?? refused;
+}
+
+for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]) test(`a ${name} leaves a saved request that is not the claimed one to the client`, async t => {
+  const { w, answer } = await mismatched(t, step);
+  const pending = readsClaimedCreate(w.opened.protocol);
+  assert.deepEqual([w.purchase.status(), w.requests, w.sent()], [pending ? 'agreement_pending' : 'agreement_rejected', 1, [0, 0]]);
+  if (pending) {
+    assert.equal(w.attempt(), 'agreement-anchor: authorization-required');
+    assert.deepEqual([answer.http, answer.error ?? answer.status], step === sign ? [409, 'intent_refused'] : [200, 'agreement_pending']);
+    if (step === sign) assert.equal(answer.message, 'The Agreement outcome is unknown. Use “Re-check DACS steps” to check the saved purchase. Do not sign again.');
+    assert.equal((await w.fetchRequest()).error, 'claim_conflict');
+    assert.equal(await nextPurchase(w), 'create');
+
+    const { w: cancelling } = await mismatched(t, step);
+    const cancelled = await cancelling.post('decline', { page: 'agreement' });
+    assert.deepEqual([cancelled.http, cancelled.status, cancelled.ended?.state, cancelled.walletRelease],
+      [200, 'cancelled', 'ended', { state: 'free', purchaseId: cancelling.purchase.id }]);
+    assert.deepEqual([cancelling.purchase.status(), cancelling.purchase.history('cancelled').length, cancelling.ended, cancelling.sent()],
+      ['cancelled', 1, ['agreement'], [0, 0]]);
+    const cancelledRecord = onRecord(cancelling);
+    const secondCancel = await cancelling.post('decline', { page: 'agreement' });
+    assert.deepEqual([secondCancel.http, secondCancel.status, onRecord(cancelling)], [200, 'cancelled', cancelledRecord]);
+    assert.equal(cancelling.second.read().terms.listing.listingId, cancelling.purchase.read().terms.listing.listingId);
+    assert.deepEqual([await nextPurchase(cancelling), cancelling.requests], ['nothing', 2]);
+
+    const { w: expiring } = await mismatched(t, step);
+    const over = Date.parse(expiring.purchase.read().expiresAt), later = new Date(over + 3600_000).toISOString();
+    run(expiring, 'UPDATE operations SET handoff_expires_at = ? WHERE id = ?', later, expiring.purchase.id);
+    expiring.clock.at = over;
+    const expired = await expiring.post('view');
+    assert.deepEqual([expired.http, expired.status, expired.ended?.state, expired.walletRelease],
+      [200, 'expired', 'ended', { state: 'free', purchaseId: expiring.purchase.id }]);
+    assert.deepEqual([expiring.purchase.status(), expiring.purchase.history('expired').length, expiring.ended, expiring.sent()],
+      ['expired', 1, ['expired'], [0, 0]]);
+    const expiredRecord = onRecord(expiring);
+    const secondView = await expiring.post('view');
+    assert.deepEqual([secondView.http, secondView.status, onRecord(expiring)], [200, 'expired', expiredRecord]);
+    assert.deepEqual([await startFreshPurchase(expiring, '3'.repeat(26)), expiring.requests], ['nothing', 2]);
+
+    const { w: fetched } = await mismatched(t, step);
+    run(fetched, "UPDATE agreement_create_deliveries SET state = 'claimed' WHERE operation_id = ?", fetched.purchase.id);
+    const keptCancel = await fetched.post('decline', { page: 'agreement' });
+    assert.deepEqual([keptCancel.http, keptCancel.status, keptCancel.walletRelease, fetched.ended, fetched.sent()],
+      [200, 'agreement_pending', undefined, [], [0, 0]]);
+    const fetchedOver = Date.parse(fetched.purchase.read().expiresAt), fetchedLater = new Date(fetchedOver + 3600_000).toISOString();
+    run(fetched, 'UPDATE operations SET handoff_expires_at = ? WHERE id = ?', fetchedLater, fetched.purchase.id);
+    fetched.clock.at = fetchedOver;
+    const keptView = await fetched.post('view');
+    assert.deepEqual([keptView.http, keptView.status, keptView.evidence?.outcomeUnknown, keptView.walletRelease, fetched.purchase.status(), fetched.ended, fetched.sent()],
+      [200, 'agreement_pending', true, undefined, 'expired', [], [0, 0]]);
+    assert.equal(await startFreshPurchase(fetched, '4'.repeat(26)), 'create');
+  }
+});
+
+test('the claim checks the saved terms again after its challenge', async t => {
+  const w = await waiting(t);
+  const challenge = await w.post('agreement-create/challenge', { start: w.record().id });
+  assert.equal(challenge.http, 200);
+  run(w, 'UPDATE agreement_create_deliveries SET terms_hash = ? WHERE operation_id = ?', '0'.repeat(64), w.purchase.id);
+  const answer = await w.post('agreement-create/claim', { challengeId: challenge.challengeId,
+    signature: w.buyer.signHex(challenge.message), feeCeilingOs: challenge.delivery.feeCeilingOs });
+  assert.deepEqual([answer.http, answer.error, answer.request, w.saved()[0].state, w.sent()], [409, 'claim_conflict', undefined, 'issued', [0, 0]]);
 });
 
 test('a sign step and a re-check asked many times sign, save and send nothing', async t => {
@@ -145,7 +226,26 @@ test('a seller-side suspension keeps its own answers', async t => {
 test('a sign step during a seller-side suspension is left to the client', async t => {
   const w = await waiting(t);
   patch(w, { sellerSuspension: SUSPENSION });
-  assert.deepEqual([(await sign(w)).error, asked(w)], ['intent_refused', [2, 0]]);
+  const before = [w.agreements.length, w.sellerRequests.length, w.saved().length, w.requests, w.sent()];
+  const answer = await sign(w), pending = readsClaimedCreate(w.opened.protocol);
+  const after = [w.agreements.length, w.sellerRequests.length, w.saved().length, w.requests, w.sent()];
+  assert.deepEqual([before, after], [[1, 4, 1, 1, [0, 0]], [1, 6, 1, 1, [0, 0]]]);
+  assert.deepEqual([answer.http, answer.error, asked(w)], [409, pending ? 'seller_suspended' : 'intent_refused', [2, 0]]);
+  if (pending) {
+    assert.equal(answer.message, 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there. Do not sign again.');
+    assert.deepEqual([w.purchase.status(), w.requests, w.sent()], ['agreement_pending', 1, [0, 0]]);
+    assert.equal((await w.fetchRequest()).error, 'seller_suspended');
+    assert.equal(await nextPurchase(w), 'create');
+  }
+});
+
+test('a seller-side suspension saved before signing is refused before the wallet is asked', async t => {
+  const w = await installedStart(t);
+  patch(w, { sellerSuspension: SUSPENSION });
+  const before = [w.agreements.length, w.sellerRequests.length, w.saved().length, w.requests, w.sent()];
+  await assert.rejects(w.clickStart(), { code: 'seller_suspended' });
+  assert.deepEqual([w.agreements.length, w.sellerRequests.length, w.saved().length, w.requests, w.sent()], before);
+  assert.deepEqual(before, [0, 0, 0, 0, [0, 0]]);
 });
 
 test('a signed Agreement with no saved request is left to the client', async t => {

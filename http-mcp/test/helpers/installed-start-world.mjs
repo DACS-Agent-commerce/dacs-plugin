@@ -105,7 +105,7 @@ export async function installedStart(t, { askWaitMs } = {}) {
     endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
-  const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts,
+  const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts, endPurchase,
     config: { publicOrigin: PUBLIC_ORIGIN, intentApproval: 'on', portalAutoAdvance: 'off' }, timeline: { record() {} },
     shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, accountId, operationId, status, now: clock.now }) })));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

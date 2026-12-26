@@ -43,7 +43,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const at = new Date(clock.now()).toISOString(), expiresAt = new Date(clock.now() + HOUR).toISOString();
   db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
   db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(address, accountId, at, 'linked-' + address);
-  const terms = { buyer: { accountId, wallet: address }, network, protocol: { jobId } };
+  const terms = { approvalExpiresAt: expiresAt, buyer: { accountId, wallet: address }, network, protocol: { jobId } };
   const { operation, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId,
     request: { jobId }, status: 'agreement_pending', terms, termsHash: 'terms', expiresAt, state: { protocol: { stage: 'agreement-signing' } } });
   const { id } = operation;
@@ -161,7 +161,8 @@ export function seedPlannedAgreement({ db, ops, clock }, held, { wallet, jobId, 
   assert.equal(signatures.length, 2);
   const plan = createFixedPriceAgreementSigningPlan(draft), agreementMessage = Buffer.from(fixedPriceAgreementSignedBytes(plan)).toString();
   const { listingRef: listingPin } = draft, listing = { seller: { publicEndpoint: UNREACHABLE_SELLER } };
-  const terms = { buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.primaryClaim, payee: seller.address }, network: held.transport.pins.network,
+  const approvalExpiresAt = new Date(expiresAt).toISOString();
+  const terms = { approvalExpiresAt, buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.primaryClaim, payee: seller.address }, network: held.transport.pins.network,
     protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(UNREACHABLE_SELLER).origin,
       sellerTransport: sellerTransport.declaration, transportBinding: held.transport.transportBinding } };
   const protocol = { stage: 'agreement-signing', listing, buyerBundle: fixtureIdentityBundle(wallet, now),
@@ -169,7 +170,7 @@ export function seedPlannedAgreement({ db, ops, clock }, held, { wallet, jobId, 
     sessionCommandCapability: { token: 'TEST-capability', scope: {}, generation: 1, expiresAt }, sessionDelegation: { payload: { expiresAt }, signature: 'TEST-delegation' },
     sessionBegin: { scope: { jobId, buyer: wallet.claim, seller: seller.primaryClaim, listingPin, contextScopeHash: 'c'.repeat(64), agreementHash: null, expiresAt } } };
   const { operation: { id } } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending',
-    terms, termsHash: 'terms', expiresAt: new Date(expiresAt).toISOString(), state: { protocol } });
+    terms, termsHash: 'terms', expiresAt: approvalExpiresAt, state: { protocol } });
   protocol.sessionBegin.approvalSnapshot = { purchaseId: id, buyer: wallet.claim, bindingDigest: digest(held.admission.binding), signedRev: digest(protocol.sessionDelegation),
     originalDeadline: expiresAt, currentDeadline: expiresAt, expiresAt, approved: null };
   db.prepare('UPDATE operations SET handoff_expires_at = expires_at, job_id = ?, state = ? WHERE id = ?').run(jobId, JSON.stringify({ protocol }), id);

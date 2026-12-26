@@ -44,6 +44,7 @@ export const nodeRead = { method: 'nodeCall', params: [{ message: 'getNetworkInf
 
 /** Answers the reads the installed wallet bridge makes before it hands a CREATE to the wallet: identity, name search and nonce. */
 export function bridgeReads(_url, call) {
+  if (call.message === 'getNetworkInfo') return { result: 200, response: { forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } } };
   if (call.message === 'getBlockByNumber') return { result: 200, response: {
     number: call.data.blockNumber, status: 'confirmed', hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, content: {} } };
   if (call.message === 'searchStoragePrograms') return { result: 200, response: [] };
@@ -60,7 +61,8 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
   db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(wallet, accountId, at, linkId);
   db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, terms, terms_hash, handoff_token_hash, handoff_expires_at, expires_at, created_at, updated_at)
     VALUES (?, ?, 'purchase', ?, 'request', 'payment_handoff', ?, 'terms', ?, ?, ?, ?, ?)`)
-    .run(operationId, accountId, operationId, JSON.stringify({ buyer: { accountId, wallet } }), createHash('sha256').update(operationId).digest('hex'), until, until, at, at);
+    .run(operationId, accountId, operationId, JSON.stringify({ approvalExpiresAt: until, buyer: { accountId, wallet } }), createHash('sha256').update(operationId).digest('hex'), until, until, at, at);
+  return until;
 }
 
 // Tells `hear` each row once the journal has saved it, also each record it adds to a payment's dispatch history.

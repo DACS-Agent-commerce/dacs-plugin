@@ -155,10 +155,6 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   async function save(jobId) {
     const seeded = await seedDelegatedPurchase(opened.world, held, seller, { wallet: buyer, jobId, accountId,
       protocolTerms: payable.terms, ...serviceParts(opened.world, held, SELLER_ENDPOINT) });
-    if (savedApproval) {
-      const { terms, expiresAt } = seeded.read();
-      opened.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify({ ...terms, approvalExpiresAt: expiresAt }), seeded.id);
-    }
     const { id, token } = seeded, owned = { accountId, operationId: id }, handoff = { operationId: id, token }, read = () => opened.ops.get(accountId, id);
     return { id, token, jobId, read, status: () => read().status,
       history: type => opened.ops.history(id).filter(event => event.type === type).map(event => event.data),
