@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
+import { agreementRequestHash } from '@kynesyslabs/dacs-client';
+import { createAgreementCreateDelivery } from '../src/portal/agreement-create-delivery.mjs';
+import { createFetchedRequestCheck } from '../src/sdk/fetched-request.mjs';
+import { createRecoveryReaders, createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
+import { endAgreement, endRetired, releaseUnsentAgreement, shownPurchase, walletHolder } from '../src/sdk/unsent-agreement.mjs';
+import { createSignedLaneReader, hasPayGrant } from '../src/wallet/signed-relay-admission.mjs';
+import { deliveryWorld } from './helpers/create-delivery-world.mjs';
+import { NETWORK_INFO, signedTransfer } from './helpers/spent-request.mjs';
+
+const operationId = 'purchase', accountId = 'acct-relay', args = { accountId, operationId };
+const network = 'testnet', chainIdentity = 'a'.repeat(64), nonce = 3, nativeAddress = '0x' + '4'.repeat(64);
+const jobId = 'job-purchase', logicalAddress = 'agreement', artifact = { artifactType: 'Agreement', jobId };
+const agreementHash = contentHash(artifact), envelopeHash = sha256Hex(canonicalize(artifact)), planId = sha256Hex('plan');
+const intent = 'protocol_wallet_anchor_intent', claimed = 'protocol_wallet_anchor_claimed';
+
+function world(t, { path, previous, accepts = false } = {}) {
+  const w = deliveryWorld({ path, seed: !previous, wallet: previous?.wallet, clock: previous?.clock });
+  t.after(w.close);
+  const { db, ops, clock, wallet: signer } = w, { address: wallet, claim: writer } = signer;
+  if (!previous) clock.at = Date.now();
+  const now = clock.now, signedLane = createSignedLaneReader({ db, now });
+  const input = { jobId, logicalAddress, artifact, artifactKind: 'Agreement', writer, receiptContentHash: agreementHash };
+  const payload = { content: { from: wallet, to: nativeAddress, nonce, network, chainIdentity, data: ['storage', artifact] } };
+  const plan = { ...input, owner: wallet, hash: agreementHash, envelopeHash, planId, nativeAddress, nonce, payload,
+    stage: 'handoff-issued', authorizationProfile: 'embedded-storage-anchor-create' };
+  const request = { ...w.request, transaction: payload, contentHash: agreementHash, envelopeHash };
+  const requestHash = agreementRequestHash(request), claim = { planId, requestHash, nativeAddress, nonce, logicalAddress, agreementHash };
+  if (!previous) {
+    const terms = { ...w.load().terms, domain: { network, chainIdentity } };
+    const protocol = { ...w.load().state.protocol, walletAnchorClaimed: true, walletAnchor: input,
+      planned: { plan: { agreementHash }, anchorAddress: logicalAddress } };
+    const deadline = new Date(now() + 3_600_000).toISOString();
+    db.prepare('UPDATE operations SET terms=?,terms_hash=?,state=?,expires_at=?,handoff_expires_at=?')
+      .run(canonicalize(terms), contentHash(terms), canonicalize({ protocol }), deadline, deadline);
+    ops.record(operationId, intent, { logicalAddress, agreementHash });
+    ops.record(operationId, claimed, claim);
+    createRecoveryRows({ db, now }).create({ ...args, wallet, accounts: { ...w.accounts, walletLinkGeneration: () => 'linked' },
+      currentBindingDigest: () => sha256Hex('binding') });
+  }
+  const journal = { async get(key) { assert.equal(key, 'sr2/adapter/' + planId); return plan; },
+    async entries() { return [['sr2/adapter/' + planId, plan]]; } };
+  const reads = [], releases = [], node = { status: 'found', tx: signedTransfer(signer, nonce), pins: { network, chainIdentity } };
+  const source = { pins: node.pins, close() {}, chainReader: () => ({
+    async findTransferAtNonce(address, number) {
+      assert.deepEqual([address, number], [wallet, nonce]);
+      reads.push('lookup');
+      return { status: node.status, hash: node.tx.hash };
+    },
+  }), async readRpc(_, { params: [{ message }] }) {
+    reads.push(message);
+    node.before?.(message);
+    const answers = {
+      getTransactionStatus: { state: 'included', blockNumber: 15, checkedThroughBlock: 20, resultCommittedInBlock: 16 },
+      getTxByHash: { ...node.tx, status: node.tx.status ?? 'confirmed', blockNumber: 15 }, getNetworkInfo: NETWORK_INFO,
+      getStorageProof: { asOfBlock: 20, proofs: [{ storageAddress: nativeAddress, record: null }] },
+    };
+    return { result: 200, response: answers[message] };
+  } };
+  const gates = { ...w.gates, readRequestProof: id => fetched.readRequestProof(id),
+    endRetired: data => endRetired({ ...data, ops, signedLane, now }),
+    endPurchase: async data => ({ ended: end(data), walletRelease: await release() }) };
+  const delivery = createAgreementCreateDelivery({ db, starts: w.starts, now, signedLane, gates });
+  const fetched = createFetchedRequestCheck({ delivery, journalOf: () => journal, now, stopped: gates.stopped, openSource: async () => source });
+  const buyer = { ...args, wallet, ops, delivery, now, signedLane };
+  const end = data => endAgreement({ ...buyer, db, why: 'agreement', ...data });
+  const release = () => releaseUnsentAgreement({ ...buyer, end, pathHeld: gates.pathHeld, stopped: gates.stopped,
+    act: async (method, given) => {
+      assert.equal(method, 'retireUnsentAgreementPlan');
+      assert.deepEqual(given, args);
+      assert.deepEqual(delivery.releaseRecord(args), { operationId, complete: true, delivery: { state: 'retired', requestHash } });
+      releases.push(operationId);
+      if (!accepts) throw Object.assign(Error('held'), { code: 'agreement_delivery_unproven' });
+      const { protocol } = w.load().state, { status } = w.load();
+      ops.transition(operationId, status, status, { state: { protocol: { ...protocol, walletAnchor: null } },
+        event: 'protocol_wallet_anchor_not_issued', data: { logicalAddress, agreementHash, reason: 'request-not-fetched' } });
+      return { retired: true };
+    } });
+  const check = () => delivery.askClient({ operationId, journal, ask: async () => node.observe?.(), readBack: w.load });
+  const restart = () => createRecoveryReaders({ db, accounts: w.accounts, releaseRecord: delivery.releaseRecord, signedLane,
+    hasPayGrant: id => hasPayGrant(db, id) }).readRestartProof(operationId);
+  const held = () => {
+    assert.equal(signedLane({ operationId, kind: 'create' }), 'unknown');
+    assert.equal(delivery.releaseRecord(args).complete, false);
+    assert.equal(delivery.forOperation(operationId), null);
+    assert.equal(walletHolder(buyer), operationId);
+    assert.equal(restart().requestFetched, null);
+    assert.equal(shownPurchase({ ...buyer, status: w.load().status }).outcomeUnknown, true);
+    assert.equal(end().state, 'record-unreadable');
+    assert.equal(releases.length, 0);
+  };
+  return { ...w, buyer, delivery, node, plan, request, requestHash, reads, restart, releases, check, held, release };
+}
+
+test('a saved claim reserves the purchase across a check, cancel, restart and expiry', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'claim-')), path = join(dir, 'store');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const first = world(t, { path });
+  first.node.status = 'absent';
+  await first.check();
+  first.held();
+  assert.equal(first.load().status, 'agreement_pending');
+  first.close();
+  const next = world(t, { path, previous: first });
+  next.held();
+  await next.send(next.request);
+  assert.equal(next.delivery.forOperation(operationId), null);
+  next.clock.at += 4_000_000;
+  next.node.status = 'absent';
+  await next.check();
+  next.held();
+  assert.equal((await next.release()).state, 'record-unreadable');
+  assert.equal(next.load().status, 'agreement_pending');
+  await next.send(next.request);
+  assert.equal(next.delivery.forOperation(operationId), null);
+  next.db.prepare("UPDATE operations SET status='cancelled'").run();
+  next.held();
+});
+
+test('one included transaction and an empty order address retire the claim once across concurrent checks', async t => {
+  const w = world(t, { accepts: true });
+  await Promise.all([w.check(), w.check()]);
+  assert.deepEqual(w.reads, ['lookup', 'getTransactionStatus', 'getTxByHash', 'getNetworkInfo', 'getStorageProof']);
+  assert.equal(w.load().status, 'cancelled');
+  assert.equal(w.delivery.releaseRecord(args).delivery.state, 'retired');
+  assert.equal(w.restart().requestFetched, null);
+  assert.equal(walletHolder(w.buyer), null);
+  await Promise.all([w.release(), w.release()]);
+  assert.deepEqual(w.releases, [operationId]);
+  assert.equal(w.ops.history(operationId).filter(e => e.type === 'cancelled').length, 1);
+});
+
+test('a client requiring an issued request keeps the wallet after the host saves the proof', async t => {
+  const w = world(t);
+  await w.check();
+  assert.equal(w.delivery.releaseRecord(args).delivery?.state, 'retired');
+  assert.equal(w.releases.length, 1);
+  assert.equal(walletHolder(w.buyer), operationId);
+  assert.equal((await w.release()).state, 'record-unreadable');
+  assert.equal(w.delivery.forOperation(operationId), null);
+});
+
+test('waiting, silent, incomplete, unused, other chain and matching order reads keep the claim', async t => {
+  for (const change of [
+    w => { w.node.tx.status = 'pending'; },
+    w => { w.node.before = () => { throw Error('offline'); }; },
+    w => { w.node.before = message => { if (message === 'getStorageProof') w.ops.record(operationId, claimed, {}); }; },
+    w => { w.node.status = 'incomplete'; }, w => { w.node.status = 'absent'; },
+    w => { w.node.pins.chainIdentity = 'b'.repeat(64); },
+    w => { w.node.tx = signedTransfer(w.wallet, nonce, { content: { to: nativeAddress } }); },
+    w => { w.node.tx = signedTransfer(w.wallet, nonce, { content: { data: w.plan.payload.content.data } }); },
+    w => { w.plan.payload.content.nonce++; },
+    w => { w.node.before = message => { if (message === 'getStorageProof') w.gateState.stopped = true; }; },
+  ]) {
+    const w = world(t);
+    change(w);
+    await w.check();
+    w.held();
+  }
+});
+
+test('a recorded order continues through client readback without retiring the claim by number', async t => {
+  const w = world(t);
+  w.node.tx = signedTransfer(w.wallet, nonce, { content: w.plan.payload.content });
+  w.node.observe = () => {
+    const { protocol } = w.load().state;
+    w.ops.transition(operationId, 'agreement_pending', 'awaiting_approval', { state: { protocol: { ...protocol, agreement: artifact } } });
+  };
+  await w.check();
+  assert.equal(w.load().status, 'awaiting_approval');
+  assert.equal(walletHolder(w.buyer), null);
+  assert.equal(w.releases.length, 0);
+  assert.equal(w.delivery.forOperation(operationId), null);
+});

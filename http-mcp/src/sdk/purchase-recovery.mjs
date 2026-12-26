@@ -243,6 +243,7 @@ export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane,
     const record = releaseRecord({ accountId: row.account_id, operationId });
     if (record?.complete !== true) return null;
     if (record.delivery === null || record.delivery?.state === 'issued') return false;
+    if (record.delivery?.state === 'retired' && !delivery.get(operationId)) return null;
     return ['claimed', 'retired'].includes(record.delivery?.state) ? true : null;
   }
   function paymentHandedOut(operationId, { status }) {

@@ -137,16 +137,56 @@ function checkPayment(db, operation, terms, wallet, events, grant, close) {
   return { approved: row.payload_hash, content, copy };
 }
 
+/** Whether the saved proof names an included transaction and a subsequent empty address read for this CREATE. */
+export function spentProofMatches(proofs, { nonce, to }) {
+  const transaction = proofs?.nonce?.transaction, absence = proofs?.absence;
+  return proofs?.nonce?.planned === nonce && text(to) && absence?.storageAddress === to && hash(transaction?.hash)
+    && [transaction.blockNumber, absence.blockNumber].every(block => Number.isSafeInteger(block) && block >= 0)
+    && absence.blockNumber >= transaction.blockNumber;
+}
+
+function missingClaim(operation, terms, protocol, events, saved, claim, stages) {
+  const wallet = terms.buyer.wallet, writer = 'did:demos:agent:' + wallet.slice(2);
+  const { planId, requestHash, logicalAddress, agreementHash, nonce, nativeAddress } = claim.data;
+  const anchor = events.findLast(event => ['protocol_wallet_anchor_intent', 'protocol_wallet_anchor_not_issued'].includes(event.type));
+  const intent = protocol.walletAnchor, chainIdentity = terms.domain?.chainIdentity;
+  need(saved?.account_id === operation.account_id && saved.wallet === wallet && text(saved.delivery_id)
+    && contentHash(terms) === operation.terms_hash && terms.domain?.network === terms.network && hash(chainIdentity)
+    && text(operation.job_id) && terms.protocol?.jobId === operation.job_id && hash(planId) && hash(requestHash)
+    && text(logicalAddress) && hash(agreementHash) && Number.isSafeInteger(nonce) && nonce > 0 && text(nativeAddress)
+    && protocol.planned?.plan?.agreementHash === agreementHash && protocol.planned.anchorAddress === logicalAddress
+    && anchor?.data.logicalAddress === logicalAddress && anchor.data.agreementHash === agreementHash
+    && !events.some(e => ['protocol_wallet_anchor_read_back', 'payment_handout_marked', 'payment_handoff'].includes(e.type)));
+  const released = intent === null && anchor.type === 'protocol_wallet_anchor_not_issued' && anchor.seq > claim.seq;
+  need(released || (anchor.type === 'protocol_wallet_anchor_intent' && anchor.seq < claim.seq
+    && intent?.writer === writer && intent.logicalAddress === logicalAddress && intent.receiptContentHash === agreementHash
+    && intent.jobId === operation.job_id && contentHash(intent.artifact) === agreementHash));
+  const binding = { operationId: operation.id, termsHash: operation.terms_hash, planId, requestHash, nonce, nativeAddress,
+    logicalAddress, agreementHash, wallet, network: terms.network, chainIdentity, jobId: operation.job_id, deliveryId: saved.delivery_id };
+  if (!stages.length) {
+    need(!released);
+    return { lane: 'unknown', cause: 'record_unreadable', missingClaim: binding };
+  }
+  const body = parse(stages[0].body);
+  need(stages.length === 1 && stages[0].kind === 'retirement' && body.state === 'retired' && body.hash === null
+    && body.claim === sha256Hex(canonicalize(binding)) && spentProofMatches(body.proofs, { nonce, to: nativeAddress })
+    && ['cancelled', 'expired', 'agreement_rejected'].includes(operation.status));
+  return { retiredClaim: requestHash };
+}
+
 function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
   const { id } = operation;
   const delivery = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id=?').get(id);
-  const saved = db.prepare('SELECT delivery_id FROM purchase_session_recovery WHERE operation_id=?').get(id);
+  const saved = db.prepare('SELECT delivery_id,account_id,wallet FROM purchase_session_recovery WHERE operation_id=?').get(id);
   const claims = events.filter(event => event.type === 'protocol_wallet_anchor_claimed');
   need(object(protocol) && (protocol.walletAnchorClaimed === undefined || protocol.walletAnchorClaimed === true));
   const deliveryId = delivery?.delivery_id ?? saved?.delivery_id ?? id;
   const stages = db.prepare('SELECT seq,kind,body FROM agreement_create_events WHERE delivery_id=? ORDER BY seq').all(deliveryId);
   need(stages.every(({ seq, body }, index) => seq === index + 1 && object(parse(body))), 'history_broken');
   if (!delivery) {
+    if (protocol.walletAnchorClaimed && claims.length === 1 && !protocol.walletAnchorReceipt && !protocol.agreement && !grant) {
+      return missingClaim(operation, terms, protocol, events, saved, claims[0], stages);
+    }
     need(!protocol.walletAnchorClaimed && !claims.length && !protocol.walletAnchorReceipt && !protocol.agreement && !grant && !stages.length);
     return { delivery: null };
   }

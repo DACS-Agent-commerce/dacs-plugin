@@ -89,7 +89,8 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
     }
   }
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) {
-    if (status === 'agreement_pending' && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
+    if ((status === 'agreement_pending' || (ENDED.has(status) && protocol?.walletAnchorClaimed && !protocol.walletAnchorReceipt))
+      && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
       return { status, outcomeUnknown: true };
     }
     return { status };
@@ -131,12 +132,13 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
  * Ends an open purchase whose fetched request is proven spent, inside the caller's own write transaction. Returns whether the purchase
  * is over unpaid; one with an Agreement, a payment lane or any other status stays as it is.
  */
-export function endRetired({ ops, signedLane, accountId, operationId, now }) {
+export function endRetired({ ops, signedLane, accountId, operationId, now, missingClaim = false }) {
   const operation = ops.get(accountId, operationId);
   if (!operation || isAnchored(operation) || payLaneState(signedLane, operationId) !== 'unsigned') return false;
   if (operation.status === 'agreement_pending') {
     ops.transition(operationId, 'agreement_pending', elapsed(operation, now) ? 'expired' : 'cancelled',
-      { data: { reason: 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address' } });
+      { data: { reason: missingClaim ? 'another transaction of this wallet used the account number of the claimed request and its Agreement address is empty'
+        : 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address' } });
     return true;
   }
   return ENDED.has(operation.status);
@@ -155,10 +157,11 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
   let unread = null, purchaseId = null;
   const tell = state => Object.freeze({ state: state === 'may-have-been-sent' && !canBeProven(delivery, purchaseId) ? 'stays-locked' : state, purchaseId });
   try {
-    for (const { operation } of plannedPurchases({ ops, accountId, wallet })) {
+    for (const { operation, event } of plannedPurchases({ ops, accountId, wallet })) {
       if (isAnchored(operation)) return unread;
       const args = { accountId, operationId: operation.id };
       let ended = ENDED.has(operation.status), fetched = fetchState(delivery, args);
+      if (fetched === 'retired' && !anchorStands(event) && operation.state.protocol?.walletAnchor === null) continue;
       if (payLaneState(signedLane, operation.id) !== 'unsigned') fetched = 'unreadable';
       if (fetched === 'fetched' && await retireFetched(operation.id)) [ended, fetched] = [true, fetchState(delivery, args)];
       if (!ended && !elapsed(operation, now)) continue;
@@ -178,7 +181,7 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
         return answer.state === 'free' && unread ? unread : answer;
       } catch (error) {
         // A client that does not know `retired` takes the record of a spent request for an unproven one.
-        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
+        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && delivery.forOperation?.(operation.id) && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
       }
     }
     return unread;

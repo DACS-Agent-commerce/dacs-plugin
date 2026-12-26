@@ -11,7 +11,7 @@ import { canonicalWithPreserved, createLaneView, walletLane } from './agreement-
 import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
-import { relayRecord } from '../wallet/relay-record.mjs';
+import { relayRecord, spentProofMatches } from '../wallet/relay-record.mjs';
 import { transaction } from '../store/database.mjs';
 
 /** Maximum recovery passes retained for one delivery. */
@@ -118,9 +118,7 @@ export function retainedRetirementBinding(row) {
 // there on at which the request's address was read as empty.
 function provesSpent(proofs, row) {
   try {
-    const { nonce: { planned, transaction }, absence } = proofs, { content } = JSON.parse(Buffer.from(row.request_bytes).toString('utf8')).transaction;
-    return planned === content.nonce && typeof content.to === 'string' && absence.storageAddress === content.to && validHash(transaction.hash)
-      && [transaction.blockNumber, absence.blockNumber].every(block => Number.isSafeInteger(block) && block >= 0) && absence.blockNumber >= transaction.blockNumber;
+    return spentProofMatches(proofs, JSON.parse(Buffer.from(row.request_bytes).toString('utf8')).transaction.content);
   } catch { return false; }
 }
 
@@ -133,7 +131,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   const stored = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
   const signedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND wallet = ?
     AND lane_stage = 'signed' AND confirmed_hash = ?`);
-  let claimingId = null;
+  let claimingId = null, checkingClaim = null;
   const createRecord = id => relayRecord(db, id, 'create', { at: now() });
   const purchase = db.prepare("SELECT * FROM operations WHERE id = ? AND kind = 'purchase'");
   const byJob = db.prepare("SELECT id FROM operations WHERE job_id = ? AND kind = 'purchase'");
@@ -222,6 +220,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
    * and a record that cannot be read each answer null, and so does a request that is retired.
    */
   function unsignedRequest(operationId) {
+    if (checkingClaim?.operationId === operationId) return checkingClaim;
     try {
       const row = stored.get(operationId), operation = purchase.get(operationId), retained = row ? events(row.delivery_id) : [];
       if (row?.state !== 'claimed' || gate() || gates.recoveryHeld?.(operationId) || !releaseRecord({ accountId: operation.account_id, operationId }).complete
@@ -286,7 +285,16 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         || value.network !== terms.network || closed(operation) || !(Date.parse(operation.handoff_expires_at) > now())) return refused('delivery_unbound');
       if (isWithdrawn(operation)) return refused(APPROVAL_WITHDRAWN);
       if (stored.get(operation.id)) return refused('outcome_unknown');
-      if (JSON.parse(operation.state).protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
+      const { protocol } = JSON.parse(operation.state);
+      if (protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
+      // A claim can supply bytes only to the same call that began before the client saved it.
+      if (protocol.walletAnchorClaimed || createClaims.get(operation.id)) {
+        const call = [...asking].find(entry => entry.operationId === operation.id && entry.firstRequest);
+        const claims = createClaims.all(operation.id);
+        if (!call || !protocol.walletAnchorClaimed || claims.length !== 1
+          || JSON.parse(claims[0].data).requestHash !== agreementRequestHash(value)) return refused('outcome_unknown');
+        call.firstRequest = false;
+      }
       const deliveryId = gates.deliveryIdFor ? gates.deliveryIdFor(operation.id) : random(16).toString('base64url');
       insert.run(deliveryId, operation.id, operation.account_id, terms.buyer.wallet, operation.terms_hash,
         value.kind, bytes, agreementRequestHash(value), feeCeilingOs, new Date(now()).toISOString());
@@ -358,6 +366,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function deliveryProof({ accountId, operationId }) {
     const record = createRecord(operationId), row = record.delivery;
     if (record.lane === 'unknown' || record.accountId !== accountId) return { operationId, complete: false, delivery: null };
+    if (record.retiredClaim) return { operationId, complete: true, delivery: { state: 'retired', requestHash: record.retiredClaim } };
     const delivery = row && { state: isSpent(row) ? 'retired' : row.state, requestHash: row.request_hash };
     return { operationId, complete: true, delivery };
   }
@@ -415,6 +424,39 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     if (!gates.endPurchase || !unsignedRequest(operationId)) return false;
     try { return (await gates.endPurchase({ accountId: purchase.get(operationId).account_id, operationId, why: 'fetched' })).ended.state === 'ended'; } catch { return false; }
   }
+  // The client's issued plan supplies the exact request for the ordinary chain comparison. It is never offered for a fetch.
+  async function checkClaim(binding, journal) {
+    const { operationId, wallet, network, chainIdentity, planId, requestHash, logicalAddress, agreementHash, jobId, nonce, nativeAddress } = binding;
+    const current = () => !gate() && !gates.recoveryHeld?.(operationId)
+      && signedLane({ operationId, kind: 'pay' }) === 'unsigned'
+      && canonicalize(createRecord(operationId).missingClaim ?? null) === canonicalize(binding);
+    try {
+      if (!current() || !gates.readRequestProof) return false;
+      const plan = await journal.get('sr2/adapter/' + planId);
+      const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network, owner: plan.writer,
+        artifactKind: 'Agreement', jobId, logicalAddress, contentHash: agreementHash, envelopeHash: plan.envelopeHash, transaction: plan.payload };
+      const { content } = request.transaction;
+      if (plan.stage !== 'handoff-issued' || plan.authorizationProfile !== 'embedded-storage-anchor-create' || 'authorizedTransaction' in plan
+        || plan.planId !== planId || plan.owner !== wallet || plan.writer !== 'did:demos:agent:' + wallet.slice(2)
+        || plan.logicalAddress !== logicalAddress || plan.hash !== agreementHash || plan.nonce !== nonce || plan.nativeAddress !== nativeAddress
+        || content.from !== wallet || content.nonce !== nonce || content.to !== nativeAddress || content.chainIdentity !== chainIdentity
+        || content.network !== network || agreementRequestHash(request) !== requestHash || !current()) return false;
+      // readRequestProof takes its input synchronously, before opening the source. Keep no candidate across the await.
+      let reading;
+      checkingClaim = { operationId, request, wallet };
+      try { reading = gates.readRequestProof(operationId); } finally { checkingClaim = null; }
+      const proofs = await reading;
+      if (!spentProofMatches(proofs, content)) return false;
+      return transaction(db, () => {
+        if (!current()) return false;
+        const accountId = purchase.get(operationId).account_id;
+        if (gates.endRetired?.({ accountId, operationId, missingClaim: true }) !== true) return false;
+        append(binding.deliveryId, 'retirement', { state: 'retired', hash: null, claim: sha256Hex(canonicalize(binding)), proofs });
+        if (createRecord(operationId).retiredClaim !== requestHash) fail('evidence_conflict');
+        return true;
+      });
+    } catch { return false; }
+  }
   // Whether `earlier`, which never rejects, is over within the limit of a wait.
   const isOver = earlier => new Promise(resolve => {
     const timer = setTimeout(resolve, askWaitMs, false);
@@ -446,6 +488,20 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       call.startedAt = now();
       check();
       if (earlier) requireStillOpen(operationId);
+      if (!stored.get(operationId)) {
+        const operation = purchase.get(operationId), protocol = operation && JSON.parse(operation.state).protocol;
+        call.firstRequest = !protocol?.walletAnchorClaimed && !createClaims.get(operationId);
+        if (!call.firstRequest && !protocol?.agreement) {
+          const { missingClaim } = createRecord(operationId);
+          if (!missingClaim) return await readBack();
+          if (await checkClaim(missingClaim, journal)) {
+            await gates.endPurchase?.({ accountId: operation.account_id, operationId, why: 'fetched' });
+            return await readBack();
+          }
+          if (!createRecord(operationId).missingClaim || gate() || gates.recoveryHeld?.(operationId)) return await readBack();
+          // With its saved claim event the client observes the retained plan, including a recorded Agreement.
+        }
+      }
       if (await endWithdrawn(operationId) || await endFetched(operationId) || awaitsFetch(operationId) || await fetchedUnproven(operationId, journal)) return await readBack();
       check();
       return await ask();
