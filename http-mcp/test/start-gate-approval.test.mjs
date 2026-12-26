@@ -97,6 +97,24 @@ test('the Start stays in its approval window until its revision is ready', async
   assert.throws(() => w.gate.owned(w.fence), mismatch('superseded'));
 });
 
+test('a second Start in the same tab keeps its approval window when the first revision finishes', async (t) => {
+  const w = await fixture();
+  let second;
+  duringDigest(t, (count) => {
+    if (count === 1) second = w.gate.beginStart(w.wallet);
+  });
+  await assert.rejects(w.gate.open(w.intent, { start: w.fence }), mismatch('superseded'));
+  assert.equal(w.dialogs.length, 1);
+  w.gate.owned(second);
+  const consent = await w.gate.approve({ method: 'sign', address: w.wallet, message: 'unarmed' });
+  assert.equal(consent, false);
+  assert.equal(w.dialogs.length, 1);
+  await w.gate.open(w.intent, { start: second });
+  assert.equal(w.dialogs.length, 2);
+  assert.equal(w.gate.active, true);
+  w.gate.owned(second);
+});
+
 function proof(w, needsProof = true) {
   const { view, start } = w.input;
   const { seller, protocol, listing } = view.terms;
