@@ -31,7 +31,7 @@ failed".
 With `DACS_SELLER_IDENTITIES=on`, `prepare_purchase` keeps its `sellerIdentity`
 field and its quoted identity text, which comes before the report narration and
 the labelled report. With `DACS_IDENTITY_GITHUB_SIGNALS=on`, the listing tools
-name `ui://dacs/listings-v6.html` as usual. The purchase tools still name
+name `ui://dacs/listings-v7.html` as usual. The purchase tools still name
 `status-report-v2`.
 
 The view consumes the existing current `protocol.delivery` projection. For a complete report it shows

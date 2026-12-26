@@ -8,7 +8,7 @@ import express from 'express';
 import { auth } from '@modelcontextprotocol/client';
 import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
-import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
+import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, CURRENT_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
 import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
@@ -209,7 +209,7 @@ async function recoveryAnswer() {
 /** Inventory of the plugin's model and portal outputs. */
 export const SURFACES = [
   row('page:recovery-answer', 'page', words('kind answer code scope recheck'), recoveryAnswer),
-  ...[LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI]
+  ...[LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, CURRENT_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI]
     .map(uri => row('app:' + uri, 'app', [], world => world.resources[uri].readCallback(new URL(uri), {}))),
   ...Object.entries(tools).map(([name, paths]) => row('mcp:' + name, 'mcp',
     ['content[0]', ...words([...paths, ...(purchaseTools.includes(name) ? purchaseModel : [])].join(' '))], world => world.call(name))),
@@ -243,7 +243,7 @@ const middleware = [
 ];
 /** What each view writes, in the order of its script. */
 const statusWrites = words('no-data agent purchase account other');
-const appWrites = { [LISTINGS_RESOURCE_URI]: words('no-data results listing'), [SIGNALS_LISTINGS_RESOURCE_URI]: words('no-data results listing'), [STATUS_RESOURCE_URI]: statusWrites,
+const appWrites = { [CURRENT_LISTINGS_RESOURCE_URI]: words('no-data results listing'), [LISTINGS_RESOURCE_URI]: words('no-data results listing'), [SIGNALS_LISTINGS_RESOURCE_URI]: words('no-data results listing'), [STATUS_RESOURCE_URI]: statusWrites,
   [SHOWCASE_STATUS_RESOURCE_URI]: statusWrites, [REPORT_STATUS_RESOURCE_URI]: [...statusWrites, 'failed', 'report', 'unavailable'] };
 for (const item of SURFACES) if (item.kind === 'app') Object.assign(item, { branches: appWrites[item.id.slice(4)], unreachable: [] });
 

@@ -107,7 +107,7 @@ test('an added static mount and an added pathless middleware each fail the inven
 
 test('every App render branch and both operator formatters have rows', async () => {
   const { reached, observed } = await run(), views = SURFACES.filter(row => row.kind === 'app');
-  assert.equal(views.length, 5);
+  assert.equal(views.length, 6);
   for (const { id, branches } of views) for (const label of branches) assert.ok(reached.has(id + '#' + label), id + '#' + label);
   for (const name of ['formatOpsHealth', 'formatTimeline', 'formatTimelineSource']) assert.ok(observed.has('ops:' + name), name);
   assert.equal(edited('src/ops/health.mjs', 'export function formatOpsHealth', 'export function formatOther() {}\nexport function formatOpsHealth'), 'ops:formatOther');

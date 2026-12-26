@@ -50,8 +50,9 @@ test('on: checked fields and labels survive search schema, text, App, prepare_pu
     const {Client,StreamableHTTPClientTransport}=await import('@modelcontextprotocol/client');const client=new Client({name:'github-schemas',version:'1'});
     await client.connect(new StreamableHTTPClientTransport(new URL(h.mcpUrl)));
     try { const tools=Object.fromEntries((await client.listTools()).tools.map(t=>[t.name,t]));
-      for(const name of ['search_agents','get_listing'])assert.equal(tools[name]._meta.ui.resourceUri,'ui://dacs/listings-v6.html');
+      for(const name of ['search_agents','get_listing'])assert.equal(tools[name]._meta.ui.resourceUri,'ui://dacs/listings-v7.html');
       const resources=await client.listResources();assert.ok(resources.resources.some(r=>r.uri==='ui://dacs/listings-v6.html'));
+      assert.match((await client.readResource({uri:'ui://dacs/listings-v7.html'})).contents[0].text,/e\.signals/);
       assert.match((await client.readResource({uri:'ui://dacs/listings-v6.html'})).contents[0].text,/e\.signals/);
       for(const identity of [tools.search_agents.outputSchema.properties.results.items.properties.sellerIdentity,tools.prepare_purchase.outputSchema.properties.sellerIdentity]) {
         const gh=identity.properties.identities.anyOf.find(v=>v.type==='object').properties.github.items;
@@ -116,8 +117,16 @@ test('off MCP discovery and v3 HTML match pinned hashes',async()=>{
   const client=new Client({name:'baseline',version:'1'});
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(h.mcpUrl)));
-    assert.equal(sha(JSON.stringify(await client.listTools())),expectedTools);
+    const listed=await client.listTools();
+    // Check both v7 references before comparing the rest of the discovery bytes with the v3 pin.
+    for(const name of ['search_agents','get_listing']){
+      const meta=listed.tools.find(tool=>tool.name===name)._meta;
+      assert.equal(meta.ui.resourceUri,'ui://dacs/listings-v7.html');
+      assert.equal(meta['openai/outputTemplate'],'ui://dacs/listings-v7.html');
+      meta.ui.resourceUri=meta['openai/outputTemplate']='ui://dacs/listings-v3.html';
+    }
+    assert.equal(sha(JSON.stringify(listed)),expectedTools);
     assert.equal(sha((await client.readResource({uri:'ui://dacs/listings-v3.html'})).contents[0].text),expectedHtml);
-    assert.deepEqual((await client.listResources()).resources.map(r=>r.uri).sort(),['ui://dacs/listings-v3.html','ui://dacs/status-v5.html']);
+    assert.deepEqual((await client.listResources()).resources.map(r=>r.uri).sort(),['ui://dacs/listings-v3.html','ui://dacs/listings-v7.html','ui://dacs/status-v5.html']);
   } finally {await client.close();await h.close();}
 });

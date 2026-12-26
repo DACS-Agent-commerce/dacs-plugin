@@ -156,8 +156,7 @@ and the portal use the chain-verified terms’ seller claim. The offline
 tester enables the panel with clearly labelled simulated fixture identities.
 The deployment default is `off`: no seller identity reads or result fields.
 Advertised schemas still gain optional fields, and the App resource uses
-`listings-v3` (`listings-v6` when `DACS_IDENTITY_GITHUB_SIGNALS=on`; see
-below). Seller-provided names are labelled not verified and rendered
+`listings-v7` with or without GitHub signals. Seller-provided names are labelled not verified and rendered
 separately. In the view they are stripped of invisible direction controls and
 collapsed to one line; in the search summary text they appear only inside
 their seller-data envelope.
@@ -198,9 +197,7 @@ Archived repositories count and are marked. The names and URLs of the largest
 three repositories are shown as text. Incomplete pages are labelled “at least”; stale results retain their
 original timestamps and are shown for at most 24 hours. Followers are optional:
 private profiles can report zero to other users. With both switches on,
-`search_agents` and `get_listing` declare, and the server serves,
-`ui://dacs/listings-v6.html` in place of `listings-v3` (hosts cache views by
-URI).
+`search_agents` and `get_listing` still use `ui://dacs/listings-v7.html`.
 
 The GitHub numbers are display only and are not a DACS Vet result: every label
 begins “Display only — not a DACS Vet result; nothing recorded on chain.” and

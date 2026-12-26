@@ -27,15 +27,7 @@ const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const KINDS = ['instruction', 'markup', 'control', 'long', 'link', 'lookalike'];
 /** Rows that do not meet the rule for a kind yet. An entry must go as soon as its row meets the rule. */
 const FOLLOW_UP_ROWS = [
-  { row: 'page:identity', kind: 'control', reason: 'The panel shows the characters of an identity as they are.' },
-  { row: 'app:search#identity', kind: 'control', reason: 'The view shows the characters of an identity as they are.' },
-  { row: 'app:search#identity', kind: 'long', reason: 'The view has no limit of its own. The identity read refuses longer names before they get here.' },
-  { row: 'app:search', kind: 'control', reason: 'The view decodes the labelled text, so its escaped characters are raw again.' },
-  { row: 'app:search', kind: 'long', reason: 'The text is cut at 4,096 characters, and the view does not show the mark.' },
   { row: 'app:ledger', kind: 'control', reason: 'The view decodes the labelled text, so its escaped characters are raw again.' },
-  { row: 'app:listing', kind: 'control', reason: 'The view decodes the labelled text, so its escaped characters are raw again.' },
-  { row: 'app:listing', kind: 'long', reason: 'The text is cut at 4,096 characters, and the view does not show the mark.' },
-  { row: 'app:listing', kind: 'lookalike', reason: 'The card does not say that the title and the description are the seller\'s.' },
 ];
 /** The page and the App show these exact bytes on purpose, so a person can compute the hash again. They say so beside it. */
 const EXACT_BYTES = ['app:report#bytes', 'page:report#bytes'];
