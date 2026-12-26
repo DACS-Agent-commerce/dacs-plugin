@@ -20,11 +20,16 @@ function signed(logicalAddress = address, nonce = 7) {
     bytes: Buffer.from(JSON.stringify({content})).toString('base64')};
 }
 
-async function setup(t, {earlier = false, bound = true, issued = false, prior, mismatch = false} = {}) {
+async function setup(t, {earlier = false, bound = true, issued = false, prior, mismatch = false, otherJob = false} = {}) {
   const id = idOf(prior ? 4 : 2), dir = prior?.dir ?? mkdtempSync(join(tmpdir(), 'claimed-order-'));
   if (!prior) t.after(() => rmSync(dir, {recursive: true, force: true}));
-  const w = await openWorld(dir), {approval1} = approvalsOf(id), {jobId, address: from} = approval1;
+  const w = await openWorld(dir), {approval1} = approvalsOf(id);
   const paid = paidRequest(id, 'anchor-create'), request = paid.originalRequest.params[0];
+  if (otherJob) {
+    approval1.jobId = '01K7FZ8Q9W3V5T2R1N0M8K6J4J';
+    request.jobId = paid.request.content.content.jobId = paid.material.createPreimage.data.jobId = approval1.jobId;
+  }
+  const {jobId, address: from} = approval1, address = fixedPriceAgreementLogicalAddress(jobId);
   if (prior) request.transaction.content.timestamp = ++paid.request.content.content.timestamp;
   request.logicalAddress = paid.request.content.content.logicalAddress = address;
   const write = {kind: 'agreement-create', from, network: request.network, jobId, nonceFence: 6, expectedNonce: 7};
@@ -73,9 +78,10 @@ async function setup(t, {earlier = false, bound = true, issued = false, prior, m
       },
       passiveVerification: assert.fail,
     };
-    const service = {async retireUnsentAgreementPlan() {
-      state.attempts++;
-      if (state.refuse) throw Object.assign(new Error('plan held'), {code: 'agreement_plan_held'});
+    const service = {async retireUnsentAgreementPlan({operationId}) {
+      const target = operationId === id ? state : prior;
+      target.attempts++;
+      if (target.refuse) throw Object.assign(new Error('plan held'), {code: 'agreement_plan_held'});
       if (!protocol.walletAnchor) return;
       protocol.walletAnchor = null;
       history.push({seq: history.length + 1, type: 'protocol_wallet_anchor_not_issued', data: {...intent, reason: 'handoff-not-issued'}});
@@ -135,13 +141,19 @@ test('a restart retries a refused retirement and closes approval once the plan i
   assert.equal(w.attempts, 2);
 });
 
-function withhold(w, change = () => {}) {
+function recordSignature(w, change = () => {}) {
   const tx = structuredClone(w.request.transaction);
   tx.content.data[1].metadata = {logicalAddress: w.request.logicalAddress};
   change(tx.content);
   const bytes = Buffer.from(JSON.stringify(tx)).toString('base64');
   const base = {artifactHash: sha256Hex(Buffer.from(bytes, 'base64')), kind: 'create', passId: 'confirmation'};
-  w.records.push({...base, state: 'signed', bytes}, {...base, state: 'confirm-started'}, {...base, state: 'confirm-withheld'});
+  w.records.push({...base, state: 'signed', bytes});
+  return base;
+}
+
+function withhold(w, change) {
+  const base = recordSignature(w, change);
+  w.records.push({...base, state: 'confirm-started'}, {...base, state: 'confirm-withheld'});
   return base;
 }
 
@@ -179,6 +191,8 @@ test('signed bytes, a client claim, an incomplete history and an unbound wallet 
     if (reason === 'gap') w.history.shift();
     const result = await w.open();
     assert.deepEqual(result.held, both, reason);
+    const ended = reason !== 'unknown';
+    assert.deepEqual([result.closed, result.free], [ended, ended], reason);
     if (reason === 'unknown') assert.deepEqual([result.closed, result.step], [false, 'anchor-readback-unavailable']);
   }
 });
@@ -227,6 +241,76 @@ test('an earlier ledger leaves the withheld proof unchanged until the ledger mat
   writeFileSync(w.ledgerFile, current);
   kept(await w.open());
   assert.equal(w.attempts, 1);
+});
+
+for (const state of ['closed', 'open', 'answered']) {
+  test(`a withheld order shares a nonce with a signed order whose record is ${state}`, async t => {
+    const first = await setup(t), a = recordSignature(first);
+    first.refuse = state === 'open';
+    const restart = await first.open();
+    kept(restart, !first.refuse);
+    const proof = restart.document.useIntents[id][slot];
+    assert.deepEqual([proof.writeState, proof.closed], ['unsent', !first.refuse]);
+    if (state === 'answered') first.records.push({...a, state: 'confirm-started'}, {...a, state: 'confirm-acknowledged'});
+    const next = await setup(t, {issued: true, prior: first, otherJob: true}), b = withhold(next);
+    assert.notEqual(first.request.logicalAddress, next.request.logicalAddress);
+    assert.equal(first.request.transaction.content.nonce, next.request.transaction.content.nonce);
+    const ends = state === 'closed';
+    for (let n = 0; n < 2; n++) {
+      const result = await next.open();
+      kept(result, ends);
+      assert.deepEqual(result.document.useIntents[id][slot], proof);
+      assert.deepEqual((result.document.withheldOrders ?? []).map(row => row.artifactHash), ends ? [b.artifactHash] : []);
+      assert.equal(next.attempts, ends ? 1 : 0);
+    }
+  });
+}
+
+test('a later request on the first order counts before its withheld proof is reviewed', async t => {
+  const first = await setup(t, {issued: true}), a = withhold(first);
+  const closed = await first.open();
+  kept(closed);
+  const next = await setup(t, {issued: true, prior: first});
+  withhold(next);
+  next.records.push({...a, passId: 'later', state: 'confirm-started'});
+  next.direct = true;
+  assert.equal(await next.open(), false);
+  assert.equal(next.attempts, 0);
+  assert.deepEqual((await next.snapshot()).withheldOrders, closed.document.withheldOrders);
+  next.records.pop();
+  next.direct = false;
+  kept(await next.open());
+});
+
+test('a contested proof holds the next order even with the original wallet history', async t => {
+  const first = await setup(t, {issued: true}), a = withhold(first);
+  kept(await first.open());
+  first.records.push({...a, passId: 'later', state: 'confirm-started'});
+  const reviewed = await first.open();
+  assert.equal(reviewed.document.withheldOrders[0].contested, true);
+  first.records.pop();
+  const next = await setup(t, {issued: true, prior: first});
+  withhold(next);
+  const result = await next.open();
+  kept(result, false);
+  assert.equal(next.attempts, 0);
+  assert.deepEqual(result.document.withheldOrders, reviewed.document.withheldOrders);
+});
+
+test('review of a new request on a withheld order waits for a matching ledger', async t => {
+  const w = await setup(t, {issued: true, earlier: true}), a = withhold(w);
+  const closed = await w.open(), current = readFileSync(w.ledgerFile);
+  kept(closed);
+  w.records.push({...a, passId: 'later', state: 'confirm-started'});
+  writeFileSync(w.ledgerFile, w.previous);
+  const pending = await w.open();
+  assert.equal(pending.step, 'unmatched-reservation');
+  assert.deepEqual(pending.document, closed.document);
+  assert.deepEqual(readFileSync(w.ledgerFile), w.previous);
+  writeFileSync(w.ledgerFile, current);
+  const reviewed = await w.open();
+  assert.deepEqual([reviewed.closed, reviewed.free, reviewed.step], [true, false, 'anchor-readback-unavailable']);
+  assert.equal(reviewed.document.withheldOrders[0].contested, true);
 });
 
 test('two withheld orders with the same nonce need an exact closed proof for the first order', async t => {
