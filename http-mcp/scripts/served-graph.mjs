@@ -87,6 +87,10 @@ const siblings = new Map([
   ['effect-transport.mjs', ['../agreement-create-limits.mjs']], ['outcome-classes.mjs', ['../payment-notes.mjs']],
   ['sdk-provider.mjs', ['../agreement-create-limits.mjs', '../tp1-identity-record.mjs']], ['tp1-pin.mjs', ['../tp1-identity-record.mjs']],
 ]);
+// Only the browser arm of these paired wallet imports contributes a served edge.
+const nodeAlternatives = new Map([
+  [mount + 'intent/create-stage.mjs', modules('bounded-http canonical-value dispatch-history')],
+]);
 export function importsOf(source, servedUrl, type) {
   const edges = [];
   const add = (kind, specifier) => {
@@ -113,7 +117,13 @@ export function importsOf(source, servedUrl, type) {
   } else if (type === 'css') {
     for (const [, path] of source.matchAll(/(?:@import\s+["']|url\(\s*["']?)([^"'\s)]+)/gi)) if (!/^data:/i.test(path)) add('css', path);
   } else {
-    const js = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+    let js = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+    const alternatives = nodeAlternatives.get(servedUrl);
+    if (alternatives) {
+      const pair = /^\s*inBrowser\s*\?\s*(import\s*\(\s*["']([^"']+)["']\s*\))\s*:\s*import\s*\(\s*["']([^"']+)["']\s*\)/gm;
+      js = js.replace(pair, (both, browser, url, path) =>
+        alternatives.some(name => url === wallet + name && path === '../portal/embedded-wallet/' + name) ? browser : both);
+    }
     for (const [, op, path] of js.matchAll(/\b(import|export)\s*(?:(?:[\w$*,\s]+)?(?:\{[^}]*\})?\s*from\s*)?["']([^"']+)["']/g)) add(op === 'import' ? 'static' : 're-export', path);
     for (const [expr, path] of js.matchAll(/\bimport\s*\(\s*(?:["']([^"']+)["']\s*\))?/g)) add(path ? 'dynamic' : 'unknown', path ?? expr);
     for (const [, path] of js.matchAll(/["'](\/portal\/(?:wallet-extension-probe\/)?assets\/[^"']+)["']/g)) {

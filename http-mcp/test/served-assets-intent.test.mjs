@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { PACKAGE_ROOT, RUNTIME_MANIFEST_ASSET, expectedMime, readSourceFiles, writeFrozenRoot } from '../scripts/check-embedded-wallet-package.mjs';
-import { assetsFor, expectedBytes, qualifyServedGraph } from '../scripts/served-graph.mjs';
+import { assetsFor, expectedBytes, importsOf, qualifyServedGraph } from '../scripts/served-graph.mjs';
 
 const portal = 'public/portal/';
 const entryUrl = '/portal/purchase/package-check';
@@ -79,6 +79,37 @@ test('each intent insertion matches the frozen hooks and each configuration sele
       });
     }
   }
+});
+
+const stageUrl = '/portal/assets/intent/create-stage.mjs';
+const browserImport = "import('/portal/assets/embedded-wallet/bounded-http.mjs')";
+const nodePath = '../portal/embedded-wallet/bounded-http.mjs';
+
+test('the creation stage limits Node alternatives to three wallet modules', () => {
+  const extra = '../portal/embedded-wallet/ui.mjs';
+  const js = `inBrowser ? import('/portal/assets/embedded-wallet/ui.mjs') : import('${extra}')`;
+  assert.throws(() => importsOf(js, stageUrl, 'js'), { code: 'asset_path_escape', asset: extra });
+});
+
+test('the wallet import pairs belong to the creation stage alone', () => {
+  const js = `inBrowser ? ${browserImport} : import('${nodePath}')`;
+  assert.throws(() => importsOf(js, '/portal/assets/intent/start.mjs', 'js'), { code: 'asset_path_escape', asset: nodePath });
+});
+
+test('a Node alternative requires the adjacent browser import of the same module', () => {
+  for (const js of [
+    `import('${nodePath}')`,
+    `inBrowser ? import('/portal/assets/embedded-wallet/canonical-value.mjs') : import('${nodePath}')`,
+    `inBrowser ? '/portal/assets/embedded-wallet/bounded-http.mjs' : import('${nodePath}')`,
+    `${browserImport}; import('${nodePath}')`,
+  ]) {
+    assert.throws(() => importsOf(js, stageUrl, 'js'), { code: 'asset_path_escape', asset: nodePath });
+  }
+});
+
+test('static wallet imports in the creation stage follow the path check', () => {
+  const js = `${browserImport}; import '${nodePath}'`;
+  assert.throws(() => importsOf(js, stageUrl, 'js'), { code: 'asset_path_escape', asset: nodePath });
 });
 
 test('enabled comparisons require a hook function before requesting assets', async t => {
