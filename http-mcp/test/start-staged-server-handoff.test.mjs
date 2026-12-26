@@ -2,7 +2,7 @@
 import './helpers/lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canonicalize } from '@kynesyslabs/dacs';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { DACS_SELLER_DISCOVERY_PATH as discovery, DACS_SELLER_HTTP_PATHS as routes, DACS_SELLER_SESSION_PATHS as session } from '@kynesyslabs/dacs/wire';
 
 const { mountedStart } = await import('./helpers/mounted-start.mjs');
@@ -25,6 +25,11 @@ test('a linked buyer approves the proof and Start and sends one Agreement record
   const p = w.protocol(order);
   assert.deepEqual(w.messages.slice(0, 5), [p.sessionBegin.buyerProofMessage, p.delegationMessage, p.identity.message,
     'dacs-payee-bound-agreement:v1:' + p.planned.plan.agreementHash, w.claimMessage]);
+  assert.deepEqual(w.messages.slice(5), w.auth.map(({ identity, timestamp }) => {
+    assert.equal(identity, `ed25519:${w.address}`);
+    assert.match(timestamp, /^\d+$/);
+    return sha256Hex(`${identity}:${timestamp}`);
+  }));
   assert.deepEqual(w.signingSteps, [1, 2, 3, 5, 6, 6, 6, 6, 6, 6]);
   assert.ok(p.sessionDelegation.signature && p.contextAcceptance.resolved && p.planned && p.signatures);
   assert.deepEqual(w.results, [{ recorded: true, count: 1 }]);
@@ -60,6 +65,7 @@ test('a dismissed proof keeps the same unsigned request for the next Start', asy
   assert.equal(sessionBegin.body, undefined);
   const missing = await w.post(order, 'intent/begin', { intent: w.intent });
   assert.deepEqual([missing.status, missing.body.error], [409, 'intent_refused']);
+  assert.match(missing.body.message, /begin signature is required/);
   assert.deepEqual(w.effects(), quiet);
   await assert.rejects(w.run(order, [true, false]), { code: 'not_approved_in_time', notSent: false });
   assert.deepEqual(w.messages, [sessionBegin.buyerProofMessage]);
@@ -75,6 +81,7 @@ async function checkRestart(w, order, effects) {
   await w.restart();
   const old = await w.post(order, 'intent/begin', { intent: w.intent });
   assert.deepEqual([old.status, old.body.error], [409, 'intent_refused']);
+  assert.match(old.body.message, /unknown or was replaced/);
   await assert.rejects(w.run(order, []), { status: 409, code: 'intent_refused', message: /Open the saved purchase/ });
   const { status, body } = await w.post(order, 'view');
   assert.deepEqual([before.status, status, body.id, body.status], [200, 200, order.id, 'agreement_pending']);
@@ -92,7 +99,7 @@ test('after restart the saved begin remains readable and both the earlier intent
   await checkRestart(w, order, begun);
 });
 
-test('after a lost context reply the saved plan opens read-only across restart', async t => {
+test('after a lost context reply and restart the plan stays readable and both the earlier intent and a new Start are refused', async t => {
   const w = await mountedStart(t);
   const order = await w.prepare('context');
   await assert.rejects(w.run(order, [true, true], { loseContext: true }), { code: 'bounded_timeout', outcomeUnknown: true });

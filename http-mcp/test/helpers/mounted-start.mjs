@@ -66,19 +66,24 @@ async function request(path, body) {
 
 export async function mountedStart(t) {
   const clock = { now: () => Date.now() }, node = createTp1NodeDouble(clock);
-  let h, admission, intent, claimMessage;
+  let h, admission, intent, claimMessage, paidWriteFeeCeilingOs;
   const seller = createDelegatedSeller({ clock, node, getAdmission: () => admission });
   const peer = await serveSeller(t, seller.answer);
   const signer = new Demos(), mnemonic = signer.newMnemonic(256);
   await signer.connectWallet(mnemonic, { algorithm: 'ed25519' });
   const buyer = 'did:demos:agent:' + signer.getAddress().toLowerCase().slice(2);
   const dataDir = enroll(t, [buyer, seller.claim]);
-  const stages = [], dialogs = [], messages = [], signingSteps = [], transactions = [], results = [];
+  const stages = [], dialogs = [], messages = [], signingSteps = [], transactions = [], results = [], auth = [];
   const proxy = await startLoopbackHttpsProxy(() => h.origin, {
-    async exchange({ path }, forward) {
+    async exchange({ path, headers }, forward) {
+      if (headers.identity?.startsWith('ed25519:')) auth.push({ identity: headers.identity, timestamp: headers.timestamp });
       const reply = await forward();
       if (path.includes('/intent/')) stages.push(path.split('/').at(-1));
-      if (path.endsWith('/intent/start') && reply.status === 200) intent = JSON.parse(reply.body).start.intent.id;
+      if (path.endsWith('/intent/start') && reply.status === 200) {
+        const started = JSON.parse(reply.body);
+        intent = started.start.intent.id;
+        paidWriteFeeCeilingOs = started.paidWriteFeeCeilingOs;
+      }
       if (path.endsWith('/agreement-create/challenge')) claimMessage = JSON.parse(reply.body).message;
       if (path.endsWith('/agreement-create/result')) results.push(JSON.parse(reply.body));
       return reply;
@@ -117,7 +122,8 @@ export async function mountedStart(t) {
     checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: clock.now,
     async approve({ method, message, address: wallet }) {
       dialogs.push([method, messages.length, peer.requests.length]);
-      const { sessionBegin: begin, sessionDelegation } = read(active).state.protocol;
+      const { terms, state } = read(active);
+      const { sessionBegin: begin, sessionDelegation } = state.protocol;
       assert.equal(wallet, address);
       for (const field of [active.id, address, seller.claim, seller.listingPin.contentHash, begin.scope.jobId]) assert.ok(message.includes(field));
       if (method === 'approveSessionBeginProof') {
@@ -127,6 +133,14 @@ export async function mountedStart(t) {
         assert.ok(message.includes('Request ID: ' + begin.requestId));
       } else {
         assert.equal(method, 'approvePurchaseIntent');
+        const { price, network, rail } = terms;
+        const lines = message.split('\n');
+        assert.deepEqual(lines.filter(line => /^(Seller|Price|Network): /.test(line)), [
+          `Seller: ${terms.seller.payee}`,
+          `Price: ${price.amount} DEM (${price.amountOs} OS), paid later in a separate approval`,
+          `Network: ${network} · ${rail} · chain ${TP1_IDENTITY_RECORD.chainIdentity} (explicit independently supplied source pin; single node, finality not established)`,
+        ]);
+        assert.ok(lines.some(line => line.endsWith(`Limit for this whole purchase, the Agreement record and the payment together, with fees, gas and storage: ${Number(paidWriteFeeCeilingOs) / 1e9} DEM. The price is paid on top.`)));
         const { sessionPublicKey, notBefore, expiresAt } = sessionDelegation.payload;
         assert.equal(begin.claim, 'did:demos:agent:' + sessionPublicKey);
         assert.ok(message.includes(`App session key: ${sessionPublicKey}, for this seller, Listing and job only, from ${new Date(notBefore).toISOString()} until ${new Date(expiresAt).toISOString()}`));
@@ -155,7 +169,7 @@ export async function mountedStart(t) {
     },
   });
   return {
-    dialogs, stages, messages, signingSteps, node, results, gate,
+    dialogs, stages, messages, signingSteps, node, results, gate, auth, address,
     get claimMessage() { return claimMessage; },
     get intent() { return intent; },
     restart: () => h.restart(),
