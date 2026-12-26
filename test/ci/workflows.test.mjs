@@ -500,9 +500,9 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
     refused(id, '    runs-on: ubuntu-24.04\n', `    runs-on: ubuntu-24.04\n${LAST_JOB_CONDITION}`, 'a condition');
   }
   assert.throws(() => assertBuyerSetup(text.replaceAll("'scripts/ci/sdk-archives.mjs', ", '')), 'no key with the pin');
-  refused('buyer-tests', '      - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/2\n', '', 'no buyer suite');
+  refused('buyer-tests', '      - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/3\n', '', 'no buyer suite');
   refused('buyer-tests', 'npm run test:buyer:expected', 'npm run test:buyer', 'a suite without the list of expected failures');
-  refused('buyer-tests', '/2\n', '/2 || true\n', 'a tolerated failure');
+  refused('buyer-tests', '/3\n', '/3 || true\n', 'a tolerated failure');
   refused('buyer-installed', '        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true', 'a tolerated failure');
   refused('buyer-installed', '        run: npm run test:buyer:installed', '        if: always()\n        run: npm run test:buyer:installed', 'a conditional step');
   refused('buyer-installed', '      - run: npm run test:buyer:floor\n', '', 'no floor tests');
@@ -532,11 +532,11 @@ test('the matrix of stdio-buyer.yml holds the shards 1 to n of its command, and 
   const holderOf = (name) => shares.findIndex((share) => share.includes(`${path.dirname(pattern)}/${name}.test.mjs`));
   assert.notEqual(holderOf('signer'), holderOf('factory-start'), 'the two longest files run side by side');
 
-  const matrix = '        shard: [1, 2]\n';
+  const matrix = '        shard: [1, 2, 3]\n';
   for (const [what, from, to] of [
-    ['a dropped shard', matrix, '        shard: [1]\n'], ['a shard twice', matrix, '        shard: [1, 1]\n'], ['a shard twice beside the others', matrix, '        shard: [1, 2, 2]\n'],
-    ['a shard too many', matrix, '        shard: [1, 2, 3]\n'], ['an excluded shard', matrix, `${matrix}        exclude: [{ shard: 2 }]\n`], ['another count in the command', '/2\n', '/3\n'],
-    ['a fixed shard', '${{ matrix.shard }}/2', '1/2'], ['no shard', ' -- --shard ${{ matrix.shard }}/2', ''], ['a shard that stops the other', 'fail-fast: false', 'fail-fast: true'],
+    ['a dropped shard', matrix, '        shard: [1, 2]\n'], ['a shard twice', matrix, '        shard: [1, 2, 2]\n'], ['a shard twice beside the others', matrix, '        shard: [1, 2, 3, 3]\n'],
+    ['a shard too many', matrix, '        shard: [1, 2, 3, 4]\n'], ['an excluded shard', matrix, `${matrix}        exclude: [{ shard: 2 }]\n`], ['another count in the command', '/3\n', '/4\n'],
+    ['a fixed shard', '${{ matrix.shard }}/3', '1/3'], ['no shard', ' -- --shard ${{ matrix.shard }}/3', ''], ['a shard that stops the other', 'fail-fast: false', 'fail-fast: true'],
   ]) assert.throws(() => assertBuyerShards(editJob(text, 'buyer-tests', from, to)), assert.AssertionError, what);
 });
 
@@ -867,7 +867,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const automatic = jobsOf(readWorkflow(BUYER_WORKFLOW))['buyer-tests'];
     const whole = { run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/buyer-npm-cache' } };
     assert.deepEqual(suiteOf(automatic), [{
-      run: `${whole.run} -- --shard \${{ matrix.shard }}/2`,
+      run: `${whole.run} -- --shard \${{ matrix.shard }}/3`,
       env: { ...whole.env, DACS_BUYER_CANDIDATE_DIR: '${{ runner.temp }}/stdio-sdk-candidate', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/stdio-buyer-npm-cache' },
     }]);
     assert.deepEqual(suiteOf(jobs.buyer), [whole]);
