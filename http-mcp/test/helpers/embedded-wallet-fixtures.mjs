@@ -336,8 +336,9 @@ export async function uiRestoreBackup(scope, backup) {
 // --- In-page installers (serialised by page.evaluate; no closures) ---------
 
 // SOURCE-AWARE ADAPTER (labelled): test-owned memory vault store with the
-// ui.mjs store interface (get() -> record|null, put(record), delete()) + public
-// state recorder. Every write is recorded (bytes decoded) for secret scans.
+// ui.mjs store interface (get() -> record|null, create(record), put(record),
+// forget(address)) + public state recorder. Every write is recorded (bytes decoded)
+// for secret scans. pageMountWallet() sets the error class that create() throws.
 export function pageInstallRecorders() {
   window.__ewPublic = [];
   window.__ewVaultWrites = [];
@@ -360,8 +361,18 @@ export function pageInstallRecorders() {
   window.__ewVaultStore = {
     kind: 'test-memory', // TEST-OWNED (source-aware fixture, RAM only)
     async get() { return current === null ? null : copy(current); },
+    async create(value) {
+      if (current !== null) throw new window.__ewVaultError('vault_exists', 'a wallet is already stored');
+      record('create', value);
+      current = copy(value);
+    },
     async put(value) { record('put', value); current = copy(value); },
-    async delete() { record('delete', null); current = null; },
+    async forget(address) {
+      if (current !== null && current.address !== address) return false;
+      record('forget', null);
+      current = null;
+      return true;
+    },
   };
   return true;
 }
@@ -370,7 +381,8 @@ export function pageInstallRecorders() {
 // validateMnemonic, without which import/unlock fail closed) and the labelled
 // recorders. Waits for the UI's ready promise.
 export async function pageMountWallet({ base }) {
-  const [ui, sdk, runtime] = await Promise.all([import(`${base}/ui.mjs`), import(`${base}/sdk-provider.mjs`), import(`${base}/demos-runtime.mjs`)]);
+  const [ui, sdk, runtime, vault] = await Promise.all([import(`${base}/ui.mjs`), import(`${base}/sdk-provider.mjs`), import(`${base}/demos-runtime.mjs`), import(`${base}/vault.mjs`)]);
+  window.__ewVaultError = vault.VaultError;
   const root = document.createElement('div');
   root.id = 'ew-test-root';
   document.body.replaceChildren(root);
