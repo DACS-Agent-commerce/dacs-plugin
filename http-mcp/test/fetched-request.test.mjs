@@ -2,6 +2,7 @@
 // with the request's account number and an empty address. Everything else keeps the purchase and its wallet held. Over the enabled app,
 // its routes, its database and the installed client.
 import { test } from 'node:test';
+import { separateConnections, recordCreateSigning } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,6 +11,8 @@ import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { agreementRequestHash } from '@kynesyslabs/dacs-client';
 import './helpers/lift-purchase-hold.mjs';
+
+separateConnections();
 
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { releaseWorld } = await import('./helpers/stranded-agreement.mjs');
@@ -159,8 +162,7 @@ test('an answer of the node that does not prove both parts keeps the purchase he
 test('a sign of a signature in the records of the server keeps the purchase held on the same chain, and nothing is saved', async t => {
   const { w, chain, statusOf } = await world(t), { db } = w.h.app;
   const stage = 'dispatch-started', hash = 'e'.repeat(64), event = (kind, body) => (_buyer, purchase) => deliveryOf(w).appendEvent({ deliveryId: w.delivered(purchase).delivery_id, kind, body });
-  const lane = lease => (_buyer, { operationId }) => assert.equal(db.prepare(`UPDATE signed_relay_grants SET lane_stage = 'signed', first_signed_phase = 'bind', signed_at = ?, lease_hash = ?
-    WHERE operation_id = ? AND kind = 'create'`).run(Date.now(), lease, operationId).changes, 1);
+  const lane = lease => (_buyer, { operationId }) => recordCreateSigning(db, operationId, lease);
   const cases = {
     'a lease was given': lane('a'.repeat(64)),
     'a lease can still be given': lane(null),
@@ -341,7 +343,8 @@ test('two servers end one purchase once, and a server that dies between the proo
   // What the other server answers to one message. When it ends instead, that is the answer, so no wait outlasts it.
   function start() {
     const child = fork(new URL('./helpers/retire-child.mjs', import.meta.url), [w.h.config.databasePath]), exit = once(child, 'exit');
-    return { ask: message => { const answer = once(child, 'message').then(([value]) => value); child.send(message); return Promise.race([answer, exit]); },
+    const signal = t.signal;
+    return { ask: message => { const answer = once(child, 'message', { signal }).then(([value]) => value); child.send(message); return Promise.race([answer, exit]); },
       end: () => { if (child.connected) child.disconnect(); return exit; } };
   }
   async function spentPurchase() {

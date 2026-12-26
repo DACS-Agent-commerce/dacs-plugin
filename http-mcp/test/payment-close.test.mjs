@@ -1,11 +1,14 @@
 // A payment that stopped before signing: what closes it, what keeps it held, and what the store refuses whoever asks.
 import './helpers/lift-purchase-hold.mjs';
 import { holdNext, transport } from './helpers/signed-transport-calls.mjs';
-import test, { after, beforeEach, mock } from 'node:test';
+import test, { beforeEach } from 'node:test';
+import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+
+separateConnections();
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
@@ -21,17 +24,6 @@ const HASH = 'e5'.repeat(32), OTHER_HASH = 'f6'.repeat(32), denied = { status: 4
 const held = { name: 'OperationError', code: 'payment_close_refused', message: 'This payment is still unresolved. The wallet remains held.' };
 const unresolved = error => error instanceof OperationError && error.code === 'unresolved_payment';
 const lane = id => ({ operationId: id, kind: 'pay' });
-// Each loopback request has its own connection across synchronous database and journal writes.
-const send = globalThis.fetch;
-const localFetch = mock.method(globalThis, 'fetch', (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : input);
-  if (url.hostname !== '127.0.0.1') return send(input, init);
-  const headers = new Headers(init?.headers ?? input.headers);
-  headers.set('connection', 'close');
-  return send(input, { ...init, headers });
-});
-after(() => localFetch.mock.restore());
-
 beforeEach(() => { transport.calls.length = 0; transport.gate = null; });
 
 // The action refuses with `cause` in its log, answers the client nothing else and leaves every row as it was.

@@ -1,6 +1,7 @@
 // A buyer who says No, or whose page ran out, before any wallet fetched the Agreement request: the purchase ends and its wallet is
 // freed. After the fetch, or without a readable record, nothing ends. Over the enabled app, its routes and the installed client.
-import { after, mock, test } from 'node:test';
+import { test } from 'node:test';
+import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,23 +11,14 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import './helpers/lift-purchase-hold.mjs';
 
+separateConnections();
+
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
 const { bindStart, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { sha256Hex } = await import('../src/util/ids.mjs');
 const { endAgreement } = await import('../src/sdk/unsent-agreement.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
-
-// Each loopback request has its own connection across synchronous database and journal writes.
-const send = globalThis.fetch;
-const localFetch = mock.method(globalThis, 'fetch', (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : input);
-  if (url.hostname !== '127.0.0.1') return send(input, init);
-  const headers = new Headers(init?.headers ?? input.headers);
-  headers.set('connection', 'close');
-  return send(input, { ...init, headers });
-});
-after(() => localFetch.mock.restore());
 
 // The regular fetch commits the request and its relay grant together.
 function fetchWithGrant(w, buyer, purchase) {

@@ -2,8 +2,10 @@
 // the purchase page's view, its ledger and the two status tools. helpers/saved-purchase.mjs saves the purchases, so nothing
 // here shows that one can be prepared. The node is a scripted double on an .invalid origin.
 import test from 'node:test';
+import { separateConnections, recordCreateSigning } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
-import { agreementRequestHash } from '@kynesyslabs/dacs-client';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import { agreementRequestHash, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
 import { openDatabase } from '../src/store/database.mjs';
@@ -13,6 +15,8 @@ import { portalHarness } from './helpers/portal-auto-harness.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 import { savedPurchase } from './helpers/saved-purchase.mjs';
 import { postJson, recordingClient, switchOnHarness } from './helpers/switch-on-world.mjs';
+
+separateConnections();
 
 const HOUR_MS = 3_600_000;
 const hoursFromNow = (hours) => new Date(Date.now() + hours * HOUR_MS).toISOString();
@@ -114,7 +118,26 @@ test('a purchase whose payment is unclear is never shown as unpaid, failed or ex
 });
 
 const OVER = (id) => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
-const REQUEST = { TEST: 'Agreement request' };
+function saveRequest(h, { id, operation }, request, claimed) {
+  const { db, services: { ops } } = h.app, { terms, accountId: buyer } = operation, { wallet } = terms.buyer;
+  const value = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
+    network: terms.network, owner: 'did:demos:agent:' + wallet.slice(2), jobId: terms.protocol.jobId, transaction: { content: ['TEST request'] } };
+  const { state = 'issued', hash = agreementRequestHash(value), accountId = buyer, step } = request;
+  const delivery = 'delivery-' + id, at = new Date().toISOString(), expires = Date.now() + 600000;
+  db.prepare(`INSERT INTO agreement_create_deliveries (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, '1', ?, ?)`).run(delivery, id, accountId, wallet, operation.termsHash, value.kind, Buffer.from(canonicalize(value)), hash, state, at);
+  if (claimed) ops.record(id, 'protocol_wallet_anchor_claimed', { requestHash: hash });
+  if (state === 'claimed') {
+    db.prepare(`UPDATE agreement_create_deliveries SET start_record_id=?,claim_expires_at=?,journal_capability_hash=?,claimed_at=? WHERE operation_id=?`)
+      .run('start-' + id, String(expires), sha256Hex(delivery), at, id);
+    db.prepare(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at)
+      VALUES (?,?,?,?,'create',?,'claim',?)`).run(sha256Hex('grant-' + id), id, accountId, wallet, hash, expires);
+  }
+  if (step) {
+    recordCreateSigning(db, id);
+    db.prepare("INSERT INTO agreement_create_events VALUES (?, 1, 'browser-stage', ?, ?)").run(delivery, JSON.stringify({ stage: step, passId: 'TEST' }), at);
+  }
+}
 const AGREEMENT = { hash: 'a'.repeat(64), ref: { TEST: 'order record' }, terms: { payee: `0x${'b'.repeat(64)}`, price: { amount: '1', amountOs: '1000000000' } }, anchorReceipt: { nativeAddress: 'TEST' } };
 const SIGNED = { stage: 'agreement-signing', signatures: { agreement: 'TEST' } };
 const COMMITTED = { ...SIGNED, stage: 'seller-committed', agreement: AGREEMENT, commitment: { contentHash: 'c'.repeat(64), signer: 'TEST-seller' } };
@@ -128,12 +151,12 @@ const SAVED_STATES = {
   'a request the wallet signed': { protocol: SIGNED, request: { state: 'claimed', step: 'signed' } },
   'a send that was started': { protocol: SIGNED, request: { state: 'claimed', step: 'broadcast-started' } },
   'a send without a known answer': { protocol: SIGNED, request: { state: 'claimed', step: 'broadcast-unknown' } },
-  'a request that does not match its hash': { protocol: SIGNED, request: { hash: 'ab'.repeat(32) } },
-  'a request saved for another account': { protocol: SIGNED, request: { accountId: 'acct-other' } },
+  'a request that does not match its hash': { unreadable: true, protocol: SIGNED, request: { hash: 'ab'.repeat(32) } },
+  'a request saved for another account': { unreadable: true, protocol: SIGNED, request: { accountId: 'acct-other' } },
   // The client sets this mark before it gives the request to the server, so a stored request normally comes with it.
   'a stored request with the mark of the client, that nobody fetched': { protocol: { ...SIGNED, walletAnchorClaimed: true }, request: {}, unfetched: true },
   'a fetched request with the mark of the client': { protocol: { ...SIGNED, walletAnchorClaimed: true }, request: { state: 'claimed' } },
-  'the mark of the client, its request row lost': { protocol: { ...SIGNED, walletAnchorClaimed: true } },
+  'the mark of the client, its request row lost': { unreadable: true, protocol: { ...SIGNED, walletAnchorClaimed: true } },
   'the order record found on the chain': { protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT }, request: { state: 'claimed' } },
   'the order record found, its request row lost': { protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT } },
   'the order record found, the payment to approve': { status: 'awaiting_approval', protocol: COMMITTED, request: { state: 'claimed' } },
@@ -146,12 +169,7 @@ test('each saved state of an open purchase reads expired after its window only w
     const { status = 'agreement_pending', protocol = {}, request } = SAVED_STATES[name], { db } = h.app;
     const purchase = save({ key: `${name} ${approvalExpiresAt}`, status, approvalExpiresAt }), { operation } = purchase;
     db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...operation.state, protocol: { ...operation.state.protocol, ...protocol } }), purchase.id);
-    if (request) {
-      const { state = 'issued', hash = agreementRequestHash(REQUEST), accountId = operation.accountId, step } = request, at = new Date().toISOString();
-      db.prepare(`INSERT INTO agreement_create_deliveries (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
-        VALUES (?, ?, ?, ?, ?, 'TEST', ?, ?, '1', ?, ?)`).run(`delivery-${purchase.id}`, purchase.id, accountId, operation.terms.buyer.wallet, operation.termsHash, Buffer.from(JSON.stringify(REQUEST)), hash, state, at);
-      if (step) db.prepare("INSERT INTO agreement_create_events VALUES (?, 1, 'browser-stage', ?, ?)").run(`delivery-${purchase.id}`, JSON.stringify({ stage: step, passId: 'TEST' }), at);
-    }
+    if (request) saveRequest(h, purchase, request, protocol.walletAnchorClaimed);
     return { ...purchase, status };
   }
   // What a buyer reads: the server's answer, the page drawn from it, and the two status tools.
@@ -175,8 +193,12 @@ test('each saved state of an open purchase reads expired after its window only w
       if (!restarted) seeded.set(name, [seed(name, hoursFromNow(1)), seed(name, hoursFromNow(-1))]);
       const [open, over] = seeded.get(name), rows = databaseRows(h.app.db), early = await read(open), late = await read(over);
       assert.equal(databaseRows(h.app.db), rows, 'reading saves nothing');
-      assert.deepEqual([early.body.status, early.body.evidence.outcomeUnknown, ...early.chat.map(({ status }) => status)], [open.status, undefined, open.status, open.status], 'before the end');
-      assert.ok(early.buttons.some((button) => button !== 'Re-check DACS steps'), 'the control still offers its next step');
+      const unreadable = SAVED_STATES[name].unreadable;
+      assert.deepEqual([early.body.status, early.body.evidence.outcomeUnknown, ...early.chat.map(({ status }) => status)], [open.status, unreadable, open.status, open.status], 'before the end');
+      if (unreadable) {
+        assert.deepEqual(early.buttons, ['Re-check DACS steps']);
+        assert.match(early.text, /It is not known whether/);
+      } else assert.ok(early.buttons.some((button) => button !== 'Re-check DACS steps'), 'the control still offers its next step');
       assert.ok(!early.text.includes(OVER(open.id)));
 
       const { body, chat } = late, unknown = !SAVED_STATES[name].unfetched, shown = unknown ? over.status : 'expired';
@@ -208,6 +230,7 @@ test('with the automatic page a purchase whose outcome is unknown asks for no si
     const { id, token, operation } = savedPurchase(h, user, { key: `auto ${hours}`, approvalExpiresAt: hoursFromNow(hours) });
     // An Agreement that is not signed yet, whose saved fetch says that a wallet may have it.
     h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...operation.state, protocol: { ...operation.state.protocol, walletAnchorClaimed: true } }), id);
+    saveRequest(h, { id, operation }, { state: 'claimed' }, true);
     // The page opens with the first and then keeps asking the second.
     seen[hours] = [];
     for (const route of ['view', 'auto/recheck']) {
