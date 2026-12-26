@@ -326,6 +326,6 @@ test('a fetched request whose time is over is shown as unknown, and the wallet s
   assert.equal(await answer(), 'asked', 'the purchase client saves that the time is over');
   const view = await w.recheck({ resume: true });
   assert.deepEqual([view.status, view.evidence.outcomeUnknown, view.evidence.next], ['agreement_pending', true,
-    `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${w.purchase.id}. This status cannot tell you whether a wallet received this order request. The wallet stays reserved for this purchase until the order is found on the network or another transaction from this wallet is confirmed with the same account number. Check again later.`]);
+    `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${w.purchase.id}. A wallet fetched this order request. The wallet stays reserved for this purchase until the order is found on the network or another transaction from this wallet is confirmed with the same account number. Check again later.`]);
   assert.deepEqual([w.purchase.status(), await w.planStage(), w.saved()[0].state], ['expired', 'handoff-issued', 'claimed']);
 });
