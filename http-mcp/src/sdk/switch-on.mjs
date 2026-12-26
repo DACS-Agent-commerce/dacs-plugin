@@ -1249,8 +1249,14 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     }
     const coords = coordinates.get(id);
     if (answer && (coords?.reportedTxHash || signedLane({ operationId, kind: 'pay' }) === 'unsigned')) return { ...answer, operation };
-    const leased = coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash);
-    const message = leased ? `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.` : paymentKeptText(id);
+    let message = paymentKeptText(id);
+    try {
+      if (coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash)) {
+        message = `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
+      }
+    } catch (error) {
+      logger.warn('purchase_recovery_lane_unreadable', { operationId, code: error?.code ?? 'unknown' });
+    }
     return { ...answer, cancelled: false, message, operation: status === 'payment_uncertain' ? operation
       : ops.transition(id, status, 'payment_uncertain', { data: { reason: 'cancel refused: nothing on record proves that this payment can no longer be made; readback only' } }) };
   });
