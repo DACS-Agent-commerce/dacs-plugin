@@ -382,15 +382,11 @@ test('two servers end one purchase once, and a server that dies between the proo
   });
 });
 
-// The installed Start router issues a capability. Pair it with the grant of that claim.
+// The installed Start router mounts signedAdmission, so the claim already records its CREATE grant.
 async function fetchedWithGrant(w) {
   const claim = await fetched(w);
   const { capabilityHash } = w.opened.world.relayAccess.admit({ presented: claim.relayAccess.capability, wallet: w.buyer.address, phase: 'bind' });
-  assert.equal(w.db.prepare(`INSERT INTO signed_relay_grants
-    (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at)
-    SELECT c.capability_hash,d.operation_id,d.account_id,d.wallet,'create',d.request_hash,'claim',d.claim_expires_at
-    FROM agreement_create_deliveries d JOIN relay_capabilities c USING (operation_id)
-    WHERE c.capability_hash=? AND d.operation_id=?`).run(capabilityHash, w.purchase.id).changes, 1);
+  assert.equal(w.db.prepare("SELECT capability_hash FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'").get(w.purchase.id)?.capability_hash, capabilityHash);
   return claim;
 }
 
