@@ -5,7 +5,7 @@ import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CE
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, isOwnCheck, KEPT_AMOUNT_TEXT, PAYMENT_EXPIRED_TEXT, sayPaymentRetry, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, isOwnCheck, KEPT_AMOUNT_TEXT, ORDER_HOLD_LABEL, ORDER_HOLD_TEXT, PAYMENT_EXPIRED_TEXT, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
@@ -18,7 +18,7 @@ const PASSED_ON = ['journal_locked', 'purchase_wallet_blocked', 'purchase_journa
 /** With this refusal the client says that the approved payment can never be handed out, although it leaves the purchase approved. */
 const NEVER_AGAIN = ['payment_terms_cancelled'];
 /** The client's own refusals when it reads the recorded order or the seller's commitment again and cannot confirm it. */
-const UNCONFIRMED = ['commitment_unverified', 'agreement_unverified'], isUnconfirmed = error => (!isSellerAnswer(error) || isOwnCheck(error)) && UNCONFIRMED.includes(error?.code);
+const isUnconfirmed = error => (!isSellerAnswer(error) || isOwnCheck(error)) && UNCONFIRMED.includes(error?.code);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
 /** Matches the client's SELLER_DELEGATION_SAFETY_MARGIN_MS (not exported by @kynesyslabs/dacs-client). */
@@ -580,7 +580,8 @@ export function createPayDriver({
 
   function heldOrderView(operation, code) {
     if (isStopped()) return mapPurchaseView(operation, { historyMark: historyLength(readers, operation.id), isHeldBack: true });
-    return mapPurchaseView(operation, { clientResult: { code } });
+    const view = mapPurchaseView(operation, { clientResult: { code, message: ORDER_HOLD_TEXT } });
+    return Object.freeze({ ...view, labels: Object.freeze({ ...view.labels, status: ORDER_HOLD_LABEL }) });
   }
 
   /** What is saved about a purchase, read under the owner. `isOut` says that its payment may have left, also when that cannot be read. */

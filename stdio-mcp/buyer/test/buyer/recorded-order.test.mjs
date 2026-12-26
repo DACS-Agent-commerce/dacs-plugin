@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate } from '../helpers/pay-world.mjs';
 import { doubles } from '../helpers/purchase-doubles.mjs';
+import { connectTools, expectResult } from '../helpers/tool-client.mjs';
+
+const { createBuyerServer } = await import('../../src/server.mjs');
+const { KEPT } = await import('../../src/outcomes.mjs');
+const MESSAGE = 'The recorded order could not be confirmed and nothing was paid to the seller, so after this purchase expires, repeat the same Listing request without starting a new purchase and ask for help if it stays open.';
 
 const stages = [
   ['pre-approval', 'service.issueApprovalChallenge', 'awaiting_approval'],
@@ -112,3 +117,30 @@ test('the client recheck keeps an existing payment approval from being used', as
   assert.deepEqual(world.effects(), effects);
   assert.deepEqual(await world.saved(purchaseId), before);
 });
+
+for (const [stage, event, status] of stages) {
+  test(`ordering the same Listing after expiry reads the saved purchase at ${stage}`, async t => {
+    const { world, purchaseId } = await refusedOrder(t, event, 'agreement_unverified');
+    const before = world.effects(), expiresAt = Date.parse(world.readers.operation(purchaseId).expiresAt);
+    world.advance(expiresAt - world.clock.now() + 1);
+    const { code, value } = await world.buy();
+    const ended = stage === 'pre-approval';
+    assert.deepEqual([code, value?.purchaseId, value?.status, world.readers.operation(purchaseId).status],
+      [null, purchaseId, ended ? 'order_recorded_never_paid' : status, ended ? 'expired' : status]);
+    assert.deepEqual((await world.saved(purchaseId)).held, ['anchor', 'payment']);
+    assert.deepEqual(world.effects(), before);
+  });
+
+  test(`dacs_buy explains a held order and its reservation at ${stage}`, async t => {
+    const code = stage === 'handoff' ? 'agreement_unverified' : 'commitment_unverified';
+    const { world, purchaseId, view } = await refusedOrder(t, event, code);
+    const unused = () => assert.fail('unexpected request');
+    const call = await connectTools(t, createBuyerServer({ directoryClient: { search: unused }, getListing: unused, projectListing: unused, buyer: world.buyer }));
+    const result = await call('dacs_buy', { purchaseId });
+    expectResult(result, result.structuredContent);
+    const answer = result.structuredContent;
+    assert.equal(view.message, MESSAGE);
+    assert.deepEqual([answer.outcome.code, answer.message, answer.labels.status], [code, `${MESSAGE} ${KEPT}`, 'The recorded order is on hold.']);
+    assert.doesNotMatch(JSON.stringify(result), /approval link/i);
+  });
+}
