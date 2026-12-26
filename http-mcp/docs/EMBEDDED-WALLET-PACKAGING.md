@@ -123,7 +123,17 @@ from the package-root `Dockerfile` and runs it; the test helper that did this in
 original source tree is not carried in this repository. The container
 should run read-only, as the image's non-root `node` user, with a fresh data volume,
 on an internal network, with no restart policy and with only a `127.0.0.1` port
-published. It must have no directory, RPC or external issuer configured. The script:
+published. It must have no directory, RPC or external issuer configured.
+
+The image prepares `/data` for `node` with mode 0700 before declaring the volume.
+A mounted directory supplies its own permissions. For an existing volume, stop
+the server, confirm the owner and contents, then run `chown node:node /data` and
+`chmod 0700 /data` as an administrator inside the image with that volume mounted.
+Check ownership of the app database and its side files separately. If
+`DACS_DATABASE_PATH` points outside the volume, give the database its own
+directory as described in the [deployment checklist](DEPLOYMENT-CHECKLIST.md).
+
+The script:
 
 - accepts only `http://127.0.0.1:<port>` and waits for `/health` for a bounded time
   (default 60 s, maximum 180 s);
