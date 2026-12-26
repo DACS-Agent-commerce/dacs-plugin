@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import { AGREEMENT_PROFILE } from '../src/sdk/purchase-hold.mjs';
-import { openDatabase } from '../src/store/database.mjs';
+import { openDatabase, transaction } from '../src/store/database.mjs';
 import { seedPurchase } from './helpers/relay-world.mjs';
 
 const schema = db => db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name').all();
@@ -34,7 +34,7 @@ test('a saved database opens on every connection with the same stored schema and
     assert.equal(installed(second), 1);
     assert.deepEqual(first.prepare('SELECT status FROM operations ORDER BY status').all().map(row => row.status),
       ['agreement_pending', 'approved', 'cancelled', 'expired']);
-    first.exec("UPDATE operations SET status='cancelled' WHERE status='approved'");
+    transaction(first, () => first.prepare("UPDATE operations SET status='cancelled' WHERE status='approved'").run());
     assert.equal(second.prepare("SELECT count(*) AS n FROM operations WHERE status='cancelled'").get().n, 2);
     assert.deepEqual(schema(second), saved);
   } finally { second.close(); first.close(); }

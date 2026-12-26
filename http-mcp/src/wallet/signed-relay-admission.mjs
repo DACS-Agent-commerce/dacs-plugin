@@ -5,7 +5,7 @@ import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
 import { createHandoutMarks } from './payment-handout-mark.mjs';
-import { AUTH_LIMIT, paymentAgrees, relayRecord } from './relay-record.mjs';
+import { AUTH_LIMIT, AUTH_RETENTION_MS, paymentAgrees, relayRecord } from './relay-record.mjs';
 import { osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
 import {
@@ -16,7 +16,6 @@ const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYT
 const CREATE_RPC_MAX_BYTES = createLimits.AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES ?? 204800;
 
 const SIGNED_RELAY_MAX_MS = 600000;
-const AUTH_RETENTION_MS = SIGNED_RELAY_MAX_MS + 120000;
 const SWEEP_INTERVAL_MS = 60000;
 const SWEEP_LIMIT = 200;
 const OS_PER_DEM = 1000000000n;

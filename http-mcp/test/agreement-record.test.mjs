@@ -88,11 +88,11 @@ test('a fetched CREATE requires its own grant and consecutive delivery events', 
   assert.equal(delivery.onlyBound(id), true);
   db.prepare('UPDATE signed_relay_grants SET confirmed_hash=? WHERE operation_id=?').run(hash, id);
   assert.equal(delivery.onlyBound(id), false);
-  db.exec('ROLLBACK TO fetched');
+  db.exec('ROLLBACK TO fetched; RELEASE fetched');
   db.prepare("INSERT INTO agreement_create_events VALUES (?,2,'retirement','{}','now')").run(fetched.delivery.id);
   assert.equal(read(), 'unknown');
   assert.equal(delivery.unsignedRequest(id), null);
   assert.throws(() => delivery.appendPass({ operationId: id }), { code: 'signed_relay_recovery_unavailable' });
-  db.exec('ROLLBACK TO fetched; RELEASE fetched');
+  db.prepare('DELETE FROM agreement_create_events WHERE delivery_id=?').run(fetched.delivery.id);
   assert.equal(read(), 'unsigned');
 });
