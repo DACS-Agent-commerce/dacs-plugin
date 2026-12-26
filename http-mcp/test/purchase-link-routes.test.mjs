@@ -86,7 +86,7 @@ const routes = new Map([
   ['protocol/recheck', [allowed]], ['auto/recheck', [allowed]],
   ['native-payment/readback', [allowed, { key: 'TEST' }]],
   ['challenge', [denied]], ['decline', [denied]], ['withdraw-approval', [denied]],
-  ['approve', [denied]], ['handoff', [denied]], ['native-payment/lane', [denied]],
+  ['approve', [denied]], ['handoff', [denied]], ['native-payment/lane', [denied]], ['wallet-check', [denied]],
   ['agreement/identity', [denied]], ['agreement/plan', [denied]], ['agreement/sign', [denied]],
   ['completion/request', [denied]], ['completion/countersign', [denied]],
   ['intent/start', [denied, { address: wallet, buyerClick: true }]],

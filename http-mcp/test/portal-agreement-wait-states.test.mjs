@@ -105,7 +105,6 @@ async function startRealServer(t, stateName) {
   const world = await stagedWorld(t, { config: { portalAutoAdvance: 'off' } });
   const fx = await makeStagedFixture({ resumeKind: 'signed', buyerAddress: world.wallet.address, jobId: JOB, purchaseId: world.id });
   const terms = fx.input.view.terms;
-  const termsHash = fx.input.view.termsHash;
   const accountId = world.accountId;
   const wallet = world.wallet.address;
   const now = () => FIXTURE_NOW;

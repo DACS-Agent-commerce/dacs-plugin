@@ -610,7 +610,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (!operations || !closingPurchase({ initial, operation, token: tok, ops: operations, accounts, now })) return null;
     const project = config.showcaseReportView === true ? savedEvidenceView : savedStateView;
     // A closed purchase has no next check, so its answer names no time of one.
-    const { retryAfterMs: _unused, ...rest } = verification ?? {};
+    const rest = { ...verification };
+    delete rest.retryAfterMs;
     return answerView(operation, { linkClosed: true, verification: verification ? rest : null,
       evidence: project(closingEvidence(operation, paymentCoordinates(), operations), [...EVIDENCE_MEMBERS, 'blockNumber', 'includedAt']),
       ...(config.portalAutoAdvance === 'on' ? { autoAdvance: { requiresSignature: false } } : {}), ...extra });
@@ -850,7 +851,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   const withoutPaymentTime = (terms) => {
     if (!Object.hasOwn(terms, 'paymentPossibleUntil')) return terms;
-    const { paymentPossibleUntil: _unused, ...rest } = terms;
+    const rest = { ...terms };
+    delete rest.paymentPossibleUntil;
     return rest;
   };
   const paymentStatus = ({ operation, verification }) => {
