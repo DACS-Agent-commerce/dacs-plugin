@@ -36,7 +36,7 @@ const released = (state, { operationId }) => ({ state, purchaseId: operationId }
 const stageOf = async purchase => (await purchase.plan())?.stage;
 
 async function post(w, { operationId, token }, action, body = {}) {
-  const response = await fetch(`${w.h.origin}/portal/api/purchase/${operationId}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, ...body }) });
+  const response = await fetch(`${w.h.origin}/portal/api/purchase/${operationId}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close' }, body: JSON.stringify({ token, ...body }) });
   return { http: response.status, ...await response.json() };
 }
 const decline = (w, purchase, page) => post(w, purchase, 'decline', { page });

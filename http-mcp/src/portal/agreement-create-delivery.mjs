@@ -355,14 +355,18 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   // The client's `readAgreementDelivery`: `delivery` is null only when the store was read and holds no request for the purchase. A
   // fetched request that is proven spent has the state `retired`.
   // A row of another account, or bytes that are not the hashed request, is not complete. A failed read throws.
-  function releaseRecord({ accountId, operationId }) {
+  function deliveryProof({ accountId, operationId }) {
     const record = createRecord(operationId), row = record.delivery;
     if (record.lane === 'unknown' || record.accountId !== accountId) return { operationId, complete: false, delivery: null };
     const delivery = row && { state: isSpent(row) ? 'retired' : row.state, requestHash: row.request_hash };
-    if (delivery?.state !== 'claimed' && signedLane({ operationId, kind: 'pay' }) !== 'unsigned') {
+    return { operationId, complete: true, delivery };
+  }
+  function releaseRecord(args) {
+    const record = deliveryProof(args), { operationId } = args;
+    if (record.complete && record.delivery?.state !== 'claimed' && signedLane({ operationId, kind: 'pay' }) !== 'unsigned') {
       return { operationId, complete: false, delivery: null };
     }
-    return { operationId, complete: true, delivery };
+    return record;
   }
   /**
    * Whether the purchase only waits for its wallet to fetch the one saved request. The purchase, the claim the client saved for
@@ -451,7 +455,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function provenUnfetched(operationId) {
     const operation = purchase.get(operationId);
     if (!operation || !['cancelled', 'expired', 'agreement_rejected'].includes(operation.status)) return false;
-    const { complete, delivery } = releaseRecord({ accountId: operation.account_id, operationId });
+    // Recovery checks the payment and the link together when reserving this release.
+    const { complete, delivery } = deliveryProof({ accountId: operation.account_id, operationId });
     return complete && (delivery === null || delivery.state !== 'claimed');
   }
 

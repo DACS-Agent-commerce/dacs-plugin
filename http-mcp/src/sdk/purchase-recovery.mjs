@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
 import { transaction } from '../store/database.mjs';
+import { relayRecord } from '../wallet/relay-record.mjs';
 import { paymentHandedOut } from '../wallet/payment-handout-mark.mjs';
 import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
@@ -111,9 +112,10 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
         throw rowMissing();
       }
       const walletOwner = accounts.walletOwner(wallet), linkGeneration = accounts.walletLinkGeneration(wallet);
-      const unfetched = releases(effect, operationId, provenUnfetched), relinked = unfetched && !paymentHandedOut(db, operationId);
-      assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: relinked ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
-      if (row.state !== 'active' && !unfetched) fail('recovery_held', row.state);
+      const unfetched = releases(effect, operationId, provenUnfetched);
+      const releasable = unfetched && !paymentHandedOut(db, operationId) && relayRecord(db, operationId, 'pay', { at: now() }).lane === 'unsigned';
+      assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: releasable ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
+      if ((unfetched || row.state !== 'active') && !releasable) fail('recovery_held', row.state);
       return { startId: row.start_id, deliveryId: row.delivery_id };
     });
   }
