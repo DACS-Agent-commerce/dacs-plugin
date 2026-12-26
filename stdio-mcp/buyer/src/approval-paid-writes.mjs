@@ -176,7 +176,7 @@ export function createPaidWrites({
   }
 
   /** Look at the network once more, check everything again, save the previewed write and require it to read back. */
-  async function save(owner, scope, {kept, check}, write) {
+  async function save(owner, scope, {kept, check}, write, isTaken = false) {
     const {step, stage, slot, selector: {purchaseId}} = scope;
     await makeRoom(owner, purchaseId);
     const {revision} = journal.liveView();
@@ -187,7 +187,8 @@ export function createPaidWrites({
     check(now);
     const saved = await write({purchaseId, slot, kept});
     // The wallet's handle is used up by a permit, so the same bytes again would be a second write and not a repeat.
-    demand(!saved.unchanged, SPENT);
+    // A kept payment that this step takes over had no claim, so its bytes may be the same.
+    demand(!saved.unchanged || isTaken, SPENT);
     readBack(owner, scope, kept, 'approved', saved.revision);
     check(checkNow(step, stage));
     step.paid = {slot, stage, kept, check, claimTried: false, claimRevision: null, savedRevision: null, recorded: null, passed: [], isWithdrawn: false};
@@ -204,19 +205,20 @@ export function createPaidWrites({
     demand(!paid.claimTried, ISSUED);
     return paid;
   }
+  /** The payments whose claim was tried on this connection, also when it was refused or taken back. */
+  const triedClaims = new Set();
   /**
-   * Whether the stored write was approved on another connection than this one and has no claim. A claim is saved before the wallet is
-   * asked, as `issued` for a payment and as `claimed` for an order record, and is taken back only with proof, so nothing was signed for it.
-   * Only a payment names its connection. The stored preview itself stays unusable here.
+   * Whether the stored payment was approved in an earlier step, of this process or of one before it, and has no claim. A claim is saved before
+   * the wallet is asked, as `issued`, and is taken back only with proof, so nothing was signed for it. One that was tried on this connection
+   * never counts as unclaimed. An order record is never taken over. The stored preview itself stays unusable until it is refreshed here.
    */
-  function isFromEarlierConnection(owner, {slots, slot, selector}) {
+  function isKeptUnclaimed(owner, {slots, slot, selector}) {
     if (slots[slot]?.writeState !== 'approved') return false;
-    const {connectionId = binding.local.connectionId} = read(owner, selector).content.content.networkBinding;
-    return connectionId !== binding.local.connectionId;
+    return read(owner, selector).content.content.networkBinding.connectionId !== undefined && !triedClaims.has(selector.purchaseId);
   }
   async function refresh(owner, input) {
-    const scope = open(owner, input, RECORD_MEMBERS);
-    if (scope.step.paid || !isFromEarlierConnection(owner, scope)) unclaimed(scope);
+    const scope = open(owner, input, RECORD_MEMBERS), isTaken = !scope.step.paid && isKeptUnclaimed(owner, scope);
+    if (!isTaken) unclaimed(scope);
     let preview;
     // A preview that does not match the approval is another write than the recorded one.
     try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }
@@ -225,7 +227,7 @@ export function createPaidWrites({
     const keptHeight = JSON.parse(keptSlot.request).content.content.referenceBlock;
     const freshHeight = JSON.parse(preview.kept.request).content.content.referenceBlock;
     demand(freshHeight >= keptHeight, BAD_RECORD);
-    return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent), intent.purchaseId));
+    return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent), intent.purchaseId), isTaken);
   }
 
   /** Mark a payment and its purchase entry in one save, so that a stop can never leave one mark without the other. */
@@ -244,6 +246,9 @@ export function createPaidWrites({
     return {revision};
   }
   async function claim(owner, input) {
+    // This comes before every check, so a claim that was refused at once counts as tried too.
+    const {purchaseId: tried, paid: own} = currentStep() ?? {};
+    if (own?.stage === 'payment') triedClaims.add(tried);
     const scope = open(owner, input), {step, stage, slot, selector} = scope, {purchaseId, kind} = selector;
     unclaimed(scope);
     // The move comes before every check of this claim, because it can take seconds and changes the revision.

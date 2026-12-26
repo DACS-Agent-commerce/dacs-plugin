@@ -309,7 +309,7 @@ describe('payment event order and step registration checks', () => {
     assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);
   });
 
-  test('releasing registration right before final non-sign egress check stops transport and retains liability', async t => {
+  test('releasing registration right before final non-sign egress check stops transport and ends the unpaid order', async t => {
     let released = false;
     const { world, anchored } = await openPayBarrierFromTemplate(t, await getTpl());
     world.on('lane.egressAllowed', (run, req) => {
@@ -323,10 +323,11 @@ describe('payment event order and step registration checks', () => {
     assert.equal(released, true, 'reached in-pass egress check');
     assert.equal(res.code, null, res.message);
     assert.notEqual(res.value.status, 'settled_verified');
-    assert.equal(world.node.broadcasts, 0);
+    assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);
     const saved = await world.saved(anchored.id);
-    assert.equal(saved.entry.payment, 'approved');
-    assert.deepEqual(saved.held, ['anchor', 'payment']);
+    // The claim was refused before anything of it was saved, so the purchase ends and only the amount of its payment is freed.
+    assert.deepEqual([res.value.outcome.code, saved.entry.payment, world.count('service.cancel')], ['order_recorded_never_paid', 'failed', 1]);
+    assert.deepEqual(saved.held, ['anchor']);
   });
 });
 

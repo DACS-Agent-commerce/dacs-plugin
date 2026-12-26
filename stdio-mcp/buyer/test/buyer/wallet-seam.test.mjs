@@ -382,6 +382,26 @@ test('the wallet seam checks stop and funded hold before purchase effects', asyn
   assert.equal(fs.existsSync(budget), false);
 });
 
+test('a wallet that was opened over a link follows that link for its stop files and keeps the folder it was opened in', async t => {
+  const {open, dir, key, link} = await fixture(t), wallet = await open(link), other = join(dir, 'other');
+  const leadTo = path => { fs.unlinkSync(link); fs.symlinkSync(path, link); }, stopped = () => wallet.guards.stopCheck();
+  fs.mkdirSync(other);
+  fs.writeFileSync(join(other, 'key'), '');
+  fs.writeFileSync(join(other, 'STOP'), '');
+  assert.equal(stopped(), false);
+  leadTo(join(other, 'key'));
+  assert.equal(stopped(), true);
+  fs.unlinkSync(join(other, 'STOP'));
+  assert.equal(stopped(), false);
+  fs.writeFileSync(join(dir, 'KILL'), '');
+  assert.equal(stopped(), true);
+  fs.unlinkSync(join(dir, 'KILL'));
+  leadTo(join(dir, 'missing'));
+  assert.equal(stopped(), true);
+  leadTo(key);
+  assert.equal(stopped(), false);
+});
+
 test('the wallet seam keeps a stored purchase record across a real reopen', async t => {
   for (const write of ['payment', 'agreementAnchor']) {
     const {openStored, journal, bytes} = await fixture(t);

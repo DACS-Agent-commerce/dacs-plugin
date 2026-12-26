@@ -15,9 +15,13 @@ function stoppedAt(path) {
 
 /**
  * Return synchronous checks that read the stop paths afresh and stop on read errors.
- * A local stop takes precedence over the purchase hold. An open check has no reason.
+ * A local stop takes precedence over the purchase hold. An open check has no reason. The files next to the key are looked for in the folder
+ * that `keystorePath` led to at the start, or `startedPath` where the caller resolved it itself, and in the one that it leads to now.
  */
 export function createGuards(options) {
+  const keysOf = path => dirname(realpathSync(path));
+  let started = null;
+  try { started = keysOf(options.startedPath ?? options.keystorePath); } catch { /* Without it every check says stopped. */ }
   function stopCheck() {
     try {
       if (!options || typeof options !== 'object') return true;
@@ -27,9 +31,9 @@ export function createGuards(options) {
       // A trailing separator would make lstat follow a final symlink.
       const directory = stateDir.replace(/\/+$/, '') || sep;
       if (!lstatSync(directory).isDirectory()) return true;
-      const keys = dirname(realpathSync(keystorePath));
-      return stoppedAt(directory + sep + 'KILL') || stoppedAt(directory + sep + 'STOP') ||
-        stoppedAt(join(keys, 'KILL')) || stoppedAt(join(keys, 'STOP'));
+      const keys = keysOf(keystorePath);
+      return started === null || stoppedAt(directory + sep + 'KILL') || stoppedAt(directory + sep + 'STOP') ||
+        [started, keys].some(folder => stoppedAt(join(folder, 'KILL')) || stoppedAt(join(folder, 'STOP')));
     } catch {
       return true;
     }

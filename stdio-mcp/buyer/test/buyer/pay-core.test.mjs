@@ -204,7 +204,7 @@ test('7 & 17 (Pay-only): midnight rollover runs once after Approval 2 answer, ha
     assert.equal((doc.moves ?? []).length, 0);
   });
 
-  await t.test('arm 3: full cap on new day refuses purchase_budget_cap_exceeded and second pay refuses approval_write_spent', async t => {
+  await t.test('arm 3: full cap on new day ends the purchase with purchase_budget_cap_exceeded and a second pay changes nothing', async t => {
     const { world, anchored } = await openFromTemplate(t, await getMidnightTpl(t), {
       limitOs: 500n * DEM,
       answer(page, w) {
@@ -217,15 +217,17 @@ test('7 & 17 (Pay-only): midnight rollover runs once after Approval 2 answer, ha
     });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.equal(res.value.outcome.code, 'purchase_budget_cap_exceeded');
+    assert.deepEqual([res.value.outcome.code, res.value.outcome.cause], ['order_recorded_never_paid', 'purchase_budget_cap_exceeded']);
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
     assert.equal(world.count('guard.recordApproval2'), 0);
     assert.equal(world.count('service.issueApprovalChallenge'), 0);
-    assert.equal(world.count('service.cancel'), 0);
-    assert.equal((await world.saved(anchored.id)).entry.payment, 'approved');
+    assert.equal(world.count('service.cancel'), 1);
+    const ended = await world.saved(anchored.id);
+    assert.deepEqual([ended.entry.payment, ended.held], ['failed', ['anchor', 'payment']]);
     world.ledger.setUserLimit(500n * DEM);
     const again = await world.pay(anchored);
-    assert.equal(again.value.outcome.code, 'approval_write_spent');
+    assert.equal(again.value.outcome.code, 'order_recorded_never_paid');
+    assert.equal(world.count('service.cancel'), 1);
     assert.deepEqual([again.value.outcome.retry, again.value.next], ['none', 'none']);
     assert.equal(world.pages.filter(p => p.kind === 'pay-approval').length, 1);
   });
@@ -457,14 +459,14 @@ test('33p-1 & 33p-4: immediate N-SRC payment bind before preview, fail-closed on
     assert.ok(order.lastIndexOf('lane.bindReservedWrite') < order.indexOf('wallet.preparePaidWrite'));
   });
 
-  await t.test('bindReservedWrite failure refuses purchase_reservation_unbound with zero payment bytes and debit kept', async t => {
+  await t.test('bindReservedWrite failure ends the purchase with purchase_reservation_unbound, zero payment bytes and debit kept', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     world.on('lane.bindReservedWrite', (run, owner, req) => {
       if (req.stage === 'payment') throw coded('purchase_reservation_invalid');
       return run();
     });
     const res = await world.pay(anchored);
-    assert.equal(res.value.outcome.code, 'purchase_reservation_unbound');
+    assert.deepEqual([res.value.outcome.code, res.value.outcome.cause], ['order_recorded_never_paid', 'purchase_reservation_unbound']);
     assert.equal(world.count('wallet.preparePaidWrite'), 0);
     assert.equal(world.count('service.nativePaymentLane'), 0);
     assert.equal(world.node.broadcasts, 0);

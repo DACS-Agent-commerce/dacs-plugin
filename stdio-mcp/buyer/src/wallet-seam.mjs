@@ -102,7 +102,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   let ledger, guards, evidence, lane;
   function whileLocked() {
     ledger=new SpendLedger(`${keyPath}.purchase-budget`,config.dailyCapOs,now,stateDir);
-    guards=createGuards({stateDir,keystorePath:keyPath});
+    guards=createGuards({stateDir,keystorePath:config.keystorePath,startedPath:keyPath});
     if(settlementEvidence) evidence=readEvidence(settlementEvidence,{journal,ledger});
     lane=createReservationLane({ledger, journal, clock:now, stopCheck:guards.stopCheck, purchaseStore:store, ...(readUnsentStart && {readUnsentStart}),
       ...(evidence && {isVerifiedEvidence:evidence.isVerifiedEvidence, currentHistorySeq:evidence.currentHistorySeq})});

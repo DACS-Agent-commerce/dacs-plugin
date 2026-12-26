@@ -567,8 +567,8 @@ async function renewedWorld(t, inputs) {
   }
   /** Open the step of the renewal, after its selection is used and saved. */
   async function open(owner, { link, input }, more) {
-    const { payload, message, purchaseId, operationId } = input;
-    consumeApprovedSelection(link.takeSelection(), { payload, message, purchaseId, operationId, sessionPublicKey: payload.sessionPublicKey });
+    const { payload, message, purchaseId, operationId, expiresAt } = input;
+    consumeApprovedSelection(link.takeSelection(), { payload, message, purchaseId, operationId, expiresAt, sessionPublicKey: payload.sessionPublicKey });
     await world.openReapproval(owner, input);
     return world.walletFor(owner, world.step({ stages: [], approval: 'R', ...more }));
   }
