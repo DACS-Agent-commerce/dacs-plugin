@@ -299,6 +299,7 @@ for (const suffix of ['-wal', '-shm', '-journal']) {
       db.close();
     }
     fs.writeFileSync(side, '', { mode: 0o644 });
+    fs.chmodSync(side, 0o644);
     let removed = false;
     mockFs(t, 'chmodSync', (chmod, file, rights) => {
       if (file === side) {
@@ -321,8 +322,12 @@ for (const suffix of ['-wal', '-shm', '-journal']) {
 for (const [suffix, code] of [['', 'ENOENT'], ['-wal', 'EPERM']]) {
   test(`a mode change on state.sqlite${suffix} reports ${code}`, t => {
     const dir = folder(t), path = join(dir, 'state.sqlite');
-    if (suffix) fs.writeFileSync(path, 'retained', { mode: 0o600 });
+    if (suffix) {
+      fs.writeFileSync(path, 'retained', { mode: 0o600 });
+      fs.chmodSync(path, 0o600);
+    }
     fs.writeFileSync(path + suffix, 'retained', { mode: 0o644 });
+    fs.chmodSync(path + suffix, 0o644);
     mockFs(t, 'chmodSync', (chmod, file, rights) => {
       if (file === path + suffix) throw Object.assign(new Error(file), { code });
       return chmod(file, rights);
@@ -341,8 +346,12 @@ test('a new directory receives mode 0700 under an owner-restricting umask', t =>
 for (const suffix of ['', '-wal', '-shm', '-journal']) {
   test(`state.sqlite${suffix} must be a regular file`, t => {
     const dir = folder(t), path = join(dir, 'state.sqlite');
-    if (suffix) fs.writeFileSync(path, 'retained', { mode: 0o644 });
+    if (suffix) {
+      fs.writeFileSync(path, 'retained', { mode: 0o644 });
+      fs.chmodSync(path, 0o644);
+    }
     fs.mkdirSync(path + suffix, { mode: 0o700 });
+    fs.chmodSync(path + suffix, 0o700);
     assert.throws(() => openDatabase(path), {
       code: 'state_database_permissions',
       message: 'The state database and its side files must be regular files.',
