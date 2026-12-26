@@ -25,6 +25,7 @@ const OWNER_APPROVALS = [
       { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2', integrity: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w==' },
     ],
   },
+  // OPEN: the entry for the 0.1.0-alpha.3 archives goes here. Without it this check refuses them.
 ];
 const [REFUSED, UNVERIFIABLE] = [1, 2];
 const FLAGS = ['--approval-record', '--repo', '--candidate-dir'];
