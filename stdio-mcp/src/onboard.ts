@@ -239,6 +239,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
       else if (blocked) next = { step: 'enable writes', say: `Writes are off (${blocked}). In Claude Code: /config → demos plugin → "Enable wallet writes", then reconnect (/mcp).` };
       else if (!address) next = { step: 'create wallet', tool: 'demos_onboard_create_wallet', say: 'Create a wallet. The recovery phrase is shown once, on your local page, never in this chat.' };
       else if (!steps.recovery_phrase_backed_up) next = { step: 'confirm backup', tool: 'demos_onboard_create_wallet', say: 'The recovery phrase was not confirmed yet. Calling demos_onboard_create_wallet again opens a page where the human enters their passphrase to see it once more and confirm.' };
+      else if (steps.funded === null) next = { step: 'check balance', tool: 'demos_onboard_status', say: 'The balance is unknown. Check the onboarding status again when the balance is available.' };
       else if (steps.funded === false) next = testnet ? { step: 'fund (testnet)', tool: 'demos_onboard_fund', say: 'Get free testnet DEM from the faucet.' } : { step: 'fund', say: 'Send DEM to this address from another wallet.' };
       else if (!steps.identity_linked)
         next = { step: 'link identity', tool: 'demos_identity_proof_payload', say: 'Link your GitHub (or X): get the proof text, post it publicly yourself, then check it with demos_onboard_check_proof and attest.' };

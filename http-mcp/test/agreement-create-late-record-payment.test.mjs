@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectDriver } from './helpers/create-journal-driver.mjs';
 import { openServedPage } from './helpers/served-start.mjs';
+import { saveSessionEnd } from './helpers/session-end.mjs';
 
 const [{ transaction }, { RELAY_PHASES }, { PURPOSES }, { createSignedLaneReader }, { buildNativeTransferPayload }] = await Promise.all([
   import('../src/store/database.mjs'),
@@ -28,6 +29,7 @@ function handOut(d, p) {
   const nonceFence = d.node.nonce, expectedNonce = nonceFence + 1;
   const payload = buildNativeTransferPayload({ from: d.address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: d.h.config.demAmountEncoding });
   const { challengeId } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: d.address, accountId: d.accountId, binding: { operation: id } });
+  saveSessionEnd(db, id);
   const proof = signedAdmission.preparePaymentGrant({ operationId: id });
   const relay = transaction(db, () => {
     db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, d.address, termsHash, 'TEST', new Date().toISOString());
@@ -71,6 +73,8 @@ test('posting the missing Agreement record later and retrying the refused paymen
   assert.equal(sent(d, 'storageProgram'), 0);
   assert.equal(d.journalRequests.filter(({ op, status }) => op === 'put' && status === 200).length, 0);
 
+  // The stopped CREATE keeps the node connection until its signature lease ends after 30 seconds. The payment starts then.
+  await new Promise(resolve => setTimeout(resolve, 30_100));
   // Hand out and attempt the payment: refused at confirmTx because the Agreement record is missing, with zero sends.
   const pay = handOut(d, p);
   const signsBeforePay = d.signEvents.length;

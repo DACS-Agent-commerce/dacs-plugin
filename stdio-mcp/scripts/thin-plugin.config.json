@@ -11,11 +11,11 @@
   "pinnedPackages": [
     {
       "name": "@kynesyslabs/dacs",
-      "integrity": "sha512-w4uVAfLTnmXrrvxmjwYomp1p2o8ro1TAjIeuWYAa28eBQKV+2Y3eMbea5qWru3m28eLzJPknZcpKBASpVhcUVQ=="
+      "integrity": "sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q=="
     },
     {
       "name": "@kynesyslabs/dacs-client",
-      "integrity": "sha512-dRFC2gYMGd1fal3J7GZn1w5sfLWFyZG9OKOIc9NeKMBFmqGuKe1FeMU5OaOc/joUzd2nh39nZaBhssjKIfN3fw=="
+      "integrity": "sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg=="
     },
     {
       "name": "@kynesyslabs/dacs-node",

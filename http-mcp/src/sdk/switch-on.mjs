@@ -64,6 +64,7 @@ import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
+import { assertJournalRoom } from '../wallet/relay-journal-room.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, savedChainMatches, validRecoveryId } from './purchase-recovery.mjs';
@@ -275,8 +276,8 @@ function ownerFor(handle, config, fetchImpl) {
 
 /**
  * Returns one buyer session's chain reader: the reads of the process reader `chain`, and for a transfer, its status and its body those of
- * the session's own `sourceCapability`, which compares an included payment with the signed copy in the wallet journal. When
- * the source omits `sourceDisposition`, it compares with the confirmed payment copy saved for the session's wallet. Only these
+ * the session's own `sourceCapability`, which can compare an included payment with a signed copy in the wallet journal. When
+ * the source omits `sourceDisposition`, the purchase read also checks the purchase's saved confirmation. Only these
  * wait for the node connection, which any wallet's signature holds until its broadcast or for up to 30 seconds. Throws
  * tp1_local_binding_changed when the source's pins are not the node, network and chain of the process reader `chain`. Every read
  * refuses not_found once the session `key` is not current.
@@ -285,7 +286,12 @@ function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs, db
   const { endpoint, network, chainIdentity } = sourceCapability.pins;
   if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, chain.network, chain.pinnedIdentity])) throw bindingChanged();
   const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
-  const chainReads = { ...chain, observeTransfer, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } };
+  const chainReads = { ...chain, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; },
+    async observeTransfer(...args) {
+      const seen = await observeTransfer(...args);
+      return seen?.status === 'included' && !Object.hasOwn(seen, 'sourceDisposition') && seen.reason === undefined
+        ? { ...seen, reason: 'This read reports no comparison with a signed copy.' } : seen;
+    } };
   const confirmedCopy = (hash) => {
     const id = askingOperation.getStore();
     return createConfirmedCopyReader({ db, wallet, ...(id ? { operationId: id } : {}) })(hash);
@@ -975,6 +981,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const preparingOps = ({ accountId, wallet, key }) => Object.create(ops, { createIdempotent: { enumerable: true, value: (input) => transaction(db, () => {
     const saved = ops.createIdempotent(input);
     if (!saved.created) return saved;
+    // Recheck inside the insert transaction after listing verification. Count this new row just once.
+    if (boundJournal) assertJournalRoom({ journal: boundJournal, db, accountId, operationId: saved.operation.id, phase: 'start', now });
     if (!key.current()) throw notFound();
     if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
     rows.create({ operationId: saved.operation.id, accountId, wallet, accounts, currentBindingDigest });
@@ -1196,7 +1204,22 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
     if (name === 'cancel') closeHandout(args.operationId);
-    return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
+    // At `prepare` the release runs first, so the room of an ended purchase is free when it is asked.
+    const answer = await withWalletRelease(name, () => {
+      if (name === 'prepare' && boundJournal) {
+        try {
+          assertJournalRoom({ journal: boundJournal, db, accountId: buyer.accountId, phase: 'start', now });
+        } catch (error) {
+          if (error?.code !== 'journal_capacity' && error?.code !== 'prepared_purchase_limit') throw error;
+          // A repeat needs no new room and adds no preparation. The client still checks the saved request.
+          const key = args.idempotencyKey;
+          if (typeof key !== 'string' || !key || !ops.findByKey(buyer.accountId, 'purchase', key)) throw error;
+        }
+      }
+      return sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
+    }, () => release(buyer));
+    if (name === 'cancel' && answer.cancelled === false && paymentIsOut(answer.operation?.status)) return keepPaymentHeld(args, { answer });
+    return answer;
   }
   /**
    * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent, and then
@@ -1209,12 +1232,26 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (why !== 'expired' && ended.state === 'already-started' && await fetchedRequest.retireFetched(operationId)) ended = { state: 'ended', page: 'agreement', retired: true };
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
-  // The answer to a cancel of a payment that the store has no proof for: the payment is held. The purchase stays open, saved as
-  // uncertain as the client saves one whose cancel it refuses itself, and it keeps its wallet. Anything but an open payment throws.
-  const keepPaymentHeld = ({ accountId, operationId }, refusal) => transaction(db, () => {
+  // The relay records a signature lease against this purchase's approved payload.
+  const leasedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND account_id=? AND kind='pay'
+    AND lane_stage='signed' AND approved_hash=? AND lease_hash IS NOT NULL AND confirmed_hash IS NULL`);
+  // Record an unresolved cancel once. Re-read the payment under the lock in case another action finished it.
+  const keepPaymentHeld = ({ accountId, operationId }, { refusal, answer }) => transaction(db, () => {
     const operation = ops.get(accountId, operationId), { id, status } = operation;
-    if (!paymentIsOut(status)) throw refusal;
-    return { cancelled: false, message: paymentKeptText(id), operation: status === 'payment_uncertain' ? operation
+    if (!paymentIsOut(status)) {
+      if (answer) {
+        const release = answer.walletRelease ? { walletRelease: answer.walletRelease } : {};
+        return status === 'cancelled'
+          ? { operation, cancelled: true, message: alreadyCancelledText(id), ...release }
+          : { operation, cancelled: false, ...release };
+      }
+      throw refusal;
+    }
+    const coords = coordinates.get(id);
+    if (answer && (coords?.reportedTxHash || signedLane({ operationId, kind: 'pay' }) === 'unsigned')) return { ...answer, operation };
+    const leased = coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash);
+    const message = leased ? `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.` : paymentKeptText(id);
+    return { ...answer, cancelled: false, message, operation: status === 'payment_uncertain' ? operation
       : ops.transition(id, status, 'payment_uncertain', { data: { reason: 'cancel refused: nothing on record proves that this payment can no longer be made; readback only' } }) };
   });
   async function cancelPurchase(name, args) {
@@ -1222,12 +1259,19 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       try { return await actAndRelease(name, args); } catch (error) {
         // A payment that is saved as uncertain already stays as it is, so the buyer reads that instead of the store's error.
         const isKept = unclosed.has(error) && ops.get(args.accountId, args.operationId)?.status === 'payment_uncertain';
-        if (isKept || isUnprovenCancel(error)) return keepPaymentHeld(args, error);
+        if (isKept || isUnprovenCancel(error)) return keepPaymentHeld(args, { refusal: error });
         // A purchase that a cancel ended refuses every later action: its row ended, its link changed, its status is final or its
         // session has no seller transport. Asked again, the cancel only says so.
         if (!['recovery_held', 'recovery_generation_changed', 'invalid_state', 'profile_not_admitted'].includes(error?.code)) throw error;
         const { operation } = buyerFor(args), again = repeatedCancel({ accountId: operation.accountId, operationId: operation.id });
         if (again) return again;
+        // A recheck can recover the payment hash from the journal. Only readback can settle that payment.
+        if (operation.status === 'broadcast_reported' && error.code === 'invalid_state' && !error.details?.suspensionWriteError) {
+          const hash = coordinates.get(operation.id)?.reportedTxHash;
+          if (hash && ops.history(operation.id).some(({ type, data }) => type === 'broadcast_reported' && data?.source === 'retained-native-journal' && data.txHash === hash)) {
+            return { operation, cancelled: false, message: paymentKeptText(operation.id) };
+          }
+        }
         if (operation.status !== 'cancelled' || error.details?.cause !== 'terminal') throw error;
         return { operation, cancelled: true, message: alreadyCancelledText(operation.id) };
       }
@@ -1365,7 +1409,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     try {
       if (relayMissing) throw new TypeError('signed_relay_input_invalid');
       const made = signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
-        currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, now });
+        currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, journalOf: () => boundJournal, now });
       grantMissing = false;
       return made;
     } catch (error) {

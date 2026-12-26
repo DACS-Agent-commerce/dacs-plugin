@@ -82,9 +82,10 @@ async function requireSavedPurchase(store, owner, entries, id, {priceOs, feeOs, 
  * `settlementEvidence({journal, ledger})` is called once and returns the lane's two evidence readers.
  * `readUnsentStart` goes to the lane as it is. `purchaseStore` becomes `store`, which the lane reads too. Rejects invalid settings or state. Start and purchase always refuse. */
 export async function createKeystoreWalletActions({stateDir, config, admitTestnet, bindTestnet, fences={}, now=()=>new Date(),
-  settlementEvidence, readUnsentStart, purchaseStore}={}) {
+  settlementEvidence, readUnsentStart, purchaseStore, stopSignal}={}) {
   if(typeof stateDir!=='string' || !isAbsolute(stateDir)) throw refusal('wallet_state_dir_required');
   if([settlementEvidence,readUnsentStart].some(option=>option!==undefined && typeof option!=='function')) throw refusal(EVIDENCE_INVALID);
+  if(stopSignal!==undefined && !(stopSignal instanceof AbortSignal)) throw refusal('purchase_configuration_refused');
   const store=requireStore(purchaseStore);
   requirePurchaseRuntime(); // before state/journal/keystore reads
   config=structuredClone(config);
@@ -100,17 +101,18 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   // of client-selected session/state directories. Use a dedicated purchase key.
   const journal=createPurchaseJournal({keystorePath:keyPath});
   let ledger, guards, evidence, lane;
+  const stopCheck=()=>stopSignal?.aborted || guards.stopCheck();
   function whileLocked() {
     ledger=new SpendLedger(`${keyPath}.purchase-budget`,config.dailyCapOs,now,stateDir);
-    guards=createGuards({stateDir,keystorePath:keyPath});
+    guards=createGuards({stateDir,keystorePath:config.keystorePath,startedPath:keyPath});
     if(settlementEvidence) evidence=readEvidence(settlementEvidence,{journal,ledger});
-    lane=createReservationLane({ledger, journal, clock:now, stopCheck:guards.stopCheck, purchaseStore:store, ...(readUnsentStart && {readUnsentStart}),
+    lane=createReservationLane({ledger, journal, clock:now, stopCheck, purchaseStore:store, ...(readUnsentStart && {readUnsentStart}),
       ...(evidence && {isVerifiedEvidence:evidence.isVerifiedEvidence, currentHistorySeq:evidence.currentHistorySeq})});
     // Removing the marker or copying a key is an operator reconciliation action.
     writeMarker(keyPath);
   }
   try { await journal.open({whileLocked}); } catch(error) {
-    if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together, with ${keyPath}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${keyPath}.purchase-only in place: it stops the other server from signing with this keystore.`;
+    if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers. Check on the chain whether the last payment went out. Do not buy the same thing again until you know. Move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together. Include ${keyPath}.purchase-approvals.json, ${keyPath}.purchases.sqlite, ${keyPath}.purchases.sqlite-wal, ${keyPath}.purchases.sqlite-shm, ${keyPath}.wallet-journal.sqlite, ${keyPath}.wallet-journal.sqlite-wal and ${keyPath}.wallet-journal.sqlite-shm whenever present. Keep the files together. Leave ${keyPath}.purchase-only and ${keyPath}.purchase-budget in place. The purchase-only marker stops the other server from signing with this keystore. Then start this server again.`;
     if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
     if(error.code==='keystore_hard_linked') error.message=keystoreLinked(keyPath);
     if(error.code==='journal_folder_not_writable') error.message='The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.';
@@ -121,7 +123,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
    * Without a purchase ID, only compare the price, payment fee and storage reserve with today's remaining cap.
    * Passing is no permission to pay, and neither its result nor what it reserved may become the payment's fee limit. */
   async function checkBudget(terms,feeCeiling,anchorCeilingOs=0n,purchaseId) {
-    if (guards.stopCheck()) throw refusal(FUNDED_HOLD);
+    if (stopCheck()) throw refusal(FUNDED_HOLD);
     let feeOs = 0n;
     try { feeOs = parseOs(feeCeiling); } catch { /* refused below */ }
     if (feeOs <= 0n || feeOs.toString() !== feeCeiling || feeOs > BigInt(PAID_WRITE_FEE_CEILING_OS)) throw refusal('purchase_authority_refused');
@@ -130,6 +132,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
     if (purchaseId !== undefined) return journal.withLock(async owner => {
       const {entries, reservations}=journal.liveView();
       await requireSavedPurchase(store,owner,entries,purchaseId,{priceOs,feeOs,payee});
+      if (stopCheck()) throw refusal(FUNDED_HOLD);
       const recorded=new Set(ledger.keyedAll().filter(r=>r.purchaseId===purchaseId).map(r=>r.stage));
       // A saved intent whose debit is gone gives no credit and is never debited again here.
       if (reservations.some(r=>r.purchaseId===purchaseId && ['open','linked'].includes(r.state) && !recorded.has(r.stage)))

@@ -25,8 +25,8 @@ const DELIVERY_REF_KEYS = words('anchor contentHash'), ANCHOR_KEYS = words('kind
 /** The one fixed list of refusal codes a buyer may see, with their fixed local texts or null. */
 export const OUTWARD_REFUSALS = Object.freeze({
   runtime_unsupported: `This server runs on Node ${process.version}. Purchases need a supported Node version, listed in BUYER.md. This call sent nothing.`,
-  rpc_endpoint_mismatch: 'DACS_CHAIN_RPC_URL is missing or is not a plain node origin. Purchases need an HTTPS origin with no path, query or login. This call sent nothing.',
-  purchase_https_required: 'Purchases need an HTTPS node. DACS_CHAIN_RPC_URL uses plain HTTP, which is for reading only. This call sent nothing.',
+  rpc_endpoint_mismatch: 'DEMOS_RPC_URL is missing or is not a plain node origin. Purchases need an HTTPS origin with no path, query or login. This call sent nothing.',
+  purchase_https_required: 'Purchases need an HTTPS node. DEMOS_RPC_URL uses plain HTTP, which is for reading only. This call sent nothing.',
   purchase_limit_invalid: "The daily purchase limit is missing, unreadable or malformed, so no purchase can start. Check DEMOS_DAILY_CAP_DEM and the plugin's and the buyer's spend files. This call sent nothing.",
   purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
@@ -38,7 +38,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
   agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',
   purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
-  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Nothing was lost. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
+  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Nothing was lost. Finish your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
   seller_not_admitted: `This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   seller_check_unavailable: `The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. ${NOTHING}`,
@@ -48,12 +48,13 @@ export const OUTWARD_REFUSALS = Object.freeze({
   approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
   approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
   purchase_ledger_outdated: 'The spend ledger of this wallet is missing or older than its purchase journal, so nothing new can be reserved. Keep every file and put the current ledger file back. The buyer guide says how, under "Limits and cost".',
-  purchase_held_unmatched: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
+  purchase_held_unmatched: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.',
+  purchase_store_busy: 'The purchase records are in use. Try again.',
   ...nulled('buy_input_invalid purchase_id_invalid listing_mismatch listing_not_transactable profile_not_admitted terms_changed self_purchase idempotency_conflict funded_purchase_unavailable testnet_admission_refused writes_stopped directory_origin_required purchase_allowlist_invalid purchase_in_progress purchase_reconciliation_incomplete purchase_budget_reconciliation_required purchase_wallet_locked_reconcile_before_retry purchase_budget_clock_behind_retry_later seller_agent_unavailable seller_not_ready approval_terminal_unavailable approval_expiry_invalid approval_deadline_passed approval_binding_invalid approval_material_invalid purchase_not_found purchase_store_unavailable purchase_store_missing_reconciliation_required purchase_journal_missing_reconciliation_required purchase_journal_unreadable purchase_reservation_invalid seller_delegation_expiring seller_delegation_invalid'),
 });
 
 // The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
-const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_wallet_blocked');
+const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_store_busy purchase_wallet_blocked');
 // The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
 const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
 const PROOFS = new WeakMap(), PROOF_LEVELS = new Set(['before-approval', 'before-signing']);
@@ -73,18 +74,26 @@ const OUTCOME_CODES = new Set([...ENDINGS, ...STATUS_KEYS, ...words('not_found a
 // `transportInvoked` and does not say there that a seller was reached.
 const WALLET_CODES = words('invalid_mnemonic keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
 const isOwnCode = ({ code, transportInvoked }) => hasOutward(code) || OUTCOME_CODES.has(code) || (WALLET_CODES.has(code) && [false, null].includes(transportInvoked));
-const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined');
+const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale paid_approval_height approval_declined');
 const POST_CREATE_STAGES = words('agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed');
 const STAGES = new Set([...words('identity agreement-signing agreement-rejected'), ...POST_CREATE_STAGES]);
 const VER_LABELS = new Set(['Saved record only. Not verified.', 'Saved record only. Not verified, because the node address is not HTTPS.']);
+// Translate only the exact client labels whose instructions differ on this server.
+const LOCAL_HELP = new Map([
+  ['Open the approval link and approve the exact terms with your wallet. A purchase prepared without the Agreement mode is refused with agreement_required: cancel it and prepare a new one with that mode.',
+    'Open the approval link to review the exact terms before you approve the payment.'],
+  ['Approved; the portal is preparing the wallet transaction (re-open the link to continue). A purchase prepared without the Agreement mode is refused with agreement_required: cancel it and prepare a new one with that mode.',
+    'You approved the payment. Check the saved purchase status before taking any further action.'],
+  ['The exact transfer was handed to your wallet once. Confirm it there; the portal reports the result. It is only read back from now on and never handed out again.',
+    'The payment was handed to your wallet once. Check the saved purchase status. Do not pay again.'],
+  ['Your wallet reported a transaction. Waiting for the configured Demos RPC node to report it included (call verify_deal).',
+    'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.'],
+  ['The payment is unresolved. Retry is blocked; provide the transaction hash from your wallet history to verify_deal.',
+    'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.'],
+]);
 const STATUS_HELP = new Set([
   "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment.",
   'The DACS Agreement was refused, could not be bound to these terms, or its commitment did not verify. Nothing was paid. Prepare a new purchase if you still want it.',
-  'Open the approval link and approve the exact terms with your wallet. A purchase prepared without the Agreement mode is refused with agreement_required: cancel it and prepare a new one with that mode.',
-  'Approved; the portal is preparing the wallet transaction (re-open the link to continue). A purchase prepared without the Agreement mode is refused with agreement_required: cancel it and prepare a new one with that mode.',
-  'The exact transfer was handed to your wallet once. Confirm it there; the portal reports the result. It is only read back from now on and never handed out again.',
-  'Your wallet reported a transaction. Waiting for the configured Demos RPC node to report it included (call verify_deal).',
-  'The payment is unresolved. Retry is blocked; provide the transaction hash from your wallet history to verify_deal.',
   'The configured Demos RPC node reports an included transfer matching the approved payer, payee, amount and reserved nonce slot. One node’s view only: not finality, not a purchase-specific receipt (a native DEM transfer carries no purchase commitment), and it does not trigger service fulfillment.',
   'The chain reports the transfer failed. Prepare a new purchase if you still want it.',
   'A transaction was found but it does not match the approved terms. Nothing was accepted as settlement.',
@@ -118,22 +127,31 @@ const refusedOutput = () => ({ content: [{ type: 'text', text: JSON.stringify({ 
 const projectObj = (input, fixed, fn) => {
   if (input === undefined || input === null) return input;
   if (!isPlain(input)) return sellerData(input);
-  const out = {}, extra = {};
+  const out = {}, extra = Object.create(null);
   let hasExtra = false;
   for (const k of Object.keys(input)) { const v = input[k]; if (v === undefined) continue; if (fixed.has(k)) { const p = fn(k, v, input); if (p !== undefined) out[k] = p; } else { extra[k] = v; hasExtra = true; } }
   if (hasExtra) out.extra = sellerData(extra);
   return out;
 };
-/** True iff `value` is a closed Directory refusal tuple `{code, causeCode, status?}`. Never throws. */
-export function validDirectoryDiagnostic(value) {
-  try {
-    if (!isPlain(value)) return false;
-    const keys = Object.keys(value), { code, causeCode, status } = value;
-    if (!DIR_CODES.has(code) || !DIR_CAUSES.has(causeCode)) return false;
-    if ((code.startsWith('directory_origin_') || causeCode.startsWith('directory_origin_')) && !ORIGIN_PAIRS.has(`${code} ${causeCode}`)) return false;
-    return causeCode === 'directory_http_status' ? keys.length === 3 && Object.hasOwn(value, 'status') && isHttp(status) : keys.length === 2 && !Object.hasOwn(value, 'status');
-  } catch { return false; }
+export function ownData(obj, key) {
+  const descriptor = isPlain(obj) && Object.getOwnPropertyDescriptor(obj, key);
+  return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
 }
+
+/** Copy exactly the members checked for this Directory answer. */
+function directoryDiagnostic(value) {
+  try {
+    if (!isPlain(value)) return null;
+    const keys = Reflect.ownKeys(value), code = ownData(value, 'code'), causeCode = ownData(value, 'causeCode');
+    if (!DIR_CODES.has(code) || !DIR_CAUSES.has(causeCode)) return null;
+    if ((code.startsWith('directory_origin_') || causeCode.startsWith('directory_origin_')) && !ORIGIN_PAIRS.has(`${code} ${causeCode}`)) return null;
+    if (causeCode !== 'directory_http_status') return keys.length === 2 ? { code, causeCode } : null;
+    const status = ownData(value, 'status');
+    return keys.length === 3 && isHttp(status) ? { code, causeCode, status } : null;
+  } catch { return null; }
+}
+
+export const validDirectoryDiagnostic = value => directoryDiagnostic(value) !== null;
 
 const projectRow = row => projectObj(row, ROW_KEYS, (rk, rv) =>
   rk === 'listingId' ? keep(rv, x => typeof x === 'string' && LISTING_ID_RE.test(x)) : rk === 'version' ? keep(rv, x => Number.isSafeInteger(x) && x >= 1)
@@ -183,7 +201,9 @@ function projectView(toolName, value, ownTexts) {
   if (value === undefined || value === null) return value;
   if (!isPlain(value)) return sellerData(value);
   const allowedKeys = toolName === 'dacs_purchase_status' ? STATUS_ROOT : BUY_KEYS, purchaseId = isPid(value.purchaseId) ? value.purchaseId : null;
-  const rawOut = isPlain(value.outcome) ? value.outcome : null, outCode = rawOut && isOwnCode(rawOut) ? rawOut.code : null;
+  const rawOut = isPlain(value.outcome) ? value.outcome : null;
+  const refusedStatus = ['refused', 'unknown'].includes(rawOut?.class) && rawOut.transportInvoked === true && (ENDINGS.has(rawOut.code) || STATUS_KEYS.has(rawOut.code));
+  const outCode = refusedStatus ? REFUSED : rawOut && isOwnCode(rawOut) ? rawOut.code : null;
   const outCause = rawOut && OUTCOME_CAUSES.has(rawOut.cause) ? rawOut.cause : null, stage = STAGES.has(value.stage) ? value.stage : null;
   const outClass = rawOut && OUTCOME_CLASSES.has(rawOut.class) ? rawOut.class : null, outRetry = rawOut && RETRIES.has(rawOut.retry) ? rawOut.retry : null;
   const status = STATUS_KEYS.has(value.status) ? value.status : null;
@@ -201,8 +221,8 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'verified' || k === 'fundedPurchaseAvailable' || k === 'purchasable') out[k] = keep(v, x => typeof x === 'boolean');
     else if (k === 'blockingPurchaseId') { if (blockingPurchaseId) out.blockingPurchaseId = blockingPurchaseId; }
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
-    else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? keep(ov, x => x === outCode) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
-    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? keep(lv, x => STATUS_HELP.has(x) || own.includes(x)) : keep(lv, x => VER_LABELS.has(x)));
+    else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? (refusedStatus ? REFUSED : keep(ov, x => x === outCode)) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
+    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? LOCAL_HELP.get(lv) ?? keep(lv, x => STATUS_HELP.has(x) || (purchaseId && typeof ownTexts === 'function' && ownTexts({ purchaseId, statusLabel: true }).includes(x))) : keep(lv, x => VER_LABELS.has(x)));
     else if (k === 'delivery') out.delivery = projectDelivery(v);
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;
@@ -214,14 +234,25 @@ function projectView(toolName, value, ownTexts) {
   }
   return out;
 }
+/** Only a closed set of data members is needed to describe the purchase holding this wallet. */
+export function blockedWalletDetails(error) {
+  try {
+    if (ownData(error, 'code') !== 'purchase_wallet_blocked') return null;
+    const details = ownData(error, 'details'), blockingPurchaseId = ownData(details, 'blockingPurchaseId'), stage = ownData(details, 'stage'), paying = ownData(details, 'paying');
+    if (isPid(blockingPurchaseId) && (stage === 'anchor' || stage === 'payment') && typeof paying === 'boolean') return { blockingPurchaseId, stage, paying };
+  } catch { /* use the sentence without an ID */ }
+  return null;
+}
+
 function validFields(fields) {
   if (!Array.isArray(fields) || fields.length < 1 || fields.length > 5) return null;
   let prev = -1;
   const clean = [];
   for (const row of fields) {
-    const idx = isPlain(row) && Object.keys(row).length === 2 && Object.hasOwn(row, 'field') && Object.hasOwn(row, 'problem') ? FIELD_ORDER.indexOf(row.field) : -1;
-    if (idx <= prev || !(row.field === null ? row.problem === 'extra' : row.problem === 'missing' || row.problem === 'wrong')) return null;
-    prev = idx; clean.push({ field: row.field, problem: row.problem });
+    if (!isPlain(row) || Reflect.ownKeys(row).length !== 2) return null;
+    const field = ownData(row, 'field'), problem = ownData(row, 'problem'), idx = FIELD_ORDER.indexOf(field);
+    if (idx <= prev || !(field === null ? problem === 'extra' : problem === 'missing' || problem === 'wrong')) return null;
+    prev = idx; clean.push({ field, problem });
   }
   return clean;
 }
@@ -241,7 +272,7 @@ export function noteRefusal(toolName, error, step) {
 }
 function projectRefusal(value, ownTexts) {
   if (isSellerAnswer(value)) return { code: REFUSED };
-  const rawCode = isPlain(value) && Object.hasOwn(value, 'code') ? value.code : undefined;
+  const rawCode = ownData(value, 'code');
   if (!hasOutward(rawCode)) return { code: REFUSED };
   const allowedFixed = fixedRefusalText(rawCode, value), msg = Object.hasOwn(value, 'message') ? value.message : undefined;
   if (rawCode === 'purchase_wallet_blocked') {
@@ -343,7 +374,10 @@ export const projectSellerOutput = (toolName, value, options = {}) => toolName =
 /** Project one tool result once into matching MCP text and structuredContent, enforcing the whole-result cap. */
 export function toToolResult(toolName, value, { isError = false, ownTexts } = {}) {
   try {
-    if (isError) return toolName === 'dacs_search' && validDirectoryDiagnostic(value) ? mcpResult({ code: value.code, causeCode: value.causeCode, ...(value.causeCode === 'directory_http_status' && { status: value.status }) }, true) : mcpResult(projectRefusal(value, ownTexts), true);
+    if (isError) {
+      const diagnostic = toolName === 'dacs_search' ? directoryDiagnostic(value) : null;
+      return mcpResult(diagnostic ?? projectRefusal(value, ownTexts), true);
+    }
     return mcpResult(projectSellerOutput(toolName, value, { ownTexts }), false);
   } catch { return refusedOutput(); }
 }

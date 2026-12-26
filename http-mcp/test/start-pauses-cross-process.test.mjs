@@ -165,3 +165,27 @@ test('a click that read no pause row leaves a pause row saved later by another s
   resume.taken();
   assert.deepEqual(s.readRow('added-later'), expected);
 });
+
+for (const change of ['renewed', 'replaced on another route', 'replaced on the same route']) {
+  test(`a pause ${change} in the same millisecond stays visible to polls and survives the earlier click`, t => {
+    const s = setup(t), operationId = 'same-time';
+    s.seed(operationId);
+    s.guardB.commitObservation({ operationId, route: 'handoff' });
+    const resume = s.guardA.beginResume({ operationId, route: 'protocol/recheck' });
+    resume.started();
+    assert.equal(s.guardA.isSuspended(operationId), false);
+    if (change === 'renewed') {
+      s.guardB.commitObservation({ operationId, route: 'handoff' });
+    } else {
+      s.guardB.beginResume({ operationId, route: 'challenge' }).taken();
+      assert.equal(s.readRow(operationId), null);
+      s.guardB.commitObservation({ operationId, route: change === 'replaced on another route' ? 'challenge' : 'handoff' });
+    }
+    const saved = s.readRow(operationId), paused = s.guardA.isSuspended(operationId);
+    resume.ended();
+    resume.taken();
+    assert.deepEqual([paused, s.readRow(operationId)], [true, saved]);
+    s.guardA.beginResume({ operationId, route: 'protocol/recheck' }).taken();
+    assert.equal(s.readRow(operationId), null);
+  });
+}

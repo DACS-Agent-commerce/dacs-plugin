@@ -184,6 +184,29 @@ test('broadcast wait: included whose execution failed is failed', async (t) => {
   assert.equal(calls.send, 1);
 });
 
+test('broadcast wait: a failed status without a block stays pending', async (t) => {
+  const { r, calls, rpc } = await broadcastWith(t, async () => ({ state: 'failed' }), answer(stored({ status: 'failed' })));
+  assert.equal(r.state, 'pending');
+  assert.match(r.detail ?? '', /do not resubmit/);
+  assert.equal(rpc.calls, 0);
+  assert.equal(calls.send, 1);
+});
+
+for (const [name, tx, expected] of [
+  ['matching failure', stored({ status: 'failed' }), 'failed'],
+  ['different recipient', stored({ status: 'failed', content: { ...content, to: FROM } }), 'pending'],
+  ['conflicting execution', stored(), 'pending'],
+] as const) {
+  test(`broadcast wait: failed status with a block and ${name} gives ${expected}`, async (t) => {
+    const { r, calls, rpc } = await broadcastWith(t, async () => ({ state: 'failed', blockNumber: BLOCK }), answer(tx));
+    assert.equal(r.state, expected);
+    assert.ok(rpc.calls >= 1);
+    assert.equal(calls.send, 1);
+    assert.equal(calls.confirm, 0);
+    if (expected === 'pending') assert.match(r.detail ?? '', /do not resubmit/);
+  });
+}
+
 test('broadcast wait: executed and matching is success, unchanged', async (t) => {
   const { r, calls } = await broadcastWith(t, async () => included, answer(stored()));
   assert.deepEqual(r, { txHash: HASH, state: 'included', blockNumber: BLOCK });

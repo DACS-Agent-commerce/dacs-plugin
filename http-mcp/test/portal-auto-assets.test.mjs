@@ -5,8 +5,8 @@ import express from 'express';
 import {readFileSync,readdirSync} from 'node:fs';
 import {startHarness} from './helpers/harness.mjs';
 import {createPortalRouter} from '../src/portal/routes.mjs';
-import {loadConfig} from '../src/config.mjs';
-import {contractView,runtimeNames} from './helpers/env-contract-view.mjs';
+import {SWITCHES,loadConfig} from '../src/config.mjs';
+import {switchView} from './helpers/env-contract-view.mjs';
 import {OperationError} from '../src/operations.mjs';
 
 // Keep byte checks on direct private loopback sockets, without inherited
@@ -27,13 +27,14 @@ function assets(dir=publicDir,prefix=''){
 }
 const configEnv={DACS_PUBLIC_ORIGIN:'https://TEST.example',DACS_AUTH_MODE:'external',DACS_OAUTH_ISSUER:'https://TEST-issuer.example'};
 
-test('auto-advance config defaults off, rejects typos, and matches its deployment contract entry',()=>{
+test('auto-advance config defaults off, rejects typos, and matches its switch file',()=>{
   assert.equal(loadConfig(configEnv).portalAutoAdvance,'off');
   assert.equal(loadConfig({...configEnv,DACS_PORTAL_AUTO_ADVANCE:'on'}).portalAutoAdvance,'on');
   for(const value of ['', '1', 'true', 'ON'])assert.throws(()=>loadConfig({...configEnv,DACS_PORTAL_AUTO_ADVANCE:value}),/DACS_PORTAL_AUTO_ADVANCE/);
-  const contract=contractView();
-  assert.equal(contract.variables.DACS_PORTAL_AUTO_ADVANCE.default,'off');assert.equal(contract.variables.DACS_PORTAL_AUTO_ADVANCE.deployValue,'off');
-  assert.deepEqual(Object.keys(contract.variables).sort(),runtimeNames());
+  const view=switchView();
+  assert.deepEqual(view.DACS_PORTAL_AUTO_ADVANCE.values,['off','on']);
+  assert.equal(view.DACS_PORTAL_AUTO_ADVANCE.default,'off');assert.equal(view.DACS_PORTAL_AUTO_ADVANCE.deployValue,'off');
+  assert.deepEqual(Object.keys(view).sort(),SWITCHES.map(s=>s.env).sort());
 });
 
 test('switch off serves every existing portal HTML, JS and CSS byte unchanged and exposes no auto endpoint',async()=>{

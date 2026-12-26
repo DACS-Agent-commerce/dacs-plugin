@@ -74,3 +74,26 @@ test('an end that the saved purchase does not prove closes nothing', async t => 
     assert.deepEqual([openOf(await recordsOf(world, id)), (await world.saved(id)).held], [['1', 'R'], ['anchor', 'payment']], name);
   }
 });
+
+for (const reason of ['payee', 'hold', 'move']) {
+  test(`a saved ending closes the approvals when a move cannot finish because of the ${reason}`, async t => {
+    const { createPayDriver } = await import('../../src/engine-pay.mjs');
+    const { world, id, counts } = await endedOn(t, 'pay-approval'), from = counts(), effects = world.effects();
+    const { gates, resuming } = world.payDriverPorts;
+    const attempts = [];
+    const driver = createPayDriver({
+      ...world.payDriverPorts,
+      gates: { ...gates, payee: () => { if (reason === 'payee') cut(); } },
+      resuming: {
+        ...resuming, hasOpenMove: () => true,
+        finishMove: () => { attempts.push('move'); cut(); },
+        reconciliation: { ...resuming.reconciliation, requireReconciled: () => { if (reason === 'hold') cut(); } },
+      },
+    });
+    assert.deepEqual(openOf(await recordsOf(world, id)), ['1', 'R']);
+    const result = await driver.resume({ purchaseId: id });
+    assert.equal(result.status, 'order_recorded_never_paid');
+    assert.deepEqual(attempts, reason === 'move' ? ['move'] : []);
+    assert.deepEqual([openOf(await recordsOf(world, id)), (await world.saved(id)).held, counts(), world.effects()], [[], ['anchor', 'payment'], from, effects]);
+  });
+}

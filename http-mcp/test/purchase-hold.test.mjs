@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
-import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, purchaseArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
+import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, purchaseArgs, readsClaimedCreate, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { SAVED_PURCHASES, PORTAL_STEPS, STORED_PAYMENT, acceptingWorld, assertListingPayable, clientServiceMembers, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_RENEWALS } from '../src/sdk/activation-seams.mjs';
 import { assertPurchasePathOpen } from '../src/sdk/purchase-hold.mjs';
@@ -25,7 +25,10 @@ const ON_SAVED = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
 test('every member of the client\'s purchase service is a passive reader, a purchase action or not handed on, and the server refuses each purchase action except prepare as held', async (t) => {
   const { h, node, observe } = await acceptingWorld(t);
   const members = clientServiceMembers(installedClient, h.app.db);
-  assert.deepEqual([...members].sort(), [...PURCHASE_SERVICE_PASSIVE, ...CLIENT_ACTIVE, ...NOT_HANDED_ON].sort(),
+  const protocol = installedClient.createProtocolPurchases({ db: h.app.db, store: installedClient.createSqlitePurchaseStore(),
+    admission: { binding: {}, currentLocal: () => ({}) }, passiveOnly: true });
+  const privateMembers = readsClaimedCreate(protocol) ? [...NOT_HANDED_ON, 'settleRetainedPayment'] : NOT_HANDED_ON;
+  assert.deepEqual([...members].sort(), [...PURCHASE_SERVICE_PASSIVE, ...CLIENT_ACTIVE, ...privateMembers].sort(),
     'a new member of the client\'s service must be listed as a passive reader, as a purchase action or as not handed on');
   const { purchases } = h.app.services;
   assert.deepEqual(Object.keys(purchases).sort(), [...PURCHASE_SERVICE_PASSIVE, ...PURCHASE_SERVICE_ACTIVE].sort(), 'the server hands on no other member');

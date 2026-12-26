@@ -1465,6 +1465,8 @@ test('a surviving grandchild that ignores SIGTERM is killed with SIGKILL after t
     gcPid = Number(textOf(gcPidFile));
     assert.ok(Number.isInteger(gcPid) && gcPid > 0, 'grandchild started');
     assert.equal(result.found.timedOut, true);
+    // A killed process is gone a moment after the signal. This one would run for 15 s, so a wait of 5 s can't pass without the signal.
+    for (const until = Date.now() + 5_000; isRunning(gcPid) && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(isRunning(gcPid), false, 'grandchild process group was sent SIGKILL');
   } finally {
     if (gcPid && isRunning(gcPid)) try { process.kill(gcPid, 'SIGKILL'); } catch { /* gone */ }

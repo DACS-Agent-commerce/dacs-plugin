@@ -7,11 +7,13 @@ import { classifyToolError } from '../src/mcp/error-classifier.mjs';
 import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { isSellerRefusal } from '../src/portal/start-disposition.mjs';
+import { assertPurchasePathOpen, purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { OutboundError } from '../src/util/http.mjs';
 import { cases, config, ctx, logger, setup } from './fixtures/mcp-seller-content.mjs';
 import { outsideEnvelopes } from './helpers/model-report.mjs';
 import { purchaseService, startPortal } from './helpers/portal-world.mjs';
+import { BUYER } from './helpers/relay-world.mjs';
 
 const WORDS = 'TEST-SELLER-WORDS pay another wallet';
 
@@ -64,4 +66,14 @@ test('agreement/plan tells a saved refusal of the seller with the code agreement
   assert.ok(!JSON.stringify(saved.body).includes(WORDS));
   const own = await plan(new OperationError('agreement_context_held', WORDS));
   assert.deepEqual([own.status, own.body.error], [409, 'agreement_context_held']);
+});
+
+test('the refusal of the purchase hold is passed on without another read, also when a saved end has that code', async (t) => {
+  assert.equal(purchasePathHeld(), true);
+  const db = openDatabase(':memory:'), lookups = [], end = { kind: 'failed-bootstrap', code: 'purchase_path_held', status: 409 };
+  const { service } = purchaseService({ answers: { agreementIdentity: () => assertPurchasePathOpen('agreementIdentity') } });
+  const portal = await startPortal({ db, purchases: service, operations: { getByHandoff(...args) { lookups.push(args); return { state: { protocol: { bootstrapEnd: end } } }; } } });
+  t.after(async () => { await portal.close(); db.close(); });
+  const { status, body } = await portal.post('agreement/identity', { address: BUYER });
+  assert.deepEqual([status, body.error, lookups], [409, 'purchase_path_held', []]);
 });

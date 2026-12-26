@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { chmodSync, statSync } from 'node:fs';
 import { test } from 'node:test';
-import { coords, startDoubles } from '../helpers/entry-observation/doubles.mjs';
-import { startEntry } from '../helpers/entry-observation/entry-child.mjs';
+import { coords, startDoubles, startSellerDouble } from '../helpers/entry-observation/doubles.mjs';
+import { beginBuy, purchaseEndedBefore, startEntry } from '../helpers/entry-observation/entry-child.mjs';
 
 const ORDER = ['factory-close-start', 'factory-close-settled', 'transport-close-start', 'transport-close-settled', 'done'];
 const REFUSED = { code: 'buyer_operation_refused' }, FAILED_LINE = 'Buyer shutdown failed', BAD_PIN = { DACS_TEST_ENTRY_BAD_PIN: '1' };
@@ -12,13 +12,14 @@ const ordered = events => events.filter(name => ORDER.includes(name));
 const linesWith = (text, words) => text.split('\n').filter(line => line.includes(words));
 
 /** What must hold before a test does anything: the entry's own imports are observed, one connection is wired, and nothing closed or was made. */
-async function started(child, mode = 'keystore') {
+async function started(child, mode = 'keystore', wired = true) {
   await Promise.all([child.waitFor('entry-observation-connected'), child.waitFor('entry-observation-wired')]);
   const seen = await child.snapshot(), { redirects } = seen;
   assert.deepEqual([redirects.entryEvents, redirects.stdio, redirects.mcp, redirects.runtime], [true, true, true, mode === 'keystore']);
+  assert.equal(redirects.terminal, true);
   assert.deepEqual([seen.factories, seen.ports, seen.events], [[], [], []]);
   assert.deepEqual(seen.transports.map(({ connected, closeCalls }) => [connected, closeCalls]), [[true, 0]]);
-  assert.deepEqual(seen.wiring.map(({ transportIsObserved, closeCalls }) => [transportIsObserved, closeCalls]), [[true, 0]]);
+  assert.deepEqual(seen.wiring.map(({ transportIsObserved, closeCalls }) => [transportIsObserved, closeCalls]), wired ? [[true, 0]] : []);
   assert.equal(seen.handlers.dacs_buy, true);
   return seen;
 }
@@ -203,6 +204,7 @@ test('a refused purchase still closes the factory', async t => {
   child.endInput();
   const { snapshot } = await endedInOrder(child, doubles);
   assert.deepEqual([snapshot.factories.length, snapshot.factories[0].closeCalls, snapshot.wiring[0].closeIsFactoryClose], [1, 1, true]);
+  assert.deepEqual([child.linksWritten(), snapshot.permitEntries], [0, 0]);
   assert.deepEqual([doubles.counts, child.files()], [{}, files], 'no page, key, store or request');
 });
 
@@ -241,10 +243,94 @@ test('a stop signal before the connection stands ends the process with nothing o
 
 test('the observer cannot shut down the entry', async t => {
   const doubles = await startDoubles(t), child = await startEntry(t, doubles, { flags: { DACS_TEST_ENTRY_OBSERVATION_NO_WIRING: '1' } });
-  await Promise.all([child.waitFor('entry-observation-connected'), child.waitFor('entry-observation-wired')]);
-  assert.equal((await child.snapshot()).redirects.entryEvents, true);
+  await started(child, 'keystore', false);
   child.signal('SIGTERM');
   const { code, signal, snapshot } = await child.end();
   assert.deepEqual([code, signal], [null, 'SIGTERM']);
   assert.deepEqual([snapshot.events, snapshot.wiring, snapshot.transports[0].closeCalls], [[], [], 0]);
+});
+
+test('a purchase ending before approval reports its code or message', async () => {
+  for (const [call, reason] of [
+    [async () => ({ structuredContent: { outcome: { code: 'outcome_unknown' } } }), 'outcome_unknown'],
+    [async () => ({ structuredContent: { code: 'buyer_operation_refused' } }), 'buyer_operation_refused'],
+    [async () => { throw Object.assign(new Error('closed'), { code: -32000 }); }, '-32000'],
+    [async () => { throw new Error('call timed out'); }, 'call timed out'],
+    [async () => ({ structuredContent: { message: 'refused' } }), 'refused'],
+  ]) {
+    const result = await beginBuy({ call }, coords);
+    assert.equal(purchaseEndedBefore(result, 'first approval').message, `the purchase ended before first approval (${reason})`);
+  }
+});
+
+test('the first approval marker uses the time limit of its entry', async t => {
+  const limitMs = 240_000;
+  const child = await startEntry(t, await startDoubles(t), { limitMs });
+  await started(child);
+  const timer = t.mock.method(globalThis, 'setTimeout');
+  const marker = child.waitFor('entry-observation-link-written', 1);
+  timer.mock.restore();
+  child.endInput();
+  await assert.rejects(marker, /the entry ended before entry-observation-link-written/);
+  assert.equal(timer.mock.calls[0].arguments[1], limitMs);
+});
+
+test('the node and seller keep connections open between requests', async t => {
+  const { node } = await startDoubles(t);
+  const errors = [];
+  const seller = await startSellerDouble(t, errors, (_raw, response) => response.end());
+  const headers = [];
+  for (const address of [node, seller]) {
+    const reply = await fetch(address, { method: 'POST', body: JSON.stringify({ method: 'nodeCall', params: [{ message: 'getNetworkInfo' }] }) });
+    await reply.text();
+    headers.push([reply.headers.get('connection'), reply.headers.get('keep-alive')]);
+  }
+  assert.deepEqual(errors, []);
+  assert.deepEqual(headers, [['keep-alive', null], ['keep-alive', null]]);
+});
+
+test('the Directory double serves the first page for the requested seller', async t => {
+  const doubles = await startDoubles(t);
+  const page = new URL('/api/dacs/listings', doubles.directory);
+  page.search = new URLSearchParams({ profile: 'dacs-v0.1', limit: '50', primaryClaim: coords.seller });
+  assert.equal((await fetch(page)).status, 200);
+  for (const [name, value] of [['cursor', 'next'], ['limit', '1']]) {
+    const other = new URL(page);
+    other.searchParams.set(name, value);
+    assert.equal((await fetch(other)).status, 404);
+  }
+  assert.equal(doubles.unexpected.length, 2);
+});
+
+test('the seller accepts one MiB and counts the request limit in bytes', async t => {
+  const errors = [], sizes = [];
+  const seller = await startSellerDouble(t, errors, (raw, response) => {
+    sizes.push(Buffer.byteLength(raw));
+    response.writeHead(204).end();
+  });
+  const body = 'é'.repeat(512 * 1024);
+  assert.equal((await fetch(seller, { method: 'POST', body })).status, 204);
+  const reply = await fetch(seller, { method: 'POST', body: body + 'a' });
+  assert.equal(reply.status, 500);
+  assert.deepEqual(await reply.json(), { close: true });
+  assert.deepEqual(errors, ['request body too large']);
+  assert.deepEqual(sizes, [1024 * 1024]);
+});
+
+test('the request log uses only the names of the doubles and their planned requests', async t => {
+  const doubles = await startDoubles(t);
+  const body = JSON.stringify({ method: 'nodeCall', params: [{ message: 'other-message' }] });
+  await (await fetch(doubles.node, { method: 'POST', body })).text();
+  await (await fetch(new URL('/other-path?query=other-value', doubles.directory))).text();
+  assert.deepEqual(doubles.unexpected, ['node: unexpected', 'directory: unexpected']);
+  assert.deepEqual(doubles.counts, {});
+});
+
+test('the node double counts the request limit in bytes', async t => {
+  const doubles = await startDoubles(t);
+  const body = JSON.stringify({ method: 'nodeCall', params: [{ message: 'getNetworkInfo' }], padding: 'é'.repeat(512 * 1024) });
+  const reply = await fetch(doubles.node, { method: 'POST', body });
+  assert.deepEqual(await reply.json(), { result: 400, response: 'error', require_reply: false, extra: '' });
+  assert.equal(doubles.unexpected.length, 1);
+  assert.deepEqual(doubles.counts, {});
 });

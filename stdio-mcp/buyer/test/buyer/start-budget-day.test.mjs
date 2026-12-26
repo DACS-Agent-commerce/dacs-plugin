@@ -103,7 +103,7 @@ test('a declined or expired order-record answer tells the buyer in plain words w
 
   await t.test('released unsent start before CREATE does not claim the amount still counts', async t => {
     const run = await runStart(t, { before(world) { world.seller.refuse('begin', REFUSAL); } });
-    assertUnsent(run, 'context_generated_at', { attempted: false });
+    assertUnsent(run, 'buyer_operation_refused', { attempted: false });
     assert.match(run.view.message, /not sent/i);
     assert.doesNotMatch(run.view.message, /still counts/i);
     assertNoPaidClaim(run.view.message);
@@ -391,7 +391,7 @@ test('registered buy leaves Start step fixed sentences unwrapped for their view 
       before(world) { world.seller.refuse('begin', { status: 409, error: 'approval_declined', message: DECLINED }); },
     });
     assert.equal(sellerRefused.status, 'cancelled');
-    assert.deepEqual([sellerRefused.outcome.class, sellerRefused.outcome.code, sellerRefused.outcome.retry], ['refused', 'approval_declined', 'none']);
+    assert.deepEqual([sellerRefused.outcome.class, sellerRefused.outcome.code, sellerRefused.outcome.retry], ['refused', 'buyer_operation_refused', 'none']);
     assert.equal(sellerRefused.message, UNSENT_ENDED);
     assert.doesNotMatch(JSON.stringify(sellerRefused), /You declined/);
 

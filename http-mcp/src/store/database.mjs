@@ -5,7 +5,7 @@
 // purchase tables: a new file is created from it, and an existing file must match it exactly before
 // anything is written.
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PURCHASE_STATE_SCHEMA, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
@@ -275,8 +275,18 @@ class PurchaseStateSchemaError extends Error {
 
 // Thrown when an existing app database stores a schema version other than this build's.
 class UnsupportedStateSchemaVersionError extends Error {
-  constructor(version) {
-    super(`unsupported state schema version ${version}; expected ${SCHEMA_VERSION}`);
+  constructor(version, openPurchase) {
+    const label = typeof version === 'string' && /^[0-9]{1,10}$/.test(version) ? version : '(unreadable)';
+    const override = process.env.DACS_DATABASE_PATH;
+    const keep = override ? ' and the files at DACS_DATABASE_PATH' : '';
+    const reason = `unsupported state schema version ${label}. Keep the whole data directory${keep}`;
+    if (openPurchase === null) {
+      super(`${reason}. It may hold an open purchase. Use the version that made this store.`);
+    } else {
+      const finish = openPurchase ? ' Finish open purchases with the version that made this store.' : '';
+      const extra = override ? ' and unset or update DACS_DATABASE_PATH' : '';
+      super(`${reason}.${finish} Start with a new data directory${extra}.`);
+    }
     this.code = 'unsupported_state_schema_version';
   }
 }
@@ -343,14 +353,32 @@ function schemaDifference(actual, expected) {
   return mapDifference(actual.header, expected.header) ?? mapDifference(actual.objects, expected.objects);
 }
 
-// A plain read-only connection to a WAL file with no -wal creates the -wal and -shm files. With neither a
-// -wal nor a rollback -journal the database file holds the whole state, so the file is read as immutable and
-// no file is created. With either one present the read-only connection reads through it, as the file's state
-// requires.
-function openForReading(path) {
-  const file = realpathSync(path);
-  if (existsSync(`${file}-wal`) || existsSync(`${file}-journal`)) return new DatabaseSync(file, { readOnly: true });
-  return new DatabaseSync(`${pathToFileURL(file).href}?mode=ro&immutable=1`, { readOnly: true });
+// Expiry leaves saved Agreements and anchor claims open. A paid protocol purchase needs
+// a completed buyer copy with readback or a final bundle rejection.
+const FINISHED = new Set(['payment_failed', 'payment_mismatch', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function hasOpenPurchase(db) {
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'operations' COLLATE NOCASE").get()) return false;
+    if (!db.prepare('SELECT 1 FROM operations LIMIT 1').get()) return false;
+    for (const { status, terms: rawTerms, state: rawState } of db.prepare("SELECT status, terms, state FROM operations WHERE kind = 'purchase'").iterate()) {
+      const terms = JSON.parse(rawTerms), state = JSON.parse(rawState);
+      if (!isRecord(terms) || !isRecord(state)) return true;
+      if (FINISHED.has(status)) continue;
+      if (state.protocol !== undefined && !isRecord(state.protocol)) return true;
+      if (status === 'expired' && !state.protocol?.agreement && !state.protocol?.walletAnchorClaimed) continue;
+      if (status === 'settled_verified') {
+        if (terms.protocol === undefined && state.protocol === undefined) continue;
+        if (!isRecord(terms.protocol)) return true;
+        if (state.protocol?.stage === 'bundle-rejected') continue;
+        if (state.protocol?.stage === 'completed' && state.protocol.bundle?.buyerCopyReadBack === true) continue;
+      }
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 // Reads an existing file through a read-only connection: closing a read-write one checkpoints a crashed
@@ -360,14 +388,22 @@ function openForReading(path) {
 function readState(path) {
   let db;
   try {
-    db = openForReading(path);
+    const file = realpathSync(path);
+    if (existsSync(`${file}-wal`) || existsSync(`${file}-journal`)) {
+      // SQLite may maintain its shared WAL index while reading the committed frames.
+      db = new DatabaseSync(file, { readOnly: true });
+    } else {
+      db = new DatabaseSync(`${pathToFileURL(file).href}?mode=ro&immutable=1`, { readOnly: true });
+    }
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     const objects = db.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get().n;
     const hasMeta = db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
     const versionRow = hasMeta ? db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() : undefined;
     const version = versionRow?.value ?? null;
     const difference = version !== null && isCurrentVersion(version) ? schemaDifference(describeSchema(db), referenceSchema()) : null;
-    return { objects, version, difference };
+    const older = typeof version === 'string' && /^[1-9]\d*$/.test(version) && Number(version) < SCHEMA_VERSION;
+    const openPurchase = older ? hasOpenPurchase(db) : null;
+    return { objects, version, difference, openPurchase };
   } catch (error) {
     throw new Error(`cannot read the state database ${path}: ${error.message}`, { cause: error });
   } finally {
@@ -398,28 +434,104 @@ function createDatabase(path) {
   }
 }
 
-const isAbsentOrEmpty = (path) => !existsSync(path) || statSync(path).size === 0;
+function permissionsError(message) {
+  return Object.assign(new Error(message), { code: 'state_database_permissions' });
+}
+
+// Windows uses ACLs, so omit the POSIX ownership and mode checks there.
+const POSIX = process.platform !== 'win32';
+
+function checkDirectory(dir, setting = process.env.DACS_DATABASE_PATH ? 'The DACS_DATABASE_PATH directory' : 'The database directory') {
+  if (!POSIX) return null;
+  const info = statSync(dir, { throwIfNoEntry: false });
+  if (!info) return null;
+  const data = setting === 'DACS_DATA_DIR';
+  const advice = data ? 'Use a directory owned by the server user with mode 0700.'
+    : 'Give the database its own directory owned by the server user with mode 0700.';
+  if (info.uid !== process.geteuid()) throw permissionsError(`${setting} belongs to another user. ${advice}`);
+  if (info.mode & 0o022) throw permissionsError(`${setting} is writable by group or others. ${advice}`);
+  if (!(info.mode & 0o077)) return null;
+  return `${setting} allows group or other access. ${data ? 'Recommended mode is 0700.' : advice}`;
+}
+
+const storePath = path => existsSync(path) ? realpathSync(path) : path;
+
+// Check the configured data directory even when the database lives elsewhere. Warn only after a successful start.
+export function checkStoreDirectories({ dataDir, databasePath }) {
+  const warning = checkDirectory(dataDir, 'DACS_DATA_DIR');
+  if (databasePath === IN_MEMORY) return warning;
+  const dir = dirname(storePath(databasePath));
+  const other = checkDirectory(dir);
+  if (warning && other && storePath(dataDir) !== storePath(dir)) return `${warning}\n${other}`;
+  return warning ?? other;
+}
+
+function prepareFile(path) {
+  const file = storePath(path);
+  const dir = dirname(file);
+  checkDirectory(dir);
+  try {
+    const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (created && POSIX) chmodSync(dir, 0o700);
+  } catch (error) {
+    throw permissionsError(`Cannot prepare the state directory with mode 0700 (${error.code}).`);
+  }
+  const entries = ['', '-wal', '-shm', '-journal'].map(suffix => {
+    const name = file + suffix;
+    const info = lstatSync(name, { throwIfNoEntry: false });
+    if (info && !info.isFile()) throw permissionsError('The state database and its side files must be regular files.');
+    if (POSIX && info && info.uid !== process.geteuid()) {
+      throw permissionsError('The state database or a side file belongs to another user. Start as its owner. The server will then set existing files to mode 0600.');
+    }
+    return { name, info };
+  });
+  // Check every owner before changing any mode. SQLite uses the database mode for its WAL and shared index.
+  for (const { name, info } of entries) {
+    if (!POSIX || !info || (info.mode & 0o7777) === 0o600) continue;
+    try {
+      chmodSync(name, 0o600);
+    } catch (error) {
+      if (error.code === 'ENOENT' && name !== file) continue;
+      throw permissionsError(`Cannot set the state database to 0600 (${error.code}).`);
+    }
+  }
+  if (!entries[0].info) {
+    try {
+      const fd = openSync(file, 'wx', 0o600);
+      try {
+        // A restrictive umask can also mask the owner's access.
+        if (POSIX) fchmodSync(fd, 0o600);
+      } finally {
+        closeSync(fd);
+      }
+    } catch (error) {
+      if (error.code === 'EEXIST') return prepareFile(path);
+      throw permissionsError(`Cannot create the state database with mode 0600 (${error.code}).`);
+    }
+  }
+  return file;
+}
 
 /**
  * Opens the app database at `path` (or ':memory:') for read and write: WAL, synchronous FULL, foreign keys on.
  * An absent, empty or schema-less file is created from the client's schema and the plugin's tables. Any other
  * file is read through a read-only connection first and opened only if its stored version text is exactly "4" and
  * its schema (SQL text, columns, indexes, PRAGMA user_version and application_id) equals the one a new file gets;
- * nothing is written, repaired or checkpointed before that, and no -wal or -shm file is created for a file that has none.
+ * permissions are set before inspection. Only the shared index of an existing WAL may change on refusal.
  * Throws an error with code `unsupported_state_schema_version` for another version (no migration), an error with
  * code `purchase_state_schema_mismatch` for a schema that differs, and an error carrying the cause when the
  * file cannot be read.
  */
 export function openDatabase(path) {
-  if (path !== IN_MEMORY) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  let state = path === IN_MEMORY || isAbsentOrEmpty(path) ? null : readState(path);
+  if (path !== IN_MEMORY) path = prepareFile(path);
+  let state = path === IN_MEMORY || statSync(path).size === 0 ? null : readState(path);
   if (!state || state.objects === 0) {
     const created = createDatabase(path);
     if (created) return created;
     state = readState(path);
   }
   if (state.version === null) throw new PurchaseStateSchemaError('the schema has no version row');
-  if (!isCurrentVersion(state.version)) throw new UnsupportedStateSchemaVersionError(state.version);
+  if (!isCurrentVersion(state.version)) throw new UnsupportedStateSchemaVersionError(state.version, state.openPurchase);
   if (state.difference) throw new PurchaseStateSchemaError(state.difference);
   return connect(path);
 }

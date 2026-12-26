@@ -90,7 +90,7 @@ async function countSignatures(t, onSigned) {
 }
 
 /**
- * Build the world and its first factory.
+ * Build the world and, unless openInitial is false, its first factory.
  * - `answer({number, link, html, world})` runs when a link is shown and answers 'approve', 'deny' or anything else for no press.
  * - `onAnswer(answer, number, world)` runs when a page got its answer, before the purchase goes on with it.
  * - `onSigned(kind, count, world)` runs after each signature. `onNode(event, world)` runs at 'confirmTx' and 'broadcastTx', before the answer.
@@ -104,15 +104,15 @@ async function countSignatures(t, onSigned) {
  * - `startAt` is the time at which the world begins. The client writes the real time into its locks, so a world whose process gets killed begins now.
  * - `from` is what `saved()` of another world gave. This one has its files and its node and goes on a minute later. Signatures and links are counted anew.
  */
-export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer, onSigned, onNode, onRead, onDirectory, stopWithClient: wrap = stopWithClient, settings = {}, chain, directory, connector = 'double', usesDefaultState = false, from = null, startAt = from?.startAt ?? START } = {}) {
+export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer, onSigned, onNode, onRead, onDirectory, stopWithClient: wrap = stopWithClient, settings = {}, chain, directory, connector = 'double', usesDefaultState = false, from = null, startAt = from?.startAt ?? START, monotonic = () => performance.now(), openInitial = true } = {}) {
   const dir = from?.dir ?? realpathSync(mkdtempSync(join(tmpdir(), 'factory-world-'))), stateDir = join(dir, usesDefaultState ? '.demos-mcp' : 'state'), keyDir = join(dir, 'keys');
   if (usesDefaultState) { const { HOME } = process.env; process.env.HOME = dir; t.after(() => { process.env.HOME = HOME; }); }
   chmodSync(dir, 0o700);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   if (!from) for (const folder of [stateDir, keyDir]) mkdirSync(folder, { mode: 0o700 });
-  const began = performance.now() - (from ? from.elapsed + 60_000 : 0);
-  // It moves with performance.now(), because the approval guard compares the two clocks.
-  const clock = { now: () => Math.floor(startAt + performance.now() - began) };
+  const began = monotonic() - (from ? from.elapsed + 60_000 : 0);
+  // The approval guard compares this clock with its monotonic clock.
+  const clock = { now: () => Math.floor(startAt + monotonic() - began) };
   t.mock.method(Date, 'now', clock.now);
   if (!from) new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
 
@@ -251,22 +251,22 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
     sellers.push(seller);
   }
   /** The tools of the real server over the same files, node and Directory. `more` is laid over its test input. `world.closeServer()` closes the newest one with its purchase parts, and `close()` of the tools their own. */
-  async function serverTools(more = {}) {
+  async function serverTools(more = {}, options) {
     const server = await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps, purchaseConfig: { ...runtimeDeps.purchaseConfig, ...more },
       fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input, init) : nodeFetch(input, init) } });
     world.closeServer = () => server.close();
-    return Object.assign(await connectTools(t, server), { close: () => server.close() });
+    return Object.assign(await connectTools(t, server, options), { close: () => server.close() });
   }
 
   const markers = { 'KILL in the state folder': join(stateDir, 'KILL'), 'STOP in the state folder': join(stateDir, 'STOP'), 'KILL beside the keystore': join(keyDir, 'KILL') };
   world = { dir, stateDir, keyDir, keystorePath, clock, node, sigs, links, visits, env, runtimeDeps, purchaseConfig, markers, openFactory, serverTools, sellers, listing, locator,
     raise: name => writeFileSync(markers[name], ''), clear: name => rmSync(markers[name], { force: true }),
     request: { listingId: LISTING_ID, version: 1, seller: SELLER.claim }, reserved: () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir).keyedAll() };
-  Object.assign(world, openFactory());
+  if (openInitial) Object.assign(world, openFactory());
   /** What left the wallet and what reached the node and the seller. */
   world.effects = () => ({ messages: sigs.messages, transactions: sigs.transactions, confirms: node.confirms, broadcasts: node.broadcasts, requests: sellers.reduce((sum, { requests }) => sum + requests.length, 0) });
   /** What another world needs to go on after this one, as plain data. */
-  world.saved = () => ({ dir, startAt, elapsed: performance.now() - began, node, blocks, signed: { ...sigs } });
+  world.saved = () => ({ dir, startAt, elapsed: monotonic() - began, node, blocks, signed: { ...sigs } });
   /** The states of what the client's own journal has about each signed or sent artifact, in order. Every factory has to be closed. */
   world.records = async () => {
     const journal = openDurableWalletJournal({ path: `${keystorePath}.wallet-journal.sqlite`, mode: 'open' });

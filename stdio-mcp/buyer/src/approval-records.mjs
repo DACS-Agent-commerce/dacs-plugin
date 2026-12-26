@@ -187,17 +187,23 @@ function checkPaid(kind, preview, material, original) {
   }
 }
 
-/** Compare checked callbacks apart from the preview height. Return false on malformed input. */
+/** Compare complete callbacks. Only two numbered previews may differ in height. */
 export function paidContentMatches(kept, fresh) {
-  function comparable(value, required) {
+  function comparable(value) {
     const copy = JSON.parse(encode(value, MAX_CREATE_ENTRY_BYTES));
     requireValid(callback(copy));
-    if (required || Object.hasOwn(copy.content, 'referenceBlock')) requireValid(uint(copy.content.referenceBlock));
-    delete copy.content.referenceBlock;
+    if (Object.hasOwn(copy.content, 'referenceBlock')) {
+      requireValid(uint(copy.content.referenceBlock));
+      copy.content.referenceBlock = 0;
+    }
     return canonicalize(copy);
   }
-  try { return comparable(kept, false) === comparable(fresh, true); } catch { return false; }
+  try { return comparable(kept) === comparable(fresh); } catch { return false; }
 }
+
+/** Only a pair of previews with heights can establish that the node is behind. */
+export const previewBehind = (before, after) => Object.hasOwn(before, 'referenceBlock') && Object.hasOwn(after, 'referenceBlock') &&
+  uint(before.referenceBlock) && uint(after.referenceBlock) && after.referenceBlock < before.referenceBlock;
 
 const sign = shape({method: m => m === 'sign', address: text(256), message: string});
 const prepared = shape({method: m => m === 'preparedWrite', operationId: text(128), content: callback});
@@ -459,7 +465,7 @@ function nextArchive(slots, slot) {
  * CREATE may also name another fee limit. The limit of a payment is part of its approval and never changes.
  */
 const FRESH_DEBIT = {networkFeeDem: string, totalDem: string, totalOs: os};
-const FRESH_DETAILS = {'anchor-create': {referenceBlock: uint, feeCeilingOs: os}, payment: {referenceBlock: uint}};
+const FRESH_DETAILS = {'anchor-create': {feeCeilingOs: os}, payment: {}};
 /**
  * A payment also names the connection it was previewed on, which every process opens anew. It is no part of what the buyer approved. Before a
  * preview is saved or claimed, approval-paid-writes.mjs requires it to name the connection of its own process.
@@ -479,6 +485,7 @@ function repeatedPreview(kind, given) {
   const preview = structuredClone(given), details = preview.content;
   preview.purpose = preview.purpose.replace(`Total debit ${details.debit.totalDem} DEM`, 'Total debit');
   withoutMembers(details.debit, FRESH_DEBIT);
+  if (Object.hasOwn(details, 'referenceBlock')) withoutMembers(details, {referenceBlock: uint});
   withoutMembers(details, FRESH_DETAILS[kind]);
   withoutMembers(details.networkBinding, FRESH_CONNECTION[kind]);
   return preview;
@@ -506,9 +513,7 @@ export function replaceStaleIntent(section, {purchaseId, slot, kept}) {
   const intent = intentFor(slot, kept, current.bindingHash, true);
   if (checked(invalid, () => same(current, intent))) return section;
   if (!checked(spent, () => freshPreview(parseSlot(slot).kind, current, intent))) refuse(spent);
-  const keptHeight = checked(invalid, () => JSON.parse(current.request).content.content.referenceBlock);
-  const freshHeight = checked(invalid, () => JSON.parse(intent.request).content.content.referenceBlock);
-  if (!(uint(keptHeight) && uint(freshHeight) && freshHeight >= keptHeight)) refuse(invalid);
+  if (checked(invalid, () => previewBehind(JSON.parse(current.request).content.content, JSON.parse(intent.request).content.content))) refuse(invalid);
   return commitSection(section, purchaseId, records, {...slots, [nextArchive(slots, slot)]: hashesOnly(current), [slot]: intent});
 }
 

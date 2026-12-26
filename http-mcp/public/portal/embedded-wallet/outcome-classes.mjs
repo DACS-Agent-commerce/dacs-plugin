@@ -17,6 +17,8 @@ export const TYPED_REFUSAL = /^(writes_stopped|stop_check_[a-z]+|wallet_auth_clo
 export const WALLET_REFUSAL = new Set(['user_rejected', 'locked', 'busy', 'held_for_review', 'invalid_params', 'not_configured', 'unsupported', 'unsupported_node_fee', 'fee_limit_exceeded', 'identity_mismatch', 'wrong_wallet', 'stale_plan', 'payload_mismatch', 'approval_consumed', 'journal_error', 'transaction_preimage_refused', 'sdk_error', 'upstream_unavailable']);
 /** Codes the operator's relay may answer. */
 export const RELAY_REFUSAL = new Set(['payment_cancelled', 'network_binding_required', 'network_binding_unavailable', 'purchase_path_held', 'relay_access_denied', 'wrong_origin', 'wallet_auth_stale', 'wallet_auth_replayed', 'wallet_auth_busy', 'profile_not_admitted', 'transfer_mismatch', 'transfer_unreadable', 'fee_view_mismatch']);
+/** Codes the relay answers to a bind before it admits it, so nothing was signed or paid in that step. */
+const BIND_REFUSAL = new Set(['relay_busy', 'journal_capacity', 'signed_relay_payment_window_ended']);
 /** A code read from a saved record is shown only when it is here: the wallet's stop codes and both lists above. Any other gives no `cause`. */
 export const SAVED_CAUSES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout', 'wallet_auth_clock', 'journal_envelope_too_large', 'agreement_too_large', ...WALLET_REFUSAL, ...RELAY_REFUSAL]);
 const CONFIRM_FAILURES = new Set(['confirm_rejected', 'confirm_unknown']);
@@ -25,7 +27,10 @@ const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of t
   fee_limit_exceeded: "The network's fees for this step are above the limit you approved for it. Nothing was signed or sent. Cancel this purchase in ChatGPT.",
   agreement_too_large: 'This Agreement is too large to send. Nothing was signed or sent.',
   tp1_earlier_order_pending: "This purchase can't go on because of an earlier order from this wallet. Nothing was signed or sent. You can start a new purchase when that earlier order is finished.",
-  journal_envelope_too_large: 'The wallet has no room to save this order. Nothing was signed or sent.' };
+  journal_envelope_too_large: 'The wallet has no room to save this order. Nothing was signed or sent.',
+  relay_busy: "This server's connection to the network was in use. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT.",
+  journal_capacity: 'This server has no room to record this step. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT.',
+  signed_relay_payment_window_ended: 'The time for this payment is over. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.' };
 const NOT_STARTED = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
 // A lane whose signing started and whose signed bytes were not saved: never sent, and never signed again.
 const USED_UP = {
@@ -41,11 +46,11 @@ function refusalMessage(code, kinds, lane) {
 /** Whether a value is an object and not an array or null. */
 export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const codeOf = (error) => { try { return typeof error?.code === 'string' ? error.code : null; } catch { return null; } };
-/** The code of a refusal the wallet may show, or null. */
+/** The code of a refusal the wallet may show, or null. `atBind` marks a relay answer to the bind. */
 export function knownRefusal(error) {
   const code = codeOf(error);
   if (code === null) return null;
-  if (error.fromRelay === true || RELAY_REFUSAL.has(code)) return RELAY_REFUSAL.has(code) ? code : null;
+  if (error.fromRelay === true || RELAY_REFUSAL.has(code)) return RELAY_REFUSAL.has(code) || (error.fromRelay === true && error.atBind === true && BIND_REFUSAL.has(code)) ? code : null;
   if (WALLET_REFUSAL.has(code)) return code;
   return TYPED_REFUSAL.test(code) && [EffectBoundaryRefusal, Tp1PinError, EmbeddedWalletError].some((own) => error instanceof own) ? code : null;
 }
@@ -83,6 +88,11 @@ export function boundaryAnswer(result, { lane, hash, nonce, kinds, suspended } =
   const latest = Array.isArray(result?.outcomes) ? result.outcomes.at(-1) : undefined;
   if (latest?.state === 'acknowledged') return { code: null, message: '', state: 'acknowledged', data };
   const code = latest ? null : codeOf(result), known = latest ? null : knownRefusal(result);
+  // Only the direct signature reply and this pass's sole opening record establish this refusal.
+  if (code === 'relay_busy' && result.fromRelay === true && result.atSignature === true && result.leaseGranted === false
+    && result.leaseId === undefined && fields.hash === undefined && kinds?.length === 1 && kinds[0] === 'signing-started') {
+    return { code, message: MESSAGES.relay_busy, state: 'withheld', data };
+  }
   // Only the lane's saved records can show that nothing left the wallet. Records that cannot be read, a hash without
   // a clear outcome and a code that is not known all leave the state unknown.
   let state = 'unknown';

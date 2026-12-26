@@ -380,6 +380,36 @@ test('real server routes + runStart: expired challenge records bootstrapEnd and 
   }
 });
 
+test("real server routes + runStart: a seller's refusal ends the Start at once with the seller's code in this plugin's sentence, and this plugin's own answers with the same codes read as before", async (t) => {
+  const CODES = ['writes_stopped', 'plan_in_progress', 'agreement_context_held', 'session_gone_reapprove', 'writes_suspended'];
+  const signedText = (code, message) => `The server refused this step (${code}): ${message}. Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.`;
+  const run = async (action, error, times = Infinity) => {
+    const w = await makeLiveWorld(t), b = w.makeBrowser();
+    let asked = 0;
+    w.points[`${action}:entry`] = () => { asked += 1; if (asked <= times) throw error; };
+    const [view, err] = await b.run().then((done) => [done, null], (failed) => [null, failed]);
+    return { view, asked, told: err && [err.message, err.code, err.cause, err.status, err.outcomeUnknown] };
+  };
+  const steps = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit'];
+  for (const action of steps) for (const code of [...CODES, 'An odd code!', undefined]) {
+    const plain = CODES.includes(code) ? code : undefined, { asked, told } = await run(action, new OperationError(code, 'TEST seller text', { status: 403 }));
+    // The first call comes before any signature.
+    const text = action === 'agreementBeginRequest' ? 'the seller did not accept this request' : signedText(plain ?? 'seller_refused', 'the seller did not accept this request');
+    assert.deepEqual([told, asked], [[text, 'seller_refused', plain, 409, undefined], 1], `${action} ${code}`);
+  }
+
+  const gone = 'The seller session ended or changed. Prepare a new unpaid purchase and approve both its session request proof and start again.';
+  for (const code of CODES) {
+    assert.deepEqual((await run('agreementBeginRequest', new OperationError(code, 'TEST'))).told, [code === 'session_gone_reapprove' ? gone : 'TEST', code, undefined, 409, undefined], `${code}: before a signature`);
+    // A signed request that has not finished says so. The saved purchase then decides.
+    if (!['plan_in_progress', 'agreement_context_held'].includes(code)) assert.deepEqual((await run('agreementDelegation', new OperationError(code, 'TEST'))).told, [signedText(code, 'TEST'), code, undefined, 409, undefined], `${code}: after a signature`);
+  }
+  const running = await run('agreementPlan', new OperationError('plan_in_progress', 'TEST'), 1);
+  assert.deepEqual([running.told, running.view?.delivery.state, running.asked], [null, 'issued', 2], 'a plan that still runs is asked again');
+  const held = await run('agreementPlan', new OperationError('agreement_context_held', 'TEST'));
+  assert.deepEqual([held.told, held.asked], [['this step has not finished; ask again without a new signature', 'context_attempt_pending', undefined, 202, undefined], 1]);
+});
+
 test('real server routes + runStart: plugin restart refuses unfinished Start, changed seller key refuses session_gone_reapprove, and overlapping Starts supersede safely', async (t) => {
   // T5: plugin-only restart refuses unfinished Start (409 intent_refused); changed seller key gives 409 session_gone_reapprove; fresh purchase with new key completes.
   {

@@ -22,8 +22,8 @@ import { captureIdentity, normalizeRuns, sectionDigests } from './helpers/buyer-
 // capture so a mismatch can be diffed.
 const EXPECTED = new URL('./fixtures/buyer-chain-readback-off-identity.json', import.meta.url);
 
-// Preserve the original digests. Only the commitment's old substrate label and
-// newly added finality field differ under the explicit TEST finality authority.
+// The original digests use the cached listing view and the original commitment
+// metadata under the explicit TEST finality authority.
 // Check those exact values before projecting them back to the base contract;
 // every other field, string and row must still compare byte for byte.
 function baseIdentity(capture) {
@@ -51,6 +51,12 @@ function baseIdentity(capture) {
     return copy;
   }
   const result = visit(capture);
+  for (const name of ['search_agents', 'get_listing']) {
+    const meta = result.tools.find(tool => tool.name === name)._meta;
+    assert.equal(meta.ui.resourceUri, 'ui://dacs/listings-v7.html');
+    assert.equal(meta['openai/outputTemplate'], 'ui://dacs/listings-v7.html');
+    meta.ui.resourceUri = meta['openai/outputTemplate'] = 'ui://dacs/listings-v3.html';
+  }
   assert.ok(commitments > 0, 'the safety metadata was present and checked');
   return result;
 }

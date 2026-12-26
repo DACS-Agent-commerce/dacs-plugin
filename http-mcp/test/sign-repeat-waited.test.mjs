@@ -5,6 +5,7 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { facts, fetched, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
@@ -79,7 +80,9 @@ test('an older pause does not refuse a click that waits, and goes only once the 
   await other.end();
   const last = await w.recheck();
   assert.deepEqual([first.http, first.poll.pending, first.writesSuspended, ...waiting], [200, true, true, true, calls], 'the click still waits');
-  assert.deepEqual([last.status, w.paused(), asked(w)], ['agreement_rejected', false, calls + 1]);
+  const pending = readsClaimedCreate(w.opened.protocol);
+  assert.deepEqual([last.status, w.paused(), asked(w)], [pending ? 'agreement_pending' : 'agreement_rejected', false, calls + 1]);
+  if (pending) assert.deepEqual([w.attempt(), w.requests, w.sent()], ['agreement-anchor: authorization-required', 1, [0, 0]]);
 });
 
 test('a withdrawal during the wait ends the purchase before the client is asked', async t => {

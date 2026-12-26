@@ -345,6 +345,12 @@ async function main() {
       newFailures.push({ file, test });
       error('New failure: ', `${file}: ${test}`);
     }
+    if (result.newFailures.length) {
+      // The details of the failed tests, at most 40 lines each and 1200 for a file.
+      const blocks = readFileSync(join(tapDir, `${file.replace(/[\\/]/g, '__')}.tap`), 'utf8').split(/\n(?=\s*(?:not )?ok \d+ - )/);
+      const failed = blocks.filter((block) => /^\s*not ok /.test(block) && !/failureType: 'subtestsFailed'/.test(block));
+      console.log(failed.flatMap((block) => block.split('\n').slice(0, 40)).slice(0, 1200).map((line) => `  | ${line}`).join('\n'));
+    }
     for (const test of result.knownNowPassing) {
       recovered.push({ file, test });
       error('Known failure now passes: ', `Known failure now passes; remove its entry: ${file}: ${test}`);

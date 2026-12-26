@@ -2000,7 +2000,7 @@ row('The guard records the original transfer before granting a permit', async t 
       (copy, details) => { details.evidence = null; }, (copy, details) => { details.network = 'other'; }, (copy, details) => { details.observedNonce = 2; },
       copy => { copy.content.address = OTHER_PAYEE; }, copy => { copy.content.purpose = 'x'.repeat(300_000); },
       copy => { transactionOf(copy).timestamp = 0; }, (copy, details) => { details.nonce = details.observedNonce = 2; }, paidCopy.network,
-      ...[undefined, null, -1, 1.5, '1'].map(at), (copy, details) => { delete details.referenceBlock; }]);
+      ...[undefined, null, -1, 1.5, '1'].map(at)]);
     if (kind === 'payment') {
       const {operation} = purchase;
       for (const [path, value] of [['termsHash', 'a'.repeat(64)], ['terms.price.amountOs', '2'], ['terms.price.amount', '2'], ['terms.seller.payee', OTHER_PAYEE],
@@ -2046,6 +2046,39 @@ row('The guard records the original transfer before granting a permit', async t 
     await w.claim(owner, shown);
     await sendsOnce(w, {shown, permit});
   });
+  // A preview without a block height is accepted and still compared in every other field.
+  for (const kind of PAID_KINDS) {
+    const w = await createWorld(t);
+    await paidStep(w, kind, async ({owner, purchase, input}) => {
+      const slot = slotOf(input), shown = altered(w.decide(await w.preview(input)), (copy, details) => { delete details.referenceBlock; });
+      const refusedCopies = async (code, changes) => {
+        for (const change of changes) await refuses(w, code, () => w.record(owner, altered(shown, change)));
+      };
+      await refusedCopies(BAD_MATERIAL, [
+        copy => { copy.content.note = 'extra'; }, (copy, details) => { details.note = 'extra'; },
+        (copy, details) => { details.debit.tipDem = '0'; }, (copy, details) => { delete details.debit.note; },
+        (copy, details) => { details.action = 'other'; }, (copy, details) => { details.nonceSource = 'other'; },
+        (copy, details) => { details.network = 'other'; }, (copy, details) => { details.observedNonce = 2; },
+        (copy, details) => { details.nonce = details.observedNonce = 2; }, copy => { copy.content.address = OTHER_PAYEE; },
+        paidCopy.network,
+      ]);
+      await refusedCopies(movesOther(kind), [paidCopy.receiver, paidCopy.amount]);
+      if (kind === 'payment') {
+        const {operation} = purchase;
+        for (const [path, value] of [['termsHash', 'a'.repeat(64)], ['terms.price.amountOs', '2'], ['terms.seller.payee', OTHER_PAYEE], ['terms.buyer.wallet', OTHER_PAYEE]]) {
+          const other = structuredClone(operation);
+          put(other, path, value);
+          w.operations.set(purchase.id, other);
+          await refuses(w, BAD_MATERIAL, () => w.record(owner, shown));
+        }
+        w.operations.set(purchase.id, operation);
+      }
+      const saved = await w.record(owner, shown);
+      const kept = savedSlots(w, input)[slot];
+      assert.equal(saved.revision, savedMarks(w, input).revision);
+      assert.equal(Object.hasOwn(JSON.parse(kept.request).content.content, 'referenceBlock'), false);
+    });
+  }
   // A record that reads back with another body, another original or another owner's binding is no record.
   for (const kind of PAID_KINDS) {
     const w = await createWorld(t);
@@ -2582,6 +2615,21 @@ async function onlyReadsBack(w, purchase, shown, writeState) {
   }));
   w.reset();
 }
+/** Take a payment that was never claimed over in a new step of the same process: only its refresh passes, and nothing is signed or sent. */
+async function takesOver(w, purchase, shown) {
+  w.node({height: 7});
+  const fresh = altered(shown, (copy, details) => { details.referenceBlock = 7; }), acts = () => ({...w.effects(), journal: null}), before = acts();
+  await w.journal.withLock(owner => w.step(owner, purchase, shown.approval, async () => {
+    for (const call of [() => w.claim(owner, shown), () => w.record(owner, shown), () => w.record(owner, fresh)]) await refuses(w, SPENT, call);
+    await refusesPhases(w, UNCLAIMED);
+    await w.refresh(owner, fresh);
+    await refusesPhases(w, UNCLAIMED);
+  }));
+  assert.deepEqual(acts(), before);
+  assert.deepEqual([(await w.guard.retained(fresh)).writeState, (await w.guard.retained(fresh)).content], ['approved', fresh.content]);
+  w.reset();
+  return fresh;
+}
 const failedSend = async (w, {shown, permit}, code, used) => {
   const {transactionSignatures, dispatches} = w.effects(), answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs), after = w.effects();
   assert.deepEqual([answer.success, answer.error.code], [false, code]);
@@ -2614,9 +2662,11 @@ row('A write that may have been signed is only read back', async t => {
       await refuses(w, SPENT, () => w.record(owner, shown));
     }, {purchase});
     w.reset();
-    await onlyReadsBack(w, purchase, shown, writeState(kind));
+    const isKept = kind === 'payment' && writeState(kind) === 'approved';
+    if (isKept) shown = await takesOver(w, purchase, shown);
+    else await onlyReadsBack(w, purchase, shown, writeState(kind));
     await w.reopen();
-    await onlyReadsBack(w, purchase, shown, writeState(kind));
+    await (isKept ? takesOver(w, purchase, shown) : onlyReadsBack(w, purchase, shown, writeState(kind)));
   }
 });
 

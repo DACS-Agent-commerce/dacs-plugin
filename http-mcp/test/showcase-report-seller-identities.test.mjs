@@ -1,6 +1,6 @@
 // Showcase 1 (report view, DACS_SHOWCASE_REPORT_VIEW) with the seller identity
 // panel (DACS_SELLER_IDENTITIES) and GitHub signals (DACS_IDENTITY_GITHUB_SIGNALS):
-// every combination registers exactly the views its tools name, each view keeps
+// every combination registers the current views and one cached listing view, each view keeps
 // its own bytes, and with all three on one purchase result carries both the
 // identity text and the report, each only in its own seller-data labelling.
 import { test } from 'node:test';
@@ -28,10 +28,11 @@ installLoopbackOnlyGuard();
 
 const PREFIX = 'Display only — not a DACS Vet result; nothing recorded on chain.';
 const sha = (s) => createHash('sha256').update(s).digest('hex');
-// listings-v3 is unchanged; v5 adds the repository-name envelope decoder (github-signals-showcase-combined).
+// listings-v3 is unchanged; v6 shows decoded repository names and URLs as text (github-signals-showcase-combined).
 const LISTINGS_SHA256 = {
   'ui://dacs/listings-v3.html': '717983175bb1ba4c47d7853a1a59ffcb47abbc8c46f01125f8aee126d669a87a',
-  'ui://dacs/listings-v5.html': '09dfb9f30f17ab61fb9e04106a0f96a99273a4344e2edce01829dfda74a1e403',
+  'ui://dacs/listings-v7.html': '4fa44a7d738e38e178c5c1bacb5a35ec2022eb3ca51c96d8725fa9ade5746f78',
+  'ui://dacs/listings-v6.html': 'e62a6169a58500793f076d636cbec4bbacbf68833b1022505ec5a40d71ad0809',
 };
 const REPORT_HTML = uiHtml(uiResources({ reportView: true }).find((r) => r.uri === REPORT_STATUS_RESOURCE_URI));
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
@@ -60,13 +61,15 @@ for (const report of [false, true]) for (const identities of ['off', 'on']) for 
       assert.throws(() => loadConfig(env), (error) => error instanceof ConfigError && /DACS_IDENTITY_GITHUB_SIGNALS requires DACS_SELLER_IDENTITIES=on/.test(error.message));
     } else assert.equal(loadConfig(env).showcaseReportView, report);
     const s = await surface({ showcaseReportView: report, sellerIdentities: identities, identityGithubSignals: signals });
-    const listings = signals === 'on' ? 'ui://dacs/listings-v5.html' : 'ui://dacs/listings-v3.html';
+    const listings = 'ui://dacs/listings-v7.html';
+    const cached = signals === 'on' ? 'ui://dacs/listings-v6.html' : 'ui://dacs/listings-v3.html';
     const status = report ? REPORT_STATUS_RESOURCE_URI : 'ui://dacs/status-v5.html';
-    assert.deepEqual(Object.keys(s.html).sort(), [listings, status].sort());
+    assert.deepEqual(Object.keys(s.html).sort(), [cached, listings, status].sort());
     assert.deepEqual(s.templates, {
       search_agents: listings, get_listing: listings, get_account_status: status,
       prepare_purchase: status, get_purchase_status: status, ...(report ? { verify_deal: status } : {}),
     });
+    assert.equal(sha(s.html[cached]), LISTINGS_SHA256[cached]);
     assert.equal(sha(s.html[listings]), LISTINGS_SHA256[listings], 'listings bytes do not depend on the report view');
     if (report) assert.equal(s.html[status], REPORT_HTML, 'the report status view does not depend on the identity switches');
     // Instructions: main's with the report view off; with it on, the same bytes whatever the identity switches.

@@ -1373,11 +1373,11 @@ test('registered status follows live heldStep before publication, on unmatched h
   assert.equal(r.during.verified, false);
   assert.deepEqual(r.during.outcome, { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null });
   assert.equal(r.during.next, 'none');
-  assert.equal(r.during.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.');
+  assert.equal(r.during.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.');
   assert.equal(r.afterClose.verified, false);
   assert.notEqual(r.afterClose.outcome.code, 'purchase_held_unmatched');
   // Its amounts are reserved the whole time, and the text of the hold says so itself.
-  for (const view of [r.before, r.afterClose]) assert.equal(view.message, 'The reserved amount still counts toward the daily limit of the day it was reserved.');
+  for (const view of [r.before, r.afterClose]) assert.equal(view.message, 'The reserved amount still counts toward a daily limit.');
   assert.equal(r.closedByServer, 2, 'the end of the connection and the close of the server each close the factory');
 });
 

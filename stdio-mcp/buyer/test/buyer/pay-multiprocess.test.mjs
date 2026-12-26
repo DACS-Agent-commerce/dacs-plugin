@@ -65,11 +65,13 @@ test('33w-24 (a): two processes calling Pay at once leave 1 winner, 1 payment pa
     assert.equal(loser.json?.code, 'journal_locked', JSON.stringify(loser.json));
     assert.equal(loser.json?.pages ?? loser.json?.payPages ?? 0, 0);
     assert.equal(loser.json?.signatures, 0);
+    assert.equal(loser.json?.broadcasts, 0);
   } finally {
     writeFileSync(goFile, 'go');
   }
   const winner = await winnerPromise;
   assert.equal(winner.json?.status, 'settled_verified', JSON.stringify(winner.json) + winner.stderr);
+  assert.equal(winner.json?.payPages, 2);
   assert.equal(winner.json?.paymentPages, 1);
   assert.equal(winner.json?.signatures, 1);
   assert.equal(winner.json?.broadcasts, 1, '1 payment broadcast in winner (CREATE was in start child)');
@@ -83,11 +85,13 @@ test('33w-24 (b): process killed right after atomic claim leaves stale lock, iss
   const readyFile = join(home, 'claimed.json');
   const killed = await runChild({ home, mode: 'kill-after-claim', purchaseId: id, priceOs, deadlineAt, readyFile });
   assert.equal(killed.signal, 'SIGKILL');
-  const { revision: claimRev } = JSON.parse(readFileSync(readyFile, 'utf8'));
+  const { revision: claimRev, ...counts } = JSON.parse(readFileSync(readyFile, 'utf8'));
+  assert.deepEqual(counts, { questions: 1, payments: 1, signatures: 0, broadcasts: 0 });
   // Stale lock blocks a fresh child before any read under owner.
   assert.equal(existsSync(lockPathOf(home)), true, 'dead child left lock file');
   const blocked = await runChild({ home, mode: 'pay', purchaseId: id, priceOs, deadlineAt });
   assert.equal(blocked.json?.code, 'journal_locked');
+  assert.deepEqual([blocked.json.payPages ?? blocked.json.pages, blocked.json.signatures, blocked.json.broadcasts], [0, 0, 0]);
   // Reopened journal has exact single-revision joint claim tuple: slot=issued, entry.payment=issued, active=id.
   const doc = readJournal(home);
   assert.equal(doc.revision, claimRev);
@@ -100,6 +104,7 @@ test('33w-24 (b): process killed right after atomic claim leaves stale lock, iss
   unlinkSync(lockPathOf(home));
   const recovered = await runChild({ home, mode: 'pay', purchaseId: id, priceOs, deadlineAt });
   assert.notEqual(recovered.json?.status, 'settled_verified');
+  assert.equal(recovered.json?.payPages ?? recovered.json?.pages, 0);
   assert.equal(recovered.json?.signatures, 0);
   assert.equal(recovered.json?.broadcasts, 0, 'zero payment broadcasts across both children');
   assert.equal(recovered.json?.guardEvents ?? 0, 0, 'zero native guard events in b');
@@ -113,16 +118,18 @@ test('33w-24 (c): process killed right after send and before report leaves 1 sen
   const readyFile = join(home, 'sent.json');
   const killed = await runChild({ home, mode: 'kill-after-send', purchaseId: id, priceOs, deadlineAt, readyFile });
   assert.equal(killed.signal, 'SIGKILL');
-  assert.equal(JSON.parse(readFileSync(readyFile, 'utf8')).broadcasts, 1);
+  assert.deepEqual(JSON.parse(readFileSync(readyFile, 'utf8')), { questions: 1, payments: 1, signatures: 1, broadcasts: 1 });
   assert.equal(existsSync(lockPathOf(home)), true);
   const blocked = await runChild({ home, mode: 'pay', purchaseId: id, priceOs, deadlineAt });
   assert.equal(blocked.json?.code, 'journal_locked');
+  assert.deepEqual([blocked.json.payPages ?? blocked.json.pages, blocked.json.signatures, blocked.json.broadcasts], [0, 0, 0]);
   const doc = readJournal(home);
   assert.equal(doc.active, id);
   assert.equal(doc.entries[id].payment, 'issued');
   assert.equal(doc.useIntents[id]['2:payment'].writeState, 'issued');
   unlinkSync(lockPathOf(home));
   const recovered = await runChild({ home, mode: 'pay', purchaseId: id, priceOs, deadlineAt });
+  assert.equal(recovered.json?.payPages ?? recovered.json?.pages, 0);
   assert.equal(recovered.json?.signatures, 0);
   assert.equal(recovered.json?.broadcasts, 0, 'no second payment broadcast');
 });
@@ -193,4 +200,68 @@ test('33w-21: payment with lost report reply blocks all 6 new buys until verifie
   const next = await world2.startAnchored('fourth-report');
   assert.equal(next.startRes.code, null, next.startRes.message);
   assert.notEqual(next.id, first.id);
+});
+
+test('A lost wallet answer holds both debits across six new orders and a stop during readback', async t => {
+  const home = mkHome(t), world = await createPayWorld(t, { home });
+  const first = await world.startAnchored();
+  world.on('guard.claimPreparedWrite', async run => {
+    const claim = await run();
+    world.node.mode = 'lost';
+    return claim;
+  });
+  world.on('service.protocolRecheck', () => { throw new Error('read unavailable'); });
+  const result = await world.pay(first);
+  assert.equal(result.value.outcome.class, 'unknown');
+  assert.equal(world.count('service.reportWalletResult'), 1);
+  assert.equal(world.node.broadcasts, 2);
+  const orders = [[LISTING_ID, true], ['other-report', false]];
+  const before = await world.saved(first.id);
+  assert.deepEqual([before.entry.payment, before.active, before.held], ['issued', first.id, ['anchor', 'payment']]);
+  const check = async buyer => {
+    const start = buyer.effects(), reserved = buyer.count('lane.reserveForPurchase');
+    for (const [listing, newPurchase] of orders) {
+      const refusal = await buyer.buy(listing, { newPurchase });
+      assert.equal(refusal.code, 'purchase_wallet_blocked');
+      assert.equal(refusal.details.blockingPurchaseId, first.id);
+      assert.deepEqual(buyer.effects(), start);
+      assert.equal(buyer.count('lane.reserveForPurchase'), reserved);
+      assert.deepEqual((await buyer.saved(first.id)).debits, before.debits);
+    }
+  };
+  await check(world);
+  await world.close();
+  const next = await createPayWorld(t, { home });
+  await check(next);
+  for (const [listingId, newPurchase] of orders) {
+    const { json } = await runChild({ home, mode: 'buy', listingId, newPurchase });
+    assert.equal(json.code, 'purchase_wallet_blocked');
+    assert.equal(json.details.blockingPurchaseId, first.id);
+    assert.deepEqual([json.pages, json.reservations, json.signatures, json.broadcasts], [0, 0, 0, 0]);
+  }
+  for (const status of ['payment_uncertain', 'superseded', 'payment_failed']) {
+    next.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, first.id);
+    const start = next.effects(), reads = next.count('reconciliation.recheckPayments');
+    const active = status === 'payment_uncertain';
+    const read = active ? 'reconciliation.recheckPayments' : 'readers.operationByKey';
+    let stoppedAt;
+    next.on(read, run => {
+      stoppedAt = next.readers.operation(first.id).status;
+      next.stop('closing');
+      return run();
+    });
+    assert.equal((await next.buy()).code, 'writes_stopped');
+    next.on(read, null);
+    next.stop(null);
+    assert.equal(stoppedAt, status);
+    assert.equal(next.count('reconciliation.recheckPayments'), active ? reads + 1 : reads);
+    assert.deepEqual(next.effects(), start);
+    const saved = await next.saved(first.id);
+    assert.deepEqual([saved.debits, saved.active, saved.approval2], [before.debits, first.id, before.approval2]);
+  }
+  await next.close();
+  const reopened = await createPayWorld(t, { home });
+  assert.equal(reopened.readers.operation(first.id).status, 'payment_failed');
+  const held = await reopened.saved(first.id);
+  assert.deepEqual([held.debits, held.active, held.approval2], [before.debits, first.id, before.approval2]);
 });

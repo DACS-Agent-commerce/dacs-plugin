@@ -35,12 +35,12 @@ import { SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../../public/portal/tp1-profile.mjs';
-import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
+import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
 import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
-import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
-import { contextUnknown, isSellerRefusal, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
+import { authorizationRefused, CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
+import { contextUnknown, isSellerRefusal, sessionError, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
 
 export const START_INTENT_TTL_MS = 10 * 60 * 1000;
 /** A signed presentation request answers within this time, before the wallet page's own ten seconds end. */
@@ -301,7 +301,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         },
         async call(name, more = {}) {
           let result;
-          try { result = await clientStep(record, token, name, more); } catch (error) {
+          try { result = await clientStep(record, token, name, more); } catch (caught) {
+            const held = caught?.code === 'purchase_path_held' && purchasePathHeld();
+            const error = sessionError(caught, () => held || stopGuard?.stoppedNow() ? null : authenticated(id, token));
             // The client's own stop saves the pause, also when the stop is gone by now or a newer Start replaced this one.
             if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();
@@ -456,6 +458,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       }
       const { row, plan: reached } = step.read();
       step.guard();
+      if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there. Do not sign again.');
+      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'The Agreement outcome is unknown. Use “Re-check DACS steps” to check the saved purchase. Do not sign again.');
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

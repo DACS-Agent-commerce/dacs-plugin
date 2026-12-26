@@ -38,7 +38,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
-import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } from '../public/portal/agreement-create-limits.mjs';
 import { createAgreementCreateDelivery } from './portal/agreement-create-delivery.mjs';
 import { createAgreementCreateEvidenceRouter } from './portal/agreement-create-evidence.mjs';
 import express from 'express';
@@ -67,6 +66,7 @@ import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createRelayAccess } from './wallet/relay-access.mjs';
 import { createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
+import { JOURNAL_LIMITS, createJournalHealth } from './wallet/relay-journal-room.mjs';
 import { shownPurchase as resolveShownPurchase } from './sdk/unsent-agreement.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
@@ -78,6 +78,7 @@ import { builtinTokenVerifier, discoverExternalIssuer } from './auth/token-verif
 import { RESOURCE_SCOPES } from './auth/scopes.mjs';
 import { createPortalRouter } from './portal/routes.mjs';
 import { createMcpServerFactory, SERVER_INFO } from './mcp/server.mjs';
+import { displayText } from './util/display-text.mjs';
 import { createLogger } from './util/log.mjs';
 import { createRateLimiter, clientAddress } from './util/rate-limit.mjs';
 import { PURCHASE_POLL_DRAIN_MS } from './portal/purchase-poll.mjs';
@@ -89,7 +90,7 @@ function openClientJournal({ config, db }) {
   const retained = db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get();
   const mode = retained || existsSync(path) ? 'open' : 'create';
   return openDurableWalletJournal({ path, mode,
-    maxValueBytes: AGREEMENT_CREATE_JOURNAL_MAX_BYTES + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES });
+    maxRecords: JOURNAL_LIMITS.maxRecords, maxValueBytes: JOURNAL_LIMITS.maxValueBytes, maxTotalBytes: JOURNAL_LIMITS.maxTotalBytes });
 }
 
 function passiveEvidencePorts({ db, starts, ops, journal, recorderNamespace, now }) {
@@ -116,6 +117,18 @@ function serverSecret(db, name) {
 const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTransport', 'devnetAgreementTransport', 'offlineAgreementBroker']);
 // Testnet authority reads a client address may make per minute; the embedded wallet reads it before its signatures.
 const TP1_AUTHORITY_READS_PER_MINUTE = 240;
+// The most of one request error that reaches stderr.
+const REQUEST_ERROR_MAX = 2000;
+// What Express answers and prints for a request error: the status and headers of `error`, and its stack as one bounded line.
+// Anything can be thrown, so `error` is only read, and a member that cannot be read is left out.
+function printedError(error) {
+  const read = (take) => { try { return take(); } catch { return undefined; } };
+  return Object.assign(new Error(), {
+    status: read(() => error.status), statusCode: read(() => error.statusCode),
+    headers: read(() => (typeof error.headers === 'object' ? { ...error.headers } : undefined)),
+    stack: read(() => displayText(error.stack ?? error, REQUEST_ERROR_MAX)) || 'Error',
+  });
+}
 
 const ROUTER_FACTORIES = Object.freeze({ portal: createPortalRouter, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter });
 
@@ -323,6 +336,7 @@ async function assembleApp(options, cleanup) {
   const publicHost = new URL(config.publicOrigin).hostname;
   const local = ['localhost', '127.0.0.1', '[::1]'];
   const allowedHosts = config.allowInsecureLocal ? [publicHost, ...local] : [publicHost];
+  const walletJournalHealth = createJournalHealth({ journalOf: () => clientJournal, db, now });
   // Liveness first: container healthchecks connect via 127.0.0.1 without the public Host.
   app.get('/health', (_req, res) => {
     let database = 'ok';
@@ -345,6 +359,7 @@ async function assembleApp(options, cleanup) {
         directory: directory ? { configured: true, origin: directory.origin } : { configured: false },
         chain: chain ? { configured: true, rpcOrigin: chain.rpcOrigin, network: chain.network } : { configured: false },
         externalIssuer: config.authMode === 'external' ? { configured: true, issuer } : { configured: false },
+        ...(clientJournal ? { walletJournal: walletJournalHealth() } : {}),
       },
       // A retained delivery can have a passive recorder in either mode. Its reports do not establish eligibility.
       // With the switch on, `binding` is the startup TP-1 binding: bound with its record id, or refused with its code.
@@ -505,6 +520,8 @@ async function assembleApp(options, cleanup) {
   app.all('/mcp', originValidation(originHosts), optionalBearer, (req, res) => identityClient.run(clientAddress(req), () => nodeMcp(req, res)));
 
   app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
+  // Express prints the stack of a request error that no route answered, and its message can quote the request.
+  app.use((error, _req, _res, next) => next(printedError(error)));
 
   const purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
   cleanup.stopPurge = () => clearInterval(purgeTimer);

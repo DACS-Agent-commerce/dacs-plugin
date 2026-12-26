@@ -295,6 +295,24 @@ test("a claim whose challenge names another delivery, request hash or Start, an 
   assert.equal((await post('claim', fresh)).body.request, undefined);
 });
 
+for (const key of ['agreement-hash', 'terms-hash']) {
+  test(`a challenge with another ${key} leaves the challenge unused and the CREATE available for a matching claim`, async t => {
+    const w = worldFor(t); await w.send();
+    const post = await serveDelivery(t, w), start = w.start();
+    const issue = w.challenges.issue;
+    t.mock.method(w.challenges, 'issue', input => issue({ ...input, binding: { ...input.binding, [key]: 'foreign' } }), { times: 1 });
+    const foreign = await signedClaim(post, w, start), before = row(w);
+    assert.deepEqual(await post('claim', foreign), { status: 400, body: { error: 'binding_mismatch', message: 'binding_mismatch' } });
+    assert.equal(w.db.prepare('SELECT consumed_at FROM challenges WHERE id = ?').get(foreign.challengeId).consumed_at, null);
+    assert.equal(before.state, 'issued');
+    assert.deepEqual(row(w), before);
+    const claimed = await post('claim', await signedClaim(post, w, start));
+    assert.equal(claimed.status, 200);
+    assert.equal(claimed.body.request, Buffer.from(before.request_bytes).toString('base64'));
+    assert.equal(row(w).state, 'claimed');
+  });
+}
+
 test("an unclaimed delivery follows the purchase's newer live Start for the same account, wallet and terms, and a claimed delivery never moves to another Start", async t => {
   const w = worldFor(t); await w.send(); const start = w.start(); w.delivery.bindStart({ operationId: 'purchase', start });
   const next = w.start(); assert.equal(w.starts.get(start.id)?.id, start.id);
@@ -729,7 +747,8 @@ test('the old offline-agreement broker purpose and statement stay beside the cla
 });
 
 test('the delivery doc says a version 3 file from an earlier build needs a fresh data directory', () => {
-  assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'), /needs a fresh data directory/);
+  assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'),
+    /this version cannot open the older store\. Start it with a new\s+data directory and a fresh database\./);
 });
 
 test('a saved unknown or unmatched confirmation refuses recovery without changing relay access', async t => {

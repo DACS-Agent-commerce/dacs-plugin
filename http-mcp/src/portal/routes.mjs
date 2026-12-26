@@ -22,6 +22,7 @@ import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.m
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
 import { savedEvidenceView, savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
+import { displayText } from '../util/display-text.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
 import { createStopStateRouter } from './stop-state.mjs';
@@ -35,9 +36,9 @@ import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
 import { createPaymentNotSent } from '../sdk/payment-not-sent.mjs';
 import { NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
-import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
+import { hasEnded, hasRunOut, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
-import { isSellerRefusal } from './start-disposition.mjs';
+import { isSellerRefusal, sessionError } from './start-disposition.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -152,7 +153,7 @@ function sameSecret(expected, given) {
 // requestAccount(req, res): the existing account the request's own sign-in or bearer names, or null; it rejects for a failed or
 // a second one. The link routes and, with `operations` (the operation store) and `accounts`, the native wallet relay ask it.
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, requestAccount = null, operations = null, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null, journal = null,
-  nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
+  nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null, busyWaitMs,
   stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null, restartCheck = null,
   startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null, signedLane = null }) {
   const router = express.Router();
@@ -184,7 +185,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   if (config.showcaseWalkthrough === 'on') router.use('/portal/showcase', express.static(SHOWCASE_DIR, { index: 'index.html', fallthrough: true, maxAge: 0 }));
   // Embedded wallet profile + simulated-loopback-only SDK RPC relay.
   router.use(createWalletRpcRouter({ config, fetchImpl, logger, offlineAgreementBroker,
-    nativeTransportFor, relayAccess, nativeProfile, requestAccount, operations, accounts, signedAdmission, signedTransport, stoppedNow: stopSync }));
+    nativeTransportFor, relayAccess, nativeProfile, requestAccount, operations, accounts, signedAdmission, signedTransport, stoppedNow: stopSync, busyWaitMs, now }));
   if (offlineAgreementBroker) router.use(offlineAgreementBroker.router);
 
   // The report view marks every shell, including the auto-advance purchase shell.
@@ -194,6 +195,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.get(['/portal/authorize/:uid', '/portal/link', '/portal/purchase/:id', '/portal/identity/:id'], page);
 
   const json = express.json({ limit: '64kb' });
+  // The refusal of the purchase hold is this server's own. Once the hold is open, a seller can have chosen that code.
+  const savedError = (error, id, token) => sessionError(error, () => id && !(error.code === 'purchase_path_held' && purchasePathHeld()) && !stopGuard?.stoppedNow()
+    ? operations?.getByHandoff(id, token) : null);
   // The purchase a page action names, for its timeline record. Without a passive purchase reader (SDK purchases
   // off) the read refuses not_configured: nothing is recorded, and the route's own call gives the answer.
   const actionPurchase = (req) => {
@@ -206,9 +210,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   // `beforeRead(req)` runs before the purchase is read; what it throws is the answer.
   const api = (handler, { read = false, beforeRead } = {}) => async (req, res) => {
+    let operation = null;
     try {
       beforeRead?.(req);
-      const operation = req.path.startsWith('/portal/api/purchase/') ? actionPurchase(req) : null;
+      if (req.path.startsWith('/portal/api/purchase/')) operation = actionPurchase(req);
       // A refused read must leave no purchase or job details in the timeline.
       const received = operation && { purchaseId: operation.id, jobId: operation.terms.protocol?.jobId ?? null, timestampMs: now(),
         step: 'page-action-received', phase: 'complete', durationMs: 0, action: req.path.split('/').slice(5).join('/') };
@@ -230,7 +235,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         }
       }
       res.json(result);
-    } catch (error) {
+    } catch (caught) {
+      // Only a request that found its purchase can have met the end of its seller session. An earlier refusal reads nothing more.
+      const error = operation ? savedError(caught, req.params.id, req.body?.token) : caught;
       // A click whose client call met the stop saves the pause, like a Start. A seller's refusal with such a code, just answered or saved, is no stop of this server.
       if (req.clicked && SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
       const status = errorStatus(error);
@@ -282,7 +289,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const result = await work();
       inspect();
       return result;
-    } catch (error) {
+    } catch (caught) {
+      const error = savedError(caught, operationId, tok);
       if (!SDK_STOP_CODES.has(error?.code)) inspect();
       else if (isSellerRefusal(error)) inspect(error.code);
       else stopGuard?.commitObservation({ operationId, route, cause: error.code });
@@ -326,11 +334,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const { details, requested, resourceScopes, clientName, selfDeclared } = await interaction(req, res);
       return {
         prompt: details.prompt.name,
-        clientName,
+        clientName: displayText(clientName),
         ...(selfDeclared ? { clientNote: 'Unverified local app: it registered itself and chose this name. Continue only if you started this sign-in from that app.' } : {}),
         redirectOrigin: new URL(details.params.redirect_uri).origin,
         resource: config.mcpUrl,
-        scopes: requested.map((s) => ({ scope: s, description: SCOPE_DESCRIPTIONS[s] ?? (s === 'openid' ? 'Confirm your account identity' : s === 'offline_access' ? 'Stay linked without signing in again' : s) })),
+        scopes: requested.map((s) => ({ scope: displayText(s), description: SCOPE_DESCRIPTIONS[s] ?? (s === 'openid' ? 'Confirm your account identity' : s === 'offline_access' ? 'Stay linked without signing in again' : displayText(s)) })),
         resourceScopes,
       };
     }));
@@ -448,6 +456,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // Whether the purchase is over and nothing about it is open. One whose outcome is unknown keeps its pause.
   const isEnded = operation => hasEnded(operation) && !shownAs(operation, operation.status).outcomeUnknown;
   const withNext = (evidence, next) => (evidence.protocol ? { ...evidence, protocol: { ...evidence.protocol, next } } : evidence);
+  // An unreadable history leaves the wallet held for display. Only a saved result can show its release.
+  const walletHold = operation => {
+    try { return walletHolder({ ops: operations, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }) === operation.id; }
+    catch { return 'unreadable'; }
+  };
   // The purchase as the Start routes answer it: its own saved members under the shown status, with no passive result reader asked.
   const answerView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), { status } = shownAs(operation, operation.status)) => ({
     id: operation.id,
@@ -460,16 +473,23 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...extra,
   });
   const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, paymentUnknown, deliveryOpen, earlierVersion, nodeChanged, suspendedProof } = shown,
-    held = purchasePathHeld(),
+    answer = answerView(operation, {}, sellerIdentity, shown), held = purchasePathHeld(),
     paused = Boolean(stopGuard?.isSuspended(operation.id)),
+    expiredPause = endPurchase && paused && status === 'expired' && !outcomeUnknown && !earlierVersion && hasRunOut(operation, now),
+    cancelledPause = paused && status === 'cancelled' && !outcomeUnknown && !earlierVersion && !extra.walletRelease,
+    holdsWallet = (expiredPause || cancelledPause) && operations && walletHold(operation),
+    releaseNotice = holdsWallet === 'unreadable' ? ' The wallet release cannot be read.' : '',
     suspended = paused && !CLOSED_PURCHASE_STATUSES.has(status),
-    stopped = Boolean((deliveryOpen || suspended) && !earlierVersion && !held && stopGuard?.stoppedNow()),
-    told = earlierVersion ? earlierVersionText({ held })
+    stopped = Boolean((expiredPause || ((deliveryOpen || suspended || cancelledPause) && !earlierVersion && !held)) && stopGuard?.stoppedNow()),
+    pendingAction = endPurchase && !outcomeUnknown && status === 'agreement_pending',
+    canDecline = answer.delivery?.state !== 'claimed' || answer.delivery.retirement === 'retired',
+    told = earlierVersion ? earlierVersionText({ held, canDecline: Boolean(pendingAction && canDecline) })
+      : cancelledPause && holdsWallet ? `This purchase was cancelled.${releaseNotice} Its wallet may still be locked. Do not send its request again.${held || stopped ? '' : ' Preparing another purchase in ChatGPT tries the release again.'}`
       : deliveryOpen ? deliveryOpenText(operation.id, { held, stopped, paused })
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: held || Boolean(shown.held), stopped }) : null,
     // The sentence about a changed node stands after the text of the state and never in its place.
     evidence = purchases.portalEvidence(operation), said = text => [text, nodeChanged ? NODE_CHANGED_TEXT : null].filter(Boolean).join(' ')) => ({
-    ...answerView(operation, {}, sellerIdentity, shown),
+    ...answer,
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: paused,
@@ -477,10 +497,17 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
+      ...((earlierVersion && status === 'expired') || (cancelledPause && holdsWallet) ? { next: said(told) } : {}),
+      ...(expiredPause ? { next: said('The approval time has passed.' + (releaseNotice || (holdsWallet ? ' This purchase still holds your wallet.' : ''))) } : {}),
       ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${(paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(operation.id)}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
-    ...(endPurchase && status === 'agreement_pending' && !outcomeUnknown ? { canDecline: true } : {}),
+    ...(pendingAction ? { canDecline } : expiredPause ? {
+      canDecline: !held && !stopped,
+      writesStopped: stopped,
+      purchaseHeld: held,
+      walletHeld: Boolean(holdsWallet),
+    } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:!outcomeUnknown&&requiresSignature(operation)}}:{}),
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
@@ -531,8 +558,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const clicked = { operationId: operation.id, route: 'decline' }, resume = stopGuard?.beginResume(clicked);
     if (stopGuard) req.clicked = clicked;
     const answer = await endBy(operation, page), after = read();
-    // The saved purchase decides, not the answer: a No that ended nothing or whose outcome is unknown leaves the pause.
-    if (isEnded(after)) resume?.taken();
+    // A pending wallet release keeps its pause through the next read.
+    const release = answer.walletRelease?.state;
+    if (answer.ended?.state === 'ended' && isEnded(after) && release !== 'try-again' && release !== 'uncertain') resume?.taken();
     return purchaseView(after, answer);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {
@@ -647,7 +675,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // the report: 503 not_configured, details.reason the refusal's own code. The server's purchase hold answers 409
   // purchase_path_held.
   const reportNotTaken = (error) => {
-    if (!REPORT_NOT_RECORDED.test(error?.code ?? '')) throw error;
+    if (isSellerRefusal(error) || !REPORT_NOT_RECORDED.test(error?.code ?? '')) throw error;
     throw new OperationError('not_configured', 'the wallet report is not recorded on this server', { reason: error.code });
   };
   // The text of a payment that a check did not prove. A result without an outcome has none.
@@ -686,6 +714,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         const work = () => purchases.reportWalletResult({ operationId: req.params.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode });
         result = await reportAnswer(req, () => (operation && stopGuard ? observeSdkSuspension(operation.id, req.body?.token, 'report', work) : work())).catch(reportNotTaken);
       } catch (error) {
+        if (isSellerRefusal(error)) throw error;
         // A report is kept for every purchase whose payment can be read back after a restart, also with a changed node.
         const restartHeld = ['recovery_held', 'purchase_path_held'].includes(error?.code) && restartCheck?.isHeld(req.params.id);
         if ((operation && stopGuard && SDK_STOP_CODES.has(error?.code)) || restartHeld) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);

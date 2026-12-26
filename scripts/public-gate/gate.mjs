@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ChoiceError, parseChoice, parseFlags } from '../lib/choice.mjs';
 import { classifyBlob } from './classify.mjs';
 import { FULL_OBJECT_ID, GateInputError, readCommitObjects, readHistory, requireExpectedRoot } from './objects.mjs';
-import { buildOutputs, publish, SHA256_HEX, writeDiagnostic } from './redact.mjs';
+import { buildOutputs, publish, refuseExisting, SHA256_HEX, writeDiagnostic } from './redact.mjs';
 import { ACCOUNT_RULE_ID, HOST_RULE_ID, hasValidAddressConfig, hasValidIpDispositions, IP_RULE_ID, scanAccounts, scanHosts, scanIps } from './rules-address.mjs';
 import { createEvalScanner, EVAL_RULE_ID, hasValidEvalConfig } from './rules-eval.mjs';
 import { ARCHIVE_RULE_ID, ENV_RULE_ID, HOSTING_RULE_ID, scanArchives, scanEnvTemplates, scanHostingFiles } from './rules-files.mjs';
@@ -97,6 +97,9 @@ function readOptions(argv) {
   if (options.out && options.privateEvidence && canonicalDestination(options.out) === canonicalDestination(options.privateEvidence)) {
     throw new ChoiceError('bad-arguments', '--out and --private-evidence must be different files');
   }
+  // Refuse an unusable destination before the scan; publish() checks again just before it writes.
+  if (options.out) refuseExisting(options.out, 'output');
+  if (options.privateEvidence) refuseExisting(options.privateEvidence, 'evidence');
   return options;
 }
 

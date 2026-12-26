@@ -13,7 +13,7 @@
 import { Demos } from '@kynesyslabs/demosdk/websdk';
 import { Identities } from '@kynesyslabs/demosdk/abstraction';
 import { StorageProgram } from '@kynesyslabs/demosdk/storage';
-import { OS_PER_DEM } from './amount.js';
+import { demToOs, OS_PER_DEM } from './amount.js';
 import { maybeParseJson } from './json.js';
 import { denomination } from '@kynesyslabs/demosdk';
 import { createHash } from 'node:crypto';
@@ -30,7 +30,7 @@ export interface NetworkInfo {
   params?: Record<string, unknown> | null;
 }
 
-export const UNIT_UNKNOWN = 'the network did not state its amount unit; nothing was signed or sent';
+export const UNIT_UNKNOWN = 'amount unit unknown: the network did not state its amount unit; nothing was signed or sent';
 
 export interface AddressInfo {
   address: string;
@@ -175,25 +175,35 @@ export function feeFromValidity(validity: unknown, osActive: boolean): bigint {
   );
 }
 
-function amountToOs(v: unknown, osActive: boolean): bigint {
-  if (typeof v === 'bigint') return v;
-  if (typeof v === 'string' && /^[0-9]+$/.test(v)) return BigInt(v);
-  if (typeof v === 'number' && Number.isFinite(v)) return osActive ? BigInt(Math.round(v)) : BigInt(Math.round(v * 1e9));
-  return 0n;
+function amountToOs(v: unknown, osActive: boolean): bigint | null {
+  try {
+    if (!osActive && typeof v === 'number' && !Number.isInteger(v)) {
+      // Small DEM fractions can stringify in exponential notation. Require an exact round trip.
+      const decimal = v < 1e-6 ? v.toFixed(9) : String(v);
+      return Number(decimal) === v ? demToOs(decimal) : null;
+    }
+    const whole = typeof v === 'bigint' && v >= 0n ? v : osInteger(v);
+    return osActive ? whole : whole * OS_PER_DEM;
+  } catch {
+    return null;
+  }
 }
 
 function readTxAmount(v: unknown, osActive: boolean | null): string {
   if (osActive === null) return 'unit unknown';
-  if (typeof v === 'bigint') return v.toString();
-  if (typeof v === 'string' && /^[0-9]+$/.test(v)) return v;
-  if (typeof v === 'number' && Number.isFinite(v)) return osActive ? String(v) : String(BigInt(Math.round(v * 1e9)));
-  return 'unit unknown';
+  return amountToOs(v, osActive)?.toString() ?? 'unit unknown';
 }
 
 function sanitizeError(e: unknown, guard: SecretGuard): Error {
   const msg = e instanceof Error ? e.message : String(e);
   return new Error(guard.redact(msg).slice(0, 500));
 }
+
+// The SDK's call() never throws: an error reply comes back as a {result, response, require_reply} envelope.
+// For an HTTP error status that envelope is {result: 500, response: TransportError}, and the node's real
+// status and body are on the error's cause (the axios error's response).
+const isEnvelope = (x: any) => x && typeof x === 'object' && typeof x.result === 'number' && x.result >= 400 && 'require_reply' in x;
+const envelopeError = (x: any) => (x.response instanceof Error ? x.response : new Error(`node returned result ${x.result}`));
 
 // One deadline, byte cap and collection limit for a status read and the execution read that follows it
 // (in a broadcast wait, one such window per poll, never later than the outer wait).
@@ -230,22 +240,17 @@ function judgeExecution(tx: any, hash: string, blockNumber: unknown, approved?: 
   if (!tx || typeof tx !== 'object') return no('execution not readable: no stored transaction');
   if (typeof tx.hash !== 'string' || bare(tx.hash) !== bare(hash)) return no('execution read answered a different transaction');
   if (typeof blockNumber !== 'number' || tx.blockNumber !== blockNumber) return no('stored block differs from the inclusion block');
-  if (tx.status === 'failed') return { state: 'failed' };
-  if (tx.status !== 'confirmed') return no(`stored status is ${typeof tx.status === 'string' ? tx.status.slice(0, 32) : 'absent'}, not confirmed`);
-  if (!approved) return { state: 'executed' };
+  if (tx.status !== 'confirmed' && tx.status !== 'failed') return no(`stored status is ${typeof tx.status === 'string' ? tx.status.slice(0, 32) : 'absent'}, not confirmed`);
+  if (!approved) return tx.status === 'failed' ? { state: 'failed' } : { state: 'executed' };
   const raw = tx.content;
   const c = typeof raw === 'string' ? (maybeParseJson(raw) as any) : raw;
   if (!c || typeof c !== 'object') return no('execution not readable: stored transaction has no content');
   if ((Array.isArray(c.gcr_edits) && c.gcr_edits.length > READ_MAX_ITEMS) || (Array.isArray(c.data) && c.data.length > READ_MAX_ITEMS)) return no('stored transaction content over the collection limit');
   const a = approved.content;
   const lc = (v: unknown) => String(v).toLowerCase();
-  let amount = -1n;
+  const amount = amountToOs(c.amount, osActive);
+  if (amount === null) return no('stored amount differs from the expected format and could not be read exactly');
   let nonce: string | null = null;
-  try {
-    amount = osActive ? osInteger(c.amount) : typeof c.amount === 'string' && /^[0-9]+$/.test(c.amount) ? BigInt(c.amount) : typeof c.amount === 'number' && Number.isFinite(c.amount) ? amountToOs(c.amount, false) : -1n;
-  } catch {
-    /* unreadable amount stays -1 and mismatches */
-  }
   try {
     nonce = osActive ? osInteger(c.nonce).toString() : String(c.nonce);
   } catch {
@@ -274,7 +279,8 @@ function judgeExecution(tx: any, hash: string, blockNumber: unknown, approved?: 
     ['data', dataOk],
     ['fee', fee === approved.feeOs],
   ].filter(([, same]) => !same).map(([field]) => field);
-  return differs.length ? no(`stored ${differs.join(', ')} differs from the approved transaction`) : { state: 'executed' };
+  if (differs.length) return no(`stored ${differs.join(', ')} differs from the approved transaction`);
+  return tx.status === 'failed' ? { state: 'failed' } : { state: 'executed' };
 }
 
 export class DemosChain implements ChainReader {
@@ -335,13 +341,17 @@ export class DemosChain implements ChainReader {
   async addressInfo(address: string): Promise<AddressInfo> {
     try {
       const d = await this.client();
-      const info = (await d.getAddressInfo(address)) as any;
+      // Read the original balance before the SDK's getAddressInfo converts it to bigint.
+      const info = await d.nodeCall<{ balance?: unknown; nonce?: unknown; identities?: unknown } | null>('getAddressInfo', { address });
+      if (isEnvelope(info)) throw envelopeError(info);
       const osActive = await this.osDenominationActive(); // first: without a unit not even an empty balance is shown
-      if (!info) return { address, exists: false, balanceOs: 0n, nonce: 0 };
+      if (info === null) return { address, exists: false, balanceOs: 0n, nonce: 0 };
+      const balanceOs = amountToOs(info?.balance, osActive);
+      if (balanceOs === null) throw new Error('balance could not be read exactly');
       return {
         address,
         exists: true,
-        balanceOs: amountToOs(info.balance, osActive),
+        balanceOs,
         nonce: Number(info.nonce ?? 0),
         identities: info.identities,
       };
@@ -372,10 +382,6 @@ export class DemosChain implements ChainReader {
       tx = null;
       txReadErr = e;
     }
-    // The SDK's call() never throws: an error reply comes back as a {result, response, require_reply} envelope.
-    // For an HTTP error status that envelope is {result: 500, response: TransportError}, and the node's real
-    // status and body are on the error's cause (the axios error's response).
-    const isEnvelope = (x: any) => x && typeof x === 'object' && typeof x.result === 'number' && x.result >= 400 && 'require_reply' in x;
     const replyOf = (x: any): { status: number; body: any } => {
       const httpReply = x.response instanceof Error ? (x.response as any).cause?.response : undefined;
       if (httpReply && typeof httpReply.status === 'number') {
@@ -392,7 +398,6 @@ export class DemosChain implements ChainReader {
       if (status !== 404 || !body || typeof body !== 'object' || body instanceof Error) return false;
       return typeof body.checkedThroughBlock === 'number' || body.state === 'unknown' || body.state === 'not_found';
     };
-    const envelopeError = (x: any) => (x.response instanceof Error ? x.response : new Error(`node returned result ${x.result}`));
     if (isEnvelope(status)) {
       if (!searchedAbsent(status)) statusErr = envelopeError(status);
       status = null;
@@ -699,14 +704,17 @@ class DemosWallet implements Wallet {
       } catch {
         continue;
       }
-      if (st?.state === 'failed') return { txHash: p.hash, state: 'failed', detail: 'node reported failed' };
-      if (st?.state !== 'included') continue;
+      if (st?.state !== 'included' && !(st?.state === 'failed' && typeof st.blockNumber === 'number')) continue;
       // inclusion is only a location hint: read the same hash back (never resend) in what is left of the window
       let ex: Execution;
       try {
         ex = judgeExecution(await readExecutionRpc(this.rpcUrl, 'getTxByHash', { hash: p.hash }, readDeadline), p.hash, st.blockNumber, p, this.osActive);
       } catch (e) {
         ex = { state: 'unproven', cause: `execution read failed: ${sanitizeError(e, this.guard).message.slice(0, 120)}` };
+      }
+      if (st.state === 'failed' && ex.state === 'executed') {
+        notExecuted = 'stored execution differs from the reported status';
+        continue;
       }
       if (ex.state === 'executed') return { txHash: p.hash, state: 'included', blockNumber: st.blockNumber };
       if (ex.state === 'failed') return { txHash: p.hash, state: 'failed', blockNumber: st.blockNumber, detail: 'included, but its execution failed' };

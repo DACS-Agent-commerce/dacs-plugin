@@ -227,7 +227,7 @@ test('Condition B: two-connection races between relay admission and retire() exe
     const heldAdmission = createSignedRelayAdmission({
       db: s.w.db, relayAccess: s.w.relayAccess, accounts: s.w.accounts, delivery: s.w.delivery,
       signedLane: ({ operationId, kind }) => (s.w.db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind=? AND lane_stage='signed'").get(operationId, kind) ? 'signed' : 'unsigned'),
-      registeredNativeTransport: s.w.nativeTransport,
+      registeredNativeTransport: s.w.nativeTransport, journalOf: () => s.w.journal,
       currentBinding: () => ({ current: true, binding: s.w.binding }), stopped: () => false,
       clientNamespace, feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS,
       now: () => {

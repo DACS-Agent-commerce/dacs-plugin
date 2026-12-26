@@ -78,6 +78,8 @@ test('a failing transportOwner close is reported in purchase_close_incomplete an
   const res = await call('dacs_buy', w.request);
   assert.equal(res.isError, false, JSON.stringify(res));
 
+  const lines = [];
+  t.mock.method(process.stderr, 'write', line => { lines.push(String(line)); return true; });
   const closeErr = new Error('owner close failed');
   ownerCloseHook.onClose = async () => { throw closeErr; };
 
@@ -88,6 +90,7 @@ test('a failing transportOwner close is reported in purchase_close_incomplete an
     return true;
   });
   assert.equal(ownerCloseHook.calls, 1);
+  assert.deepEqual(lines.filter(line => line.startsWith('dacs-buyer close')), [CLOSE_LINE]);
   assert.equal(process.exitCode, 1);
 });
 

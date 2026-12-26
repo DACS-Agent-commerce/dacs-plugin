@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectDriver } from './helpers/create-journal-driver.mjs';
 import { openServedPage } from './helpers/served-start.mjs';
+import { saveSessionEnd } from './helpers/session-end.mjs';
 
 const [{ loadConfig }, { transaction }, { RELAY_PHASES }, { PURPOSES }, { buildNativeTransferPayload }] = await Promise.all([import('../src/config.mjs'), import('../src/store/database.mjs'),
   import('../src/wallet/relay-access.mjs'), import('../src/wallet/challenges.mjs'), import(new URL('./dacs/wallet-transactions.mjs', import.meta.resolve('@kynesyslabs/dacs-client')))]);
@@ -38,6 +39,7 @@ function handOut(d, p) {
   const { terms, termsHash } = ops.get(d.accountId, id), { payee } = terms.seller, { amountOs } = terms.price, nonceFence = d.node.nonce, expectedNonce = nonceFence + 1;
   const payload = buildNativeTransferPayload({ from: d.address, to: payee, amountOs, nonce: expectedNonce, timestamp: Date.now(), encoding: d.h.config.demAmountEncoding });
   const { challengeId } = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: d.address, accountId: d.accountId, binding: { operation: id } });
+  saveSessionEnd(db, id);
   const proof = signedAdmission.preparePaymentGrant({ operationId: id });
   const relay = transaction(db, () => {
     db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${id}`, id, challengeId, d.address, termsHash, 'TEST', new Date().toISOString());

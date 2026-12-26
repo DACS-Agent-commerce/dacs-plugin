@@ -16,8 +16,10 @@ import { openDatabase, transaction } from '../../src/store/database.mjs';
 import { createRelayAccess, RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
 import { createPaymentClose, createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
+import { emptyJournalOf } from './empty-journal.mjs';
 import { openInstalledPurchases } from './installed-purchases.mjs';
 import { recordingLogger, seedPurchase } from './relay-world.mjs';
+import { saveSessionEnd } from './session-end.mjs';
 import { payable, sendCreate, signedWorld } from './signed-relay-world.mjs';
 
 // The client's payload digest a signature request names; the package does not export it.
@@ -103,8 +105,8 @@ function requests({ wallet, now, lane }) {
 /** Another buyer's purchase in the same store, in its payment handoff with a pay grant of its own. Its relay requests are real. */
 export async function otherBuyer({ db, id = OTHER_ID, accountId = OTHER_ACCOUNT, wallet = createEphemeralWallet(), now, network, admission = null }) {
   const at = new Date(now()).toISOString(), payee = '0x' + '7'.repeat(64), amountOs = '3000000000';
-  seedPurchase(db, { operationId: id, accountId, wallet: wallet.address, handoffExpiresAt: now() + 60 * MINUTE });
-  const terms = { buyer: { accountId, wallet: wallet.address }, seller: { payee }, price: { amountOs }, network }, termsHash = contentHash(terms);
+  const approvalExpiresAt = seedPurchase(db, { operationId: id, accountId, wallet: wallet.address, handoffExpiresAt: now() + 60 * MINUTE });
+  const terms = { approvalExpiresAt, buyer: { accountId, wallet: wallet.address }, seller: { payee }, price: { amountOs }, network }, termsHash = contentHash(terms);
   const content = { type: 'native', from: wallet.address, to: payee, amount: amountOs, data: ['native', { nativeOperation: 'send', args: [payee, amountOs] }], nonce: 1, timestamp: now() };
   const payload = JSON.stringify({ content, signature: null, hash: '', status: '', blockNumber: null });
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -114,6 +116,7 @@ export async function otherBuyer({ db, id = OTHER_ID, accountId = OTHER_ACCOUNT,
   run('INSERT INTO approvals VALUES (?,?,?,?,?,?,?)', 'approval-' + id, id, 'approve-' + id, wallet.address, termsHash, 'fixture', at);
   // As the handoff route does: the proof is taken for the saved purchase, just before its payment is handed out.
   run("UPDATE operations SET status='approved' WHERE id=?", id);
+  saveSessionEnd(db, id);
   const proof = admission?.preparePaymentGrant({ operationId: id });
   run("UPDATE operations SET status='payment_handoff' WHERE id=?", id);
   run(`INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,amount_os,payload,payload_hash,saved_at)
@@ -137,7 +140,7 @@ export function payGrant({ db, admission, now }, { id, wallet, proof }) {
 /** A signed relay admission over `db` alone, for requests that end before the relay's transport. */
 export function admissionOver(db, { accounts, now, stopped = () => false }) {
   return createSignedRelayAdmission({ db, relayAccess: createRelayAccess({ db, now }), accounts, delivery: { effectAuthority: () => ({ ok: false }), events: () => [] },
-    signedLane: createSignedLaneReader({ db }), registeredNativeTransport: {}, currentBinding: () => ({ current: false }), stopped, clientNamespace: client,
+    signedLane: createSignedLaneReader({ db }), registeredNativeTransport: {}, journalOf: emptyJournalOf, currentBinding: () => ({ current: false }), stopped, clientNamespace: client,
     feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now });
 }
 

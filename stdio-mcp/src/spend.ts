@@ -88,12 +88,13 @@ function isReservationRecord(r: unknown): r is ReservationRecord {
   if (typeof r !== 'object' || r === null) return false;
   const id: unknown = Reflect.get(r, 'id');
   const day: unknown = Reflect.get(r, 'day');
-  return typeof id === 'string' && id !== '' && typeof day === 'string' && UTC_DAY.test(day) && PART_KEYS.every((k) => isDecimal(Reflect.get(r, k)));
+  return typeof id === 'string' && id !== '' && isDay(day) && PART_KEYS.every((k) => isDecimal(Reflect.get(r, k)));
 }
 
 export class SpendCapError extends Error {
   /** `step` stands only on the refusal for a counted spend file that is there and cannot be used. */
-  constructor(message: string, readonly code?: string, options?: ErrorOptions, readonly step?: 'spend-ledger') {
+  constructor(message: string, readonly code?: string, options?: ErrorOptions, readonly step?: 'spend-ledger',
+    readonly limitCode?: 'purchase_limit_missing' | 'purchase_limit_damaged') {
     super(message, options);
     this.name = 'SpendCapError';
   }
@@ -149,15 +150,28 @@ function isBudgetDir(dir: unknown): dir is string {
   } catch { return true; } // it cannot be looked up, and reading its ledger says so
 }
 
+// Keep the debit refusal and identify the limit file problem separately.
+function limitFault(message: string, options?: ErrorOptions, code: SpendCapError['limitCode'] = 'purchase_limit_damaged'): never {
+  throw new SpendCapError(message, 'purchase_budget_cap_exceeded', options, undefined, code);
+}
+
+function limitEntry(path: string) {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  // A missing child of a symlink can also mean the directory itself cannot be resolved.
+  if (!entry && lstatSync(dirname(path), { throwIfNoEntry: false })?.isSymbolicLink()) realpathSync(dirname(path));
+  return entry;
+}
+
 /** The size of the regular file at `path`, or undefined if nothing is there. Anything else refuses. */
 function fileSize(path: string): number | undefined {
   let entry;
-  try { entry = lstatSync(path, { throwIfNoEntry: false }); } catch (cause) { overBudget(`${path} cannot be read; purchases are blocked`, { cause }); }
-  if (entry && !entry.isFile()) overBudget(`${path} is not a regular file; purchases are blocked`);
+  try { entry = limitEntry(path); } catch (cause) { limitFault(`${path} cannot be read; purchases are blocked`, { cause }); }
+  if (entry && !entry.isFile()) limitFault(`${path} is not a regular file; purchases are blocked`);
   return entry?.size;
 }
 
 const isIsoTime = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+const isDay = (day: unknown): day is string => typeof day === 'string' && UTC_DAY.test(day) && isIsoTime(`${day}T00:00:00.000Z`);
 const nonempty = (id: unknown) => typeof id === 'string' && id !== '';
 const isStage = (stage: unknown): stage is ReservationStage => stage === 'anchor' || stage === 'payment';
 const equalParts = (a: ReservationParts, b: ReservationParts) => PART_KEYS.every(k => a[k] === b[k]);
@@ -187,8 +201,7 @@ function storedParts(p: Parts<string>): ReservationParts {
 }
 
 function readStage(r: StageRecord<string>, days: LedgerFile['days']): KeyedReservation {
-  const charged = (day: string) => typeof day === 'string' && UTC_DAY.test(day) && days[day] !== undefined &&
-    Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day);
+  const charged = (day: string) => isDay(day) && days[day] !== undefined;
   if (!r || !nonempty(r.purchaseId) || !isStage(r.stage) || reservationKey(r.purchaseId, r.stage) !== r.key ||
       !charged(r.day) || !Array.isArray(r.settlements) || !Array.isArray(r.moves)) reconcile();
   const parts = storedParts(r.parts), remaining = storedParts(r.remaining);
@@ -253,7 +266,7 @@ function sendsOn(f: LedgerFile, day: string): number | undefined {
 
 function validSends(sends: unknown): boolean {
   return typeof sends === 'object' && sends !== null && !Array.isArray(sends) && Object.entries(sends).every(([day, count]) =>
-    UTC_DAY.test(day) && isIsoTime(`${day}T00:00:00.000Z`) && Number.isSafeInteger(count) && count > 0);
+    isDay(day) && Number.isSafeInteger(count) && count > 0);
 }
 
 export class SpendLedger {
@@ -294,7 +307,7 @@ export class SpendLedger {
 
   userLimitOs(): bigint | null {
     try {
-      if (!lstatSync(this.limitPath, { throwIfNoEntry: false })) return null;
+      if (!limitEntry(this.limitPath)) return null;
       const j = JSON.parse(readFileSync(this.limitPath, 'utf8')) as { dailyCapOs?: string };
       if (typeof j.dailyCapOs === 'string' && /^[0-9]+$/.test(j.dailyCapOs)) return BigInt(j.dailyCapOs);
     } catch {
@@ -329,10 +342,10 @@ export class SpendLedger {
     if ((f?.version !== 1 && f?.version !== 2) || typeof f.days !== 'object' || f.days === null || Array.isArray(f.days)) {
       reconcile(`spend ledger ${this.path} has an unknown format; writes are blocked`);
     }
-    for (const v of Object.values(f.days)) {
-      if (!isDecimal(v)) reconcile();
+    for (const [day, v] of Object.entries(f.days)) {
+      if (!isDay(day) || !isDecimal(v)) reconcile();
     }
-    if (f.prunedThrough !== undefined && !UTC_DAY.test(f.prunedThrough)) reconcile();
+    if (f.prunedThrough !== undefined && !isDay(f.prunedThrough)) reconcile();
     if (f.sends !== undefined && !validSends(f.sends)) reconcile();
     if (f.keyedReservations !== undefined && !Array.isArray(f.keyedReservations)) reconcile();
     const ledger = { ...f, keyedReservations: f.keyedReservations?.map(r => readStage(r, f.days)) };
@@ -474,12 +487,12 @@ export class SpendLedger {
 
   /** The limits saved during onboarding. Unlike `userLimitOs`, a missing file refuses and each fault is named. */
   private requiredLimit(): { dailyCapOs: bigint; dailyPurchases?: number } {
-    return this.savedLimit() ?? overBudget(`daily limit file ${this.limitPath} does not exist; purchases are blocked`);
+    return this.savedLimit() ?? limitFault(`daily limit file ${this.limitPath} does not exist; purchases are blocked`, undefined, 'purchase_limit_missing');
   }
 
   private savedLimit(): { dailyCapOs: bigint; dailyPurchases?: number } | undefined {
     const path = this.limitPath, size = fileSize(path);
-    const bad = (fault: string, options?: ErrorOptions): never => overBudget(`daily limit file ${path} ${fault}; purchases are blocked`, options);
+    const bad = (fault: string, options?: ErrorOptions): never => limitFault(`daily limit file ${path} ${fault}; purchases are blocked`, options);
     if (size === undefined) return undefined;
     if (size > LIMIT_MAX_BYTES) return bad(`is larger than ${LIMIT_MAX_BYTES} bytes`);
     let text: string, limit: unknown;

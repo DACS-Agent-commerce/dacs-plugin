@@ -45,7 +45,7 @@ export const NATIVE_FUNCTIONS = {
 /** What the terms of a purchase declare when its session holds every native input. */
 export const DECLARATIONS = ['transportBinding', 'agreementContext', 'nativeDelivery', 'sellerCommitment', 'nativePayment', 'nativePaymentEvidence', 'sellerTransport'];
 // Node messages the double answers; any other one is counted as an attempted write and refused.
-const NODE_READS = new Set(['getBlockByNumber', 'getNetworkParameters', 'getAddressInfo', 'searchStoragePrograms', 'getAddressNonce', 'getTransactionHistory']);
+const NODE_READS = new Set(['getBlockByNumber', 'getNetworkInfo', 'getNetworkParameters', 'getAddressInfo', 'searchStoragePrograms', 'getAddressNonce', 'getTransactionHistory']);
 
 /** Converts a decimal DEM price string (up to 9 fractional digits) into decimal OS. */
 function demToOs(amount) {
@@ -387,7 +387,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
       const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: `seed-${++seeded}`, request: { seeded },
         status: 'agreement_pending', terms: {}, termsHash: 'pending', state: { protocol: { stage: 'agreement-signing' } }, expiresAt });
       const operationId = operation.id, jobId = `job-${operationId}`;
-      const terms = { buyer: { accountId, wallet }, network: 'demos-testnet', protocol: { profile: AGREEMENT_PROFILE, jobId } };
+      const terms = { approvalExpiresAt: expiresAt, buyer: { accountId, wallet }, network: 'demos-testnet', protocol: { profile: AGREEMENT_PROFILE, jobId } };
       h.app.db.prepare('UPDATE operations SET terms = ?, terms_hash = ?, job_id = ?, handoff_expires_at = ? WHERE id = ?')
         .run(JSON.stringify(terms), sha256Hex(canonicalize(terms)), jobId, expiresAt, operationId);
       let delivery = null;

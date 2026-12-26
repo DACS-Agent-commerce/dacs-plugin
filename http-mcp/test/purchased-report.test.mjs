@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
-import { canonicalSignedScope, contentHash } from '@kynesyslabs/dacs';
-import { createDevnetPurchasedReportProducer } from '../src/devnet-demo/deliverable.mjs';
+import { canonicalSignedScope, canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { reportDisplayText, purchasedReportView, renderPurchasedReport, purchasedReportNarration, PURCHASED_REPORT_SCRIPT, PURCHASED_REPORT_STYLE } from '../public/portal/purchased-report.mjs';
 import * as purchasedReport from '../public/portal/purchased-report.mjs';
 import { reportDocument, reportProjection, rehash } from './helpers/purchased-report-dom.mjs';
@@ -170,9 +169,10 @@ test('seller refusal and hold reasons appear only inside the bordered untrusted 
 
 test('the complete canonical artifact is shown read-only, and SHA-256 of its UTF-8 bytes is the displayed hash', () => {
   const agreement = { jobId: 'TEST-job', listingRef: { listingId: 'TEST-listing', version: 1, contentHash: 'c'.repeat(64) } };
-  const produce = createDevnetPurchasedReportProducer({ producer: `did:demos:agent:${'d'.repeat(64)}`,
-    produce: () => 'TEST line\tone\r\nCafé ‮RTL​\u0085 "quoted" \\ end \u{1F600}' });
-  const native = produce({ agreement, listing: { offering: { title: 'TEST Café title' } }, settlementId: 'TEST-settlement' });
+  // A report as a seller delivers it: every member of the native shape, read back from its canonical bytes.
+  const native = JSON.parse(canonicalize({ reportVersion: '1', kind: 'dacs-chatgpt-plugin/devnet-purchased-report', jobId: agreement.jobId, agreementHash: contentHash(agreement),
+    listing: agreement.listingRef, title: 'TEST Café title', settlementId: 'TEST-settlement', producer: `did:demos:agent:${'d'.repeat(64)}`,
+    content: { mediaType: 'text/plain; charset=utf-8', text: 'TEST line\tone\r\nCafé ‮RTL​\u0085 "quoted" \\ end \u{1F600}' } }));
   // Not passed through canonicalize: unsorted keys and a non-NFC title.
   const fixture = { title: 'TEST Café fixture', kind: 'dacs-chatgpt-plugin/fixture-test-report', reportVersion: '1', body: ['TEST\tfixture', 'z⁦'],
     listing: { version: 2, listingId: 'TEST-listing', contentHash: 'e'.repeat(64) }, settlementId: 'TEST-settlement', jobId: 'TEST-job', agreementHash: 'f'.repeat(64) };

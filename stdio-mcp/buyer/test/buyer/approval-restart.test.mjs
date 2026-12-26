@@ -222,7 +222,7 @@ const PHASES = {
     });
     return paymentStates(savedSlots(w));
   },
-  /** A gap that opens during the save of a renewed payment stops that step and its process, while a later process can still refresh it. */
+  /** A gap that opens during the save of a renewed payment stops that step, while a later step of the same process can still refresh it. */
   async clocksSave(w) {
     let fresh;
     await pay(w, async (owner, input) => {
@@ -236,7 +236,8 @@ const PHASES = {
       for (const phase of ['sign', 'confirmTx', 'broadcastTx']) await refuses(w, 'approval_write_unclaimed', () => w.guard.finalCheck({phase}));
     });
     await pay(w, async owner => {
-      for (const call of [w.refresh, w.claim]) await refuses(w, SPENT, () => call(owner, fresh));
+      await refuses(w, SPENT, () => w.claim(owner, fresh));
+      await w.refresh(owner, fresh);
     });
     return paymentStates(savedSlots(w));
   },

@@ -391,8 +391,8 @@ const PAYLOAD = {version: '1', kind: 'seller-session-delegation', buyer: 'did:de
 /** A renewal request that is open now, and the fields its selection is compared with. */
 function renewal() {
   const now = Date.now(), payload = {...PAYLOAD, notBefore: now, expiresAt: now + 1_800_000}, id = 'pur_ABCDEFGHIJKLMNOP';
-  const facts = {purchaseId: id, operationId: id, payload, message: 'dacs-seller-http:v1:delegation:' + canonicalize(payload)};
-  return {input: {...facts, expiresAt: now + 60_000, stopped: () => false}, fields: {...facts, sessionPublicKey: payload.sessionPublicKey}};
+  const facts = {purchaseId: id, operationId: id, payload, message: 'dacs-seller-http:v1:delegation:' + canonicalize(payload), expiresAt: now + 60_000};
+  return {input: {...facts, stopped: () => false}, fields: {...facts, sessionPublicKey: payload.sessionPublicKey}};
 }
 
 test('an approved renewal can still be revoked by the close until its selection is used', async t => {
