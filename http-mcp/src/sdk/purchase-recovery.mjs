@@ -35,7 +35,7 @@ const CHAIN_HEX = /^[0-9a-f]{64}$/;
 export function savedChainMatches(terms, termsHash, { network, chainIdentity } = {}) {
   if (!terms || typeof terms !== 'object' || Array.isArray(terms)) return false;
   if (!text(network) || typeof chainIdentity !== 'string' || !CHAIN_HEX.test(chainIdentity)) return false;
-  if (text(termsHash) && contentHash(terms) !== termsHash) return false;
+  if (!text(termsHash) || contentHash(terms) !== termsHash) return false;
   return terms.network === network && terms.domain?.network === network && terms.domain?.chainIdentity === chainIdentity;
 }
 

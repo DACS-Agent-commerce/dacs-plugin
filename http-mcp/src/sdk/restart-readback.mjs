@@ -64,12 +64,12 @@ function memoryJournal(entries) {
  * pause, and before records of an Agreement are written. A proven payment is saved under a new link too; the recovery gate then
  * decides about its delivery. `stopsMet()` counts the stops that this check met by `stopped`.
  */
-export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true }) {
+export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge, noteChainProof }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true }) {
   if (typeof paused !== 'function' || typeof stopped !== 'function') throw new TypeError('createRestartCheck requires paused and stopped functions');
   const rows = createRecoveryRows({ db, now });
   const paymentOut = db.prepare(`SELECT o.id AS operationId, o.account_id AS accountId, json_extract(o.terms, '$.buyer.wallet') AS wallet
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
-    ORDER BY o.updated_at DESC, o.id`);
+    ORDER BY c.verified_at IS NOT NULL, o.updated_at DESC, o.id`);
   const claimedCreate = db.prepare("SELECT account_id, wallet, request_bytes, request_hash FROM agreement_create_deliveries WHERE operation_id = ? AND state = 'claimed'");
   const savedPause = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
   const termsRow = db.prepare("SELECT status, terms, terms_hash FROM operations WHERE id = ? AND kind = 'purchase'");
@@ -100,7 +100,13 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
 
   // Whether the node behind this server proves now that it is on the server's chain.
-  async function chainProven(signal) {
+  async function chainProven(operationId, signal) {
+    const proven = await observeChain(signal);
+    noteChainProof?.(operationId, proven);
+    return proven;
+  }
+
+  async function observeChain(signal) {
     try {
       const opened = await getSource();
       if (typeof opened?.observeBinding !== 'function') return false;
@@ -144,7 +150,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   // Ends this hold. True for the one start, of all servers on this database, that is to start the delivery.
   const release = (operationId, { keepHeld = false } = {}) => { const pausedNow = paused(operationId) || stopMet(operationId); return transaction(db, () => {
     const { state, revision } = rows.get(operationId);
-    if (!['recovered', 'active'].includes(state)) return null;
+    if (!['recovered', 'active'].includes(state) && !(state === 'recovering' && keepHeld && deliversHeld(operationId))) return null;
     if (!keepHeld && state === 'recovered') rows.advance(operationId, 'active', revision);
     if (pathHeld() || pausedNow || Boolean(savedPause.get(operationId)) || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED)) return false;
     ops.record(operationId, DELIVERY_STARTED, {});
@@ -174,7 +180,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (!verifiedAt && !hasJournalCopy && !savedCopy) return 'no_signed_copy';
     // The client's settlement would also close another open payment of this wallet; both stay held instead.
     if (!verifiedAt && coordinates.unresolvedForSender(wallet, operationId, UNVERIFIED).length > 0) return 'another_payment_open';
-    if (bindingChanged && !await chainProven(signal)) return 'chain_unproven';
+    if (bindingChanged && (stopMet(operationId) || !await chainProven(operationId, signal))) return 'chain_unproven';
     const reader = readerOf(signal, { operationId, wallet, allowUnretained: Boolean(!verifiedAt && !hasJournalCopy && savedCopy) });
     const request = { accountId, operationId, txHash, attachOnly: true }, copy = copyOf(db, operationId);
     // The copy hands out no link, so its secret is a placeholder.
@@ -222,6 +228,10 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (walletRecord.approved?.logicalAddress !== request.logicalAddress || walletRecord.approved?.contentHash !== request.contentHash
       || walletRecord.approved?.envelopeHash !== request.envelopeHash || walletRecord.nonce !== request.transaction.content.nonce
       || walletRecord.signedTransaction.hash !== walletRecord.hash) return 'no_signed_copy';
+    if (held.get(operationId) === 'recovery_binding_changed') {
+      if (blockedByStop(operationId, resume)) return 'readback_only';
+      if (!await chainProven(operationId, signal)) return 'chain_unproven';
+    }
     if (walletRecord.stage === 'broadcast-accepted' && walletRecord.anchorReceipt && walletRecord.observation === 'native-read-visible') return 'verified';
     const plan = entries.find(([key, value]) => key.startsWith('sr2/adapter/') && value?.logicalAddress === request.logicalAddress
       && value?.writer === request.owner && value?.artifactKind === 'Agreement' && value?.hash === request.contentHash
@@ -284,7 +294,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
         await activeDeliveries.get(operationId);
         return { outcome: 'verified', retryAfterMs: null };
       }
-      if (!await chainProven(signal)) return { outcome: 'chain_unproven', retryAfterMs: null };
+      if (!await chainProven(operationId, signal)) return { outcome: 'chain_unproven', retryAfterMs: null };
       if (!inFlight.has(operationId) && !activeDeliveries.has(operationId)) return null;
     }
   }

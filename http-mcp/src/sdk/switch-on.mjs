@@ -1089,6 +1089,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const mayRecheckRelinked = args => onlyRelinked(args, () => ops.get(args.accountId, args.operationId).status === 'settled_verified' && Boolean(coordinates.get(args.operationId)?.verifiedAt));
   // Whether a purchase held after a node change shares the server's proven chain and may be read back without lifting its hold.
   const termsRow = db.prepare("SELECT terms, terms_hash FROM operations WHERE id = ? AND kind = 'purchase'");
+  // The result of this server's latest network check is for display only.
+  const unprovenChains = new Set();
   const isNodeChangedReadback = ({ operationId }) => {
     if (!chain || held.get(operationId) !== 'recovery_binding_changed') return false;
     try {
@@ -1100,7 +1102,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (!isNodeChangedReadback({ operationId })) return false;
     try {
       const row = rows.get(operationId);
-      if (!row || !['active', 'recovered'].includes(row.state) || row.account_id !== accountId || row.wallet !== wallet
+      if (!row || !['active', 'recovered', 'recovering'].includes(row.state) || row.account_id !== accountId || row.wallet !== wallet
         || accounts.walletOwner(wallet) !== accountId || accounts.walletLinkGeneration(wallet) !== row.binding_generation) return false;
       return ops.get(accountId, operationId).status === 'settled_verified' && Boolean(coordinates.get(operationId)?.verifiedAt);
     } catch { return false; }
@@ -1499,6 +1501,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       chain: createDemosChainReader({ rpcUrl: config.chain.rpcUrl, network: chain.network, timeoutMs: config.chain.timeoutMs, fetchImpl: owner.fetchImpl,
         chainReads: { ...chain, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } } }),
       pathHeld: purchasePathHeld,
+      noteChainProof(operationId, proven) {
+        if (proven) unprovenChains.delete(operationId);
+        else unprovenChains.add(operationId);
+      },
       openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
       openCreateSource, createPurchaseWalletBridge,
       verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
@@ -1512,6 +1518,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       if (!shown.outcomeUnknown && unknownByHold({ accountId, operationId, status })) Object.assign(shown, { outcomeUnknown: true, paymentUnknown: true, clientHeld: true });
       // A cancelled purchase without a payment handed out has nothing left to read back.
       if (isNodeChangedReadback({ operationId }) && !(shown.status === 'cancelled' && !coordinates.get(operationId))) shown.nodeChanged = true;
+      if (shown.nodeChanged && unprovenChains.has(operationId)) shown.chainUnproven = true;
       if (held.get(operationId) === 'recovery_row_missing' && status !== 'settled_verified') return { ...shown, earlierVersion: true };
       if (savedPause.get(operationId) && !CLOSED_PURCHASE_STATUSES.has(shown.status) && !shown.outcomeUnknown && !shown.deliveryOpen) {
         let proof;

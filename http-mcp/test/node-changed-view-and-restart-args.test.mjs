@@ -41,6 +41,40 @@ test('portal purchaseView exposes nodeChanged and says the same readback-only se
 
   const chat = (await toolRaw(p.w.h, p.buyer.user, 'get_purchase_status', { operationId: p.operationId })).structuredContent;
   assert.equal(chat.next, `${deliveryOpenText(p.operationId, { place: 'on the purchase page' })} ${NODE_CHANGED_SENTENCE}`);
+
+  const unproven = "The server's node did not prove its network, so nothing was checked. Do not pay again.";
+  const { listingId, version, seller, idempotencyKey, protocol } = p.w.prepareArgs(p.buyer);
+  const verify = () => toolRaw(p.w.h, p.buyer.user, 'verify_deal', { operationId: p.operationId });
+  const again = () => toolRaw(p.w.h, p.buyer.user, 'prepare_purchase', { listingId, version, seller, idempotencyKey, protocol });
+  const once = (result, sentence) => {
+    assert.equal(result.isError, undefined, result.content[0].text);
+    for (const text of [result.structuredContent.next, result.content[0].text]) assert.equal(text.split(sentence).length, 2, text);
+  };
+  await t.test('a repeated prepare explains the changed node', async () => {
+    const repeated = await again();
+    once(repeated, NODE_CHANGED_SENTENCE);
+    assert.deepEqual([repeated.structuredContent.operationId, repeated.structuredContent.created], [p.operationId, false]);
+  });
+  await t.test('the saved purchase check explains the changed node', async () => {
+    once(await verify(), NODE_CHANGED_SENTENCE);
+  });
+
+  const { chainIdentity } = p.node;
+  p.node.chainIdentity = 'f'.repeat(64);
+  const refused = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token });
+  assert.deepEqual([refused.status, refused.body.verification?.outcome, p.deliveries.length], [200, 'chain_unproven', 2]);
+  await t.test('the page names the result of the network check', () => {
+    assert.equal(refused.body.paymentStatus, unproven);
+  });
+  await t.test('chat names the result of the network check until the next successful check', async () => {
+    once(await verify(), unproven);
+    once(await toolRaw(p.w.h, p.buyer.user, 'get_purchase_status', { operationId: p.operationId }), unproven);
+    p.node.chainIdentity = chainIdentity;
+    assert.equal((await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token })).status, 200);
+    const checked = await verify();
+    once(checked, NODE_CHANGED_SENTENCE);
+    assert.equal(checked.content[0].text.includes(unproven), false);
+  });
 });
 
 test('createRestartCheck throws TypeError unless both paused and stopped are functions', () => {

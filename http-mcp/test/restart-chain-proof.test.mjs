@@ -4,9 +4,9 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
+const { createRestartCheck, startRestartReadback } = await import('../src/sdk/restart-readback.mjs');
 const { savedChainMatches } = await import('../src/sdk/purchase-recovery.mjs');
-const { paidPurchase } = await import('./helpers/paid-readback-world.mjs');
+const { paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
 
 const CHANGED = 'recovery_binding_changed', OTHER = 'f'.repeat(64);
 
@@ -43,6 +43,7 @@ test('saved terms that do not fit their digest name no chain, so the purchase is
   const chain = { network: terms.network, chainIdentity: terms.domain.chainIdentity }, changed = { ...terms, price: { ...terms.price, amountOs: `${terms.price.amountOs}0` } };
   assert.equal(savedChainMatches(terms, digest, chain), true);
   assert.equal(savedChainMatches(changed, digest, chain), false);
+  for (const missing of [undefined, null, '', ' ']) assert.equal(savedChainMatches(terms, missing, chain), false);
 
   const { check, held, purchase, signal } = checkOver(t, p);
   assert.deepEqual([check.isHeld(p.operationId), check.due().length], [true, 1]);
@@ -78,4 +79,41 @@ test('a click that resumes saves nothing once the wallet was linked again, and t
   const plain = checkOver(t, p, { cause, linkCurrent: () => false });
   assert.equal((await plain.check.recheck(operation())).outcome, 'verified');
   assert.equal((await p.state()).status, 'settled_verified');
+});
+
+test('open payments precede a more recent verified purchase in the readback list', async (t) => {
+  const p = await paidPurchase(t), { db, services: { ops, coordinates } } = p.w.h.app;
+  const { check, purchase, signal, held } = checkOver(t, p);
+  assert.equal(await check.check(purchase, signal), 'verified');
+  const { terms, termsHash } = ops.get(p.accountId, p.operationId);
+  const added = [];
+  for (const year of [2020, 2021]) {
+    const { operation } = ops.createIdempotent({ accountId: p.accountId, kind: 'purchase', idempotencyKey: `earlier-${year}`,
+      request: { year }, status: 'payment_handoff', terms, termsHash, state: {}, expiresAt: terms.approvalExpiresAt });
+    db.prepare('UPDATE operations SET updated_at = ? WHERE id = ?').run(`${year}-01-01T00:00:00.000Z`, operation.id);
+    coordinates.save({ ...coordinates.get(p.operationId), operationId: operation.id });
+    held.set(operation.id, CHANGED);
+    added.push(operation.id);
+  }
+  assert.deepEqual(check.due().map(row => row.operationId), [added[1], added[0], p.operationId]);
+});
+
+test('a brief stop before the network check counts once and starts another pass', async (t) => {
+  const p = await paidPurchase(t), outcomes = [];
+  let stop = true, closed = false, proofs = 0;
+  const { check, delivered } = checkOver(t, p, {
+    stopped: () => { const seen = stop; stop = false; return seen; },
+    opened: source => ({ ...source, observeBinding(options) {
+      if (stop) { stop = false; throw new Error('stopped'); }
+      proofs += 1;
+      return source.observeBinding(options);
+    } }),
+  });
+  const end = startRestartReadback({ ...check, now: Date.now, pause: async () => {},
+    logger: { info: (_, entry) => outcomes.push(entry.outcome), warn() {} },
+    close: async () => { await check.close(); closed = true; } });
+  t.after(end);
+  await until(() => closed);
+  assert.deepEqual([outcomes, check.stopsMet(), proofs], [['chain_unproven', 'verified'], 1, 1]);
+  assert.deepEqual(delivered, [p.operationId]);
 });

@@ -37,6 +37,7 @@ const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {
   return `${request} ${payment}`;
 };
 const NODE_CHANGED_LEAD = "This purchase is only read back, because the server's node or its settings were changed.";
+export const CHAIN_UNPROVEN_TEXT = "The server's node did not prove its network, so nothing was checked. Do not pay again.";
 /** The text of a purchase that is only read back because the server's node or its settings changed. */
 export const NODE_CHANGED_TEXT = `${NODE_CHANGED_LEAD} Do not pay again.`;
 /** Returns the text of a purchase held after a restart, stating what saved records prove and whether the server's node or its settings changed. */
@@ -68,8 +69,9 @@ export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFU
 /** Returns the sentence of a wallet release, or null when there is none to tell: no release, or a wallet that is free. */
 export const walletReleaseText = release => (release && RELEASES[release.state]?.(release.purchaseId)) ?? null;
 
-/** Returns the text of a payment that is not proven, or null when it is verified or the purchase has no open payment. */
+/** Returns the result of an unproven network check or the status of an open payment. */
 export function paymentStatusText({ status, outcome, held = false }) {
+  if (outcome === 'chain_unproven') return PAYMENT_OPEN_STATUSES.includes(status) ? `Payment status: unknown. ${CHAIN_UNPROVEN_TEXT}` : CHAIN_UNPROVEN_TEXT;
   if (outcome === 'verified' || !PAYMENT_OPEN_STATUSES.includes(status)) return null;
   return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' || held ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
 }

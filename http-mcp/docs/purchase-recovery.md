@@ -203,7 +203,10 @@ the purchase's terms is the chain of this server; the terms must fit their saved
 prove that chain. A network is recognised by its genesis hash, and a simulation mark (`x-dacs-simulation`) from a node on
 another machine is ignored. The page and the chat give the text of the purchase's state and add that the purchase is only read back,
 because the server's node or its settings were changed; a cancelled purchase without a payment gets only its own text. It keeps its hold after the payment is verified: only its delivery goes on, and every other action stays
-refused, also after another restart. The readback reads the chain identity,
+refused, also after another restart. The page and all three chat tools (`get_purchase_status`, `verify_deal` and a repeated
+`prepare_purchase`) explain the changed node. When the node does not prove its network, the page says “The server's node
+did not prove its network, so nothing was checked. Do not pay again.” The chat shows this result until the node proves its
+network for that purchase or the server restarts. The readback reads the chain identity,
 the status, the transaction and the block. For both the journal path and the saved-copy path,
 restart readback decides on a copy of the purchase first. It compares with the signed copy in
 the wallet journal first: the wanted hash is the hash in the payment coordinates reported
@@ -240,8 +243,9 @@ body against the saved copy) passes `allowUnretained: true` when settling from t
   shows it, and after a click that the stop or a saved pause refuses it draws the saved state, so the
   next click resumes.
 - For a claimed Agreement CREATE that may be out, the same bounded page recheck compares the lane
-  record with the purchase before answering `verified` and reads the CREATE back once on an in-memory
-  copy. It then writes the records that this read changed into the real wallet journal, under the
+  record with the purchase. A changed node must prove the chain before the server opens the CREATE source.
+  Without proof the check answers `chain_unproven` and leaves the journal untouched. The check reads the CREATE
+  back once on an in-memory copy. It then writes the records that this read changed into the real wallet journal, under the
   wallet lock (and the native lane lock when a native record changed) and without a second node read.
   Under the locks it first compares exactly these records with the real ones: a record that is new or
   different there answers `journal_changed` and nothing is written. Each record is read back after its
@@ -268,10 +272,13 @@ body against the saved copy) passes `allowUnretained: true` when settling from t
   chat say that the purchase is paid and its delivery is still open. The chat tools only read.
 - Every other answer, a missing signed copy or another open payment of the same wallet changes
   nothing. The check signs and sends nothing, frees no wallet and never says that a purchase is unpaid.
-- A purchase that was already verified and still waits for its delivery leaves the hold with its saved
-  result, without a read of the node.
-- One pass reads at most 20 purchases, the last changed first, each after a pause of one second, and
-  begins none after 60 seconds. Only a stop that this server sees begins another pass, once the stop is gone. A purchase that
+- With the original settings a purchase already verified and still waiting for delivery leaves the hold with its
+  saved result. With a changed node it keeps its hold. A row still marked `recovering` allows the delivery check
+  when the purchase is `settled_verified` and the payment coordinates have a saved verification time. The server
+  checks the chain and the wallet link as for a recovered row.
+- One pass reads at most 20 purchases. Open payments come first, then verified purchases, most recently changed
+  first within each group. The server pauses one second before each check and starts none after 60 seconds. A stop
+  observed even briefly before the network check counts toward another pass once the stop is gone. A purchase that
   is not verified for any other reason is passed over, and the next one is read. The rest stays held until the next start and
   is counted in the log event `purchase_restart_readback_left`. Closing the server ends the check.
 
