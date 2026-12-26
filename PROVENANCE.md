@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1465 (verbatim 361, edited 242, changed here 137, added 725).
+Files: 1466 (verbatim 361, edited 242, changed here 137, added 726).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -1492,10 +1492,10 @@ Files: 1465 (verbatim 361, edited 242, changed here 137, added 725).
 | `test/ci/import-check-flow.test.mjs` | `93332727613169566179963d0d1c80eff7f680c5` | added: tests of the import-check job with npm replaced |
 | `test/ci/import-check-known.test.mjs` | `4eb72d6fde3c943665998b9a9c6fb98d4e42736b` | added: tests of the import-check known-findings list and release refusal; then changed here: entries with the exact code, the count and the reason; then changed here: the counts of the starting list |
 | `test/ci/import-check-real-graph.mjs` | `ca28aae4eebf4126f388a52981b410ab34003219` | added: accepts the finished scan reports of a real import-check run; then changed here: prints the three result labels |
-| `test/ci/matrix.test.mjs` | `89717ad9ecf8e2b9f855e506e89eeb08665f9c16` | added: tests the command matrix and root `test:all` entry; then changed here: checks the SDK archive cache key inputs |
+| `test/ci/matrix.test.mjs` | `09e23b57e568b0d3832e00401002a1fb2dbbf956` | added: tests the command matrix and root `test:all` entry; then changed here: checks the SDK archive cache key inputs; then changed here: check the buyer commands, failure inventories, parked cases, workflow jobs and the runner's redirect sequence |
 | `test/ci/package-check-candidate.test.mjs` | `693661b4291ce1846040e7cd895e1d738a0fe0a6` | added: check candidate step order, checkout identity, archive selection, request bounds and integrity |
 | `test/ci/root-script.test.mjs` | `1113534311581054298466b4a169d518b8afc40b` | added: tests of the public-content gate and of the carried-file inventory |
-| `test/ci/workflows.test.mjs` | `8a1d4ea9525e2f83852f173f13bf389e5b26d648` | added: workflow assertions for CI jobs, SDK inputs, pins, and recorded `stdio-mcp.yml` SHA-256; then changed here: checks the updated cache key inputs, `stdio-buyer.yml` push trigger, and updated `stdio-mcp.yml` SHA-256; then changed here: expect the workflow glob, the archive patterns and `stdio-mcp/package-lock.json` in both triggers of `http-mcp-tests.yml` |
+| `test/ci/workflows.test.mjs` | `a94ec7a2c6b0b435520ec588b93be9fed43400af` | added: workflow assertions for CI jobs, SDK inputs, pins, and recorded `stdio-mcp.yml` SHA-256; then changed here: checks the updated cache key inputs, `stdio-buyer.yml` push trigger, and updated `stdio-mcp.yml` SHA-256; then changed here: expect the workflow glob, the archive patterns and `stdio-mcp/package-lock.json` in both triggers of `http-mcp-tests.yml`; then changed here: check the redirect requests, the exact archive receipts and the ordered installation steps of the buyer jobs in independently runnable groups |
 | `test/fixtures/checker-without-argument-positions/check-thin-plugin.mjs` | `3384f9bc717fb0c441e7ffc8658dce6f748310bd` | added: a test copy of the import checker before it read tool names from call positions |
 | `test/fixtures/checker-without-argument-positions/thin-plugin-scan.mjs` | `645d8de90d7fd8bc246b63812109facfe599f4a5` | added: a test copy of the import checker before it read tool names from call positions |
 | `test/fixtures/import-check-capability/manifest.json` | `454bfef2f606eaa343a0f5b7393580cd6cc80bd9` | added: the probe files' hashes and checker configuration |
@@ -1503,6 +1503,7 @@ Files: 1465 (verbatim 361, edited 242, changed here 137, added 725).
 | `test/fixtures/import-check-capability/src/app.mjs` | `bed29d23a3fdb4815303735c127ad993ffb0ecac` | added: a probe file for the import checker; nothing runs it |
 | `test/fixtures/import-check-capability/src/dacs/blocked.mjs` | `9a49d5785db86998c56908fcc0e683803966aea4` | added: a probe file for the import checker; nothing runs it |
 | `test/fixtures/import-check-capability/src/tool.mjs` | `6c1d2188588135b282fa02e9b0347d5714c1fb49` | added: a probe file for the import checker; nothing runs it |
+| `test/lib/buyer-archive-cases.mjs` | `c1488ef84cd938f7df1f74629499de44ac0d5f52` | added: provide offline record addresses, redirect plans and expected requests for the buyer job and runner tests |
 | `test/lib/buyer-fetch-double.mjs` | `ef6689e654e2bfcd08775cbf0f1354d8bbca201f` | added: local fetch double and archive builder for buyer verifier tests; then changed here: an archive can hold a package.json that differs from its package line; then changed here: makes a copy of an archive with one other byte |
 | `test/lib/buyer-gate-watch.mjs` | `066fdfd234d2bd27af8c2a95a5a3cf87278eba8f` | added: logs the runs of the buyer's SDK input check in a test, and can remove one archive before it |
 | `test/lib/choice.test.mjs` | `e3da47464d80468f0bd91aea5ce66b60ad5fead0` | added: tests of the public-content gate and of the carried-file inventory; then changed here: import check reports; then changed here: check structured stdout and status without requiring empty stderr; then changed here: import check reports |
