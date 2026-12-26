@@ -39,7 +39,7 @@ export function signedAnswers(p, delivery) {
   const answer = { id: p.id, status: 'agreement_pending', terms: view.terms, termsHash: view.termsHash, delivery, expiresAt: view.expiresAt };
   return { sign: answer, start: { ...answer, paidWriteFeeCeilingOs: p.feeCeilingOs, start: { intent, listing, delegation: { payload, message: 'dacs-seller-http:v1:delegation' }, wallet,
     resume: { kind: 'signed', identity: { bundle: p.bundle }, challenge: { sessionNonce: p.bundle.sessionNonce }, challengeScope: { generatedAt: p.generatedAt },
-      context: { vetRefs: p.vetRefs }, agreement: { draft: p.draft }, delivery } } } };
+      context: { vetRefs: p.vetRefs }, agreement: { draft: p.draft }, delivery: delivery && { id: delivery.id, state: delivery.state } } } } };
 }
 
 /**

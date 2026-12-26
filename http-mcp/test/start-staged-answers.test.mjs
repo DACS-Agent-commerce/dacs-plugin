@@ -23,6 +23,9 @@ test('only claimed deliveries enter recovery and only issued or absent deliverie
     await refusedStart(kind, ({ start }) => { start.resume.delivery.state = state; });
     await refusedStart(kind, ({ start }) => { start.resume.delivery.extra = true; });
   }
+  await refusedStart('signed', ({ start }) => {
+    Object.assign(start.resume.delivery, { requestHash: 'ab'.repeat(32), feeCeilingOs: '1', retirement: null });
+  });
   const fx = await makeStagedFixture({ resumeKind: 'signed' });
   fx.answers.start.json.start.resume.delivery = null;
   const w = makeStagedWorld(fx);

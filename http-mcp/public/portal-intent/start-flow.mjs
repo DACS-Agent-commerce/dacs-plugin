@@ -31,8 +31,7 @@ const isCause = (v) => isCode(v, false) || SELLER_UNAVAILABLE_CAUSES.has(v);
 const isErrorStatus = (s) => Number.isInteger(s) && s >= 400 && s < 600;
 const isDelegationPair = (d) => exactKeys(d, ['payload', 'message']) && plain(d.payload) && typeof d.message === 'string' && d.message.length > 0;
 const isDelivery = (d) => plain(d) && typeof d.id === 'string' && typeof d.state === 'string';
-const resumeDelivery = (d, state) => isDelivery(d) && d.state === state && (exactKeys(d, ['id', 'state'])
-  || (state === 'issued' && exactKeys(d, ['id', 'state', 'requestHash', 'feeCeilingOs', 'retirement'])));
+const resumeDelivery = (d, state) => isDelivery(d) && d.state === state && exactKeys(d, ['id', 'state']);
 const isScope = (c) => exactKeys(c, ['generatedAt']) && safeInt(c.generatedAt) && c.generatedAt >= 0;
 const isNonce = (c) => exactKeys(c, ['sessionNonce']) && typeof c.sessionNonce === 'string';
 const isVetRefs = (v) => exactKeys(v, ['buyer', 'seller']) && plain(v.buyer) && plain(v.seller);

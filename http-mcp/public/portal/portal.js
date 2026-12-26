@@ -460,7 +460,11 @@ async function api(path, body) {
     return data;
   } catch (error) {
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), null, `Fresh purchase status read failed: ${error.message}`);
-    if (purchaseRead) throw Object.assign(new Error(`Purchase status is unknown. ${sellerTextLine(error.message)}`, { cause: error }), { code: error.code });
+    if (purchaseRead) {
+      const message = sellerTextLine(error.message);
+      const text = error.code === 'buyer_access_closed' ? message : `Purchase status is unknown. ${message}`;
+      throw Object.assign(new Error(text), { code: error.code, status: error.status, indeterminate: error.indeterminate });
+    }
     throw error;
   }
 }

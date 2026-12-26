@@ -7,7 +7,8 @@ import { TP1_IDENTITY_RECORD } from '../public/portal/tp1-identity-record.mjs';
 import * as pin from '../public/portal/embedded-wallet/tp1-pin.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { createFakeIndexedDb } from './helpers/indexeddb-double.mjs';
-import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { portalHarness, tabStorage } from './helpers/portal-auto-harness.mjs';
+import { fakeDocument, flush, Node } from './helpers/portal-auto-dom.mjs';
 import { makeStagedFixture, ORIGIN } from './helpers/start-staged-tp1-world.mjs';
 import { now } from './helpers/tp1-create-content.mjs';
 
@@ -177,4 +178,49 @@ test('an inconclusive purchase read leaves the outcome unknown and makes no Star
       assert.equal(page.document.getElementById('flow').querySelector('button[id="dacs-sign-agreement"]'), null);
     } finally { page.destroy(); }
   }
+});
+
+test('purchase reads keep the details of an error and say when the status is unknown', async () => {
+  const { context } = portalHarness(null, null);
+  const read = () => context.api('/portal/api/purchase/TEST/view', {});
+  for (const [code, status, message] of [
+    ['buyer_access_closed', 409, 'Buyer access is closed.'],
+    ['not_found', 404, 'Operation not found.'],
+    ['not_configured', 503, 'Purchases are off.'],
+    ['protocol_check_stale', 409, 'The purchase changed.'],
+  ]) {
+    context.fetch = async () => Response.json({ error: code, message }, { status });
+    const shown = code === 'buyer_access_closed' ? message : `Purchase status is unknown. ${message}`;
+    await assert.rejects(read(), { code, status, message: shown });
+  }
+  const timeout = new DOMException('Read timed out.', 'TimeoutError');
+  context.fetch = async () => { throw timeout; };
+  await assert.rejects(read(), { code: timeout.code, indeterminate: true, message: 'Purchase status is unknown. Read timed out.' });
+});
+
+test('the first read of a saved purchase shows the status message on one line', async (t) => {
+  const document = fakeDocument(), sessionStorage = tabStorage(), posts = [];
+  sessionStorage.setItem('dacs:TEST', 'saved');
+  const window = Object.assign(new EventTarget(), { demos: { request: t.mock.fn() } });
+  const location = { origin: ORIGIN, pathname: '/portal/purchase/TEST', hash: '' };
+  const remove = { document: () => delete globalThis.document, Node: () => delete globalThis.Node, window: () => delete globalThis.window,
+    location: () => delete globalThis.location, sessionStorage: () => delete globalThis.sessionStorage };
+  for (const [name, value] of Object.entries({ document, Node, window, location, sessionStorage })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else remove[name]();
+    });
+  }
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === '/portal/api/embedded-wallet/profile') return Response.json({ writes: 'off' });
+    posts.push([path, JSON.parse(options.body)]);
+    return Response.json({ error: 'unavailable', message: 'Status\n\u202eunavailable' }, { status: 503 });
+  });
+  await import('../public/portal/portal.js');
+  await flush();
+  assert.deepEqual(posts, [['/portal/api/purchase/TEST/view', { token: 'saved' }]]);
+  assert.equal(document.getElementById('flow').textContent, 'Purchase status is unknown. Status unavailable');
+  assert.equal(window.demos.request.mock.callCount(), 0);
 });
