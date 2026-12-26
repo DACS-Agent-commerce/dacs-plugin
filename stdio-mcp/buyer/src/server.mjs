@@ -201,7 +201,8 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   const checkClosed = () => { if (disconnect.signal.aborted) throw new OperationError('purchase_composition_closed', 'purchase_composition_closed'); };
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
   const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = Number(process.exitCode) || 1; }); };
-  const heldStep = id => factory?.heldStep(id) ?? null;
+  /** The step that holds a purchase or null, and undefined while no open purchase part has read the purchases back. */
+  const heldStep = id => factory?.built() ? factory.heldStep(id) : undefined;
   /** The code of `refusal` alone, as an error of its own, because calls that build the factory together share one refusal. */
   const codeOnly = refusal => Object.assign(Error(refusal.code), { code: refusal.code });
   /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands. For a purchase number that this wallet
