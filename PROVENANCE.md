@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1670 (verbatim 335, edited 240, changed here 158, added 937).
+Files: 1671 (verbatim 335, edited 240, changed here 158, added 938).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -639,6 +639,7 @@ Files: 1670 (verbatim 335, edited 240, changed here 158, added 937).
 | `stdio-mcp/buyer/test/buyer/tool-boundary.test.mjs` | `de51ccdde3be6c00718b291c493a6f533c77d425` | added: tool-boundary checks over the real buyer server for the four-form capability scan, single-payment buy, repeats, new_purchase, status views, seller receipt refusals, refusals that need no continuation, and cleanup on failure; then changed here: continue a saved purchase through the registered tool and scan its answer |
 | `stdio-mcp/buyer/test/buyer/tool-decline.test.mjs` | `671111cf8571de6c28e48557d4b0b5add29361b0` | added: compare a held client's handoff access and the saved status of a declined purchase |
 | `stdio-mcp/buyer/test/buyer/tool-expiry.test.mjs` | `589375cffd768bb30f88b2371ca3dfbd0db5d2f7` | added: check the handoff deadline, payment journal and full reservation of an unconfirmed payment |
+| `stdio-mcp/buyer/test/buyer/tool-repeat-reads.test.mjs` | `2a43b0fef269b2234256d00218aa037cc11cc197` | added: exercise repeated purchases during open approval and after settlement. then changed here: describe the saved purchase checks in both phases |
 | `stdio-mcp/buyer/test/buyer/tool-repeat.test.mjs` | `c0202996794d28b8d39729a017af220d5f14441e` | added: compare the first purchase, repeats and status through the registered tools during approval and after settlement |
 | `stdio-mcp/buyer/test/buyer/tool-resume.test.mjs` | `3897c17c056f0cdd2435540dcaa94ace9e6430a6` | added: check the saved order, continuation by purchase ID and later readback in the original process |
 | `stdio-mcp/buyer/test/buyer/tool-stop.test.mjs` | `86c61eb8373027b9c0863f2d167bc8c745969551` | added: check the stop reason and reserved amounts when the client checks a continued payment |
@@ -736,7 +737,7 @@ Files: 1670 (verbatim 335, edited 240, changed here 158, added 937).
 | `stdio-mcp/buyer/test/helpers/production-opener-world.mjs` | `4557b5f0954d3d3614eda81714899391ab3dd365` | added: one saved purchase that can be paid through the wallet of a step, for tests; then changed here: pass `exit` to `createCloser`; then changed here: reset `entry.wallet` per test world; then changed here: its guard and step have `startSending`; then changed here: options for the saved purchase and for the amount and receiver of the payment |
 | `stdio-mcp/buyer/test/helpers/pty-launcher.py` | `ab96e5e6a145df9d711f1e1518c23b048d138d68` | added: gives a test controller its own controlling terminal; moved here unchanged from the buyer scripts |
 | `stdio-mcp/buyer/test/helpers/purchase-rows.mjs` | `a4fe7cdd2cf87e4091b393872560215b8d567c70` | added: a clock that a test can move, a payment that the node does not show, and readers of what a purchase saved |
-| `stdio-mcp/buyer/test/helpers/purchase-tools-child.mjs` | `491bca4b09841cdee166e3acff1a6e1a3dc2f862` | added: exercise the purchase factory and registered handlers, collect both result forms, and check views, errors and output against the client's approval details |
+| `stdio-mcp/buyer/test/helpers/purchase-tools-child.mjs` | `1cb0d8b8747c635a4844de3513a97817f546e86e` | added: exercise the purchase factory and registered handlers, collect both result forms, and check views, errors and output against the client's approval details; then changed here: verify the Listing passed to each scan and compare exact purchase and block read counts for each repeat, including the open approval handoff |
 | `stdio-mcp/buyer/test/helpers/purchase-tools-run.mjs` | `751cb4e1110db45cdd6ce7d9503d992deaf164f9` | added: run one offline purchase scenario in a child and verify the activation and completion messages |
 | `stdio-mcp/buyer/test/helpers/registered-server.mjs` | `8d247bd9e0554ba7a9b9aa38ed6399e75d29ff4e` | added: a real server and client over the buyer adapter |
 | `stdio-mcp/buyer/test/helpers/resume-issued-child.mjs` | `a20f46e0c9a7302845cfb7f08067c1131c452799` | added: the first process of a continued payment, which ends at the claim or before the result of the wallet is saved |
