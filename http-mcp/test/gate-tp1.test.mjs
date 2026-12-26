@@ -16,6 +16,7 @@ import express from 'express';
 import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
 import { deliveryWorld } from './helpers/create-delivery-world.mjs';
 import { UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
+import { spentProof } from './helpers/spent-proof.mjs';
 import { captureWalletDebit, now, offlinePurchase, party, purchase, tp1CreateContent } from './helpers/tp1-create-content.mjs';
 
 const ORIGIN = 'https://portal.example';
@@ -352,9 +353,10 @@ test('the claim the wallet derives is the server\'s own message for the same inp
 /** The answer of the app's own claim route for the Start of `w`, over a saved request whose withdrawal events have these `states`. */
 async function routeAnswer(t, w, states = []) {
   const world = deliveryWorld({ clock: { at: now, now: () => w.time } }), { intent } = w; t.after(() => world.close());
-  assert.equal((await world.send(world.request, { feeCeilingOs: '4000000000' })).error.code, 'outcome_unknown', 'the request is saved');
+  const request = { ...world.request, transaction: { content: { nonce: 1, to: `stor-${'0'.repeat(40)}` } } };
+  assert.equal((await world.send(request, { feeCeilingOs: '4000000000' })).error.code, 'outcome_unknown', 'the request is saved');
   const { delivery_id: id } = world.db.prepare('SELECT delivery_id FROM agreement_create_deliveries').get();
-  states.forEach((state, at) => world.db.prepare("INSERT INTO agreement_create_events VALUES (?, ?, 'retirement', ?, ?)").run(id, at + 1, JSON.stringify({ state }), iso(now)));
+  states.forEach((state, at) => world.db.prepare("INSERT INTO agreement_create_events VALUES (?, ?, 'retirement', ?, ?)").run(id, at + 1, JSON.stringify({ state, ...(state === 'retired' && { hash: null, proofs: spentProof(world.db, 'purchase') }) }), iso(now)));
   world.db.prepare("INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(intent.account, intent.account, iso(now));
   // The purchase, its account and its Start are this gate's; the saved request, the route and the challenge service are the app's.
   const operation = { id: intent.purchase, accountId: intent.account, termsHash: intent.termsHash, expiresAt: iso(intent.expiresAt),

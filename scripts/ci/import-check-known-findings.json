@@ -827,9 +827,9 @@
       "plugin": "http-mcp",
       "file": "src/sdk/unsent-agreement.mjs",
       "kind": "computed-member-read",
-      "detail": "{ claimed: 'fetched', issued: 'waiting' }[record.delivery.state]",
+      "detail": "{ claimed: 'fetched', retired: 'retired', issued: 'waiting' }[record.delivery.state]",
       "count": 1,
-      "reason": "state name from a fixed table of two entries"
+      "reason": "state name from a fixed table of three entries"
     },
     {
       "plugin": "http-mcp",

@@ -61,12 +61,12 @@ test('a saved request waits for its wallet only while the purchase, its claim an
     'the client has no claim on record': () => run(w, `DELETE FROM operation_events WHERE ${CLAIM}`, id),
     'the client has two claims on record': () => run(w, 'INSERT INTO operation_events (operation_id, seq, at, type, data) VALUES (?, ?, ?, ?, ?)', id, 9999, claim.at, claim.type, claim.data),
     'the client claimed another request': () => run(w, `UPDATE operation_events SET data = ? WHERE ${CLAIM}`, JSON.stringify({ ...JSON.parse(claim.data), requestHash: '0'.repeat(64) }), id),
-    'another Start holds the request': delivery({ start_record_id: 'TEST-another-start', claim_expires_at: later }),
-    'the Start that holds it is over': delivery({ start_record_id: start, claim_expires_at: String(clock.now()) }),
   };
   const undo = change => { db.exec('SAVEPOINT change'); try { change(); return reader(); } finally { db.exec('ROLLBACK TO change'); db.exec('RELEASE change'); } };
   assert.equal(reader(), true);
   assert.equal(undo(delivery({ start_record_id: start, claim_expires_at: later })), true, 'the open Start holds the request');
+  assert.equal(undo(delivery({ start_record_id: 'TEST-another-start', claim_expires_at: later })), true, 'another Start holds the request');
+  assert.equal(undo(delivery({ start_record_id: start, claim_expires_at: String(clock.now()) })), true, 'the Start that holds it is over');
   assert.deepEqual(Object.entries(refused).filter(([, change]) => undo(change) !== false).map(([name]) => name), []);
   const closedGates = { 'purchases are off': { purchasesOn: () => false }, 'writes are stopped': { stopped: () => true }, 'a binding cause': { bindingCause: () => 'TEST' },
     'the purchase path is held': { pathHeld: () => true }, 'the purchase is held for readback': { recoveryHeld: () => true }, 'a hold that cannot be read': { recoveryHeld() { throw new Error('TEST'); } } };
@@ -176,12 +176,13 @@ test('a wrong or foreign token and an older Start get their refusals', async t =
   assert.deepEqual([onRecord(w), asked(w)], [before, [1, 0]]);
 });
 
-test('a request that an older Start holds is left to the client, and one of the open Start is answered', async t => {
+test('a request that the open Start or an older one holds is answered from the saved purchase', async t => {
   const w = await waiting(t), challenge = await w.post('agreement-create/challenge', { start: w.record().id });
   assert.equal(challenge.http, 200);
   const bound = w.saved();
   assert.equal(bound[0].start_record_id, w.record().id);
   assert.deepEqual([(await sign(w)).delivery?.state, (await w.recheck()).delivery?.state, asked(w), w.saved()], ['issued', 'issued', [1, 0], bound]);
   assert.equal((await w.post('intent/start', { address: w.buyer.address, buyerClick: true })).start.resume.kind, 'signed');
-  assert.deepEqual([(await sign(w)).error, asked(w), w.saved()], ['intent_refused', [2, 0], bound]);
+  assert.deepEqual([(await sign(w)).delivery?.state, (await w.recheck()).delivery?.state, asked(w), w.saved()], ['issued', 'issued', [1, 0], bound]);
+  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
 });

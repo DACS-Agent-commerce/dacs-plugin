@@ -19,6 +19,7 @@ import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { seedPurchase, testClock, recordingLogger, PUBLIC_ORIGIN, HOUR } from './relay-world.mjs';
 import { limitKeepingWallet } from './limit-keeping-wallet.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
+import { endGate } from './spent-proof.mjs';
 
 export const hashOf = (value) => createHash('sha256').update(value).digest('hex');
 export const SIGNED_HASH = 'd3'.repeat(32);
@@ -77,7 +78,8 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   const accounts = { walletOwner: (address) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(address)?.account_id };
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
   const gateState = { on: true, cause: null, stopped: false, held: false };
-  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held };
+  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held,
+    endRetired: endGate({ db, ops, now: clock.now }) };
   const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: signedLane ?? createSignedLaneReader({ db }), now: clock.now });
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
   const relayAccess = createRelayAccess({ db, now: clock.now });

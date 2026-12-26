@@ -208,8 +208,8 @@ test('stage 3 polls presentation 202 and context plan_in_progress unsigned at >=
     assert.ok(w.waits.length >= 2 && w.waits.every((ms) => ms >= 2000));
     const deadlines = w.boundedCalls.map((c) => [c.url.split('/').at(-1), c.deadlineMs]);
     assert.deepEqual(deadlines, [
-      ['start', 10000], ['delegation', 10000], ['presentation', 10000], ['presentation', 65000],
-      ['context', 65000], ['context', 65000], ['sign', 10000],
+      ['start', 35000], ['delegation', 35000], ['presentation', 35000], ['presentation', 65000],
+      ['context', 65000], ['context', 65000], ['sign', 35000],
     ]);
   }
 

@@ -74,7 +74,8 @@ import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from '.
 import { SIMULATED, SIMULATION_HEADER, createDemosChainReader, readNode } from './chain-reader.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
-import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
+import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
+import { createFetchedRequestCheck } from './fetched-request.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
 import { alreadyCancelledText, createRepeatedCancel } from './repeated-cancel.mjs';
@@ -1098,6 +1099,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   function admitBuyer(name, args) {
     if (!startupResult.ok) throw refused();
     if (!closePayment) throw new OperationError('not_configured', 'this server cannot close a stopped payment, so no purchase can start', { part: 'closePayment' });
+    if (name === 'prepare' && relayMissing) throw new OperationError('not_configured', 'this server cannot take a signed request from a wallet, so no purchase can start', { part: 'signedRelay' });
     if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
       throw new OperationError('invalid_request', 'a purchase id is required');
     }
@@ -1128,7 +1130,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, retireFetched: fetchedRequest.retireFetched, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
   // When this cannot be read or saved the cancel ends here with that error, and the client is not asked.
   const unclosed = new WeakSet();
@@ -1147,12 +1149,14 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
   }
   /**
-   * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`) and then frees its wallet. Resolves
-   * `{ ended, walletRelease }`, the release being null when there was none to make. It opens no session of its own, and rejects
-   * with the refusal of a purchase action before it writes.
+   * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent, and then
+   * frees its wallet. A plain view (`expired`) reads no chain itself; the release of the wallet can try another fetched request of it. Resolves `{ ended, walletRelease }`, the release being null when there
+   * was none to make. It opens no session of its own, and rejects with the refusal of a purchase action before it writes.
    */
   async function endPurchase({ accountId, operationId, why }) {
-    const buyer = admitBuyer('cancel', { accountId, operationId }), ended = end({ accountId, operationId, why });
+    const buyer = admitBuyer('cancel', { accountId, operationId });
+    let ended = end({ accountId, operationId, why });
+    if (why !== 'expired' && ended.state === 'already-started' && await fetchedRequest.retireFetched(operationId)) ended = { state: 'ended', page: 'agreement', retired: true };
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
   // The answer to a cancel of a payment that the store has no proof for: the payment is held. The purchase stays open, saved as
@@ -1231,7 +1235,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
   // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
-    readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs, endWithdrawn: id => delivery.endWithdrawn(id) });
+    readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs,
+    endWithdrawn: id => delivery.endWithdrawn(id), isAsking: id => delivery.isAsking(id) });
   const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now,
     // Built below. Without it every purchase action is refused before this cancel (admitBuyer).
     closePayment: () => closePayment, payerNonce: wallet => chain.getAddressNonce(wallet) });
@@ -1250,13 +1255,17 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
-    recoveryHeld, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
+    recoveryHeld, grantMissing: () => grantMissing, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
+    endRetired: purchase => endRetired({ ...purchase, ops, signedLane, now }), readRequestProof: id => fetchedRequest.readRequestProof(id),
     deliveryIdFor(id) {
       const row = rows.get(id);
       if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
       return row.delivery_id;
     },
   } });
+  const openCreateSource = keylessPurchaseSource && (async (targetJournal = boundJournal) => (await keylessPurchaseSource({ admission: atStartup.admission, owner, journal: targetJournal, stopped, feeCeilingOs })).sourceCapability);
+  const fetchedRequest = createFetchedRequestCheck({ delivery, journalOf: () => boundJournal, recorderOf: () => ports?.recorder ?? null,
+    openSource: atStartup && openCreateSource, stopped: () => (stoppedNow ?? stopped)?.(), now });
   // The admission handed to the evidence recorder after a failed startup binding. The plugin establishes only this: the
   // admission and its binding are frozen, binding.state is 'refused' with the startup failure code, and currentLocal
   // throws the startup refusal. The admission goes to the recorder factory alone, never to a purchase factory. What
@@ -1269,7 +1278,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const local = binding && owner.currentLocal();
   const admission = binding && { binding, currentLocal: owner.currentLocal };
   const closeViews = new Set();
-  let signedTransport, closing = false;
+  // `relayMissing` is true once the signed relay couldn't be built, and `grantMissing` also when the admission over it refused: a claim
+  // gets no grant then. The app builds both before it listens.
+  let signedTransport, closing = false, relayMissing = false, grantMissing = false;
   function currentBinding() {
     try {
       if (!closing && local && owner.currentLocal() === local) return { current: true, binding };
@@ -1283,17 +1294,26 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const relay = await purchaseClientNamespace.createKeylessSignedRelayTransport({ admission, owner, journal, stopped, feeCeilingOs });
       signedTransport = relay.nativeTransport;
       return Object.freeze({ nativeTransport: signedTransport, currentBinding });
-    } catch { return null; }
+    } catch (error) {
+      // The code alone: the text of an error can hold an address or a key, and so can a code that is long or no word.
+      logger.warn('signed_relay_unavailable', { cause: /^\w{1,40}$/.test(error?.code ?? '') ? error.code : 'unknown' });
+      return null;
+    }
   }
 
   // Admission for the signed phases over `tp1Relay`'s registered transport and binding verdict. A missing or malformed
-  // relay, or an admission that refuses its inputs, gives null (logged by its code), so the signed phases stay refused.
+  // relay, or an admission that refuses its inputs, gives null (logged by its code), so the signed phases stay refused, and
+  // with them a claim challenge and a claim. Without the relay a new purchase is refused too.
   function createSignedAdmission({ tp1Relay }) {
+    relayMissing = tp1Relay === null || typeof tp1Relay !== 'object' || !Object.isFrozen(tp1Relay) || typeof tp1Relay.nativeTransport !== 'object'
+      || tp1Relay.nativeTransport === null || typeof tp1Relay.currentBinding !== 'function';
+    grantMissing = true;
     try {
-      if (tp1Relay === null || typeof tp1Relay !== 'object' || !Object.isFrozen(tp1Relay) || typeof tp1Relay.nativeTransport !== 'object'
-        || tp1Relay.nativeTransport === null || typeof tp1Relay.currentBinding !== 'function') throw new TypeError('signed_relay_input_invalid');
-      return createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
+      if (relayMissing) throw new TypeError('signed_relay_input_invalid');
+      const made = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
         currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, now });
+      grantMissing = false;
+      return made;
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       logger.warn('signed_relay_admission_unavailable', { code: error.message });
@@ -1421,8 +1441,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         chainReads: { ...chain, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } } }),
       pathHeld: purchasePathHeld,
       openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
-      openCreateSource: keylessPurchaseSource && (async (targetJournal = boundJournal) => (await keylessPurchaseSource({ admission: atStartup.admission, owner, journal: targetJournal, stopped, feeCeilingOs })).sourceCapability),
-      createPurchaseWalletBridge,
+      openCreateSource, createPurchaseWalletBridge,
       verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),

@@ -18,6 +18,7 @@ import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, 
 import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 import { READABLE_FEE_LIMITS, TEST_FEE_LIMIT, UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
+import { spentProof } from './helpers/spent-proof.mjs';
 
 let held, journalDir;
 before(async () => {
@@ -264,7 +265,7 @@ test("after submission has resolved, the same delivery is claimed sequentially t
 
 test("after a lost Agreement-submit response, with no process killed, /view readback with only the account session and the handoff token returns the same retained delivery id, and a resubmission records no second delivery", async t => {
   const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w); const view = await post('view', { token: 'purchase' });
-  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued', ...TEST_FEE_LIMIT, retirement: null });
+  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued', ...TEST_FEE_LIMIT, retirement: null, canProveUnused: false });
   await w.send(); assert.deepEqual((await post('view', { token: 'purchase' })).body.delivery, view.body.delivery); assert.equal(count(w), 1);
 });
 
@@ -774,12 +775,12 @@ test('app retirement after an issued client handoff leaves the same buyer fenced
     planned: issued.nonce, wallet: w.wallet.address });
 });
 
-async function checkRetiredWriter(t, w, { token, capability, planned, wallet }) {
+async function checkRetiredWriter(t, w, { token, capability, wallet }) {
   const { journal } = held;
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
   const origin = await mountEvidence(t, { ...w, journal, recorder,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
-    readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
+    readRequestProof: async () => spentProof(w.db) });
   const before = await journal.entries();
   const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
     headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
@@ -816,7 +817,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
   const origin = await mountEvidence(t, { ...w, journal, recorder,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
-    readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
+    readRequestProof: async () => spentProof(w.db) });
   const before = await journal.entries();
   const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
     headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
@@ -890,11 +891,11 @@ test("binding a Start moves the row's Start id with the delivery in one transact
   }
 });
 
-test('delivery.retire called directly with a started history and a nonce proof stays pending-retirement', async t => {
+test('delivery.retire called directly with a started history and the whole proof stays pending-retirement', async t => {
   const w = worldFor(t);
-  const { lane, planned, deliveryId } = await seedNeverSigned(w);
+  const { lane, deliveryId } = await seedNeverSigned(w);
   const result = w.delivery.retire({ operationId: 'purchase', hash: null, history: startedHistory, lane,
-    nonceProof: { planned, observed: planned + 1 } });
+    proof: spentProof(w.db) });
   assert.deepEqual(result, { state: 'pending-retirement' });
   const events = w.delivery.events(deliveryId);
   assert.equal(events.length, 1);
