@@ -1,0 +1,29 @@
+// Continue an anchored purchase in its original process, across the daily limit and the end of the seller delegation.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { createPayWorld, settle } from '../helpers/pay-world.mjs';
+
+const resume = (world, purchaseId) => settle(world.buyer.resume({ purchaseId }));
+const move = 'lane.rolloverIfDue', run = 'reconciliation.run', gate = 'reconciliation.requireReconciled';
+const steps = ['guard.recordApproval2', 'lane.coverage', 'lane.registerStep', 'guard.beginStep', 'adapter.walletFor'];
+const checked = [run, 'lane.coverage', 'lane.coverage', gate, gate];
+const saved = world => [world.journalFile, world.ledgerFile].map(file => readFileSync(file, 'utf8'));
+
+test('the delegated payment stops at expiry and the client keeps its margin before expiry', async t => {
+  const world = await createPayWorld(t);
+  const { id, operation } = await world.startAnchored(), end = operation.state.protocol.sessionDelegation.payload.expiresAt;
+  world.events.length = 0;
+  const files = saved(world), effects = world.effects();
+  world.clock.now = () => end;
+  const result = await resume(world, id);
+  assert.deepEqual([result.code, result.value?.outcome.code, result.value?.outcome.class, result.value?.next], [null, 'seller_delegation_expired', 'readback-only', 'none']);
+  assert.deepEqual([world.names(run, gate, 'page.prepare', move, ...steps), saved(world), world.effects()], [checked, files, effects]);
+
+  world.events.length = 0;
+  world.clock.now = () => end - 1000;
+  const near = await resume(world, id);
+  assert.deepEqual([near.code, near.value?.outcome.code, near.value?.outcome.class, near.value?.next], [null, 'seller_delegation_expiring', 'readback-only', 'none']);
+  assert.deepEqual(world.names(run, gate, 'page.prepare', move, 'service.issueApprovalChallenge', ...steps), [...checked, 'page.prepare', move, 'service.issueApprovalChallenge']);
+  assert.deepEqual([saved(world), world.effects()], [files, { ...effects, pages: effects.pages + 1 }]);
+});
