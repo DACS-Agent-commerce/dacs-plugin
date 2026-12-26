@@ -349,7 +349,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (!over && endWithdrawn) {
         let ended;
         try { ended = await endWithdrawn(id); }
-        finally { guard(id, 'start', buyerClick !== true); resume?.still(); }
+        finally {
+          if (!ended) { guard(id, 'start', buyerClick !== true); resume?.still(); }
+        }
         if (ended) resume?.taken();
         const fresh = stillOpen(own());
         if (fresh.accountId !== operation.accountId || fresh.termsHash !== operation.termsHash || fresh.status !== operation.status) throw refused('the purchase changed');
