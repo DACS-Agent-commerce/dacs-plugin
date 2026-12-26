@@ -5,9 +5,15 @@
 import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
 
 const MAX_BYTES = 65_536;
-const DEADLINE_SIGNED_MS = 10_000;
+const DEADLINE_SIGNED_MS = 35_000;
 const DEADLINE_UNSIGNED_STAGE3_MS = 65_000;
+const VIEW_READ_TIMEOUT_MS = 3_000;
 const POLL_INTERVAL_MS = 2_000;
+const defaultSetTimer = (fn, ms) => {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
 const CODE = /^[a-z0-9_]{1,64}$/;
 const SELLER_UNAVAILABLE_CAUSES = new Set(['response-auth', 'status-4xx', 'status-5xx', 'client-sign']);
 const POSITIVE_OS = /^[1-9][0-9]*$/;
@@ -124,6 +130,7 @@ export async function runStart({
   id, token, address, gate, api, origin, sdk = false, boundedJson, sellerTextLine,
   stage5 = null, recheck = null, log = () => {}, now = () => Date.now(),
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  setTimer = defaultSetTimer,
 }) {
   if (typeof sdk !== 'boolean') throw new IntentMismatch('profile', 'the wallet profile is unknown; nothing is signed');
   if (typeof boundedJson !== 'function' || typeof sellerTextLine !== 'function') throw new TypeError('runStart requires boundedJson and sellerTextLine functions');
@@ -150,7 +157,18 @@ export async function runStart({
         maxBytes: MAX_BYTES, deadlineMs, accept, credentials: 'same-origin',
       });
     } catch (error) {
-      if (signedSend) throw signedUnknown(stage, error);
+      if (signedSend) {
+        const failure = signedUnknown(stage, error);
+        if (error?.code === 'bounded_timeout' && typeof api === 'function') {
+          let cancel = () => {};
+          const view = await Promise.race([
+            Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null),
+            new Promise((resolve) => { cancel = setTimer(() => resolve(null), VIEW_READ_TIMEOUT_MS); }),
+          ]).finally(() => cancel());
+          if (view && typeof view === 'object' && view.id === id) failure.view = view;
+        }
+        throw failure;
+      }
       if (error?.code === 'bounded_timeout') {
         const msg = (stage === 'presentation' || stage === 'context')
           ? `Stage 3 timed out: outcome unknown; nothing is signed again. Check purchase ${id} status before starting again.`
@@ -204,19 +222,19 @@ export async function runStart({
   }
 
   const started = await postOk('start', { token, address, buyerClick: true }, acceptStartFor, DEADLINE_SIGNED_MS);
+  const resume = started.start.resume;
+  if (resume?.kind === 'failed') {
+    const fresh = resume.freshPurchase === true;
+    const err = new IntentMismatch('bootstrap', fresh ? 'this purchase bootstrap ended; prepare a fresh purchase' : 'this purchase bootstrap ended; no fresh purchase is offered');
+    err.freshPurchase = fresh;
+    err.bootstrapCode = sellerTextLine(resume.code);
+    throw err;
+  }
+  if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : (recheck ? await recheck() : started);
+  if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
+  if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
   const fence = gate.beginStart(address);
   try {
-    const resume = started.start.resume;
-    if (resume?.kind === 'failed') {
-      const fresh = resume.freshPurchase === true;
-      const err = new IntentMismatch('bootstrap', fresh ? 'this purchase bootstrap ended; prepare a fresh purchase' : 'this purchase bootstrap ended; no fresh purchase is offered');
-      err.freshPurchase = fresh;
-      err.bootstrapCode = sellerTextLine(resume.code);
-      throw err;
-    }
-    if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : (recheck ? await recheck() : started);
-    if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
-    if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
     signatureStarted = resume?.kind === 'reuse-delegation' || resume?.kind === 'pending' || resume?.kind === 'accepted' || resume?.kind === 'signed'
       || (resume?.kind === 'begin' && resume.needsProof === false);
 

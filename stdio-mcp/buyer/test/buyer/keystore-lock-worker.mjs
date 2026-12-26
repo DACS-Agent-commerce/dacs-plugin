@@ -65,7 +65,7 @@ async function purchaseWallet() {
   const [{createPurchaseRuntime}, {createKeystoreWalletActions}] = await Promise.all([
     import('../../src/runtime.mjs'), import('../../src/wallet-seam.mjs'),
   ]);
-  const shown = error => ['journal_locked', 'journal_folder_not_writable'].includes(error?.code) || error?.earlierVersion;
+  const shown = error => ['journal_locked', 'journal_folder_not_writable', 'keystore_hard_linked'].includes(error?.code) || error?.earlierVersion;
   try {
     const runtime = await createPurchaseRuntime(process.env);
     await runtime.admission.admit();

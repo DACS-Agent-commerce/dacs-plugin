@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDirectDriver, createSdkWalletSession, EmbeddedWalletError } from './helpers/create-journal-driver.mjs';
+import { createAnsweringNode, createDirectDriver, createSdkWalletSession, EmbeddedWalletError } from './helpers/create-journal-driver.mjs';
 
 const [
   { canonicalize, compositeVerificationAddress, createFixedPriceAgreementSigningPlan, sha256Hex },
@@ -652,9 +652,16 @@ function largeRequestRelay() {
 }
 
 test('the largest record whose accepted form fits the journal is sent, and one byte more is refused before signing', async (t) => {
+  // The check measures the widest block height, so the node answers that one: then the signed record has the measured size.
+  const highestBlock = () => {
+    const node = createAnsweringNode({ now: () => Date.now() }), answer = node.fetch;
+    node.fetch = async (input, init) => (init?.body && JSON.parse(init.body).params?.[0]?.message === 'getLastBlockNumber'
+      ? Response.json({ result: 200, response: Number.MAX_SAFE_INTEGER, require_reply: false, extra: null }) : answer(input, init));
+    return node;
+  };
   // Each size has its own purchase, since a claimed purchase signs once.
   const run = async (label, { relay, ...shape } = {}) => {
-    const d = await createDirectDriver(t, relay);
+    const d = await createDirectDriver(t, { ...relay, node: highestBlock() });
     const { id, token, claimed, feeCeilingOs } = await d.seedAndClaim();
     const bodies = [];
     let record = null;
@@ -675,11 +682,11 @@ test('the largest record whose accepted form fits the journal is sent, and one b
     const answer = await session.request({ method: 'sendTransaction', params: [request], effect: { operationId: id } }, { feeCeilingOs });
     return { answer, bodies, signed: d.innerSignCalls.length - signed, sent: d.node.broadcasts.length - sent };
   };
-  const fits = await run('"'.repeat(19_435) + 'x'.repeat(5), { relay: { relayAnswer: largeRequestRelay() } });
+  const fits = await run('"'.repeat(19_436) + 'x', { relay: { relayAnswer: largeRequestRelay() }, lineBreaks: 2 });
   assert.equal(fits.answer.success, true, JSON.stringify(fits.answer.error));
   assert.deepEqual(fits.bodies, [AGREEMENT_CREATE_JOURNAL_MAX_BYTES - 1, AGREEMENT_CREATE_JOURNAL_MAX_BYTES]);
   assert.deepEqual([fits.signed, fits.sent], [1, 1]);
-  const over = await run('"'.repeat(19_436) + 'x'.repeat(3), { lineBreaks: 1 });
+  const over = await run('"'.repeat(19_434) + 'x'.repeat(6), { lineBreaks: 1 });
   assert.deepEqual([over.bodies, over.signed, over.sent], [[], 0, 0], 'its accepted form would be one byte too long');
   assert.equal(over.answer.success, false);
   assert.equal(over.answer.error.code, 'journal_envelope_too_large', JSON.stringify(over.answer));
@@ -758,6 +765,8 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     }
     assert.equal(answer.success, false, JSON.stringify(answer));
     assert.equal(answer.error.code, 'journal_envelope_too_large', JSON.stringify(answer));
+    const history = await overSession.request({ method: 'readEffectHistory', params: [{ lane: answer.data.lane }] });
+    assert.deepEqual(history.data.records, [], 'signing-started was not saved');
     assert.equal(d.innerSignCalls.length, beforeInner, 'zero inner signatures');
     assert.equal(d.node.confirms.length, beforeConfirms, 'zero confirmations');
     assert.equal(d.journalRequests.filter((r) => r.op === 'put').length, beforePuts, 'zero journal puts');

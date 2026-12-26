@@ -5,7 +5,12 @@ import { IntentMismatch, canonicalJson, createClaimMessage, sha256Hex } from './
 
 const READBACK_ONLY_ANSWER = Object.freeze({ kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
 const GATE_METHODS = ['checkedClaimContext', 'signCreateClaim', 'expectAgreementCreate', 'coverCreate', 'openReadbackOnly'];
-const CLAIM_REPLY_MAX_BYTES = 98_304, SMALL_REPLY_MAX_BYTES = 4_096, REQUEST_MAX_BYTES = 65_536, DEADLINE_MS = 10_000;
+const CLAIM_REPLY_MAX_BYTES = 98_304, SMALL_REPLY_MAX_BYTES = 4_096, REQUEST_MAX_BYTES = 65_536, DEADLINE_MS = 35_000, RETIRE_WAIT_MS = 2_000;
+const defaultSetTimer = (fn, ms) => {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
 const nonEmpty = (v) => typeof v === 'string' && v.length > 0;
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const exactly = (v, keys) => plain(v) && Object.keys(v).length === keys.length && keys.every((key) => Object.hasOwn(v, key));
@@ -42,7 +47,7 @@ function outcomeOf(answer, nonce) {
 }
 
 /** Builds the stage 5 handler; recovery opens one read-only dialog with no network or signing calls. */
-export function createStage5({ descriptors, makeJournal, boundedJson, session, now } = {}) {
+export function createStage5({ descriptors, makeJournal, boundedJson, session, now, setTimer = defaultSetTimer } = {}) {
   if (typeof now !== 'function') throw new TypeError('createStage5 needs a now function');
   return async function stage5({ id, token, address, gate, api, origin, start, recovery } = {}) {
     if (!nonEmpty(id)) throw new TypeError('stage5 needs a non-empty id');
@@ -107,22 +112,32 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
       await descriptors.commit({ operationId: id, deliveryId, requestHash, request, kind: claimed.delivery.kind, agreementHash, approvalRevision: await approvalRevision(intent),
         journalCapability, relayCapabilities: [relayAccess], confirmation: null });
     } catch { return finish('readback_only', 'descriptor_commit_failed'); }
-    let binding, result = null;
+    let binding, result = null, asked = false;
     try { binding = session.bindCreateJournal(makeJournal({ purchaseId: id, token, journalCapability, boundedJson }), id); } catch (error) { return finish('readback_only', publicCode(error) ?? 'unsupported'); }
     try {
       try { session.setRelayAccess(relayAccess.capability); } catch (error) { result = { outcome: 'readback_only', code: publicCode(error) ?? 'unsupported' }; }
       if (result === null) {
         const transaction = JSON.parse(request);
         gate.expectAgreementCreate();
-        result = outcomeOf(await gate.coverCreate(session).request({ method: 'sendTransaction', params: [transaction], effect: { operationId: id } }, { feeCeilingOs }), transaction.transaction?.content?.nonce);
+        const tracked = { request: (args, options) => { asked = true; return session.request(args, options); } };
+        result = outcomeOf(await gate.coverCreate(tracked).request({ method: 'sendTransaction', params: [transaction], effect: { operationId: id } }, { feeCeilingOs }), transaction.transaction?.content?.nonce);
       }
     } catch (error) {
-      // The gate refuses before it hands the request on; any other failure says nothing about the wallet.
-      result = error instanceof IntentMismatch ? { outcome: 'refused', code: error.code } : { outcome: 'unknown', code: 'outcome_unknown' };
+      // Before the wallet is asked, IntentMismatch is a refusal; after, the outcome is unknown.
+      result = !asked && error instanceof IntentMismatch ? { outcome: 'refused', code: error.code } : { outcome: 'unknown', code: 'outcome_unknown' };
     } finally { binding.unbind(); }
     if (result.report) {
       await post('result', { token, ...result.report }, SMALL_REPLY_MAX_BYTES, (json, { status }) => status === 200 && exactly(json, ['recorded', 'count']) && json.recorded === true && Number.isSafeInteger(json.count),
         { 'x-dacs-create-journal': journalCapability }).catch(() => {});
+    } else if (result.outcome === 'refused' && result.code === 'user_rejected') {
+      const report = post('retire', { token, hash: null, history: [] }, SMALL_REPLY_MAX_BYTES,
+        (json, { status }) => status === 200 && exactly(json, ['retirement']) && plain(json.retirement) && typeof json.retirement.state === 'string',
+        { 'x-dacs-create-journal': journalCapability }).catch(() => {});
+      let cancel = () => {};
+      await Promise.race([
+        report,
+        new Promise((resolve) => { cancel = setTimer(resolve, RETIRE_WAIT_MS); }),
+      ]).finally(() => cancel());
     }
     return finish(result.outcome, result.code);
   }

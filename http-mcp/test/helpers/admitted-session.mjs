@@ -45,7 +45,7 @@ export const NATIVE_FUNCTIONS = {
 /** What the terms of a purchase declare when its session holds every native input. */
 export const DECLARATIONS = ['transportBinding', 'agreementContext', 'nativeDelivery', 'sellerCommitment', 'nativePayment', 'nativePaymentEvidence', 'sellerTransport'];
 // Node messages the double answers; any other one is counted as an attempted write and refused.
-const NODE_READS = new Set(['getBlockByNumber', 'getNetworkParameters', 'getAddressInfo', 'searchStoragePrograms', 'getAddressNonce']);
+const NODE_READS = new Set(['getBlockByNumber', 'getNetworkParameters', 'getAddressInfo', 'searchStoragePrograms', 'getAddressNonce', 'getTransactionHistory']);
 
 /** Converts a decimal DEM price string (up to 9 fractional digits) into decimal OS. */
 function demToOs(amount) {

@@ -5,11 +5,22 @@ import { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX,
 export { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX, sellerData };
 // Lowered from 33,554,432 to fit @modelcontextprotocol/sdk's 10 MiB stdio ReadBuffer even at 8 bytes/code-point.
 export const MAX_TOOL_RESULT_CODE_POINTS = 1_048_576, SELLER_OUTPUT_REFUSED = 'seller_output_refused';
+// Report limit from @kynesyslabs/dacs-client isDevnetPurchasedReport: fixed fields (642) + title (512 * 6)
+// + content.text (16,384 * 6) + settlementId margin (4,408).
+export const REPORT_DATA_MAX = 106_496;
+const MAX_ENVELOPE_CODE_POINTS = 264 + 14 * SELLER_DATA_MAX;
+const MAX_REPORT_ENVELOPE_CODE_POINTS = 264 + 2 * (REPORT_DATA_MAX + 2);
+// Nine default envelopes (status, fulfilmentId, payloadHash, extra, deliverableRef.{contentHash,extra},
+// anchor.{kind,locator,extra}), the report envelope, and outer JSON syntax.
+export const MAX_DELIVERY_CODE_POINTS = 9 * MAX_ENVELOPE_CODE_POINTS + MAX_REPORT_ENVELOPE_CODE_POINTS + 256;
 
 const NOTHING = 'Nothing was signed or paid.', REFUSED = 'buyer_operation_refused';
 const LISTING_ID_RE = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/, CLAIM_RE = /^did:demos:agent:[0-9a-f]{64}$/;
 const HASH_RE = /^[0-9a-f]{64}$/, PID_RE = /^pur_[A-Za-z0-9_-]{16}$/, DEC_RE = /^(0|[1-9][0-9]{0,15})$/, NET_RE = /^genesis [0-9a-f]{64}$/;
+const DELIVERABLE_LOCATOR_RE = /^dacs4:deliverable:[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const words = text => new Set(text.split(' ')), nulled = text => Object.fromEntries(text.split(' ').map(c => [c, null]));
+const DELIVERY_STATUSES = words('delivery-ready delivered'), DELIVERY_KEYS = words('status fulfilmentId deliverableRef payloadHash report');
+const DELIVERY_REF_KEYS = words('anchor contentHash'), ANCHOR_KEYS = words('kind locator');
 
 /** The one fixed list of refusal codes a buyer may see, with their fixed local texts or null. */
 export const OUTWARD_REFUSALS = Object.freeze({
@@ -22,11 +33,15 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
   keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
   keystore_address_unavailable: 'Your keystore could not be found or read, or it shows no public address. Check the path in DEMOS_KEYSTORE, or make a wallet first if you have not set it, and restart the server. The refused step opened no wallet and sent nothing.',
+  keystore_hard_linked: 'Your keystore file has more than one name (hard link), or the number of its names cannot be read. Stop both servers, keep the name that has the purchase files beside it, remove the other names, and check DEMOS_KEYSTORE. A set-up that was stopped can leave a second name that ends in .tmp. The refused step signed and sent nothing.',
+  journal_locked: 'This wallet is in use, or a server stopped while using it. Try again when that server has finished. If this answer stays, stop both servers, check on the chain whether the last payment went out, then remove the file beside your keystore whose name ends in .purchase-lock. The refused step signed and sent nothing.',
   purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
   agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',
   purchase_wallet_blocked: 'Another purchase on this wallet has an unresolved payment. The refused step sent nothing.',
-  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
+  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Nothing was lost. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
+  seller_not_admitted: `This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
+  seller_check_unavailable: `The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. ${NOTHING}`,
   approval_expired: `The time to answer ran out. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,
   approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
@@ -38,9 +53,9 @@ export const OUTWARD_REFUSALS = Object.freeze({
 });
 
 // The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
-const STEP_SAFE = words('keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_wallet_blocked');
+const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_wallet_blocked');
 // The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
-const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid');
+const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
 const PROOFS = new WeakMap(), PROOF_LEVELS = new Set(['before-approval', 'before-signing']);
 const DIR_CODES = words('directory_unavailable directory_response_invalid directory_response_too_large directory_not_found directory_origin_refused directory_listing_ambiguous directory_origin_required directory_list_oversize');
 const DIR_CAUSES = words('directory_origin_required directory_origin_invalid directory_origin_mismatch directory_timeout directory_network_failed directory_http_status directory_redirect_refused directory_content_type_invalid directory_encoding_invalid directory_json_invalid directory_response_too_large directory_list_oversize directory_listing_not_found directory_listing_ambiguous directory_response_invalid');
@@ -82,16 +97,17 @@ const SEARCH_KEYS = words('evidenceMode discoveryOnly verified listings rejected
 const ROW_KEYS = words('listingId version contentHash status anchor seller title description category tags rails publicEndpoint artifactProfile contractProblem pricingHint revocationBinding transactionReadiness catalogObservedAt');
 const LISTING_KEYS = words('evidenceMode verified reason purchaseReason purchasable purchaseProfileSupported fundedPurchaseAvailable coordinates anchor contentHash listing payee railResolution revocation catalog price checks directoryCause directoryStatus');
 const DISPLAY_KEYS = words('title description category tags deliverable seller pricing pipeline acceptedRails terms validity requiredCapabilities');
-const BUY_KEYS = words('purchaseId outcome status stage approvals labels next message blockingPurchaseId fundedPurchaseAvailable purchasable');
+const BUY_KEYS = words('purchaseId outcome status stage approvals labels next message blockingPurchaseId fundedPurchaseAvailable purchasable delivery');
 const STATUS_ROOT = new Set([...BUY_KEYS, 'verified']), FIELD_ORDER = ['listingId', 'version', 'seller', 'new_purchase', null];
 const SELLER_KEYS = words('primaryClaim displayName'), READY_KEYS = words('disposition reason'), CHECK_KEYS = words('check decision detail');
 const OUTCOME_KEYS = words('class code cause reason retry transportInvoked'), LABEL_KEYS = words('network status verification'), APPR_KEYS = words('1 2');
+const DELIVERY_FIELDS = ['delivery.status', 'delivery.fulfilmentId', 'delivery.deliverableRef.anchor.kind', 'delivery.deliverableRef.anchor.locator', 'delivery.deliverableRef.contentHash', 'delivery.deliverableRefOmitted', 'delivery.payloadHash', 'delivery.report'];
 
 export const OUTPUT_FIELDS = Object.freeze({
   dacs_search: Object.freeze(['evidenceMode', 'discoveryOnly', 'verified', 'rejected', 'total', 'cursor', 'listings[].listingId', 'listings[].version', 'listings[].contentHash', 'listings[].status', 'listings[].catalogObservedAt', 'listings[].contractProblem', 'listings[].seller.primaryClaim', 'listings[].transactionReadiness.disposition']),
   dacs_get_listing: Object.freeze(['reason', 'purchaseReason', 'purchasable', 'fundedPurchaseAvailable', 'checks[].check', 'checks[].decision', 'directoryCause', 'directoryStatus', 'listing.*']),
-  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable']),
-  dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable']),
+  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable', ...DELIVERY_FIELDS]),
+  dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable', ...DELIVERY_FIELDS]),
 });
 
 const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v), isNonNeg = v => Number.isSafeInteger(v) && v >= 0;
@@ -137,6 +153,32 @@ const projectListingResult = value => projectObj(value, LISTING_KEYS, (k, v, roo
   : k === 'checks' ? (Array.isArray(v) ? v.map(c => projectObj(c, CHECK_KEYS, (ck, cv) => ck === 'check' ? keep(cv, x => LISTING_CHECKS.has(x)) : ck === 'decision' ? keep(cv, x => CHECK_DECISIONS.has(x)) : sellerData(cv))) : sellerData(v))
   : k === 'listing' ? projectObj(v, DISPLAY_KEYS, (_, lv) => sellerData(lv)) : sellerData(v));
 
+const keepUncut = (v, ok, onOmit) => {
+  if (v === undefined || v === null || ok(v)) return v;
+  const env = sellerData(v);
+  if (env.truncated) { onOmit(); return undefined; }
+  return env;
+};
+
+function projectDelivery(value) {
+  let omitted = false;
+  const markOmitted = () => { omitted = true; };
+  const out = projectObj(value, DELIVERY_KEYS, (k, v) =>
+    k === 'status' ? keep(v, x => DELIVERY_STATUSES.has(x))
+    : k === 'fulfilmentId' ? keep(v, x => typeof x === 'string' && HASH_RE.test(x))
+    : k === 'payloadHash' ? keepUncut(v, x => typeof x === 'string' && HASH_RE.test(x), markOmitted)
+    : k === 'report' ? sellerData(v, REPORT_DATA_MAX, REPORT_DATA_MAX + 2)
+    : v === null || isPlain(v) ? projectObj(v, DELIVERY_REF_KEYS, (rk, rv) =>
+        rk === 'contentHash' ? keepUncut(rv, x => typeof x === 'string' && HASH_RE.test(x), markOmitted)
+        : rv === null || isPlain(rv) ? projectObj(rv, ANCHOR_KEYS, (ak, av) =>
+            ak === 'kind' ? keep(av, x => x === 'storage-program')
+            : keepUncut(av, x => typeof x === 'string' && DELIVERABLE_LOCATOR_RE.test(x), markOmitted))
+        : keepUncut(rv, () => false, markOmitted))
+    : keepUncut(v, () => false, markOmitted));
+  if (omitted) out.deliverableRefOmitted = true;
+  return out;
+}
+
 function projectView(toolName, value, ownTexts) {
   if (value === undefined || value === null) return value;
   if (!isPlain(value)) return sellerData(value);
@@ -161,6 +203,7 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
     else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? keep(ov, x => x === outCode) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
     else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? keep(lv, x => STATUS_HELP.has(x) || own.includes(x)) : keep(lv, x => VER_LABELS.has(x)));
+    else if (k === 'delivery') out.delivery = projectDelivery(v);
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;
       const allowedFixed = outCode === 'purchase_wallet_blocked' && blockingPurchaseId ? null : fixedRefusalText(outCode, value);
@@ -205,6 +248,10 @@ function projectRefusal(value, ownTexts) {
     const id = Object.hasOwn(value, 'blockingPurchaseId') && isPid(value.blockingPurchaseId) ? value.blockingPurchaseId : null;
     const own = id && typeof ownTexts === 'function' ? ownTexts({ code: rawCode, blockingPurchaseId: id }) : [];
     return id && typeof msg === 'string' && own.includes(msg) ? { code: rawCode, message: msg, blockingPurchaseId: id } : { code: rawCode, message: allowedFixed };
+  }
+  if (rawCode === 'purchase_in_progress' && Object.hasOwn(value, 'blockingPurchaseId') && isPid(value.blockingPurchaseId) && typeof ownTexts === 'function') {
+    // Which purchase is open leaves only together with the own text about it.
+    if (typeof msg === 'string' && ownTexts({ code: rawCode, source: value }).includes(msg)) return { code: rawCode, message: msg, blockingPurchaseId: value.blockingPurchaseId };
   }
   if (rawCode === 'buy_input_invalid') {
     const fields = Object.hasOwn(value, 'fields') ? validFields(value.fields) : null;

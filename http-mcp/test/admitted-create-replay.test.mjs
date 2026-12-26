@@ -16,6 +16,7 @@ const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.
 const { tokenFrom } = await import('./helpers/flows.mjs');
 const { RPC_PATH, nodeRead } = await import('./helpers/relay-world.mjs');
 const { buyerRequests } = await import('./helpers/signed-relay-world.mjs');
+const { chainOver, signedTransfer } = await import('./helpers/spent-request.mjs');
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
 const { FIXTURE_CHAIN, routedFetch, switchedOn } = await import('./helpers/switch-on-world.mjs');
 const { createApp } = await import('../src/app.mjs');
@@ -37,21 +38,16 @@ async function claimedLargest(world) {
 
 /**
  * A purchase of `w` whose wallet has fetched its CREATE request and signed nothing. `post(action, body)` calls its evidence routes, with
- * the purchase's own token unless `token` is given; `nonces` lists the wallets whose nonce the node was asked for, and `node.nonce`,
- * once set, is what it answers; `kept()` is the saved delivery and its events.
+ * the purchase's own token unless `token` is given; `chain` is what the node shows of the wallet's transactions, and `histories` lists
+ * the wallets whose transactions it was asked for; `kept()` is the saved delivery and its events.
  */
 async function fetchedRequest(w) {
   const { db, services: { switchOn } } = w.h.app, order = await w.issued('first'), start = switchOn.starts.issue(w.purchase(order).operation, w.buyer.wallet);
-  const { body: { journalCapability } } = await w.step(order, 'agreement-create/claim', await w.signedClaim(order, start)), nonces = [], node = { nonce: null }, { fetch: answer } = w.node;
-  w.node.fetch = (input, init) => {
-    const { message, data } = JSON.parse(init.body).params?.[0] ?? {};
-    if (message !== 'getAddressNonce') return answer(input, init);
-    nonces.push(data.address);
-    return node.nonce === null ? answer(input, init) : Response.json({ result: 200, response: node.nonce, require_reply: false, extra: null });
-  };
+  const { body: { journalCapability } } = await w.step(order, 'agreement-create/claim', await w.signedClaim(order, start)), histories = [], chain = chainOver(w);
+  chain.before.getTransactionHistory = ({ address }) => { histories.push(address); };
   const post = (action, { token = order.token, ...given } = {}) => w.step({ id: order.id, token }, `agreement-create/${action}`, { journal: journalCapability, ...given });
   const kept = () => [db.prepare('SELECT * FROM agreement_create_deliveries').all(), db.prepare('SELECT * FROM agreement_create_events').all()];
-  return { order, node, nonces, post, kept, request: JSON.parse(Buffer.from(kept()[0][0].request_bytes)) };
+  return { order, chain, histories, post, kept, request: JSON.parse(Buffer.from(kept()[0][0].request_bytes)) };
 }
 
 test('the enabled app hands the evidence router the descriptor\'s shared references and opens no other journal', async (t) => {
@@ -73,35 +69,36 @@ test('the enabled app hands the evidence router the descriptor\'s shared referen
   assert.ok(typeof inputs.readRetirementNonce === 'function' && inputs.readRetirementNonce !== ports.chain && !Object.values(ports.chain).includes(inputs.readRetirementNonce));
   assert.equal(services.clientJournalOpens, 1);
 
-  // The mounted routes: a read changes nothing, and the nonce is read for the retained request only once its caller is known.
-  const { order, nonces, post, kept, request: { network, transaction: { content: { chainIdentity } } } } = await fetchedRequest(w), before = kept();
+  // The mounted routes: a read changes nothing, and the wallet's transactions are read for the retained request only once its caller is known.
+  const { order, histories, post, kept, request: { network, transaction: { content: { chainIdentity } } } } = await fetchedRequest(w), before = kept();
   const lane = walletLane({ network, chainIdentity, address: w.buyer.wallet });
   const read = await post('journal', { op: 'get', lane });
   assert.equal(read.status, 200, JSON.stringify(read.body));
   assert.equal((await post('retire', { token: 'x'.repeat(order.token.length) })).status, 404);
-  assert.deepEqual([kept(), nonces], [before, []]);
+  assert.deepEqual([kept(), histories], [before, []]);
   const { status, body } = await post('retire');
-  assert.deepEqual([status, nonces], [200, [w.buyer.wallet]], JSON.stringify(body));
+  assert.deepEqual([status, histories], [200, [w.buyer.wallet]], JSON.stringify(body));
 });
 
-test('the enabled app closes a fetched request that was never signed only when the node of its own chain shows its nonce used', async (t) => {
-  const w = await startToDeliveryWorld(t), { node, nonces, post, kept, request } = await fetchedRequest(w), { wallet } = w.buyer, planned = request.transaction.content.nonce;
-  const retirements = () => kept()[1].filter(({ kind }) => kind === 'retirement').map(({ body }) => JSON.parse(body)), said = async () => (await post('retire')).body.retirement?.state;
+test('the enabled app closes a fetched request that was never signed only when the node of its own chain shows its account number used', async (t) => {
+  const clock = { ahead: 0 }, w = await startToDeliveryWorld(t, { appOptions: { now: () => Date.now() + clock.ahead } });
+  const { chain, histories, post, kept, request } = await fetchedRequest(w), { wallet } = w.buyer, { nonce: planned, to: storageAddress } = request.transaction.content;
+  const retirements = () => kept()[1].filter(({ kind }) => kind === 'retirement').map(({ body }) => JSON.parse(body)), said = async () => { clock.ahead += 61_000; return (await post('retire')).body.retirement?.state; };
   assert.equal(request.network, TP1_APPROVED_IDENTITY_RECORD.network);
-  node.nonce = planned;
   assert.equal(await said(), 'pending-retirement');
-  node.nonce = planned + 1;
+  const { hash } = chain.include(signedTransfer(w.buyer.user.wallet, planned));
   const { fetch: ownChain } = w.node;
   w.node.fetch = async (input, init) => {
     const reply = await ownChain(input, init);
     return JSON.parse(init.body).params?.[0]?.message === 'getBlockByNumber' ? Response.json(JSON.parse((await reply.text()).replaceAll(TP1_APPROVED_IDENTITY_RECORD.chainIdentity, 'ab'.repeat(32)))) : reply;
   };
   assert.equal(await said(), 'pending-retirement');
-  assert.deepEqual([nonces, retirements().map(({ state }) => state)], [[wallet], ['pending']]);
+  assert.deepEqual([histories, retirements().map(({ state }) => state)], [[wallet], ['pending']]);
   w.node.fetch = ownChain;
   assert.equal(await said(), 'retired');
   assert.equal(await said(), 'retired');
-  assert.deepEqual([nonces, retirements().map(({ state, proofs }) => [state, proofs?.nonce])], [[wallet, wallet], [['pending', undefined], ['retired', { planned, observed: planned + 1 }]]]);
+  assert.deepEqual([histories, retirements().map(({ state, proofs }) => [state, proofs?.nonce, proofs?.absence])], [[wallet, wallet],
+    [['pending', undefined, undefined], ['retired', { planned, transaction: { hash, blockNumber: 15 } }, { storageAddress, blockNumber: 20 }]]]);
 });
 
 const PAID_MEMBERS = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare' && !SESSION_RENEWALS.includes(name));

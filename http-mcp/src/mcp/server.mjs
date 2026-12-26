@@ -489,8 +489,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       if (!PAYMENT_OPEN_STATUSES.includes(operation.status)) throw error;
       return { operation, verification: { outcome: 'readback_only', reason: error.code } };
     }
-    // Answers the cancel that is refused as expired, of a purchase that ran out while a wallet may have its request, as "not cancelled",
-    // with the stored purchase. A purchase held after a restart keeps its own refusal, which names the cause.
+    // Answers every cancel refused with `invalid_state`, of a purchase whose outcome is shown as unknown, as "not cancelled", with the
+    // stored purchase: one refused as expired that ran out while a wallet may have its request, one whose payment is unknown, and one
+    // that another request changed at the same time. A purchase held after a restart keeps its own refusal, which names the cause.
     function uncancelledPurchase(error, accountId, id) {
       if (error?.code !== 'invalid_state' || error.details?.suspensionWriteError) throw error;
       let operation;

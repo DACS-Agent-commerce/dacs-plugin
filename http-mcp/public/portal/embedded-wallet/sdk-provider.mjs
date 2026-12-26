@@ -955,6 +955,21 @@ function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
     && anchorFeesMatch(c.transaction_fee, debit, postFork, Boolean(txHash)) && c.transaction_fee.rpc_address === null;
 }
 
+const signatureShape = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
+/** An unsigned copy of `plan` to measure before it is signed: every field of the signed form, with the widest value where only the signature settles it. */
+export function widestAnchorForm(plan, debit, address, postFork) {
+  const amt = (os) => (postFork ? os.toString() : Number(os / OS_PER_DEM)), { content } = plan.transaction;
+  const gcr_edits = [
+    { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(plan.storageFeeOs) },
+    { type: 'storageProgram', target: plan.storageAddress, isRollback: false, txhash: '',
+      context: { operation: 'CREATE_STORAGE_PROGRAM', sender: address, data: { variables: JSON.parse(plan.exactCreate), metadata: content.data[1].metadata } } },
+    { type: 'balance', operation: 'remove', isRollback: false, account: address, txhash: '', amount: amt(SDK_GAS_OS) },
+    { type: 'nonce', operation: 'add', isRollback: false, account: address, txhash: '', amount: 1 },
+  ];
+  return { ...plan.transaction, hash: '0'.repeat(64), signature: signatureShape, content: { ...content, amount: amt(0n), from_ed25519_address: address, gcr_edits, reference_block: Number.MAX_SAFE_INTEGER,
+    transaction_fee: { network_fee: amt(debit.networkFeeOs), rpc_fee: amt(debit.rpcFeeOs), additional_fee: amt(0n), rpc_address: null } } };
+}
+
 // What a transaction signature covers follows the configured node's own
 // getNetworkInfo answer: the bare hash while its signatureDomain fork is
 // inactive or absent, "demos-tx:v1:<chainId>:<hash>" once it is active. An answer that
@@ -1435,7 +1450,6 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   const review = pin ? ' The external security review is on hold.' : '';
   const maxWriteOs = 50n * OS_PER_DEM;
   const maxSignedBytes = 1_048_576;
-  const signatureShape = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
   async function transactionConsent(operationId, plan, debit, address, transaction) {
     if (!pin) return null;
     const create = plan.kind === DEVNET_AGREEMENT_STORAGE_KIND;
@@ -1753,9 +1767,17 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     const lane = anchorLane(address);
     let network, view, postFork, debit, approvedDebitRecord, consent;
+    // Under a testnet pin a lane record is this order's when its approved plan or its signed content names this Agreement or job,
+    // and another order's only when both name the same other Agreement. A record that is neither is answered as unknown.
     async function checkNonceLane() {
       const previous = await storeGet(lane);
-      if (previous && previous.stage !== 'broadcast-accepted') throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'an issued anchor owns this wallet nonce lane; no other payload may be issued'), { data: { hash: previous.hash, nonce: previous.nonce } });
+      if (!previous) return;
+      const { logicalAddress: approved, jobId } = previous.approved ?? {}, signed = previous.signedTransaction?.content?.data?.[1]?.metadata?.logicalAddress;
+      const own = [approved, signed].includes(plan.logicalAddress) || jobId === plan.jobId;
+      if (previous.stage === 'broadcast-accepted' && (!pin || (!own && previous.lane === lane && isPlainObject(previous.anchorReceipt)
+        && previous.observation === 'native-read-visible' && Number.isSafeInteger(previous.nonce) && previous.nonce < plan.nonce))) return;
+      if (pin && !own && typeof approved === 'string' && approved === signed) throw new EmbeddedWalletError('tp1_earlier_order_pending', 'the record of an earlier order owns this wallet nonce lane; nothing was signed');
+      throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'an issued anchor owns this wallet nonce lane; no other payload may be issued'), { data: { hash: previous.hash, nonce: previous.nonce } });
     }
     async function prepare() {
       if (!pin) await checkNonceLane();
@@ -1807,6 +1829,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const prepareSigning = async () => {
       // Read before the wallet saves that signing starts, so a failed read leaves the purchase usable.
       if (pin) await checkNonceLane();
+      if (usingBound) {
+        const fit = checkEnvelope(widestAnchorForm(plan, debit, address, postFork));
+        if (fit !== true) throw new EmbeddedWalletError(fit, fit === 'agreement_too_large'
+          ? 'This Agreement is too large to send. Nothing was signed or sent.'
+          : 'The wallet has no room to save this order. Nothing was signed or sent.');
+      }
       if (demos.rpc_url !== transport.rpcUrl) throw new EmbeddedWalletError('payload_mismatch', 'the approved anchor RPC route changed; nothing was signed');
       const recheckedNetwork = await nodeRead(demos, started, 'getNetworkInfo', {}, (v) => isPlainObject(v));
       if ((!source && (recheckedNetwork.simulated !== true || recheckedNetwork.chainIdentity !== DACS_STORAGE_ANCHOR_CHAIN_IDENTITY)) || recheckedNetwork.forks?.osDenomination?.activated !== postFork) {

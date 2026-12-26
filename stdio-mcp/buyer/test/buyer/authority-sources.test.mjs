@@ -317,6 +317,52 @@ test("each read needs its own signed enrollment answer, and one seller's bad ans
   await discover(A);
 });
 
+test('isAdmitted answers for exactly the Listing it is given and never admits an entry that the authority reader refuses', async t => {
+  const s = await createStage(t), one = s.market.publish(A, 'one'), two = s.market.publish(A, 'two'), {profile} = s.binding, {clock} = s.world;
+  const [entry] = signEnrollmentAnswer({request: {participantClaim: A.claim}, block: BLOCK}).response.entries, authority = createNodeAuthorityCapability({owner: s.owner, claim: () => s.own});
+  /** The sources over a reader that gives these entries, asked in both ways. */
+  async function bothChecks(entries) {
+    const made = createStdioAuthoritySources({readOnlyVerifier: s.verifier, store: s.lookup, clock, enrollments: {openEnrollmentReader: async () => ({entriesFor: async () => entries, close() {}})}});
+    made.registerVerifiedListing(one);
+    const {listings, purchases, participantImplementations: {entriesFor}} = made;
+    const readAuthority = scope => client.createAuthorityReader({authority, identityRecord: RECORD, claim: () => s.own, listings, purchases,
+      participantImplementations: {entriesFor: claim => entriesFor(claim, {sessionId: scope.sessionId})}})(scope);
+    const binding = await wire.bindTp1Profile({record: RECORD, local: s.owner.currentLocal(), readAuthority});
+    const later = await wire.assertTp1Authority(binding, s.owner.currentLocal(), [A.claim], DISCOVERY).then(() => true, error => { assert.equal(error.code, mismatch.code); return false; });
+    return [await made.isAdmitted(one, {profile}), later];
+  }
+  assert.deepEqual(await bothChecks([entry]), [true, true], 'the control: one current entry of this seller');
+  for (const [name, entries] of Object.entries({
+    'no entry': [], 'two entries': [entry, {...entry, evidence: 'operator row 2'}], 'a revoked entry beside a current one': [entry, {...entry, revoked: true}],
+    'a revoked entry': [{...entry, revoked: true}], 'an entry that does not say whether it is revoked': [{...entry, revoked: undefined}], 'an entry of another seller': [{...entry, claim: B.claim}],
+    'an entry without evidence': [{...entry, evidence: ''}], 'an entry on another chain': [{...entry, profile: {...entry.profile, chainIdentity: 'd'.repeat(64)}}],
+    'an entry of another revision': [{...entry, profile: {...entry.profile, revision: 'another'}}], 'an entry with other modules': [{...entry, modules: {...entry.modules, CORE: '0.0'}}],
+  })) assert.deepEqual(await bothChecks(entries), [false, false], name);
+  // An entry for one job says nothing about a purchase that has no job yet.
+  assert.equal((await bothChecks([{...entry, jobId: NO_JOB}]))[0], false);
+  for (const none of [{}, '', null]) await assert.rejects(bothChecks(none), failed, 'an answer that is no list is no answer');
+
+  // Without any registration, over the real reader: one question about the given Listing, and its reader is closed.
+  for (const pin of [two, one]) assert.deepEqual(await s.opens(async () => assert.equal(await s.sources.isAdmitted(pin, {profile}), true)), opening(pin));
+  s.sources.registerVerifiedListing(one);
+  assert.deepEqual(await s.opens(async () => assert.equal(await s.sources.isAdmitted(two, {profile}), true)), opening(two), 'a registration of another Listing changes nothing');
+  assert.deepEqual(s.node.proofs.map(({sellerClaim, participantClaim, listingPin}) => [sellerClaim, participantClaim, listingPin.listingId]), ['two', 'one', 'two'].map(listingId => [A.claim, A.claim, listingId]));
+  s.node.answers.set(A.claim, request => signEnrollmentAnswer({request, block: BLOCK, entries: [{...entry, revoked: true}]}));
+  assert.equal(await s.sources.isAdmitted(one, {profile}), false);
+  s.node.answers.set(A.claim, request => signEnrollmentAnswer({request, block: BLOCK, wrongKey: true}));
+  assert.deepEqual(await s.opens(() => assert.rejects(s.sources.isAdmitted(one, {profile}), coded('enrollment_unverified'))), opening(one));
+  // The caller gives the read up while the node is silent.
+  s.node.answers.clear();
+  const held = holdReads(s.node, kind => kind === 'proof'), caller = new AbortController();
+  assert.deepEqual(await s.opens(async () => {
+    const read = assert.rejects(s.sources.isAdmitted(one, {profile, signal: caller.signal}), coded('enrollment_unavailable'));
+    await held.reached;
+    caller.abort();
+    await read;
+    held.release();
+  }), opening(one));
+});
+
 test('a source that fails refuses the read by a short code, without the text of the failure', async t => {
   const s = await createStage(t), pin = s.market.publish(A, 'one'), {jobId, id} = await s.buy('one', A, 'one'), {clock} = s.world, {db} = s.world.store;
   const fail = () => { throw new Error(SECRET); }, good = {readOnlyVerifier: s.verifier, store: s.lookup, clock,

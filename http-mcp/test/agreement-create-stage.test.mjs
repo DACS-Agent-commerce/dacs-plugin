@@ -81,7 +81,7 @@ test('a claim is saved before the journal is bound, asks the wallet once, report
   assert.equal(w.clockReads, 1);
   const base = `/portal/api/purchase/${PURCHASE}/agreement-create`, [challenge, claim, result] = w.posts;
   assert.deepEqual(w.posts.map(({ url, method, credentials, maxBytes, deadlineMs }) => [url, method, credentials, maxBytes, deadlineMs]),
-    [[`${base}/challenge`, 'POST', 'same-origin', 4096, 10_000], [`${base}/claim`, 'POST', 'same-origin', 98_304, 10_000], [`${base}/result`, 'POST', 'same-origin', 4096, 10_000]]);
+    [[`${base}/challenge`, 'POST', 'same-origin', 4096, 35_000], [`${base}/claim`, 'POST', 'same-origin', 98_304, 35_000], [`${base}/result`, 'POST', 'same-origin', 4096, 35_000]]);
   assert.equal(challenge.body, canonicalize({ token: 'token', start: intent.record }));
   assert.equal(claim.body, canonicalize({ token: 'token', challengeId: w.claimArgs.given.challengeId, signature: 'signature', feeCeilingOs: intent.fees.perWriteOs }));
   assert.equal(result.body, canonicalize({ token: 'token', hash: HASH, nonce: NONCE, state: 'submitted' }));

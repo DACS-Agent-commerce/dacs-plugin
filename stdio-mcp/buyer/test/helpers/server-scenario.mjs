@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { networkIdentityLabel, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { CREATE_STORAGE_RESERVE_OS, networkIdentityLabel, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs/canonical';
 import { createGuards } from '../../src/guards.mjs';
 import { PURCHASE_JOURNAL_MAX_BYTES } from '../../src/journal.mjs';
@@ -183,7 +183,7 @@ const roles = {
   },
   /** The user's daily limit right before the first page, and what each call wrote to stderr. */
   async limits(world) {
-    const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), rows = {};
+    const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS) + BigInt(CREATE_STORAGE_RESERVE_OS), rows = {};
     for (const [name, limitOs, change] of [['missing', DEM, file => rmSync(file)], ['damaged', DEM, file => writeFileSync(file, '{"version":1')], ['spent', need - 1n], ['enough', need],
       ['record', need, (_, { totalsFile }) => { mkdirSync(dirname(totalsFile), { recursive: true }); writeFileSync(totalsFile, '{"version":1'); }]]) {
       const s = await openServer(world, { limitOs });

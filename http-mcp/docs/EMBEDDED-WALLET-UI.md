@@ -93,10 +93,24 @@ integrator must confirm it matches one of these shapes.
 
 ### Vault store interface
 
-The interface is `{ kind, get(): Promise<record|null>, put(record), delete() }`,
-with one slot. Every `put` and `get` passes through `assertVaultRecord`. That
-function keeps only the known public and ciphertext fields, so a plaintext field
-cannot reach storage.
+The interface is
+`{ kind, get(): Promise<record|null>, create(record), put(record), forget(address): Promise<boolean> }`,
+with one slot. `create` saves a new wallet only when none is stored; otherwise it
+rejects with `new VaultError('vault_exists', …)` (from `vault.mjs`) and changes
+nothing. Create, import and restore on the page use `create`, never `put`.
+
+`forget` gets the address that the page shows. When another wallet is stored, it
+deletes nothing and resolves `false`, and the page shows the stored wallet.
+Otherwise it deletes the record and resolves `true`. A call can also delete a
+record that cannot be read as a wallet, but the page does not offer this: for such
+a record it shows only the setup forms, without "Forget wallet on this device".
+The read and the delete must be one step that no other tab can come between; the
+IndexedDB store uses one `readwrite` transaction.
+
+A store without `get`, `create` or `forget` is refused with a `TypeError` when the
+wallet is mounted. In the two built-in stores every `create`, `put` and `get`
+passes through `assertVaultRecord`. That function keeps only the known public and
+ciphertext fields, so a plaintext field cannot reach storage.
 
 - `createMemoryVaultStore(initial?)` keeps the record in tab memory only. Tests
   use it, and it is the fallback when storage is unavailable.

@@ -93,6 +93,7 @@ export async function statusBuyer({wallet, store, keystorePath, now, unexpected}
     savedPurchases: port('savedPurchases', ['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']),
     binding: Object.freeze({}),
     purchasesOf: unexpected('purchasesOf'),
+    isSellerAdmitted: unexpected('isSellerAdmitted'),
   });
 }
 

@@ -63,7 +63,8 @@ const legacy = {
   // Omit the wallet check button and display CHECK_STATUS when a payment note has no nonce.
   // A hash is reported in its bare form, and a full record of reports leaves it to be given again.
   // A click that meets a changed purchase draws it again once, and a wallet that was busy before it was asked to sign is named as the reason.
-  'portal.js': '7ba32aa20c986fafa45a472b362f2b1a2e0af07927298c73c9fb36106bff194c',
+  // A fetched Agreement request hides the sign button and shows its server state and how to move on.
+  'portal.js': 'f440573ef15786fce70263e9ffdb028b0712b64bc5d77db58de57a6896827107',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

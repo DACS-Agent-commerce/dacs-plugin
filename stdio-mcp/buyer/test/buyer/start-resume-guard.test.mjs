@@ -38,7 +38,7 @@ test('the buyer adapter builds Start recovery once and offers no outside way to 
   assert.deepEqual(Object.keys(entry.parts).sort(), ['clock', 'endUnsentStart', 'guard', 'journal', 'lane', 'protocol', 'readers', 'reconciliation', 'runStepFrame', 'startWork']);
   assert.deepEqual(Object.keys(entry.parts.readers).sort(), ['history', 'operation', 'operationByKey', 'token']);
   assert.deepEqual(Object.keys(world.buyer).sort(), ['buy', 'diagnostics', 'resume', 'status']);
-  assert.equal((await settle(world.buyer.resume())).code, 'resume_unbuilt');
+  assert.equal((await settle(world.buyer.resume())).code, 'purchase_id_invalid');
   assert.equal(entry.calls, 0);
   assert.equal('createStartResume' in adapterMod, false);
   assert.equal('resumeStartStage' in adapterMod, false);

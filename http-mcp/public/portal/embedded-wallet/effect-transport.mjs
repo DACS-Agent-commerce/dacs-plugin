@@ -3,7 +3,7 @@
 import { BoundedHttpError, boundedJson, boundedRetry } from './bounded-http.mjs';
 import { ebTransmit } from './effect-boundary.mjs';
 import { refuse } from './wallet-fence.mjs';
-import { EmbeddedWalletError, isObject } from './outcome-classes.mjs';
+import { EmbeddedWalletError, broadcastTaken, isObject } from './outcome-classes.mjs';
 import { sha256Hex } from './canonical-value.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES } from '../agreement-create-limits.mjs';
 
@@ -24,11 +24,13 @@ const bounded = (value, depth = 0) => value === null || typeof value !== 'object
   || (depth < MAX_DEPTH && !(Array.isArray(value) && value.length > MAX_ARRAY_LENGTH) && Object.values(value).every((item) => bounded(item, depth + 1)));
 
 // A node refusal (400-499) is left to the wallet's own answer; a confirmation must say valid or not, and name the
-// transaction when valid. Anything else, a result of 500 or more included, is bounded_shape.
-function effectReply(extra) {
+// transaction when valid; a broadcast must satisfy broadcastTaken. Anything else, a result of 500 or more included,
+// is bounded_shape.
+function effectReply(extra, sentHash) {
   return (json) => {
     if (!isObject(json) || !Number.isInteger(json.result) || !bounded(json) || json.result >= 500) return false;
-    if (json.result >= 400 || extra === 'broadcastTx') return true;
+    if (json.result >= 400) return true;
+    if (extra === 'broadcastTx') return broadcastTaken(json, sentHash);
     const data = json.result === 200 && isObject(json.response) ? json.response.data : undefined;
     return isObject(data) && typeof data.valid === 'boolean' && (!data.valid || (isObject(data.transaction) && typeof data.transaction.hash === 'string'));
   };
@@ -86,14 +88,18 @@ export function installEffectTransport(demos, { address, rpcAuthClock, innerSign
     // Before any header, timestamp or signature is made: another address gets nothing of this wallet's.
     if (originOf(url) !== origin) throw refuse('tp1_local_binding_invalid');
     const { extra, data } = body?.params?.[0] ?? {}, text = JSON.stringify(body);
-    let offered;
-    try { offered = utf8.encode(JSON.stringify(extra === 'broadcastTx' ? data.response.data.transaction : data)); } catch { offered = undefined; }
+    let offered, sentHash;
+    try {
+      const tx = extra === 'broadcastTx' ? data.response.data.transaction : data;
+      offered = utf8.encode(JSON.stringify(tx));
+      sentHash = tx?.hash;
+    } catch { offered = undefined; }
     // The body must carry, byte for byte, the transaction this pass signed and saved, for the stage that is open.
     if (EFFECT_STAGES[extra] !== step.stage || !sameBytes(offered, step.bytes)) throw refuse('eb_bytes_mismatch');
     const headers = { 'Content-Type': 'application/json', ...await authHeaders({ ...auth, effectCall: true }), ...pin.relayHeaders() };
     const maxBytes = JSON.parse(step.lane)[0] === 'create' ? AGREEMENT_CREATE_JOURNAL_MAX_BYTES : EFFECT_REPLY_MAX_BYTES;
     // The transmitter reads authority and stop once more and posts in the same tick: no await may come between them.
-    return ebTransmit(() => post(url, { headers, body: text, maxBytes, accept: effectReply(extra) }), step.handle)(offered);
+    return ebTransmit(() => post(url, { headers, body: text, maxBytes, accept: effectReply(extra, sentHash) }), step.handle)(offered);
   }
   demos._doPost = async (url, body, headers) => {
     if (body?.method === 'nodeCall') {

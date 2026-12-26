@@ -15,6 +15,7 @@ import { deliveryWorld, serveDelivery, signedClaim, composedProtocol, servicePar
 import { claimEvidence, evidenceApp, issueCreate, mountEvidence, signedCreateRecord } from './create-evidence-world.mjs';
 import { bridgeReads, openHeldTransport, testClock } from './relay-world.mjs';
 import { assertSellerRedirected, SELLER_ENDPOINT, serveSeller } from './seller-connection.mjs';
+import { spentProof } from './spent-proof.mjs';
 import { createStorageNode } from './storage-node.mjs';
 
 export const JOB = '1'.repeat(26), SECOND_JOB = '2'.repeat(26);
@@ -49,7 +50,7 @@ export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
   const post = await serveDelivery(t, w);
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
   const evidence = await mountEvidence(t, { ...w, journal, recorder, now: clock.now, readPurchase: (id, token) => ({ ...w.purchases.portalOperation(id, token), kind: 'purchase' }),
-    readRetirementNonce: async () => ({ status: 'observed', nonce: 2 }) });
+    readRequestProof: async id => spentProof(w.db, id) });
   async function purchase(jobId, wallet = w.wallet) {
     const seeded = await seedDelegatedPurchase(w, held, seller, { wallet, jobId, endpoint, ...parts }), { id, token } = seeded;
     w.db.prepare('UPDATE operations SET handoff_token_hash = ? WHERE id = ?').run(hashOf(token), id);

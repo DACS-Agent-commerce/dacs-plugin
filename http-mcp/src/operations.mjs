@@ -59,6 +59,7 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
   const byHandoff = db.prepare('SELECT * FROM operations WHERE id = ? AND handoff_token_hash = ?');
   const byJobId = db.prepare("SELECT * FROM operations WHERE job_id = ? AND kind = 'purchase'");
   const listForAccount = db.prepare('SELECT * FROM operations WHERE account_id = ? ORDER BY created_at DESC LIMIT ?');
+  const listByWallet = db.prepare("SELECT * FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.buyer.wallet') = ? ORDER BY created_at DESC");
   const listBySubject = db.prepare('SELECT * FROM operations WHERE account_id = ? AND kind = ? AND subject_id = ? ORDER BY created_at DESC');
   const cas = db.prepare('UPDATE operations SET status = ?, state = ?, updated_at = ? WHERE id = ? AND status = ?');
   const nextSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM operation_events WHERE operation_id = ?');
@@ -170,6 +171,11 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
     return listForAccount.all(accountId, Math.min(limit, 100)).map(hydrate);
   }
 
+  /** Every purchase of the account whose buyer wallet is `wallet`, newest first, without a limit. */
+  function listPurchasesOfWallet(accountId, wallet) {
+    return listByWallet.all(accountId, wallet).map(hydrate);
+  }
+
   function listForSubject(accountId, kind, subjectId) {
     return listBySubject.all(accountId, kind, subjectId).map(hydrate);
   }
@@ -182,5 +188,5 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
     });
   }
 
-  return { createIdempotent, findByKey, findByJobId, get, getByHandoff, handoffTokenFor, transition, onTransition, record, list, listForSubject, history, appendEvent };
+  return { createIdempotent, findByKey, findByJobId, get, getByHandoff, handoffTokenFor, transition, onTransition, record, list, listPurchasesOfWallet, listForSubject, history, appendEvent };
 }

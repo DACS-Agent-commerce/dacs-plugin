@@ -25,6 +25,7 @@ export { createMemoryVaultStore, createIndexedDbVaultStore } from './stores.mjs'
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const PUBLIC_KEY = /^[0-9a-f]{64}$/;
 const SESSION_METHODS = ['create', 'importMnemonic', 'exportMnemonicForUser', 'request', 'lock'];
+const STORE_METHODS = ['get', 'create', 'forget'];
 
 // Fixed local texts. Public state carries only the code. Raw SDK or storage
 // error messages are never shown or forwarded, because they could echo user
@@ -43,6 +44,7 @@ const ERRORS = {
   unlock_failed: 'Could not unlock the wallet.',
   address_mismatch: 'The decrypted wallet does not match the stored address. Nothing was unlocked.',
   vault_exists: 'A wallet is already stored on this device. Back it up and forget it first.',
+  vault_changed: 'Another wallet is stored on this device now. Nothing was removed. The stored wallet is shown here.',
   no_vault: 'No wallet is stored on this device.',
   confirm_required: 'Tick the confirmation box first.',
   export_failed: 'Could not export the encrypted backup.',
@@ -98,6 +100,8 @@ function passwordField(label, autocomplete, hint) {
 export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createMemoryVaultStore(), onPublicState, onProviderReady } = {}) {
   if (!root || typeof root.append !== 'function') throw new TypeError('mountEmbeddedWallet needs a root element');
   if (typeof sessionFactory !== 'function') throw new TypeError('sessionFactory must be an async function returning an SDK wallet session');
+  const lacking = STORE_METHODS.filter((name) => typeof vaultStore?.[name] !== 'function');
+  if (lacking.length) throw new TypeError(`vaultStore lacks ${lacking.join(', ')}: see "Vault store interface" in docs/EMBEDDED-WALLET-UI.md`);
 
   let status = 'loading';
   let hasVault = false;
@@ -236,14 +240,23 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
     publish();
   }
 
+  async function showExistingVault() {
+    const existing = await vaultStore.get().catch(() => null);
+    if (!existing || destroyed) return;
+    hasVault = true;
+    storedAddress = existing.address;
+    if (!live) status = 'locked';
+    render({ focus: true });
+    publish();
+  }
+
   // Store, then show: the encrypted vault is saved before the new phrase is
   // displayed, so nothing is lost if the page closes while it is on screen.
   async function saveNewWallet(started, opened, account, password) {
     const mnemonic = await opened.session.exportMnemonicForUser();
     const record = await encryptVault({ mnemonic, password, account });
     if (started !== epoch) throw new UiError('interrupted');
-    if (await vaultStore.get()) throw new UiError('vault_exists');
-    await vaultStore.put(record);
+    await vaultStore.create(record);
     return mnemonic;
   }
 
@@ -270,7 +283,9 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
     try {
       await fn();
     } catch (failure) {
-      setError(errorCode(failure, fallback));
+      const code = errorCode(failure, fallback);
+      if (code === 'vault_exists' || code === 'vault_changed') await showExistingVault();
+      setError(code);
     } finally {
       setBusy(false);
     }
@@ -309,7 +324,7 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
     button.addEventListener('click', run('forget_failed', async () => {
       if (!confirm.checked) throw new UiError('confirm_required');
       lock();
-      await vaultStore.delete();
+      if (await vaultStore.forget(storedAddress) !== true) throw new UiError('vault_changed');
       hasVault = false;
       storedAddress = null;
       status = 'uninitialized';
@@ -380,8 +395,7 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
     const restoreForm = form(run('restore_failed', async () => {
       const file = fileInput.files?.[0];
       const record = parseBackup(file ? await file.text() : textInput.value);
-      if (await vaultStore.get()) throw new UiError('vault_exists');
-      await vaultStore.put(record);
+      await vaultStore.create(record);
       hasVault = true;
       storedAddress = record.address;
       status = 'locked';

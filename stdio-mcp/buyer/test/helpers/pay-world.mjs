@@ -128,7 +128,7 @@ function kindOfCard(card) {
 export async function createPayWorld(t, {
   home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
   sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
-  receiptFeeCeilings = null, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false,
+  receiptFeeCeilings = null, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
 } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'pay-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
@@ -315,7 +315,9 @@ export async function createPayWorld(t, {
     withEffectHistory: (id, stage, work) => withCheckedOperationHistory({ journal: durableJournal, lane: laneKey, operationId: id }, work),
     passiveVerification: (id, stage) => verifyDealPassive({ service: rawService ?? service, accountId: built.accountId, operationId: id, stage }),
   };
-  const settlementEvidence = createSettlementEvidence({ readers: reconcilePorts, journal, ledger });
+  // The reconciliation has the same journal. What it saves of the approvals itself is traced as `readJournal.updateApprovals`.
+  const readJournal = Object.freeze({ ...journal, ...traced('readJournal', { updateApprovals: journal.updateApprovals }) });
+  const settlementEvidence = createSettlementEvidence({ readers: reconcilePorts, journal: readJournal, ledger });
   const savedPurchases = traced('savedPurchases', opened.savedPurchases);
   const lane = traced('lane', createReservationLane({
     ledger, journal, clock: day, stopCheck: () => stopReason !== null,
@@ -329,12 +331,15 @@ export async function createPayWorld(t, {
   }));
   const walletIdentity = { ...record, address };
   rawReconciliation = createReconciliation({
-    journal, ledger, lane, readers: reconcilePorts, settlementEvidence, service: rawService ?? service, accountId: built.accountId, tokenOf: readers.token,
+    journal: readJournal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads,
+    // The read of a sent payment is counted as a call of the service. The other calls of a release are not.
+    service: Object.freeze({ ...rawService ?? service, protocolRecheck: request => service.protocolRecheck(request) }),
     walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
   });
   await journal.withLock(owner => rawReconciliation.run(owner));
   const reconciliation = traced('reconciliation', {
     run: (...args) => rawReconciliation.run(...args),
+    recheckPayments: (...args) => rawReconciliation.recheckPayments(...args),
     heldStep: (...args) => rawReconciliation.heldStep(...args),
     release: (...args) => rawReconciliation.release(...args),
     requireReconciled(id) {
@@ -392,7 +397,7 @@ export async function createPayWorld(t, {
   const options = {
     accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
     getListing, walletFor: tracedWalletFor, guard, lane, reconciliation, journal: traced('journal', journal),
-    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf,
+    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, isSellerAdmitted: async () => true,
   };
   Object.assign(options, ports(options));
   adapterClient.onRead = () => { events.push({ name: 'client.readAnchorReservedWriteId', args: [] }); };
