@@ -63,6 +63,8 @@ function createScriptedNode() {
       node.nonce++;
       node.onApplied?.();
       if (node.mode === 'lost') throw new TypeError('fetch failed');
+      const hash = call.data?.response?.data?.transaction?.hash?.toLowerCase().replace(/^0x/, '');
+      return { result: 200, response: { data: { valid: true, message: 'fixture', gas_operation: null, transaction: call.data } }, require_reply: false, extra: { hash, disposition: 'mempool' } };
     }
     return accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: call.data } });
   }
