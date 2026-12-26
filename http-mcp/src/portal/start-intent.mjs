@@ -35,7 +35,7 @@ import { SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../../public/portal/tp1-profile.mjs';
-import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
+import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
 import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
@@ -302,7 +302,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         async call(name, more = {}) {
           let result;
           try { result = await clientStep(record, token, name, more); } catch (caught) {
-            const error = sessionError(caught, () => stopGuard?.stoppedNow() ? null : authenticated(id, token));
+            const held = caught?.code === 'purchase_path_held' && purchasePathHeld();
+            const error = sessionError(caught, () => held || stopGuard?.stoppedNow() ? null : authenticated(id, token));
             // The client's own stop saves the pause, also when the stop is gone by now or a newer Start replaced this one.
             if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();

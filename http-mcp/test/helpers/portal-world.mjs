@@ -38,10 +38,10 @@ export function purchaseService({ operation = purchaseOperation(), answers = {} 
 }
 
 /** Mounts the portal router, over a store that holds the purchase `id`. `post(path, body)` posts to `/portal/api/purchase/<id>/<path>`. */
-export async function startPortal({ db, purchases, relayAccess = null, logger = recordingLogger(), config = {}, id = 'op-relay' }) {
+export async function startPortal({ db, purchases, relayAccess = null, logger = recordingLogger(), config = {}, id = 'op-relay', operations = null }) {
   if (!db.prepare('SELECT 1 FROM operations WHERE id = ?').get(id)) seedPurchase(db, { operationId: id });
   const app = express();
-  const router = createPortalRouter({ config: { publicOrigin: PUBLIC_ORIGIN, ...config }, db, purchases, logger, relayAccess, timeline: { record() {} } });
+  const router = createPortalRouter({ config: { publicOrigin: PUBLIC_ORIGIN, ...config }, db, purchases, logger, relayAccess, operations, timeline: { record() {} } });
   app.use(router);
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

@@ -195,7 +195,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.get(['/portal/authorize/:uid', '/portal/link', '/portal/purchase/:id', '/portal/identity/:id'], page);
 
   const json = express.json({ limit: '64kb' });
-  const savedError = (error, id, token) => sessionError(error, () => id && !stopGuard?.stoppedNow() ? operations?.getByHandoff(id, token) : null);
+  // The refusal of the purchase hold is this server's own. Once the hold is open, a seller can have chosen that code.
+  const savedError = (error, id, token) => sessionError(error, () => id && !(error.code === 'purchase_path_held' && purchasePathHeld()) && !stopGuard?.stoppedNow()
+    ? operations?.getByHandoff(id, token) : null);
   // The purchase a page action names, for its timeline record. Without a passive purchase reader (SDK purchases
   // off) the read refuses not_configured: nothing is recorded, and the route's own call gives the answer.
   const actionPurchase = (req) => {
@@ -208,9 +210,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   // `beforeRead(req)` runs before the purchase is read; what it throws is the answer.
   const api = (handler, { read = false, beforeRead } = {}) => async (req, res) => {
+    let operation = null;
     try {
       beforeRead?.(req);
-      const operation = req.path.startsWith('/portal/api/purchase/') ? actionPurchase(req) : null;
+      if (req.path.startsWith('/portal/api/purchase/')) operation = actionPurchase(req);
       // A refused read must leave no purchase or job details in the timeline.
       const received = operation && { purchaseId: operation.id, jobId: operation.terms.protocol?.jobId ?? null, timestampMs: now(),
         step: 'page-action-received', phase: 'complete', durationMs: 0, action: req.path.split('/').slice(5).join('/') };
@@ -233,7 +236,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       }
       res.json(result);
     } catch (caught) {
-      const error = savedError(caught, req.params.id, req.body?.token);
+      // Only a request that found its purchase can have met the end of its seller session. An earlier refusal reads nothing more.
+      const error = operation ? savedError(caught, req.params.id, req.body?.token) : caught;
       // A click whose client call met the stop saves the pause, like a Start. A seller's refusal with such a code, just answered or saved, is no stop of this server.
       if (req.clicked && SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
       const status = errorStatus(error);
