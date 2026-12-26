@@ -543,7 +543,12 @@ for (const [kind, {build, input}] of Object.entries(CARDS)) test(`the ${kind} pa
   assert.ok(build(input));
   for (const path of ['', 'content', 'content.content', 'content.content.debit', 'content.content.networkBinding']) {
     const owner = path.split('.').filter(Boolean).reduce((object, name) => object[name], input), at = name => (path ? path + '.' : '') + name;
-    for (const name of Object.keys(owner)) refusesCard(build, input, {[at(name)]: undefined}, 'without ' + at(name));
+    for (const name of Object.keys(owner)) {
+      if (at(name) === 'content.content.referenceBlock') {
+        const card = build(changed(input, {[at(name)]: undefined}));
+        assert.doesNotMatch(JSON.stringify(card.rows), /block height|undefined/i);
+      } else refusesCard(build, input, {[at(name)]: undefined}, 'without ' + at(name));
+    }
     refusesCard(build, input, {[at('extra')]: 'x'}, 'extra member in ' + path);
   }
   for (const [name, changes] of Object.entries(INVALID[kind])) refusesCard(build, input, changes, name);
@@ -1123,4 +1128,57 @@ test('a renewal that ends while something is still pending never gives a selecti
   assert.deepEqual(pending.calls, {activate: 0, cancel: 1});
   pending.mock.restore();
   await rejectsWith(REFUSED, h.renew(), 'closed page');
+});
+
+for (const [kind, {build, input}] of Object.entries(CARDS)) test(`Paid previews with either set of fields for ${kind}`, () => {
+  const absent = changed(input, {'content.content.referenceBlock': undefined});
+  const plain = build(absent), numbered = build(input);
+  const height = /block height|undefined/i;
+  assert.notEqual(plain.digest, numbered.digest);
+  for (const name of Object.keys(absent.content.content))
+    refusesCard(build, absent, {['content.content.' + name]: undefined}, name);
+  refusesCard(build, absent, {'content.content.extra': true}, 'extra field');
+  for (const value of [undefined, null, false, '1', -1, -0, 0.1, 2 ** 53]) {
+    const bad = structuredClone(absent);
+    bad.content.content.referenceBlock = value;
+    refusesWith('approval_card_invalid', () => build(bad), 'invalid height');
+  }
+  const zero = build(changed(input, {'content.content.referenceBlock': 0}));
+  assert.deepEqual(zero.rows.find(([label]) => label === 'Approved at block height'), ['Approved at block height', '0']);
+  const dearer = build(withDebit(absent, {networkFeeDem: 2n * DEM}));
+  const renewed = renewedApprovalCard(plain, dearer);
+  assert.equal(renewed.rows[0][1], ROSE[kind]);
+  assert.deepEqual(renewed.rows.slice(1, 3).map(([label]) => label), ['Earlier total with fees', 'Total with fees now']);
+  assert.doesNotMatch(JSON.stringify(renewed.rows), height);
+  if (kind === 'payment') {
+    const reconnected = renewedApprovalCard(plain, build(changed(absent, otherConnection)));
+    assert.equal(reconnected.rows[0][1], RECONNECTED);
+    assert.doesNotMatch(JSON.stringify(reconnected.rows), height);
+    const reconnectedAndFormatted = renewedApprovalCard(plain, build(changed(input, otherConnection)));
+    assert.equal(reconnectedAndFormatted.rows[0][1], `The wallet preview format changed and the connection changed. This payment was not signed or sent. Please check the new preview. ${NEW}`);
+    assert.deepEqual(reconnectedAndFormatted.rows.slice(1), build(changed(input, otherConnection)).rows);
+    const heightRefused = renewedApprovalCard(plain, build(absent), {heightRefused: true});
+    assert.equal(heightRefused.rows[0][1], `The block height was too old before your earlier approval was used. This payment was not signed or sent. Please check the preview again. ${NEW}`);
+    assert.deepEqual(heightRefused.rows.slice(1), plain.rows);
+    assert.equal(heightRefused.digest, plain.digest);
+  } else {
+    refusesWith('approval_card_invalid', () => renewedApprovalCard(plain, build(absent), {heightRefused: true}), 'heightRefused on create');
+    refusesWith('approval_card_invalid', () => renewedApprovalCard(plain, dearer, {heightRefused: true}), 'heightRefused on create with differing digest');
+  }
+  const formatSentence = kind === 'payment'
+    ? `The wallet preview format changed. This payment was not signed or sent. Please check the new preview. ${NEW}`
+    : `The wallet preview format changed. Nothing was sent. Please check the new preview. ${NEW}`;
+  const feeAndFormatSentence = kind === 'payment'
+    ? `The network fee changed and the wallet preview format changed. This payment was not signed or sent. Please check the new amount. ${NEW}`
+    : `The network fee changed and the wallet preview format changed. Nothing was sent. Please check the new amount. ${NEW}`;
+  for (const [old, fresh] of [[numbered, plain], [plain, numbered]]) {
+    const next = renewedApprovalCard(old, fresh);
+    assert.equal(next.rows[0][1], formatSentence);
+    assert.deepEqual(next.rows.slice(1), fresh.rows);
+    assert.equal(next.digest, fresh.digest);
+    assert.doesNotMatch(JSON.stringify(next.rows), /undefined|network moved/i);
+  }
+  const dearerNumbered = build(withDebit(input, {networkFeeDem: 2n * DEM}));
+  assert.equal(renewedApprovalCard(plain, dearerNumbered).rows[0][1], feeAndFormatSentence);
+  assert.equal(renewedApprovalCard(numbered, dearer).rows[0][1], feeAndFormatSentence);
 });

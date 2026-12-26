@@ -103,9 +103,10 @@ const FINISH = {
   },
   async payment_failed(world, operation) {
     await commitAgreement(world, operation);
-    await approve(world, operation.id);
+    // The node shows the content of the payment that the client handed out.
+    const {payload: {content}} = await approve(world, operation.id);
     await releaseGuard(world, operation.id);
-    assert.equal((await report(world, operation.id, transfer(world, operation.id, {body: {status: 'failed'}}))).operation.status, 'payment_uncertain');
+    assert.equal((await report(world, operation.id, transfer(world, operation.id, {content, body: {status: 'failed'}}))).operation.status, 'payment_uncertain');
     // Setup: no client call writes this status yet.
     setupStatus(world, operation.id, 'payment_failed');
   },
@@ -274,6 +275,7 @@ test('a paid purchase keeps its handoff value past 24 hours and a restart, and n
     const {id} = await awaitingApproval(world, name), {payload} = await approve(world, id);
     Object.assign(world, {id});
     await releaseGuard(world, id);
+    await assert.rejects(releaseGuard(world, id), refuses('native_payment_already_issued'));
     if (name === 'silent') world.land = await walletSent(world, id, payload);
     else assert.equal((await report(world, id, transfer(world, id))).operation.status, 'settled_verified');
     if (name === 'finished') setStage(world, id, 'completed', READ_BACK);
@@ -287,7 +289,8 @@ test('a paid purchase keeps its handoff value past 24 hours and a restart, and n
   const invalid = 'invalid_state', starts = Object.keys(TOKEN_REQUESTS(reported)).filter(name => name.startsWith('agreement'));
   const readers = ['admitted portalOperation', 'admitted portalEvidence', 'held portalOperation', 'held portalEvidence', 'held status'];
   for (const [world, own] of [[reported, {prepareHandoff: invalid, nativePaymentLane: 'native_payment_lane_held'}],
-    [silent, {prepareHandoff: 'open', nativePaymentLane: 'native_payment_already_issued'}]]) {
+    // The approval has ended by now, and the client checks that before it looks at the issued guard.
+    [silent, {prepareHandoff: 'open', nativePaymentLane: 'session_key_expired'}]]) {
     assert.equal((await call(world, world.id, 'prepareHandoff').catch(() => ({payload: null}))).payload, null);
     // A wrong hash reported for the silent payment would be saved, so that call is left out there.
     const found = await answers(world, world.id, world === silent ? 'reportWalletResult' : undefined);
@@ -354,12 +357,12 @@ const PROTOCOL_MEMBERS = ['holdChainReadback', 'chainReadback', 'readIssuedPayme
   'agreementDelegation', 'sessionIdentityAccept', 'sessionContextAccept', 'planRequest', 'runningPlan', 'planRunning', 'planFlightsRunning', 'signRequest', 'submitAgreement',
   'retireUnsentAgreementPlan', 'recheckCommitment', 'nativePaymentClaimed', 'nativePaymentTermsCancelled', 'nativePaymentRefused', 'cancelNativePayment', 'nativePaymentFailed',
   'nativePaymentSuperseded', 'nativeIntentsSupersededBy', 'withNativePaymentLane', 'readNativePaymentLane', 'readRetainedNativePaymentLane', 'checkDelivery', 'recheck',
-  'countersignRequest', 'countersign'];
+  'countersignRequest', 'countersign', 'readClaimedCreate'];
 
 test('the list of what a handoff value opens names every member of the service', async t => {
   const world = await createWorld(t);
   await world.open();
-  assert.equal(PURCHASE_SERVICE_MEMBERS.length, 27);
+  assert.equal(PURCHASE_SERVICE_MEMBERS.length, 29);
   assert.deepEqual(Object.keys(world.service).sort(), [...PURCHASE_SERVICE_MEMBERS].sort());
   assert.deepEqual(namesIn('TOKEN_ACTIONS').filter(name => !PURCHASE_SERVICE_MEMBERS.includes(name)), []);
   // No member of the protocol factory takes the value, and only the two passive readers are called outside the client.
