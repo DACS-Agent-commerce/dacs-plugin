@@ -96,11 +96,21 @@ function mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records) 
   return !!slot && slot.writeState !== 'approved';
 }
 // A cancellation or a failed transfer can follow the handoff. The purchase store keeps the earlier events.
-function paymentTraced(operation, history) {
+function paymentTraced(operation, history, journal, owner, records) {
   const protocol = operation.state?.protocol;
-  return protocol?.nativePaymentLaneIssued === true || !!protocol?.payment?.txHash || !!protocol?.settlement?.txHash
-    || history.some(({type, data}) => ['protocol_native_wallet_guard_issued', 'broadcast_reported', 'reported_hash_replaced', 'payment_uncertain'].includes(type)
-      || (type === 'payment_handoff' && operation.status === 'payment_failed') || (['payment_failed', 'cancelled'].includes(type) && data?.txHash));
+  if (protocol?.payment?.txHash || protocol?.settlement?.txHash
+    || history.some(({type, data}) => ['protocol_native_transfer_observed', 'broadcast_reported', 'reported_hash_replaced', 'payment_uncertain'].includes(type)
+      || (type === 'payment_handoff' && operation.status === 'payment_failed') || (['payment_failed', 'cancelled'].includes(type) && data?.txHash))) return true;
+  const guards = history.filter(row => row.type === 'protocol_native_wallet_guard_issued');
+  if (!guards.length && protocol?.nativePaymentLaneIssued !== true) return false;
+  // The client keeps its guard after a proven withdrawal. Only the closed approval and its unclaimed slot can confirm it at cancellation.
+  if (!journal || operation.status !== 'cancelled' || protocol?.nativePaymentLaneIssued !== true || guards.length !== 1
+    || history.at(-1)?.type !== 'cancelled' || !history.every(({seq}, i) => seq === i + 1)
+    || history.slice(guards[0].seq, -1).some(({type, data}) => type !== 'seller_suspended' || !HOST_STOPS.includes(data?.cause))
+    || ofStage(records, 'payment').length) return true;
+  const {approvals, useIntents} = journal.approvalView(owner), slot = useIntents[operation.id]?.['2:payment'];
+  return approvals[operation.id]?.[2]?.closed !== true || slot?.closed !== true || slot.writeState !== 'approved'
+    || !['approved', 'failed'].includes(writeState(journal.liveView(), operation.id, 'payment'));
 }
 const ANCHOR_SLOT = '1:anchor-create';
 /** The saved order record of a purchase, or of a finished one in the archive. A missing or damaged archive may hold any state of it. */
@@ -180,7 +190,7 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
       const operation = readers.operation(purchaseId), history = readers.history(purchaseId), stage = binding?.stage;
       const proven = effect?.stage === stage && Array.isArray(records) && effect.read?.records === records && retained(binding)
         && operation?.id === binding.operationId && operation.status === 'cancelled'
-        && (stage !== 'payment' || !paymentTraced(operation, history))
+        && (stage !== 'payment' || !paymentTraced(operation, history, journal, owner, records))
         // A dropped intent and a proven unissued anchor with a held lane may follow cancellation.
         && history.every(({seq}, index) => seq === index + 1)
         && history.findLast(event => event.type !== INTENT_DROPPED && !keptAnchorPlan(event, stage, records, operation, history))?.type === 'cancelled'
@@ -425,7 +435,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const binding = bindingOf(view, purchaseId, stage), record = ledger.keyedAll().find(row => own(purchaseId)(row) && row.stage === stage);
     const issued = writeState(view, purchaseId, stage) === 'issued';
     const history = stage === 'payment' && readers.history(purchaseId);
-    const sent = issued || mayBeSent(records, stage) || (history && (paymentIssued(operation, history) || paymentTraced(operation, history)))
+    const sent = issued || mayBeSent(records, stage) || (history && (paymentIssued(operation, history) || paymentTraced(operation, history, journal, owner, records)))
       || mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records);
     const step = !sent ? null : stage === 'payment' ? PAYMENT_OPEN : ANCHOR_OPEN;
     // Only its own repeat finishes the release of an unsent Start, whether or not the ledger released the stage. Its open rows are left alone here.
