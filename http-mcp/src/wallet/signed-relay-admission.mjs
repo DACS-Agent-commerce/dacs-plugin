@@ -406,10 +406,14 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       advance(grant, read);
       if (at < nextSweep) return null;
       // An unleased grant keeps its admissions for close or retirement. At most AUTH_LIMIT rows each.
-      db.prepare(`DELETE FROM signed_relay_auth WHERE auth_hash IN
-        (SELECT a.auth_hash FROM signed_relay_auth a WHERE a.admitted_at < ? AND NOT EXISTS (SELECT 1 FROM signed_relay_grants g
-          WHERE g.capability_hash = a.capability_hash AND g.lane_stage = 'signed' AND g.lease_hash IS NULL)
-          ORDER BY a.admitted_at LIMIT ?)`)
+      // Count whole groups in order of their newest row. A group crossing the budget waits for the next sweep.
+      db.prepare(`DELETE FROM signed_relay_auth WHERE capability_hash IN (
+        SELECT capability_hash FROM (
+          SELECT a.capability_hash, sum(count(*)) OVER (ORDER BY max(a.admitted_at), a.capability_hash) AS total
+          FROM signed_relay_auth a JOIN signed_relay_grants g USING (capability_hash)
+          WHERE g.lease_hash IS NOT NULL
+          GROUP BY a.capability_hash HAVING max(a.admitted_at) < ?
+        ) WHERE total <= ?)`)
         .run(at - AUTH_RETENTION_MS, SWEEP_LIMIT);
       return at;
     });
