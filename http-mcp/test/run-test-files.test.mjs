@@ -307,6 +307,18 @@ function onDisk(browser) {
   }).sort();
 }
 
+// A count of test files in a text: any number directly before "files" or "test files", any number in a sentence about discovery or discovered
+// files, and a current count next to "files" in either order. An issue reference (# and its number) is none, nor is a time or the number of a hash name.
+const statesCount = (text, counts) => {
+  const count = `(?<!#)\\b(?:${counts.join('|')})\\b(?!-|\\s*(?:m?s|seconds?|minutes?|bytes?)\\b)`;
+  return [
+    /\b\d+\s+(?:test\s+)?files?\b/i,
+    /\bdiscover\w*\b[^.]*?(?<!#)\b\d+\b/i,
+    new RegExp(`${count}\\s+(?:(?:discovered|test|web|browser)\\s+)*files?\\b`, 'i'),
+    new RegExp(`\\bfiles?\\b:?\\s+(?:(?:is|are|was|were|now|count|total|of)\\s+){0,3}${count}`, 'i'),
+  ].some((pattern) => pattern.test(text));
+};
+
 test('discovery finds every test file on disk, with and without browser files; CI.md names the command and states no count', () => {
   const withBrowser = discover(root, 'test', true), without = discover(root, 'test');
   assert.ok(without.length > 0 && withBrowser.length > without.length);
@@ -315,10 +327,15 @@ test('discovery finds every test file on disk, with and without browser files; C
   const docs = readFileSync(join(root, 'docs/CI.md'), 'utf8');
   assert.ok(docs.includes(`node --input-type=module -e "import { discover } from './scripts/run-test-files.mjs'; console.log(discover('.', 'test', true).length, discover('.', 'test').length)"`),
     'CI.md names the command that prints the discovery counts');
-  // No count in any wording: no number directly before "files" or "test files", none in a sentence about discovery or
-  // discovered files (an issue reference, # and its number, is not a count), and neither current count anywhere (the number in SHA-512 is none).
-  const counted = [/\b\d+\s+(?:test\s+)?files?\b/i, /\bdiscover\w*\b[^.]*?(?<!#)\b\d+\b/i, new RegExp(`(?<!#|\\bSHA-)\\b(?:${withBrowser.length}|${without.length})\\b`)];
-  for (const pattern of counted) assert.doesNotMatch(docs, pattern, 'CI.md states no discovery count; it goes stale with every new test file');
+  assert.equal(statesCount(docs, [withBrowser.length, without.length]), false, 'CI.md states no discovery count; it goes stale with every new test file');
+});
+
+test('a stated count of test files is found, and a time, a hash name and an issue number are none', () => {
+  const counts = [600, 512];
+  for (const text of ['600 test files', 'The runner discovers 546 files.', 'It runs 600 web test files.', '512 browser test files', 'Test files: 600', 'The number of test files is now 512.', 'Discovery finds 600.'])
+    assert.equal(statesCount(text, counts), true, text);
+  for (const text of ['The SHA-512 values name the bytes.', 'Each file has 600 seconds.', 'a file with a 600-second deadline', 'Each file SHA-512 is compared.', '600 seconds per file', 'the test files of #600', 'It took 600 s for one file.'])
+    assert.equal(statesCount(text, counts), false, text);
 });
 
 test('a discovery that finds no test file fails', async (t) => {
