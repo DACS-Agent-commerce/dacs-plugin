@@ -112,12 +112,13 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
     }
   });
 
-  await t.test('No against the fetch, in two processes over one database file', async () => {
+  await t.test('No against the fetch, in two processes over one database file', async raceTest => {
     const child = fork(new URL('./helpers/decline-race-child.mjs', import.meta.url), [w.h.config.databasePath]);
     const waiting = new AbortController();
     const exited = once(child, 'exit').finally(() => waiting.abort());
+    const signal = AbortSignal.any([waiting.signal, raceTest.signal]);
     const ask = async message => {
-      const answer = once(child, 'message', { signal: waiting.signal });
+      const answer = once(child, 'message', { signal });
       child.send(message);
       return (await answer)[0];
     };
@@ -141,7 +142,7 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
       }
       const { ended, walletRelease } = await ending, fetched = await answer, won = fetched.state === 'claimed';
       assert.deepEqual([fetched.bytes, ended.state, w.stored(buyer, purchase).status, w.delivered(purchase).state],
-        won ? [true, 'record-unreadable', 'agreement_pending', 'claimed'] : [false, 'ended', 'cancelled', 'issued']);
+        won ? [true, 'already-started', 'agreement_pending', 'claimed'] : [false, 'ended', 'cancelled', 'issued']);
       return { won, walletRelease };
     }
     const wins = [], rounds = 40;
@@ -154,7 +155,7 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
       }
       assert.deepEqual([wins[0], wins.at(-1)], [false, true]);
       const planned = await strandedAgreement(w, buyer, { read: null }), { won, walletRelease } = await race(planned, 0);
-      if (won) assert.deepEqual([(await decline(w, planned, 'agreement')).ended, await stageOf(planned)], [{ state: 'record-unreadable', text: UNREADABLE }, 'handoff-issued']);
+      if (won) assert.deepEqual([(await decline(w, planned, 'agreement')).ended, await stageOf(planned)], [{ state: 'already-started', text: FETCHED }, 'handoff-issued']);
       else assert.deepEqual([walletRelease, await stageOf(planned)], [released('free', planned), 'denied-unsigned']);
     } finally {
       if (child.connected) child.disconnect();
@@ -294,6 +295,7 @@ test('a fetched or unreadable delivery record ends nothing, frees nothing and sa
   const w = await releaseWorld(t), buyer = await w.linkBuyer(), { delivery } = w.h.app.services.switchOn;
   const change = sql => ({ operationId }) => w.h.app.db.prepare(`UPDATE agreement_create_deliveries SET ${sql} WHERE operation_id = ?`).run(operationId);
   const records = { 'a fetched request': [FETCHED, 'already-started', purchase => fetchWithGrant(w, buyer, purchase)],
+    'a claimed request without its grant': [UNREADABLE, 'record-unreadable', purchase => fetchRequest(w, buyer, purchase)],
     'bytes that do not match their hash': [UNREADABLE, 'record-unreadable', change(`request_hash = '${'ab'.repeat(32)}'`)],
     'the row of another account': [UNREADABLE, 'record-unreadable', change("account_id = 'acct-other'")],
     'a read that throws': [UNREADABLE, 'record-unreadable', () => t.mock.method(delivery, 'releaseRecord', () => { throw new Error('TEST read failed'); })] };
