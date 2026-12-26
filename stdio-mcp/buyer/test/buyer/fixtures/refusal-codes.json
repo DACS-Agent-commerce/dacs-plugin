@@ -380,7 +380,6 @@
         "agreement_required",
         "agreement_terms_mismatch",
         "agreement_time_mismatch",
-        "agreement_unverified",
         "artifact-bound",
         "challenge_account_required",
         "challenge_binding_invalid",
@@ -389,7 +388,6 @@
         "challenge_replayed",
         "challenge_unverified",
         "commitment_required",
-        "commitment_unverified",
         "context_admission_closed",
         "context_authorization_refused",
         "context_authorization_required",
@@ -629,6 +627,8 @@
     {
       "route": "Local purchase outcome codes only",
       "codes": [
+        "agreement_unverified",
+        "commitment_unverified",
         "purchase_release_unproven",
         "seller_delegation_expiring_payment_unresolved"
       ]
