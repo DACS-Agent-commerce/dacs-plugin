@@ -18,7 +18,7 @@ const APPROVED: PreparedTx = {
   opaque: { validity: true },
 };
 
-async function waitForExecution(t: TestContext, content: unknown, osActive = true, approved = APPROVED) {
+async function waitForExecution(t: TestContext, content: unknown, osActive = true, approved = APPROVED, status = 'confirmed') {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const calls = { send: 0, confirm: 0, lookup: 0 };
   t.mock.method(Demos.prototype, 'connect', async () => true);
@@ -45,7 +45,7 @@ async function waitForExecution(t: TestContext, content: unknown, osActive = tru
     const { hash } = JSON.parse(String(rpc.requests[n]?.init.body)).params[0].data;
     assert.equal(hash, approved.hash);
     calls.lookup++;
-    return httpReply(rpcBody({ hash, blockNumber: BLOCK, status: 'confirmed', content }));
+    return httpReply(rpcBody({ hash, blockNumber: BLOCK, status, content }));
   });
   const wallet = await new DemosChain(RPC_URL, new SecretGuard()).openWallet(MNEMONIC);
   let done = false;
@@ -152,6 +152,49 @@ test('pre-fork DEM number amount and fees remain included', async (t) => {
   const content = { ...CONTENT, amount: 5, nonce: 4, transaction_fee: { network_fee: 1, rpc_fee: 2, additional_fee: 0 } };
   assert.equal((await waitForExecution(t, content, false)).state, 'included');
 });
+
+const demContent = { ...CONTENT, amount: '5', transaction_fee: { network_fee: 1, rpc_fee: 2, additional_fee: 0 } };
+
+test('a stored DEM digit string matches the equivalent OS approval', async (t) => {
+  assert.equal((await waitForExecution(t, JSON.stringify(demContent), false)).state, 'included');
+});
+
+test('a stored DEM digit string is compared in DEM even when its digits match the OS approval', async (t) => {
+  const result = await waitForExecution(t, { ...demContent, amount: '5000000000' }, false);
+  assert.equal(result.state, 'pending');
+  assert.match(result.detail ?? '', /stored amount differs/);
+});
+
+test('an exact numeric DEM fraction matches the approved OS amount', async (t) => {
+  const approved = { ...APPROVED, content: { ...APPROVED.content, amountOs: 1n } };
+  assert.equal((await waitForExecution(t, { ...demContent, amount: 1e-9 }, false, approved)).state, 'included');
+});
+
+for (const osActive of [true, false]) {
+  const unit = osActive ? 'OS' : 'DEM';
+  const content = osActive ? STRINGS : demContent;
+  for (const status of ['confirmed', 'failed']) {
+    test(`an unreadable ${unit} amount with stored status ${status} stays pending`, async (t) => {
+      const result = await waitForExecution(t, { ...content, amount: null }, osActive, APPROVED, status);
+      assert.equal(result.state, 'pending');
+      assert.match(result.detail ?? '', /amount.*do not resubmit/);
+    });
+  }
+  test(`a matching ${unit} amount preserves the stored failure result`, async (t) => {
+    assert.equal((await waitForExecution(t, content, osActive, APPROVED, 'failed')).state, 'failed');
+  });
+  test(`a different ${unit} amount with stored status failed stays pending`, async (t) => {
+    const result = await waitForExecution(t, { ...content, amount: '6' }, osActive, APPROVED, 'failed');
+    assert.equal(result.state, 'pending');
+    assert.match(result.detail ?? '', /amount/);
+  });
+  test(`a fraction of one OS in ${unit} stays pending for a zero approval`, async (t) => {
+    const approved = { ...APPROVED, content: { ...APPROVED.content, amountOs: 0n } };
+    const result = await waitForExecution(t, { ...content, amount: osActive ? 0.1 : 1e-10 }, osActive, approved);
+    assert.equal(result.state, 'pending');
+    assert.match(result.detail ?? '', /amount/);
+  });
+}
 
 test('pre-fork decimal DEM string fees remain included', async (t) => {
   const content = { ...CONTENT, amount: 5, nonce: 4, transaction_fee: { network_fee: '1.0', rpc_fee: '2.0', additional_fee: '0.0' } };

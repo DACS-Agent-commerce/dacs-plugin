@@ -167,7 +167,7 @@ test('an earlier journal refuses the wallet with a message that says what to do'
   const wallet = setup(t), original = await wallet.journal().open();
   const code = 'purchase_journal_unreadable';
   const key = realpathSync(wallet.key);
-  const message = `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${key}.purchases.json and ${key}.purchase-initialized aside together, with ${key}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${key}.purchase-only in place: it stops the other server from signing with this keystore.`;
+  const message = `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, check the last payment on the chain and leave ${key}.purchase-budget in place, then move ${key}.purchases.json and ${key}.purchase-initialized aside together, with ${key}.purchase-approvals.json if it exists and any of the following files that are present (${key}.purchases.sqlite, ${key}.purchases.sqlite-wal, ${key}.purchases.sqlite-shm and ${key}.wallet-journal.sqlite). Keep them, and start this server again. Leave ${key}.purchase-only in place: it stops the other server from signing with this keystore.`;
   const id = randomUUID(), purchases = {[id]: record};
   for (const earlier of [{version: 1, purchases}, {version: 2, purchases}, {version: 2, purchases, active: id, entries: {[id]: {...entry(id), payment: 'issued'}}}, {version: 2}]) {
     writeFileSync(wallet.file, JSON.stringify({...original, ...earlier}));
