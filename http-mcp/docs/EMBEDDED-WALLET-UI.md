@@ -101,9 +101,11 @@ nothing. Create, import and restore on the page use `create`, never `put`.
 
 `forget` gets the address that the page shows. When another wallet is stored, it
 deletes nothing and resolves `false`, and the page shows the stored wallet.
-Otherwise it deletes the record and resolves `true`; a record that cannot be read
-as a wallet is deleted too. The read and the delete must be one step that no
-other tab can come between; the IndexedDB store uses one `readwrite` transaction.
+Otherwise it deletes the record and resolves `true`. A call can also delete a
+record that cannot be read as a wallet, but the page does not offer this: for such
+a record it shows only the setup forms, without "Forget wallet on this device".
+The read and the delete must be one step that no other tab can come between; the
+IndexedDB store uses one `readwrite` transaction.
 
 A store without `get`, `create` or `forget` is refused with a `TypeError` when the
 wallet is mounted. In the two built-in stores every `create`, `put` and `get`
