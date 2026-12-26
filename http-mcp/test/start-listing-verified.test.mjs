@@ -44,7 +44,7 @@ function rethrowUnreachableSeller(error) {
   if (error instanceof OperationError && error.code === 'seller_agent_unavailable' &&
       error.message === 'no public seller agent endpoint is known for this Listing; nothing was prepared' &&
       error.cause === undefined && error.details === undefined) {
-    throw new Error('seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
+    throw new Error('seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.3', { cause: error });
   }
   throw error;
 }
@@ -318,7 +318,7 @@ test("the client's refusal to prepare a purchase from a seller with no public ad
   const code = 'seller_agent_unavailable', message = 'no public seller agent endpoint is known for this Listing; nothing was prepared';
   const refusal = new OperationError(code, message);
   assert.throws(() => rethrowUnreachableSeller(refusal), error => error.cause === refusal &&
-    error.message === 'seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2');
+    error.message === 'seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.3');
   for (const other of [
     new OperationError(code, 'the seller agent endpoint needs a declared seller transport to authenticate requests; nothing was prepared'),
     new OperationError(code, 'no seller agent endpoint is known for this seller; nothing was signed or paid'),
