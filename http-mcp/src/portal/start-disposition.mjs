@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
+import { sellerRefusalCode } from '../util/allowlisted-cause.mjs';
 
 const SAVED_STEPS = ['sessionBegin', 'sessionDelegation', 'delegationMessage', 'challenge', 'identity', 'buyerBundle', 'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures'];
 const text = (value) => typeof value === 'string' && value !== '';
@@ -37,6 +38,15 @@ export const contextUnknown = (p) => answered(p, p.contextAcceptance)?.answerCla
  */
 export const isSellerRefusal = (error) => error instanceof SellerRefusedError || (error instanceof OperationError && Number.isInteger(error.details?.status));
 
+/** A session end can be returned with its code alone. Match only a saved, non-local seller answer. */
+export function sessionError(error, read) {
+  if (!(error instanceof OperationError) || error.details !== undefined || !error.code) return error;
+  let end;
+  try { end = read()?.state?.protocol?.bootstrapEnd; } catch { return error; }
+  return end && !end.local && end.code === error.code && Number.isInteger(end.status)
+    ? new SellerRefusedError(end.code, 'the seller refused this request', end.status) : error;
+}
+
 /**
  * What a Start resumes with: null for an unsigned delegation draft, else the `resume` member of its answer. `delivery` is the
  * purchase's CREATE delivery `{ id, state }` or null. Throws SellerRefusedError with the seller's code and a fixed sentence for a
@@ -48,7 +58,7 @@ export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
   const { bootstrapEnd: end, sessionBegin: begin, sessionDelegation: delegation, identity, challenge, buyerBundle, contextAcceptance: context, planned, signatures } = p;
   if (end != null) {
     fits(text(end.code) && ['failed-bootstrap', 'vet-non-pass'].includes(end.kind));
-    return { kind: 'failed', code: end.code, freshPurchase: end.kind === 'failed-bootstrap' };
+    return { kind: 'failed', code: sellerRefusalCode(end) ?? 'seller_refused', freshPurchase: end.kind === 'failed-bootstrap' };
   }
   if (signatures && delivery?.state === 'claimed') return { kind: 'create-recovery', delivery };
   if (sessionGone) throw new OperationError('session_gone_reapprove', 'the seller session key of this purchase changed, so the earlier approval does not cover it; prepare the purchase again');

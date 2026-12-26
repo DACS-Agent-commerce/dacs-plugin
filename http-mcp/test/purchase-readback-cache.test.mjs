@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPurchaseReadbackCache } from '../src/util/purchase-readback-cache.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { contractView, runtimeNames } from './helpers/env-contract-view.mjs';
+import { SWITCHES, loadConfig } from '../src/config.mjs';
+import { switchView } from './helpers/env-contract-view.mjs';
 const receipt=()=>({receiptVersion:'1',substrate:'demos',finalityProfile:'TEST',logicalAddress:'dacs:agreement:test',nativeAddress:'TEST-address',contentHash:'a'.repeat(64),transactionRef:{kind:'demos',value:'b'.repeat(64)},writer:'TEST-writer',state:'included',observationDisposition:'established',observedAt:100,blockRef:{id:'c'.repeat(64),height:'1',timestamp:100},evidence:{kind:'TEST',value:'TEST-proof'}});
 const input=()=>({purchaseId:'purchase-a',receipt:receipt(),scope:{signedProjection:{hash:'b'.repeat(64)},writer:'TEST-writer',binding:'TEST-binding'}});
 const result=()=>({disposition:'present',native:{receipt:receipt(),txRef:{writeTxHash:'b'.repeat(64)}},artifact:{TEST:'verified'}});
@@ -14,9 +14,9 @@ test('config enables purchase reuse only with 1, default off',()=>{
   const env={DACS_PUBLIC_ORIGIN:'https://plugin.example',DACS_OAUTH_COOKIE_KEYS:'x'.repeat(32)};
   for(const value of [undefined,'0','on','true',''])assert.equal(loadConfig({...env,DACS_READBACK_CACHE:value}).readbackCache,false);
   assert.equal(loadConfig({...env,DACS_READBACK_CACHE:'1'}).readbackCache,true);
-  const contract=contractView();
-  assert.deepEqual(contract.variables.DACS_READBACK_CACHE,{kind:'flag',default:'0',deployValue:'0',operator:true});
-  assert.deepEqual(Object.keys(contract.variables).sort(),runtimeNames());
+  const view=switchView();
+  assert.deepEqual(view.DACS_READBACK_CACHE,{kind:'flag',default:'0',deployValue:'0',operator:true});
+  assert.deepEqual(Object.keys(view).sort(),SWITCHES.map(s=>s.env).sort());
 });
 test('positive inclusion reuses only the same purchase and exact scope; values are isolated copies',async()=>{
   const {cache}=harness();let reads=0;const read=async()=>{reads++;return result();};

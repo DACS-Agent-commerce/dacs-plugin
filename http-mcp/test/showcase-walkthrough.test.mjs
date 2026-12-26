@@ -5,10 +5,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { loadConfig, ConfigError } from '../src/config.mjs';
+import { SWITCHES, loadConfig, ConfigError } from '../src/config.mjs';
 import { showcaseChoices } from '../src/mcp/showcase-start.mjs';
 import { startHarness } from './helpers/harness.mjs';
-import { contractView, runtimeNames } from './helpers/env-contract-view.mjs';
+import { switchView } from './helpers/env-contract-view.mjs';
 
 const DIR = new URL('../public/showcase/', import.meta.url);
 const PAGES = ['index.html', 'walkthrough.html', 'beyond-fixed-price.html'];
@@ -37,15 +37,14 @@ function attributes(html) {
 }
 const ALLOWED_ATTRIBUTES = new Set(['lang', 'charset', 'name', 'content', 'rel', 'href', 'class', 'id', 'role', 'scope', 'tabindex', 'aria-label', 'aria-labelledby', 'aria-current', 'data-choice', 'data-example', 'data-row']);
 
-test('switch: default off, strict off/on, env contract and example', () => {
+test('switch: default off, strict off/on and switch file entry', () => {
   const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'TEST'.repeat(16) };
   assert.equal(loadConfig(base).showcaseWalkthrough, 'off');
   for (const value of ['off', 'on']) assert.equal(loadConfig({ ...base, DACS_SHOWCASE_WALKTHROUGH: value }).showcaseWalkthrough, value);
   for (const value of ['', 'ON', 'true', '1', 0, false]) assert.throws(() => loadConfig({ ...base, DACS_SHOWCASE_WALKTHROUGH: value }), ConfigError);
-  const contract = contractView();
-  assert.deepEqual(Object.keys(contract.variables).sort(), runtimeNames());
-  assert.deepEqual(contract.variables.DACS_SHOWCASE_WALKTHROUGH, { kind: 'enum', values: ['off', 'on'], default: 'off', deployValue: 'off', operator: true });
-  assert.match(readFileSync(new URL('../deploy/dacs-chatgpt.env.example', import.meta.url), 'utf8'), /^DACS_SHOWCASE_WALKTHROUGH=off$/m);
+  const view = switchView();
+  assert.deepEqual(Object.keys(view).sort(), SWITCHES.map((s) => s.env).sort());
+  assert.deepEqual(view.DACS_SHOWCASE_WALKTHROUGH, { kind: 'enum', values: ['off', 'on'], default: 'off', deployValue: 'off', operator: true });
 });
 
 test('pages are static, script-free, self-contained and labelled read-only', () => {

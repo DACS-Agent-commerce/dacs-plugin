@@ -5,12 +5,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 /** Connect a client to `server`. Both close with the test. Returns `call(name, args)`. */
-export async function connectTools(t, server) {
+export async function connectTools(t, server, options) {
   const [host, peer] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 'buyer-test', version: '1' });
   t.after(async () => { await client.close(); await server.close(); });
   await server.connect(host);
   await client.connect(peer);
-  return (name, args) => client.callTool({ name, arguments: args });
+  return (name, args) => client.callTool({ name, arguments: args }, undefined, options);
 }
 
 /** Require one value in both forms of a tool result. */

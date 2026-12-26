@@ -12,7 +12,9 @@ import { linkFields, linkOverHttp, linkSession } from './helpers/wallet-link.mjs
 import { portalHarness, tabStorage } from './helpers/portal-auto-harness.mjs';
 import { startTestIssuer } from './fixtures/test-issuer.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { linkProofCode, linkToken } from '../src/portal/routes.mjs';
+import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
+import { createPortalRouter, linkProofCode, linkToken } from '../src/portal/routes.mjs';
 
 const RATE = { DACS_RATE_LIMIT_PER_MINUTE: '100000' }, LINK = '/portal/api/link', COOKIE = 'dacs-wallet-link';
 const LINK_REFUSED = { status: 404, body: { error: 'not_found', message: 'wallet link is invalid or expired' } };
@@ -153,6 +155,38 @@ test('a wallet link opens only with its separate code, and only for its own acco
     const second = createEphemeralWallet();
     assert.equal((await linkOverHttp(h.origin, unopened, second)).status, 200);
     assert.equal(h.app.services.accounts.walletOwner(second.address), b.accountId);
+  });
+});
+
+test('an account that no longer exists is named by no sign-in and opens no link', async (t) => {
+  // One more route, which answers with what the app's own account lookup says.
+  const h = await startHarness({ env: RATE, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter, portal(options) {
+    const router = createPortalRouter(options);
+    router.post('/portal/api/test-account', async (req, res) => {
+      res.json(await options.requestAccount(req, res).then((account) => ({ account }), ({ code }) => ({ code })));
+    });
+    return router;
+  } } } });
+  t.after(() => h.close());
+  const { a, b: gone } = await twoTenants(h), { db } = h.app, browser = { cookie: gone.jar.header(h.origin + LINK) };
+  const signIns = [['its bearer', gone.bearer()], ['its browser', browser], ['both', { ...gone.bearer(), ...browser }]];
+  const named = async (headers) => (await post(h, '/portal/api/test-account', {}, headers)).body;
+  const link = await newLink(a), own = await newLink(gone), kept = { cookie: (await linkSession(h.origin, own)).jar.header(h.origin + LINK) };
+  for (const [label, headers] of signIns) assert.deepEqual(await named(headers), { account: gone.accountId }, label);
+  assert.deepEqual(await named({}), { account: null }, 'no sign-in');
+  for (const table of ['wallets WHERE account_id', 'accounts WHERE id']) assert.equal(db.prepare(`DELETE FROM ${table} = ?`).run(gone.accountId).changes, 1);
+
+  await t.test('its sign-in, also beside the link and the code of another account', async () => {
+    for (const [label, headers] of signIns) {
+      assert.deepEqual(await named(headers), { code: 'not_found' }, label);
+      await linkRefused(h, link, { proofCode: link.proofCode }, headers, label);
+    }
+    assert.equal((await onLink(h, 'view', link, { proofCode: link.proofCode })).status, 200, 'the other account\'s link without that sign-in');
+  });
+
+  await t.test('its own link, by the code and by the cookie', async () => {
+    await linkRefused(h, own, { proofCode: own.proofCode }, {}, 'the code');
+    await linkRefused(h, own, {}, kept, 'the cookie');
   });
 });
 

@@ -13,6 +13,7 @@ import Provider, { errors } from 'oidc-provider';
 import { generateKeyPair, exportJWK } from 'jose';
 import { createSqliteAdapter } from './oidc-adapter.mjs';
 import { RESOURCE_SCOPES } from './scopes.mjs';
+import { displayText } from '../util/display-text.mjs';
 
 const OIDC_SCOPES = ['openid', 'offline_access'];
 
@@ -65,6 +66,17 @@ function loopbackRedirectAllowed(uri) {
   return redirectAllowed(uri, [URL.parse(uri)?.origin]);
 }
 
+const HTML = new Map([['&', '&amp;'], ['<', '&lt;'], ['>', '&gt;'], ['"', '&quot;'], ["'", '&apos;']]);
+// The page after a sign-out. The library passes the client only when the person signed out of that app alone. Its name
+// comes from its open registration, so it is shown as bounded text.
+function signedOutPage(ctx) {
+  const { clientName, clientId } = ctx.oidc.client ?? {};
+  const label = displayText(clientName || clientId).replace(/[&<>"']/g, (c) => HTML.get(c));
+  const description = clientName ? 'calls itself:' : 'has the id';
+  ctx.type = 'html';
+  ctx.body = `<!doctype html><meta charset="utf-8"><title>Signed out</title><h1>Signed out</h1><p>Your sign-out was successful.</p>${label ? `<p>The app you signed out of ${description} ${label}</p>` : ''}`;
+}
+
 export async function createAuthorizationServer({ config, db, accounts, now = () => Date.now(), logger = null }) {
   const signingJwk = await loadOrCreateSigningKey(db, 'oauth-signing-jwk', 'ES256');
   const rsaJwk = await loadOrCreateSigningKey(db, 'oauth-signing-jwk-rs256', 'RS256');
@@ -93,6 +105,7 @@ export async function createAuthorizationServer({ config, db, accounts, now = ()
       devInteractions: { enabled: false },
       registration: { enabled: true },
       revocation: { enabled: true },
+      rpInitiatedLogout: { enabled: true, postLogoutSuccessSource: signedOutPage },
       // Access tokens are bound to the MCP resource, so OIDC userinfo always
       // answered 401; ChatGPT treated that as a failed connection. Nothing in the
       // app consumes userinfo, so it is not enabled or advertised.

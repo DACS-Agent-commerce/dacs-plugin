@@ -42,7 +42,7 @@ export async function createEnabledApp({ config, recorderNamespace, prepareSwitc
  */
 export function startupFailure(error) {
   if (error instanceof ConfigError) return `configuration error: ${error.message}`;
-  if (error?.code === 'purchase_state_schema_mismatch') return `startup error: ${error.message}`;
+  if (['purchase_state_schema_mismatch', 'unsupported_state_schema_version', 'state_database_permissions'].includes(error?.code)) return `startup error: ${error.message}`;
   const name = error instanceof TypeError ? error.message : error?.code;
   if (PREFLIGHT_REFUSALS.includes(name)) return `configuration error: ${name}`;
   if (STARTUP_REFUSALS.includes(error?.code)) return `startup error: ${error.code}`;

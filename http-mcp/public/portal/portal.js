@@ -453,6 +453,8 @@ async function api(path, body) {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
+    // The ledger is drawn as it is, so each of its texts becomes one plain line here.
+    if (data.showcaseProgress) data.showcaseProgress = JSON.parse(JSON.stringify(data.showcaseProgress), (_key, value) => (typeof value === 'string' ? sellerTextLine(value) : value));
     // Every purchase status read carries evidence; an unreadable body (read as {} above) is a failed read.
     if (purchaseRead && (typeof data?.status !== 'string' || !data.status)) throw new Error('The response carried no purchase status.');
     if (reportRead && !data.evidence) throw new Error('the response carried no purchase status');
@@ -1505,6 +1507,10 @@ async function identityFlow(id) {
   render(await api(`/portal/api/identity/${id}/view`, { token }));
 }
 
+function showLoadError(error) {
+  flow(el('p', { class: 'bad' }, sellerTextLine(error.message)));
+}
+
 // ---------------- boot ----------------
 (async () => {
   $('recheck').addEventListener('click', run(async () => {
@@ -1525,6 +1531,6 @@ async function identityFlow(id) {
     else if (path[1] === 'identity') await identityFlow(path[2]);
     else flow(el('p', {}, 'Unknown portal page.'));
   } catch (error) {
-    flow(el('p', { class: 'bad' }, error.message));
+    showLoadError(error);
   }
 })();

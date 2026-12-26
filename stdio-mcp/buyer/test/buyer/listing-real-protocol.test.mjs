@@ -130,9 +130,9 @@ const allowed = {
     names: [], preloads: ['preload']},
   'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
   // It gives the shipped entry an observed module for seven of its own imports and counts permit entries in the pinned client module.
-  'test/helpers/entry-observation/loader.mjs': {replaces: 'one line of the pinned client permit gate, to count entries, while observing seven imports of the shipped entry',
-    names: ['../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
-      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs', './state.mjs', './wallet/paid-approval.mjs',
+  'test/helpers/entry-observation/loader.mjs': {replaces: 'one line of the pinned client permit gate, to count entries, while observing the entry and step registration and holding the clock fixed during each wallet pass',
+    names: ['../../../src/runtime.mjs', '../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
+      './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-step.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs', './state.mjs', './step-wallet.mjs', './wallet/paid-approval.mjs',
       '@kynesyslabs/dacs-client', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js', 'module', 'paid-approval is not an ES module',
       "record.state = 'inFlight';"], preloads: []},
   'test/helpers/entry-observation/entry-child.mjs': {replaces: 'nothing itself: it starts the shipped entry with the activation hook, the client hold hook, the seller hooks and the observer',
