@@ -416,8 +416,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (walletAnchorClaimed !== true || claims.length !== 1 || !signed || !history.every(({seq}, i) => seq === i + 1)) return false;
     const {from, nonce, data: [, program]} = signed, address = fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId);
     // Two receipts of one order can differ in when and how each was read, but not in what they name.
-    const isNamedAlike = !walletAnchorReceipt || ['transactionRef', 'contentHash', 'logicalAddress', 'nativeAddress', 'nonce'].every(name => isDeepStrictEqual(walletAnchorReceipt[name], receipt[name]));
-    return isNamedAlike && receipt.observationDisposition === 'established' && from === operation.terms.buyer.wallet
+    const named = ({transactionRef, contentHash, logicalAddress, nativeAddress, nonce}) => [transactionRef, contentHash, logicalAddress, nativeAddress, nonce];
+    return isDeepStrictEqual(named(walletAnchorReceipt ?? receipt), named(receipt)) && receipt.observationDisposition === 'established' && from === operation.terms.buyer.wallet
       && /^[0-9a-f]{64}$/.test(claim.agreementHash) && Number.isSafeInteger(claim.nonce)
       && receipt.state === 'finalized' && [receipt, claim, program.metadata].every(({logicalAddress}) => logicalAddress === address)
       && [receipt.contentHash, program.metadata.contentHash, planned?.plan?.agreementHash].every(hash => hash === claim.agreementHash)
@@ -447,7 +447,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (!proven || (row && canonicalize(row) !== canonicalize(record)) || stopped?.() !== false) return false;
     if (hasEntry) {
       // The entry stays as it is, and Approval 1 is left to a later step of this purchase.
-      if (canonicalize(journal.liveView().entries[purchaseId]) !== canonicalize(record)) return false;
+      if (!Object.entries(journal.liveView().entries).some(([id, entry]) => id === purchaseId && canonicalize(entry) === canonicalize(record))) return false;
       await savedPurchases.savePurchase(purchaseId, record, {owner});
       return true;
     }
