@@ -201,7 +201,7 @@ test('shipped server code uses no Node API newer than the documented floor', () 
 test('this runtime imports node:sqlite with no experimental flag (observed only on this Node)', async (t) => {
   t.diagnostic(`runtime Node ${process.versions.node}; Node ${DOCUMENTED_FLOOR} itself is not installed here and is not executed`);
   const result = await new Promise((resolve) => {
-    execFile(process.execPath, ['--input-type=module', '-e', "const { DatabaseSync } = await import('node:sqlite'); new DatabaseSync(':memory:').close(); console.log('sqlite-ok')"],
+    execFile(process.execPath, [fileURLToPath(new URL('./helpers/package-sqlite.mjs', import.meta.url))],
       { env: { PATH: process.env.PATH ?? '' }, timeout: 20_000 }, (error, stdout) => resolve({ code: error ? (error.code ?? 1) : 0, stdout }));
   });
   assert.deepEqual(result, { code: 0, stdout: 'sqlite-ok\n' });
@@ -263,7 +263,8 @@ test('registry precondition classifier: network and TLS failures vs other npm er
 // The card-owned clean-install failure (P42aa) is npm's report of one E404 for the pinned SDK and nothing else.
 // Every nonblank line of npm's complete stderr must belong to that report; any other line is a different failure.
 const NPM_CODE = /^npm error code E404$/;
-const NPM_CAUSE = /^npm error 404\s+'@kynesyslabs\/dacs@0\.1\.0-alpha\.2' is not in this registry\.$/;
+const coreVersion = json('package.json').dependencies['@kynesyslabs/dacs'];
+const coreCause = line => /^npm error 404\s+'@kynesyslabs\/dacs@([^']+)' is not in this registry\.$/.exec(line)?.[1] === coreVersion;
 const NPM_REPORT_LINES = [
   /^npm error 404 Not Found - GET https:\/\/\S+\/@kynesyslabs%2fdacs - Not found$/,
   /^npm error 404$/,
@@ -274,8 +275,8 @@ const NPM_REPORT_LINES = [
 function onlyCardInstallCause(stderr) {
   const lines = stderr.split(/\r?\n/).filter((line) => line.trim() !== '');
   const count = (pattern) => lines.filter((line) => pattern.test(line)).length;
-  return count(NPM_CODE) === 1 && count(NPM_CAUSE) === 1 &&
-    lines.every((line) => NPM_CODE.test(line) || NPM_CAUSE.test(line) || NPM_REPORT_LINES.some((pattern) => pattern.test(line)));
+  return count(NPM_CODE) === 1 && lines.filter(coreCause).length === 1 &&
+    lines.every((line) => NPM_CODE.test(line) || coreCause(line) || NPM_REPORT_LINES.some((pattern) => pattern.test(line)));
 }
 
 test('the clean-install card message needs npm\'s whole output to be the one listed E404', () => {
@@ -291,7 +292,7 @@ test('the clean-install card message needs npm\'s whole output to be the one lis
     'npm error A complete log of this run can be found in: /home/tester/.npm/_logs/2026-11-16T00_00_00_000Z-debug-0.log',
   ].join('\n');
   assert.equal(onlyCardInstallCause(report), true);
-  for (const other of [`${pinned}.1`, `1${pinned}`]) assert.equal(onlyCardInstallCause(report.replace(pinned, other)), false, other);
+  for (const other of [pinned.replace('.', 'x'), `${pinned}.1`, `1${pinned}`]) assert.equal(onlyCardInstallCause(report.replace(pinned, other)), false, other);
   assert.equal(onlyCardInstallCause(`npm error unrelated failure: response was invalid\n${report}`), false);
   assert.equal(onlyCardInstallCause(`${report}\nunrelated failure: response was invalid`), false);
   assert.equal(onlyCardInstallCause(`npm error code EINTEGRITY\n${report}`), false);
@@ -430,7 +431,7 @@ test('source -> reproducible npm tarball -> clean install -> documented `npx dac
   const install = () => run(process.execPath, [npmCli('npm'), 'install', first.path, '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev'], { cwd: project, env }).catch((error) => {
     const stderr = error.cause?.message ?? error.message;
     t.diagnostic(stderr);
-    assert.ok(!onlyCardInstallCause(stderr), 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.2 is not in this registry');
+    assert.ok(!onlyCardInstallCause(stderr), `Clean install failed: @kynesyslabs/dacs@${coreVersion} is not in this registry.`);
     throw error;
   });
   const archiveDir = process.env.DACS_SDK_ARCHIVE_DIR;

@@ -117,19 +117,10 @@ test('every SDK name the plugin imports from the client root, its node-wallet an
     mkdirSync(project);
     for (const file of ['package.json', 'package-lock.json']) cpSync(join(PACKAGE_ROOT, file), join(project, file));
     await installOffline(seed, ['ci', '--omit=dev'], { cwd: project });
-    const probe = `
-      const client = await import('@kynesyslabs/dacs-client');
-      const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
-      const journal = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
-      const core = await import('@kynesyslabs/dacs');
-      const { createRequire } = await import('node:module');
-      const absent = (entry, names) => names.filter((name) => entry[name] === undefined);
-      const missing = [...absent(client, ${JSON.stringify(CLIENT_NAMES)}), ...absent(nodeWallet, ${JSON.stringify(NODE_WALLET_NAMES)}),
-        ...absent(journal, ${JSON.stringify(JOURNAL_NAMES)}), ...absent(core, ${JSON.stringify(CORE_NAMES)})];
-      let sqlite = 'absent';
-      try { createRequire(process.cwd() + '/probe.cjs').resolve('better-sqlite3'); sqlite = 'resolves'; } catch { /* not installed */ }
-      console.log(JSON.stringify({ missing, sqlite }));`;
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: project, encoding: 'utf8' });
+    const probe = join(project, 'candidate-exports.mjs');
+    cpSync(new URL('./helpers/candidate-exports.mjs', import.meta.url), probe);
+    const names = [CLIENT_NAMES, NODE_WALLET_NAMES, JOURNAL_NAMES, CORE_NAMES];
+    const run = spawnSync(process.execPath, [probe, JSON.stringify(names)], { cwd: project, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(run.stdout), { missing: [], sqlite: 'absent' });
   } finally {
