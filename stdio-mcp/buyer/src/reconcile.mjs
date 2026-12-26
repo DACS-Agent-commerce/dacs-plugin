@@ -405,7 +405,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
 
   /** Whether the client's receipt, its one claim, the slot of this journal and the wallet's signed bytes all name the same order. */
   function isSameOrder(operation, receipt, slot, history, rows) {
-    const {planned, walletAnchorClaimed} = operation.state.protocol, claims = history.filter(({type}) => type === 'protocol_wallet_anchor_claimed'), claim = claims[0]?.data;
+    const {planned, walletAnchorClaimed, walletAnchorReceipt} = operation.state.protocol, claims = history.filter(({type}) => type === 'protocol_wallet_anchor_claimed'), claim = claims[0]?.data;
     // The wallet files the same signed bytes once for each pass. The hash in the receipt names their whole content.
     const signed = rows.filter(({kind, state}) => kind === 'create' && state === 'signed').map(({bytes, artifactHash}) => {
       try {
@@ -414,8 +414,12 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
       } catch { return null; }
     }).find(Boolean);
     if (walletAnchorClaimed !== true || claims.length !== 1 || !signed || !history.every(({seq}, i) => seq === i + 1)) return false;
-    const {nonce, data: [, program]} = signed, address = fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId);
-    return receipt.state === 'finalized' && [receipt, claim, program.metadata].every(({logicalAddress}) => logicalAddress === address)
+    const {from, nonce, data: [, program]} = signed, address = fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId);
+    // Two receipts of one order can differ in when and how each was read, but not in what they name.
+    const isNamedAlike = !walletAnchorReceipt || ['transactionRef', 'contentHash', 'logicalAddress', 'nativeAddress', 'nonce'].every(name => isDeepStrictEqual(walletAnchorReceipt[name], receipt[name]));
+    return isNamedAlike && receipt.observationDisposition === 'established' && from === operation.terms.buyer.wallet
+      && /^[0-9a-f]{64}$/.test(claim.agreementHash) && Number.isSafeInteger(claim.nonce)
+      && receipt.state === 'finalized' && [receipt, claim, program.metadata].every(({logicalAddress}) => logicalAddress === address)
       && [receipt.contentHash, program.metadata.contentHash, planned?.plan?.agreementHash].every(hash => hash === claim.agreementHash)
       && receipt.nativeAddress === claim.nativeAddress && receipt.nativeAddress === program.storageAddress
       && receipt.nonce === String(claim.nonce) && nonce === claim.nonce && sha256Hex(canonicalize(program)) === slot.materialHashes?.createPreimage;
