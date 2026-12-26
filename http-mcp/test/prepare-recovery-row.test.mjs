@@ -247,10 +247,11 @@ test('the text of an earlier version hides neither that a wallet may have the re
     page.destroy();
     return { next, evidence, shown };
   }
-  const first = await read(unknown), both = `${EARLIER_VERSION_TEXT} ${outcomeUnknownText(unknown.id)}`;
+  // The page omits the end-with-No clause when outcomeUnknown is true (routes.mjs passes held: held || outcomeUnknown).
+  const first = await read(unknown), pageBoth = `${earlierVersionText({ held: true })} ${outcomeUnknownText(unknown.id)}`;
   assert.ok(first.next.startsWith(`${EARLIER_VERSION_TEXT} ${outcomeUnknownText(unknown.id, true, { request: 'unreadable', chat: true })}`), first.next);
-  assert.equal(first.evidence.next, both);
-  assert.ok(first.shown.includes(both), first.shown);
+  assert.equal(first.evidence.next, pageBoth);
+  assert.ok(first.shown.includes(pageBoth), first.shown);
   const second = await read(paid);
   assert.ok(second.next.startsWith(deliveryOpenText(paid.id, { place: 'on the purchase page' })), second.next);
   assert.equal(second.evidence.protocol.next, deliveryOpenText(paid.id));
