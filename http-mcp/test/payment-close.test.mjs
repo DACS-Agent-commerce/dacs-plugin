@@ -1,7 +1,7 @@
 // A payment that stopped before signing: what closes it, what keeps it held, and what the store refuses whoever asks.
 import './helpers/lift-purchase-hold.mjs';
 import { holdNext, transport } from './helpers/signed-transport-calls.mjs';
-import test, { beforeEach } from 'node:test';
+import test, { after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +10,7 @@ import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
 const { openDatabase, transaction } = await import('../src/store/database.mjs');
-const { createPaymentClose } = await import('../src/wallet/signed-relay-admission.mjs');
+const { createPaymentClose, createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { admissionOver, closeInput, closeParts, copies, endCancelled, MINUTE, OTHER_ID, otherBuyer, ownEntry, payGrant, recordOf, relayPayment, stoppedPayment } = await import('./helpers/payment-close-world.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { broadcast, fee, paymentContent } = await import('./helpers/signed-relay-world.mjs');
@@ -21,6 +21,17 @@ const HASH = 'e5'.repeat(32), OTHER_HASH = 'f6'.repeat(32), denied = { status: 4
 const held = { name: 'OperationError', code: 'payment_close_refused', message: 'This payment is still unresolved. The wallet remains held.' };
 const unresolved = error => error instanceof OperationError && error.code === 'unresolved_payment';
 const lane = id => ({ operationId: id, kind: 'pay' });
+// Each loopback request has its own connection across synchronous database and journal writes.
+const send = globalThis.fetch;
+const localFetch = mock.method(globalThis, 'fetch', (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.hostname !== '127.0.0.1') return send(input, init);
+  const headers = new Headers(init?.headers ?? input.headers);
+  headers.set('connection', 'close');
+  return send(input, { ...init, headers });
+});
+after(() => localFetch.mock.restore());
+
 beforeEach(() => { transport.calls.length = 0; transport.gate = null; });
 
 // The action refuses with `cause` in its log, answers the client nothing else and leaves every row as it was.
@@ -266,6 +277,7 @@ test('W6 ever leased', async t => {
   refuses(parts(), input, 'grant_leased', 'a recorded lease');
   s.clock.at += 13 * MINUTE;
   parts().run('DELETE FROM signed_relay_auth');
+  assert.equal(createSignedLaneReader({ db: s.w.db, now: s.clock.now })({ operationId: id, kind: 'pay' }), 'signed');
   refuses(parts(), input, 'grant_leased', 'the lease outlives its admissions');
   assert.throws(() => parts().run('UPDATE signed_relay_grants SET lease_hash=NULL WHERE operation_id=?', id), /signed payment holder is fixed|FOREIGN KEY/);
   assert.throws(() => parts().run("UPDATE signed_relay_grants SET expires_at=0 WHERE kind='pay'"), /signed payment holder cannot close/);
