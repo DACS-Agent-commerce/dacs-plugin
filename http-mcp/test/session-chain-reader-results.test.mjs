@@ -40,6 +40,6 @@ test('a session reader preserves the transfer source status, disposition and rea
     assert.strictEqual(await chain.observeTransfer(hash), observation);
   }
   observation = Object.freeze({ status: 'included' });
-  assert.deepEqual(await chain.observeTransfer(hash), { ...observation, reason: 'This read reports no comparison with a signed copy.' });
+  assert.deepEqual(await chain.observeTransfer(hash), { ...observation, reason: 'No signed copy was compared.' });
   assert.deepEqual(world.captured.walletRequests, []);
 });

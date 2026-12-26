@@ -31,6 +31,11 @@ const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of t
   relay_busy: "This server's connection to the network was in use. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT.",
   journal_capacity: 'This server has no room to record this step. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT.',
   signed_relay_payment_window_ended: 'The time for this payment is over. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.' };
+const AGREEMENT_BIND_MESSAGES = {
+  relay_busy: "This server's connection to the network was in use. Nothing was signed or paid in this step. Check the purchase page again.",
+  journal_capacity: 'This server has no room to record this step. Nothing was signed or paid in this step. Check the purchase page again.',
+  signed_relay_payment_window_ended: 'The time for this Agreement request is over. Nothing was signed or paid in this step. Check the purchase page again.',
+};
 const NOT_STARTED = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
 // A lane whose signing started and whose signed bytes were not saved: never sent, and never signed again.
 const USED_UP = {
@@ -41,6 +46,7 @@ function refusalMessage(code, kinds, lane) {
   if (code === 'agreement_too_large') return MESSAGES.agreement_too_large;
   if (kinds.includes('signing-started') && !kinds.includes('signed')) return USED_UP[/^\["create"/.test(lane) ? 'create' : 'pay'];
   if (code === 'eb_persist_failed' && kinds.length === 0) return NOT_STARTED;
+  if (BIND_REFUSAL.has(code) && /^\["create"/.test(lane)) return AGREEMENT_BIND_MESSAGES[code];
   return MESSAGES[code] ?? 'The wallet refused this request. Nothing was sent.';
 }
 /** Whether a value is an object and not an array or null. */
