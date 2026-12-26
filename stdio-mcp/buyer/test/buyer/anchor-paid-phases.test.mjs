@@ -27,7 +27,7 @@ test('a stop, an expiry, a closed approval or a lost reservation at sign, confir
       let signs = 0;
       return world.on('guard.finalCheck', (run, { phase: now }) => {
         run();
-        if (now === EARLIER[phase] && (now !== 'sign' || ++signs === 2)) closing = cause(world).then(() => { isClosed = true; });
+        if (now === EARLIER[phase] && (now !== 'sign' || ++signs === 3)) closing = cause(world).then(() => { isClosed = true; });
         if (now === phase) assert.ok(isClosed, 'the approval was closed before this check');
         return now === phase ? run() : undefined;
       });

@@ -2240,7 +2240,7 @@ row('a failed file sync or an uncertain commit of a paid write, of its fresh pre
 });
 
 row('each paid write counts one real transaction signature and one send, and its node logins are counted apart', async t => {
-  await everyPaid(t, async ({w, owner, input}) => {
+  await everyPaid(t, async ({w, owner, kind, input}) => {
     const run = await w.runPaid(owner, input), {artifactSignatures, transactionSignatures, rpcSignatures, dispatches} = w.effects();
     const {trace} = w, begun = trace.length;
     await sendsOnce(w, run);
@@ -2248,7 +2248,7 @@ row('each paid write counts one real transaction signature and one send, and its
     assert.deepEqual([after.artifactSignatures, after.transactionSignatures, after.dispatches], [artifactSignatures, transactionSignatures + 1, dispatches + 1]);
     assert.ok(after.rpcSignatures - rpcSignatures >= w.logins.length);
     assert.deepEqual(w.logins.map(({body}) => JSON.parse(body).params[0].extra), ['confirmTx', 'broadcastTx']);
-    assert.deepEqual(trace.slice(begun), PHASES);
+    assert.deepEqual(trace.slice(begun), kind === 'anchor-create' ? ['sign', ...PHASES] : PHASES);
     const answer = await w.send(run.shown.originalRequest, run.permit, run.shown.material.feeCeilingOs);
     assert.equal(answer.error.code, 'paid_approval_used');
     assert.deepEqual(w.effects(), after);
@@ -2499,7 +2499,7 @@ row("finalCheck in a fresh Start step checks the step's approval at every phase 
 });
 
 row('Fee changes across new blocks ask the buyer again and send once', async t => {
-  for (const rounds of [1, 2]) await everyPaid(t, async ({w, owner, input}) => {
+  for (const rounds of [1, 2]) await everyPaid(t, async ({w, owner, kind, input}) => {
     w.trace.length = 0;
     let {view, shown} = await w.runPaid(owner, input, 'record');
     for (let round = 1; round <= rounds; round++) {
@@ -2517,7 +2517,8 @@ row('Fee changes across new blocks ask the buyer again and send once', async t =
     await sendsOnce(w, {shown, permit});
     assert.deepEqual([w.decisions, w.permits], [rounds + 1, 1]);
     const again = ['preview', 'decision', 'bind', 'fence', 'refresh'];
-    assert.deepEqual(w.trace, ['preview', 'decision', 'bind', 'fence', 'record', ...Array(rounds).fill(again).flat(), 'permit', 'bind', 'fence', 'claim', ...PHASES]);
+    const phases = kind === 'anchor-create' ? ['sign', ...PHASES] : PHASES;
+    assert.deepEqual(w.trace, ['preview', 'decision', 'bind', 'fence', 'record', ...Array(rounds).fill(again).flat(), 'permit', 'bind', 'fence', 'claim', ...phases]);
   });
   await everyPaid(t, async ({w, owner, input}) => {
     const {shown} = await w.runPaid(owner, input, 'record');
@@ -2823,6 +2824,22 @@ row('a new block keeps the account nonce, fee and expiry checks before a permit'
     w.node({height: 2, ...change});
     if (!change) w.now += 16 * MINUTE;
     await refuses(w, change ? 'paid_approval_stale' : 'paid_approval_expired', () => w.permit(view));
+  });
+});
+
+row('a stop at the second CREATE check takes effect before the signature', async t => {
+  const w = await createWorld(t);
+  await paidStep(w, 'anchor-create', async ({owner, input}) => {
+    const run = await w.runPaid(owner, input), before = w.effects(), {finalCheck} = w.guard;
+    let checks = 0;
+    w.guard = {...w.guard, finalCheck(scope) {
+      if (scope.phase === 'sign' && ++checks === 2) w.stop();
+      return finalCheck(scope);
+    }};
+    await failedSend(w, run, 'writes_stopped', [0, 0]);
+    assert.deepEqual([checks, w.refusal?.code, w.effects().spent], [2, 'writes_stopped', before.spent]);
+    assert.equal((await w.guard.retained(input)).writeState, 'claimed');
+    await failedSend(w, run, 'paid_approval_used', [0, 0]);
   });
 });
 
