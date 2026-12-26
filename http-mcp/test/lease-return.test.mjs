@@ -229,6 +229,12 @@ test('a plain connection cannot set the times in another order, twice, back, or 
     assert.deepEqual(grantOf(db), before);
     raw.exec('UPDATE signed_relay_grants SET given_back_at=5,expires_at=5');
   });
+  await t.test('a time before the signing', t => {
+    const { db, plain } = saved(t, { ...LEASED, signed_at: 6 }), raw = plain();
+    assert.throws(() => raw.exec('UPDATE signed_relay_grants SET given_back_at=5,expires_at=5'), refusal('lease_return_refused'));
+    raw.exec('UPDATE signed_relay_grants SET given_back_at=6,expires_at=5');
+    assert.deepEqual(timesOf(db), [6, null]);
+  });
   await t.test('after giving back', t => {
     const { db, plain } = saved(t), raw = plain();
     returnsOver(db, standIn(), () => past).giveBack(ASK);
@@ -308,7 +314,9 @@ test('the cancellation of a payment with a returned lease compares its whole rec
     ['a saved signed copy', "UPDATE operation_events SET type='payment_signed_copy_saved' WHERE seq=1"], ['a named transaction', `UPDATE write_coordinates SET reported_tx_hash='${HASH}'`],
     ['a missing event number', 'UPDATE operation_events SET seq=9 WHERE seq=3'], ['no signature admission', "DELETE FROM signed_relay_auth WHERE phase='signature'"],
     ['no admission soon after the signing', 'DELETE FROM signed_relay_auth', Date.now()], ['times that say it was given back before the signing', 'UPDATE signed_relay_grants SET given_back_at=0'],
-    ['times that say it ended before it was given back', 'UPDATE signed_relay_grants SET lease_ended_at=given_back_at-1'], ['a remaining capability',`INSERT INTO relay_capabilities VALUES ('${KEY}','acct-relay','${ID}','${WALLET}','bind',${at},${at})`]]) {
+    ['times that say it ended before it was given back', 'UPDATE signed_relay_grants SET lease_ended_at=given_back_at-1'],
+    ['times that are text', "UPDATE signed_relay_grants SET given_back_at='x',lease_ended_at='y'"], ['times with a fraction', 'UPDATE signed_relay_grants SET given_back_at=given_back_at+0.5,lease_ended_at=lease_ended_at+0.5'],
+    ['times of which the end is text', "UPDATE signed_relay_grants SET lease_ended_at='y'"], ['a remaining capability',`INSERT INTO relay_capabilities VALUES ('${KEY}','acct-relay','${ID}','${WALLET}','bind',${at},${at})`]]) {
     await t.test(name, () => undone(raw, () => {
       closeGrant(raw);
       if (name === 'a remaining capability') raw.exec('DROP TRIGGER closed_payment_capability_insert');

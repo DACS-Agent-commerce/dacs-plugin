@@ -272,7 +272,7 @@ const PLUGIN_SCHEMA = [
   `CREATE TRIGGER IF NOT EXISTS given_back_grant_order BEFORE UPDATE ON signed_relay_grants
      WHEN COALESCE(OLD.given_back_at, OLD.lease_ended_at, NEW.given_back_at, NEW.lease_ended_at) IS NOT NULL AND (${differs(GRANT_FIELDS)} OR NOT COALESCE(
        (OLD.given_back_at IS NULL AND OLD.lease_ended_at IS NULL AND NEW.lease_ended_at IS NULL
-         AND typeof(NEW.given_back_at) = 'integer' AND NEW.expires_at BETWEEN 1 AND min(OLD.expires_at, NEW.given_back_at)
+         AND typeof(NEW.given_back_at) = 'integer' AND NEW.given_back_at >= COALESCE(OLD.signed_at, 1) AND NEW.expires_at BETWEEN 1 AND min(OLD.expires_at, NEW.given_back_at)
          AND OLD.confirmed_hash IS NULL AND OLD.confirmed_canonical_hash IS NULL
          AND NOT EXISTS (SELECT 1 FROM signed_relay_auth WHERE capability_hash = OLD.capability_hash AND phase NOT IN ('bind','signature')))
        OR (OLD.lease_ended_at IS NULL AND NEW.given_back_at = OLD.given_back_at AND NEW.expires_at = OLD.expires_at
@@ -354,7 +354,7 @@ const FAILED_PAYMENT = `(${validHash('g.lease_hash')} AND ${validHash('g.confirm
       AND (SELECT count(*) ${auth} AND a.phase='broadcastTx') <= 1)))`;
 // The admissions of a leased grant are removed together after a while, so a returned lease has its signature or none of them. The
 // client's answer and the order of the two times prove the return. The present time says nothing about it.
-const RETURNED_ADMISSIONS = `(${LEASE_RETURNED} AND ${validHash('g.lease_hash')} AND g.signed_at <= g.given_back_at
+const RETURNED_ADMISSIONS = `(${LEASE_RETURNED} AND typeof(g.given_back_at)='integer' AND typeof(g.lease_ended_at)='integer' AND ${validHash('g.lease_hash')} AND g.signed_at <= g.given_back_at
   AND NOT EXISTS (SELECT 1 ${auth} AND a.phase NOT IN ('bind','signature'))
   AND (EXISTS (SELECT 1 ${auth} AND a.phase='signature') OR (g.signed_at < ${NOW_MS} - ${AUTH_RETENTION_MS} AND NOT EXISTS (SELECT 1 ${auth}))))`;
 const ADMISSIONS_PROVEN = `(g.issuer='handoff' AND ${validHash('g.capability_hash')} AND (
@@ -479,10 +479,11 @@ const PURCHASES = `SELECT o.id, o.status, o.terms, o.state,
   FROM operations o WHERE o.kind = 'purchase'`;
 
 // Whether a fetched request can never be included any more: its last mark names the whole proof, which portal/agreement-create-delivery.mjs
-// asks for too. The caller has checked the request and its events.
+// asks for too. The caller has checked the request and its events. A request that names no transaction has no such proof.
 function isSpent(db, { delivery_id: id, request_bytes: bytes }) {
   const mark = JSON.parse(db.prepare("SELECT body FROM agreement_create_events WHERE delivery_id = ? AND kind = 'retirement' ORDER BY seq DESC LIMIT 1").get(id)?.body ?? 'null');
-  return mark?.state === 'retired' && spentProofMatches(mark.proofs, JSON.parse(Buffer.from(bytes).toString('utf8')).transaction.content);
+  const content = JSON.parse(Buffer.from(bytes).toString('utf8'))?.transaction?.content;
+  return mark?.state === 'retired' && isRecord(content) && spentProofMatches(mark.proofs, content);
 }
 
 // A claim that was saved without its request, and a record that the service's own reader does not accept, are in doubt.

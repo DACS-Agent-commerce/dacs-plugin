@@ -98,7 +98,7 @@ test('the relay record of a lane reads both times, and a payment closes with its
 
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='signed_relay_grants'").all()) db.exec(`DROP TRIGGER ${name}`);
   for (const set of ['given_back_at=NULL', 'lease_ended_at=given_back_at-1', 'given_back_at=0', 'given_back_at=-1,lease_ended_at=0', "given_back_at='x'", "lease_ended_at='x'", 'lease_hash=NULL',
-    `confirmed_hash='${HASH}'`, `confirmed_canonical_hash='${HASH}'`]) {
+    'given_back_at=signed_at-1', 'signed_at=6,given_back_at=5,lease_ended_at=6', `confirmed_hash='${HASH}'`, `confirmed_canonical_hash='${HASH}'`]) {
     db.exec('SAVEPOINT original; UPDATE signed_relay_grants SET ' + set);
     assert.deepEqual([read(), read(true)], ['grant_differs', 'grant_differs'], set);
     db.exec('ROLLBACK TO original; RELEASE original');

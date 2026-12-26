@@ -110,16 +110,16 @@ const REQUEST = { kind: DEVNET_AGREEMENT_KIND, jobId: 'job', network: 'testnet',
 const PROOFS = { nonce: { planned: 7, transaction: { hash: 'b1'.repeat(32), blockNumber: 11 } }, absence: { storageAddress: 'address', blockNumber: 12 } };
 const retired = (proofs = PROOFS) => ['retirement', { state: 'retired', hash: null, proofs }], pending = ['retirement', { state: 'pending', hash: null }];
 
-/** Writes a cancelled purchase whose request a wallet fetched, its delivery events, and then `change`. Version 4 and this one take the same rows. */
-function writeFetched(db, events = [], change = '') {
-  const id = 'cancelled', at = '2026-11-21T12:00:00.000Z', hash = agreementRequestHash(REQUEST);
+/** Writes a cancelled purchase whose `request` a wallet fetched, its delivery events, and then `change`. Version 4 and this one take the same rows. */
+function writeFetched(db, events = [], change = '', request = REQUEST) {
+  const id = 'cancelled', at = '2026-11-21T12:00:00.000Z', hash = agreementRequestHash(request);
   db.prepare("UPDATE operations SET status='cancelled',job_id='job',terms=json_set(terms,'$.network','testnet'),state=? WHERE id=?").run(JSON.stringify({ protocol: { walletAnchorClaimed: true } }), id);
   db.prepare('DELETE FROM operation_events WHERE operation_id=?').run(id);
   for (const [index, [type, data]] of [['created', {}], ['protocol_wallet_anchor_intent', {}], ['protocol_wallet_anchor_claimed', { requestHash: hash }]].entries()) {
     db.prepare('INSERT INTO operation_events (operation_id,seq,at,type,data) VALUES (?,?,?,?,?)').run(id, index + 1, at, type, JSON.stringify(data));
   }
   db.prepare(`INSERT INTO agreement_create_deliveries (delivery_id,operation_id,account_id,wallet,terms_hash,kind,request_bytes,request_hash,fee_ceiling_os,state,start_record_id,claim_expires_at,journal_capability_hash,created_at,claimed_at)
-    VALUES ('delivery',?,'acct-relay',?,'terms',?,?,?,'1','claimed','start','5',?,?,?)`).run(id, BUYER, REQUEST.kind, Buffer.from(canonicalize(REQUEST)), hash, 'c'.repeat(64), at, at);
+    VALUES ('delivery',?,'acct-relay',?,'terms',?,?,?,'1','claimed','start','5',?,?,?)`).run(id, BUYER, request.kind, Buffer.from(canonicalize(request)), hash, 'c'.repeat(64), at, at);
   db.prepare(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at) VALUES (?,?,'acct-relay',?,'create',?,'claim',5)`).run('d'.repeat(64), id, BUYER, hash);
   events.forEach(([kind, body], index) => db.prepare("INSERT INTO agreement_create_events VALUES ('delivery',?,?,?,?)").run(index + 1, kind, JSON.stringify(body), at));
   db.exec(change);
@@ -160,6 +160,8 @@ test('a request counts as open for as long as the service holds its wallet', asy
     ['a missing event number', false, [retired()], 'UPDATE agreement_create_events SET seq=2'],
     ['an event that cannot be read', false, [retired(), pending], "UPDATE agreement_create_events SET body='{' WHERE seq=2"],
     ['a request that is not the hashed one', false, [retired()], "UPDATE agreement_create_deliveries SET request_bytes=x'7b7d'"],
+    ['a request without its transaction', false, [retired()], '', { ...REQUEST, transaction: {} }],
+    ['a request that names no transaction', false, [retired()], '', { ...REQUEST, transaction: undefined }],
     ['no relay grant', true, [retired()], 'DELETE FROM signed_relay_grants'],
     ['no relay grant and a pending mark', false, [pending], 'DELETE FROM signed_relay_grants'],
     ['no relay grant and a mark without proofs', false, [retired(null)], 'DELETE FROM signed_relay_grants'],

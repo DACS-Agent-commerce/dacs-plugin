@@ -66,7 +66,7 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
     return;
   }
   need(grant.lane_stage === 'signed' && grant.first_signed_phase === 'bind'
-    && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at, 'grant_differs');
+    && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at && (givenBack === null || givenBack >= grant.signed_at), 'grant_differs');
   if (close) need((!leased || returned) && !confirmed && grant.confirmed_canonical_hash === null, 'grant_leased');
   const aged = grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS;
   // A retained lease still proves signing activity after the admissions expire. Only the one admitted broadcast outlives them.
