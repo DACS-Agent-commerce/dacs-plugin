@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MAX_RECORD_CHARS } from '../public/portal/approved-payment.mjs';
 import { createPaymentNotes } from '../public/portal/payment-notes.mjs';
 
 const key = 'dacs:payment:TEST';
 const check = key + ':check';
 const unknown = /cannot tell yet whether the payment was sent/;
-const blocked = /This browser blocks the storage or the tab check that this page needs\. Allow it, then try again\./;
+const blocked = /This browser blocks or lacks the storage or the tab check that this page needs\. Allow it, then try again\./;
 const locks = { request: (name, options, work) => work({ name }) };
-const MAX_APPROVAL_CHARS = 8192;
 const NOT_REQUESTED = /payment was not requested in this attempt/;
 
 test('a failed storage trial uses the current payment note and retains its refusal code', async () => {
@@ -145,7 +145,7 @@ test('blocked storage or lock manager names its cause and avoids repeated refusa
 test('the storage trial for approval reserves space for the note and maximum approval record', async () => {
   const noteSize = JSON.stringify({ nonce: Number.MAX_SAFE_INTEGER, txHash: null }).length;
   const approvedKey = 'dacs:approved:TEST';
-  const bothTotal = noteSize + key.length + MAX_APPROVAL_CHARS + approvedKey.length;
+  const bothTotal = noteSize + key.length + MAX_RECORD_CHARS + approvedKey.length;
   for (const room of [noteSize + check.length, bothTotal - 1, bothTotal]) {
     const saved = new Map();
     const total = () => [...saved].reduce((sum, [k, v]) => sum + k.length + v.length, 0);
@@ -165,13 +165,13 @@ test('the storage trial for approval reserves space for the note and maximum app
       await assert.rejects(notes.requireNotes('TEST', 'awaiting_approval', () => { ran++; }), {
         code: 'payment_not_recorded',
         notAsked: true,
-        message: /This attempt sent nothing/,
+        message: /This attempt sent nothing\. The browser's storage may be full; free some space before you try again\. The purchase stays held\./,
       });
       assert.equal(ran, 0);
     } else {
       await notes.requireNotes('TEST', 'awaiting_approval', () => {
         ran++;
-        storage.setItem(approvedKey, 'x'.repeat(MAX_APPROVAL_CHARS));
+        storage.setItem(approvedKey, 'x'.repeat(MAX_RECORD_CHARS));
         storage.setItem(key, JSON.stringify({ nonce: Number.MAX_SAFE_INTEGER, txHash: null }));
       });
       assert.equal(ran, 1);

@@ -1,18 +1,18 @@
 // Payments that may have been sent, remembered by this browser across tabs and reloads as `{ nonce, txHash }`.
 // A note only withholds the payment actions. Whether anything was sent is read from the wallet's own record.
+import { MAX_RECORD_CHARS } from './approved-payment.mjs';
+
 const GUIDANCE = 'The purchase stays held. Check the purchase status in ChatGPT. Do not buy it again.';
-const NOT_RECORDED = `This browser could not record the payment, so the wallet was not asked. This attempt sent nothing. ${GUIDANCE}`;
+const NOT_RECORDED = `This browser could not record the payment, so the wallet was not asked. This attempt sent nothing. The browser's storage may be full; free some space before you try again. ${GUIDANCE}`;
 const NOT_REQUESTED = `The approval was signed. The payment was not requested in this attempt. ${GUIDANCE}`;
 const AFTER_APPROVAL = `This browser could not record the payment. ${NOT_REQUESTED}`;
 // The handoff supplies the nonce. Allow for every digit of a safe integer before requesting it.
 const TRIAL_NOTE = JSON.stringify({ nonce: Number.MAX_SAFE_INTEGER, txHash: null });
-// Matches MAX_RECORD_CHARS in approved-payment.mjs.
-const MAX_APPROVAL_CHARS = 8192;
 const CHECK_WAIT_MS = 250;
 const CHECK_RETRY_MS = 25;
 const BUSY = Symbol();
 const UNCERTAIN = 'This browser cannot tell yet whether the payment was sent.';
-const BLOCKED = 'This browser blocks the storage or the tab check that this page needs. Allow it, then try again.';
+const BLOCKED = 'This browser blocks or lacks the storage or the tab check that this page needs. Allow it, then try again.';
 const UNKNOWN = `${UNCERTAIN} ${GUIDANCE}`;
 const ALREADY_ASKED = `A payment for this purchase may already have been sent, or another tab is asking a wallet for it. ${UNKNOWN}`;
 const keyOf = (id) => `dacs:payment:${id}`;
@@ -100,7 +100,7 @@ export function createPaymentNotes(storage, locks) {
     const key = `${keyOf(id)}:check`;
     // Reserve room for both the max approval record and the payment note, including key sizes.
     const trial = status === 'awaiting_approval'
-      ? `${TRIAL_NOTE}${'0'.repeat(MAX_APPROVAL_CHARS + 'dacs:approved:'.length + id.length - ':check'.length)}`
+      ? `${TRIAL_NOTE}${'0'.repeat(MAX_RECORD_CHARS + 'dacs:approved:'.length + id.length - ':check'.length)}`
       : TRIAL_NOTE;
     const deadline = performance.now() + CHECK_WAIT_MS;
     do {

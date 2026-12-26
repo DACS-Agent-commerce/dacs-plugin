@@ -162,6 +162,7 @@ test('default page: a continued check answered with a running pause shows it as 
   assert.deepEqual(resumes, [[true, 'TEST-pause']]);
   assert.match(h.text(), /Checking this payment is in progress/);
   assert.doesNotMatch(h.text() + h.log(), /Checking this payment was paused|The check reached its time limit\./);
+  assert.match(h.log(), /The server keeps checking\. Use “Re-check DACS steps” to look again\./);
   assert.deepEqual(h.buttons(), ['Re-check DACS steps']);
   assert.deepEqual([h.wallet, handoffs(h)], [[], 0]);
 });

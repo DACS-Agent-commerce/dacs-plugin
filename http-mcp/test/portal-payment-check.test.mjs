@@ -12,7 +12,7 @@ const SEND = 'Send payment from wallet';
 const UNKNOWN = { success: false, data: null, error: { code: 'outcome_unknown', message: 'TEST unknown' } };
 const GUIDANCE = /The purchase stays held\. Check the purchase status in ChatGPT\. Do not buy it again\./;
 const UNKNOWN_PAYMENT = /This browser cannot tell yet whether the payment was sent\./;
-const BLOCKED = /This browser blocks the storage or the tab check that this page needs\. Allow it, then try again\./;
+const BLOCKED = /This browser blocks or lacks the storage or the tab check that this page needs\. Allow it, then try again\./;
 const THIS_ATTEMPT = /The approval was signed\. The payment was not requested in this attempt\./;
 const UNSENT = /sent nothing|nothing was (signed|sent|paid)|never requested|not requested in this attempt|wallet was not asked/i;
 
