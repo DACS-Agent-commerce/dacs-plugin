@@ -128,7 +128,7 @@ function kindOfCard(card) {
 export async function createPayWorld(t, {
   home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
   sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
-  receiptFeeCeilings = null, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
+  receiptFeeCeilings = null, receiptMaximumOs, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
 } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'pay-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
@@ -177,7 +177,7 @@ export async function createPayWorld(t, {
     },
   };
   const seller = createStartSeller({
-    party: SELLER, listings, binding, currentLocal, clock, origin: SELLER_ORIGIN,
+    party: SELLER, listings, binding, currentLocal, clock, origin: SELLER_ORIGIN, receiptMaximumOs,
     committed(jobId, { hash, content }) {
       const { data, storageAddress, metadata } = content.data[1];
       const saved = {
