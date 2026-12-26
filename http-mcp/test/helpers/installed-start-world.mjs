@@ -90,12 +90,12 @@ export async function installedStart(t, { askWaitMs } = {}) {
     agreementSubmit(args) { w.submits.push(args); return service.agreementSubmit(args); },
     protocolRecheck(args) { w.rechecks.push(args); return service.protocolRecheck(args); } });
   // As in the server: ends a purchase whose request no wallet fetched, and then the client frees its wallet.
-  const end = args => endAgreement({ ...args, db, ops, delivery, now: clock.now });
+  const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now: clock.now });
   async function endPurchase({ accountId, operationId, why }) {
     const ended = end({ accountId, operationId, why });
     if (ended.state === 'ended') w.ended.push(why);
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId))
-      ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
+      ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, signedLane, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
   }
   const starts = createStartIntents({ purchases, accounts, now: clock.now, endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
