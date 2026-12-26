@@ -42,6 +42,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
   seller_not_admitted: `This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   seller_check_unavailable: `The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. ${NOTHING}`,
+  payment_clock_unavailable: 'The payment clock is unavailable, so no purchase can start. Nothing was prepared, reserved, asked or signed.',
   approval_expired: `The time to answer ran out. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,
   approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
@@ -56,7 +57,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
 // The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
 const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_store_busy purchase_wallet_blocked');
 // The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
-const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
+const BEFORE_APPROVAL = words('approval_record_full payment_clock_unavailable purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
 const PROOFS = new WeakMap(), PROOF_LEVELS = new Set(['before-approval', 'before-signing']);
 const DIR_CODES = words('directory_unavailable directory_response_invalid directory_response_too_large directory_not_found directory_origin_refused directory_listing_ambiguous directory_origin_required directory_list_oversize');
 const DIR_CAUSES = words('directory_origin_required directory_origin_invalid directory_origin_mismatch directory_timeout directory_network_failed directory_http_status directory_redirect_refused directory_content_type_invalid directory_encoding_invalid directory_json_invalid directory_response_too_large directory_list_oversize directory_listing_not_found directory_listing_ambiguous directory_response_invalid');
@@ -69,12 +70,20 @@ const OUTCOME_CLASSES = words('result progress unknown suspended held readback-o
 const NEXTS = words('re-approve resume none'), APPROVALS = words('none open approved'), STOP_REASONS = words('kill plugin_held');
 const ENDINGS = words('cancelled_unpaid expired_unpaid order_recorded_never_paid ended_record_unknown');
 const STATUS_KEYS = words('agreement_pending agreement_rejected awaiting_approval approved payment_handoff broadcast_reported payment_uncertain settled_verified payment_failed payment_mismatch expired terms_changed superseded cancelled order_recorded_never_paid');
-const OUTCOME_CODES = new Set([...ENDINGS, ...STATUS_KEYS, ...words('not_found approval_write_spent unavailable seller_delegation_expired buyer_operation_refused operation_suspended seller_stopped explicit_resume_required seller_unavailable seller_tls_unusable')]);
+const OUTCOME_CODES = new Set([...ENDINGS, ...STATUS_KEYS, ...words('not_found approval_write_spent unavailable wallet_lane_mismatch seller_delegation_expired buyer_operation_refused operation_suspended seller_stopped explicit_resume_required seller_unavailable seller_tls_unusable')]);
 // The wallet's own codes for a keystore that does not open. A seller can answer the same word, so they count only in an outcome that has
 // `transportInvoked` and does not say there that a seller was reached.
 const WALLET_CODES = words('invalid_mnemonic keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
-const isOwnCode = ({ code, transportInvoked }) => hasOutward(code) || OUTCOME_CODES.has(code) || (WALLET_CODES.has(code) && [false, null].includes(transportInvoked));
-const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined');
+// The same frozen outcome accompanies the view when a reservation sentence is appended.
+const paymentRetries = new WeakSet();
+export const markPaymentRetry = outcome => { paymentRetries.add(outcome); };
+export const isPaymentRetry = outcome => paymentRetries.has(outcome);
+const isOwnCode = outcome => {
+  const { code, transportInvoked } = outcome;
+  if (isPaymentRetry(outcome) && ['rpc_unavailable', 'wallet_unavailable'].includes(code)) return true;
+  return hasOutward(code) || OUTCOME_CODES.has(code) || (WALLET_CODES.has(code) && [false, null].includes(transportInvoked));
+};
+const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined wallet_lane_mismatch unavailable');
 const POST_CREATE_STAGES = words('agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed');
 const STAGES = new Set([...words('identity agreement-signing agreement-rejected'), ...POST_CREATE_STAGES]);
 const VER_LABELS = new Set(['Saved record only. Not verified.', 'Saved record only. Not verified, because the node address is not HTTPS.']);
@@ -222,7 +231,7 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'blockingPurchaseId') { if (blockingPurchaseId) out.blockingPurchaseId = blockingPurchaseId; }
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
     else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? (refusedStatus ? REFUSED : keep(ov, x => x === outCode)) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
-    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? LOCAL_HELP.get(lv) ?? keep(lv, x => STATUS_HELP.has(x) || (purchaseId && typeof ownTexts === 'function' && ownTexts({ purchaseId, statusLabel: true }).includes(x))) : keep(lv, x => VER_LABELS.has(x)));
+    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? isPaymentRetry(rawOut) ? 'The payment approval is still open.' : LOCAL_HELP.get(lv) ?? keep(lv, x => STATUS_HELP.has(x) || (purchaseId && typeof ownTexts === 'function' && ownTexts({ purchaseId, statusLabel: true }).includes(x))) : keep(lv, x => VER_LABELS.has(x)));
     else if (k === 'delivery') out.delivery = projectDelivery(v);
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;

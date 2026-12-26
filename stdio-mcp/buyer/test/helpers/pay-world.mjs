@@ -126,7 +126,7 @@ function kindOfCard(card) {
  * Create a full Pay test world over the real installed client, guard, lane, journal, reconciliation and shipped Pay driver.
  */
 export async function createPayWorld(t, {
-  home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
+  home, startAt = START, uptime = () => 0, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
   sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
   receiptFeeCeilings = null, receiptMaximumOs, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
 } = {}) {
@@ -354,7 +354,7 @@ export async function createPayWorld(t, {
   const assertPayeeAllowed = payee => { if (payee !== allowed.payee) throw new OperationError('purchase_payee_not_allowed', 'the address is not on the list'); };
   const rawGuard = createApprovalGuard({
     journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }),
-    clock, monotonic: elapsed, binding, currentLocal, isSimulated: () => false,
+    clock, monotonic: elapsed, uptime, binding, currentLocal, isSimulated: () => false,
     readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed,
     walletRows: createWalletRows({ durableJournal, walletIdentity }),
   });

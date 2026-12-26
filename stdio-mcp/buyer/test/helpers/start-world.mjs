@@ -233,7 +233,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
       return { operation: readers.operation(purchaseId), history: readers.history(purchaseId), approval1: { purchaseId, operationId: purchaseId, closed: first?.closed === true, revision: first?.closedRevision } };
     } }));
   const allowed = { payee: SELLER.address }, assertPayeeAllowed = payee => { if (payee !== allowed.payee) throw new OperationError('purchase_payee_not_allowed', 'the address is not on the list'); };
-  const guard = traced('guard', createApprovalGuard({ journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }), clock, monotonic: elapsed, binding, currentLocal,
+  const guard = traced('guard', createApprovalGuard({ journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }), clock, monotonic: elapsed, uptime: () => 0, binding, currentLocal,
     isSimulated: () => false, readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed }));
   const walletFor = async (...args) => traced('wallet', await createWalletFor({ lane, guard, openStepSession: rig.openStepSession })(...args));
   const { walletFor: tracedWalletFor } = traced('adapter', { walletFor });

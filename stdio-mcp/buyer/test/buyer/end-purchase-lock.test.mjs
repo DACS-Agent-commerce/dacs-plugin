@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAnchoredTemplate, openFromTemplate } from '../helpers/pay-world.mjs';
+import { connectOutputClient } from '../helpers/output-client.mjs';
+import { createAnchoredTemplate, createPayWorld, openFromTemplate } from '../helpers/pay-world.mjs';
+
+const { createBuyerServer } = await import('../../src/server.mjs');
 
 test('a late first decision waits for the wallet and the client keeps the signed payment', async t => {
   const { world, anchored } = await openFromTemplate(t, await createAnchoredTemplate(t), {
@@ -54,7 +57,46 @@ test('a late first decision waits for the wallet and the client keeps the signed
   assert.deepEqual([paid.code, ended.code], [null, null], ended.message);
   assert.deepEqual(events, ['wallet', 'waiting', 'returned', ['cancel', id, true]]);
   assert.deepEqual([signed.length, cancelled, world.readers.operation(id).status], [1, false, 'payment_uncertain']);
+  assert.deepEqual([ended.value.outcome.class, ended.value.outcome.code], ['unknown', 'payment_uncertain']);
   const saved = await world.saved(id);
   assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.held], ['issued', 'issued', ['anchor', 'payment']]);
   assert.deepEqual([world.effects().signatures, world.effects().broadcasts, world.count('guard.claimPreparedWrite')], [1, 0, 1]);
 });
+
+for (const code of ['journal_locked', 'writes_stopped']) {
+  test('a declined first page names the open purchase and its saved end on ' + code, async t => {
+    let waited = false;
+    const world = await createPayWorld(t, {
+      answer(page, w) {
+        assert.equal(page.kind, 'start');
+        w.on('journal.withLock', (run, work) => {
+          waited = true;
+          if (code === 'journal_locked') throw Object.assign(new Error(code), { code });
+          return run(owner => {
+            w.stop('kill');
+            return work(owner);
+          });
+        });
+        return 'deny';
+      },
+    });
+    const server = createBuyerServer({ buyer: world.buyer, directoryClient: {}, getListing: assert.fail, projectListing: assert.fail });
+    const call = await connectOutputClient(t, server);
+    const first = await call('dacs_buy', world.requestOf());
+    const { id, expiresAt, status } = world.newest(), answer = first.structuredContent;
+    assert.equal(waited, true);
+    assert.equal(world.count('service.cancel'), 0);
+    assert.equal(status, 'agreement_pending');
+    assert.equal(answer.purchaseId, id);
+    assert.equal(answer.outcome.code, code);
+    assert.equal(answer.message, `You declined purchase ${id}. It stays open until ${expiresAt} (UTC). You will not be asked again for this purchase.`);
+    world.on('journal.withLock');
+    world.stop(null);
+    for (const args of [world.requestOf(), { purchaseId: id }]) {
+      const repeated = await call('dacs_buy', args);
+      assert.equal(repeated.structuredContent.purchaseId, id);
+    }
+    assert.deepEqual([world.pages.length, world.count('service.cancel'), world.effects().signatures, world.effects().broadcasts], [1, 0, 0, 0]);
+    assert.deepEqual((await world.saved(id)).debits, []);
+  });
+}

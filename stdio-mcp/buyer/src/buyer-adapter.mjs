@@ -8,7 +8,7 @@ import { operationIsOver } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, isClientAnswer, KEPT, limitRefusal, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
+import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, isClientAnswer, KEPT, limitRefusal, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
@@ -713,7 +713,7 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  */
 export function createBuyerAdapter({ accountId, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts = () => [], isSellerAdmitted, requirePassword = () => {} }) {
   needFunctions(requirePassword, purchasesOf, openStarts, isSellerAdmitted, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
-    anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
+    anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge, guard?.paymentClockReady);
   demand(isObject(binding), 'buyer_operation_refused');
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed, lane });
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation.heldStep(id) });
@@ -856,8 +856,12 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     const { id: operationId, terms: { seller, price, buyer } } = operation, { offering, seller: shown } = operation.state.protocol.listing;
     gates.payee(operation);
     const expiresAt = decisionDeadlineMs(approvalDeadlineMs(operation), clock);
-    // Nobody is asked for a purchase that does not fit, so it ends here and blocks no other one.
-    try { requireRoom(price.amountOs); } catch (error) { await endPurchase(operationId, error.code).catch(() => {}); throw error; }
+    // A purchase that does not fit gets no question. Report a lock or stop that keeps it open.
+    try { requireRoom(price.amountOs); } catch (error) {
+      const ended = await endPurchase(operationId, error.code).catch(() => null);
+      if (ended?.status === 'agreement_pending' && ['journal_locked', STOPPED].includes(ended.outcome?.code)) return { held: ended };
+      throw error;
+    }
     const { message } = await service.agreementBeginRequest({ operationId, token: readers.token(operationId), address: buyer.wallet });
     let card;
     try {
@@ -891,14 +895,20 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   }
   /** Cancel a purchase without a usable approval. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
   async function endPurchase(operationId, code, expiryText) {
-    return journal.withLock(async () => {
+    const end = async () => {
       resuming.requireRunning();
       let isSettled = true;
       try { await service.cancel({ accountId, operationId }); } catch (error) { isSettled = error?.code === 'invalid_state'; }
       const operation = readers.operation(operationId), { status } = operation;
-      if (['settled_verified', 'payment_failed', 'payment_mismatch'].includes(status)) return mapPurchaseView(operation);
+      if (['settled_verified', 'payment_failed', 'payment_mismatch', ...PAYMENT_OUT].includes(status)) return mapPurchaseView(operation);
       return unansweredView(operation, code, isSettled && PURCHASE_FINISHED_STATUSES.includes(status) ? 'explicit-new' : 'none', expiryText) ?? mapPurchaseView(operation, { clientResult: new OperationError(code, code) });
-    });
+    };
+    try { return await journal.withLock(end); } catch (error) {
+      if (!['journal_locked', STOPPED].includes(error?.code)) throw error;
+      const operation = readers.operation(operationId);
+      const view = operation.status === 'agreement_pending' && unansweredView(operation, error.code, 'none');
+      return view ? sayOpenDecision(view, operation, code === 'approval_declined', clock.now()) : mapPurchaseView(operation);
+    }
   }
   /** Whether the journal has the first approval of a purchase as open. It takes no lock. */
   const isFirstOpen = async purchaseId => (await journal.read()).approvals?.[purchaseId]?.[1]?.closed === false;
@@ -993,6 +1003,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
       }
       if (isKnown && (PAYMENT_OUT.includes(known.status) || (!isJustOpened && stoppedDelivery(known, () => historyOf(readers, known.id))))) await recheckPayment(known.id);
       if (!isKnown) {
+        if (guard.paymentClockReady() !== true) throw beforeApproval(new OperationError('payment_clock_unavailable', 'payment_clock_unavailable'));
         requirePassword();
         await gates.beforeNew();
         requireLimit(0n);
@@ -1023,12 +1034,13 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
         answer = await askFirst(operation, request);
       } catch (error) {
         const ended = error instanceof DeadlineRefused ? await endPurchase(id, error.code) : null;
-        if (ended && error.code === 'approval_expired') return ended;
+        if (ended && (error.code === 'approval_expired' || ended.status === 'agreement_pending')) return ended;
         // Once something may have left, the answer is a view and never a refusal.
         const left = leftView(id, error);
         if (left) return left;
         throw error;
       }
+      if (answer?.held) return answer.held;
       if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
       // Approval 1 was given: Start adds no before-approval or before-signing mark (except gates.agreement in the step frame before any send).
       try {
@@ -1081,7 +1093,7 @@ export function unboundPurchasePorts() {
   const refuses = () => refuse('purchase_store_unavailable'), rejects = async () => refuses();
   const port = (names, answer = rejects) => Object.freeze(Object.fromEntries(names.map(name => [name, answer])));
   return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode', 'assertSellerReceiptReservation']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
-    walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: Object.freeze({ requireReconciled: rejects, heldStep: refuses }),
+    walletFor: rejects, guard: Object.freeze({ ...port(['beginStep', 'reapproval']), paymentClockReady: refuses }), lane: port(['coverage', 'registerStep']), reconciliation: Object.freeze({ requireReconciled: rejects, heldStep: refuses }),
     journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses),
     anchorPermit: port(['withStep']), savedPurchases: port(['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']), binding: Object.freeze({}), purchasesOf: refuses, isSellerAdmitted: rejects };
 }

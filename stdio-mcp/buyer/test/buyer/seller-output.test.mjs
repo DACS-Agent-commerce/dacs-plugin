@@ -250,13 +250,13 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal('verified' in buyWithVerified, false);
   assert.equal('approvalUrl' in buyWithVerified, false);
 
-  // No unproven claim (F20): all 26 fixed texts (purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
+  // No unproven claim (F20): all 27 fixed texts (purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 26);
+  assert.equal(fixedEntries.length, 27);
   const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
-  const beforeApprovalCodes = new Set(['approval_record_full', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
+  const beforeApprovalCodes = new Set(['approval_record_full', 'payment_clock_unavailable', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
     for (const transport of transports) {

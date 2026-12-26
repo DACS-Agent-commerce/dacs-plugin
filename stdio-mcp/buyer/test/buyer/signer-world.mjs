@@ -214,7 +214,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
     const ledger = new SpendLedger(join(dir, 'budget'), 2000n * DEM, day);
     const lane = createReservationLane({ledger, journal, clock: day});
     const guard = createApprovalGuard({
-      journal: observed, lane: {...lane, egressAllowed(scope) { w.onEgress?.(); return lane.egressAllowed(scope); }}, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed,
+      journal: observed, lane: {...lane, egressAllowed(scope) { w.onEgress?.(); return lane.egressAllowed(scope); }}, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed, uptime: () => w.uptime ?? 0,
       admission: {
         async bind() { w.trace.push('bind'); return admission.bind(); },
         fences: {async beforeSignature(saved) {

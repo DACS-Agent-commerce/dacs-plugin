@@ -211,6 +211,7 @@ export function createPaidWrites({
    * Whether the stored payment was approved in an earlier step, of this process or of one before it, and has no claim. A claim is saved before
    * the wallet is asked, as `issued`, and is taken back only with proof, so nothing was signed for it. One that was tried on this connection
    * never counts as unclaimed. An order record is never taken over. The stored preview itself stays unusable until it is refreshed here.
+   * Refresh and claim preserve no clock across a restart. Signing requires the original process's start time or refuses with unavailable.
    */
   function isKeptUnclaimed(owner, {slots, slot, selector}) {
     if (slots[slot]?.writeState !== 'approved') return false;

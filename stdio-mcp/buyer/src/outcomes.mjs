@@ -5,7 +5,7 @@ import { gateRefusalText } from './purchase-gates.mjs';
 import { isReserved } from './journal.mjs';
 import { HOST_STOPS as STOPS } from './purchase-store.mjs';
 import { isEntryIssued, UNSENT } from './reservation-lane.mjs';
-import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isSellerAnswer, OUTWARD_REFUSALS } from './seller-output.mjs';
+import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isPaymentRetry, isSellerAnswer, markPaymentRetry, markRefusalProof, OUTWARD_REFUSALS } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
 export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
@@ -80,6 +80,14 @@ const PAYMENT_TRACES = ['protocol_native_wallet_guard_issued', 'protocol_native_
 const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. `
   + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
 /** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
+export const CLOCK_HELD_TEXT = 'This purchase is held because the payment clock is unavailable. This call paid nothing to the seller. You can call dacs_buy again with this purchaseId alone on the same server.';
+const PAYMENT_RETRY_TEXT = 'The payment was not signed. Nothing was paid to the seller. Call dacs_buy again now with this purchaseId alone.';
+export function sayPaymentRetry(view) {
+  const outcome = Object.freeze({ ...view.outcome, retry: 'resume' });
+  markPaymentRetry(outcome);
+  const approvals = Object.freeze({ ...view.approvals, 2: 'open' });
+  return Object.freeze({ ...view, outcome, approvals, next: 'resume', message: PAYMENT_RETRY_TEXT });
+}
 export const UNSIGNED_PAYMENT_TEXT = 'The payment was not signed or sent.';
 /** The network fee kept changing: the purchase ended, or it could not be ended yet. */
 export const FEE_CHANGED_TEXT = `The network fee changed three times before the payment was sent. ${UNSIGNED_PAYMENT_TEXT}`;
@@ -98,7 +106,7 @@ export const endingTexts = id => Object.freeze([
 export const unpaidTexts = id => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`)];
 /**
  * Whether a view offers to continue its purchase. It would then offer it for every open step, also for a paid purchase whose delivery is not
- * complete and for a Start that did not finish and still has time. `resume` only shows these two, so no view offers it.
+ * complete and for a Start that did not finish and still has time. Only the retry answer sets `next: 'resume'`; a clock hold says it in its message.
  */
 export const CAN_CONTINUE = false;
 /** What the view of a Start says about its order record, and last about an amount that stays reserved. */
@@ -113,7 +121,8 @@ export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the
   keystore_unlock_failed: 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.' });
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
-export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, fixedRefusalText(code, source)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
+export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT,
+  code === 'unavailable' && CLOCK_HELD_TEXT, isPaymentRetry(source?.outcome) && PAYMENT_RETRY_TEXT, fixedRefusalText(code, source)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
 /** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
 const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
 /** A view whose message says last that an amount stays reserved, once. */
@@ -139,6 +148,15 @@ const startTexts = new WeakMap(), openStarts = new WeakMap();
 /** The own text of this very answer, as a list. A copy of the answer has none, so neither a changed answer nor a seller's one has. */
 export const ownStartTexts = answer => startTexts.has(answer) ? [startTexts.get(answer)] : [];
 const telling = (answer, message) => { startTexts.set(answer, message); return answer; };
+/** A first decision that left its purchase open. Only the saved, canonical end can be named. */
+export function sayOpenDecision(view, { id, expiresAt }, declined, now) {
+  const end = Date.parse(expiresAt);
+  if (!Number.isSafeInteger(end) || new Date(end).toISOString() !== expiresAt || !Number.isFinite(now)) return view;
+  const decision = declined ? `You declined purchase ${id}.` : `Purchase ${id} did not start.`;
+  const window = now < end ? `It stays open until ${expiresAt} (UTC).` : `Its saved end of ${expiresAt} (UTC) has passed.`;
+  const message = `${decision} ${window} You will not be asked again for this purchase.`;
+  return telling(Object.freeze({ ...view, message }), message);
+}
 /**
  * What the saved records prove about a Start that has not finished, `{endsAt}`, or null while a payment can exist. `snapshot` is the wallet's
  * purchase journal, read after the purchase and its history. No payment can exist while the client has the purchase as agreement_pending and
