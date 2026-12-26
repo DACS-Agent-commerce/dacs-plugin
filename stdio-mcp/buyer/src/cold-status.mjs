@@ -40,7 +40,7 @@ export function createColdStatus(config, heldStep) {
         guards: {effectsStoppedReason: () => null}, clock: {now: () => Date.now()}, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep});
       const snapshot = await journal.read(), view = nameKept(mapPurchaseView(operation), isReserved(snapshot, purchaseId));
       const shown = Object.freeze({...view, verified: false, labels: Object.freeze({...view.labels, verification: isHttps(chainRpcUrl) ? SAVED_ONLY : NOT_HTTPS})});
-      return await sayStart(shown, () => ({operation, history, snapshot}));
+      return await sayStart(shown, () => ({operation, history, snapshot, heldStep: heldStep(purchaseId)}));
     } finally { saved.close(); }
   };
 }

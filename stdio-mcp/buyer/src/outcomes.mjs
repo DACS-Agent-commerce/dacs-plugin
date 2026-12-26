@@ -184,18 +184,30 @@ function unfinishedStart({ id, status, expiresAt, state }, history, { entries = 
 const isFreedUnsent = ({ id, state }, { settlementIntents = [] }) => state.protocol.walletAnchorClaimed !== true && ['anchor', 'payment'].every(stage =>
   settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true && row.settlementId.startsWith(`${UNSENT}${stage}:`)));
 /**
+ * Whether the journal has the claimed order record as never sent. That is saved only on the proof of it, and no request can follow it. A closed
+ * record that holds its purchase again is no such proof, because the wallet's own history then shows a request of it.
+ */
+const isClaimUnsent = ({ id, state: { protocol } }, { useIntents = {} }, heldStep) => useIntents[id]?.[RECORD_SLOT]?.writeState === 'unsent' && !(useIntents[id][RECORD_SLOT].closed && heldStep)
+  && !protocol.agreement && !protocol.walletAnchorReceipt;
+/**
  * The last word on a view: a Start that has not finished says what its saved records prove, and an ended purchase whose order record was
- * provably not sent says that. Every other view stays as it is, also one that says a stop, and one whose records cannot be read. The text
- * belongs to the object that this resolves. `read()` gives `{operation, history, snapshot}` and is called only for such a view.
+ * provably not sent says that, also one that ended as agreement_rejected. Every other view stays as it is, also one that says a stop, and one
+ * whose records cannot be read. The text belongs to the object that this resolves. `read()` gives `{operation, history, snapshot, heldStep}`,
+ * the last one the step that holds the purchase or null, and is called only for such a view.
  */
 export async function sayStart(view, read) {
   const { purchaseId, message, status, outcome } = view, isPageEnded = message === `${PAGE_ENDED} ${KEPT}`;
-  const isEndedUnknown = outcome.code === 'ended_record_unknown' && message === endingTexts(purchaseId)[2];
+  const unknown = endingTexts(purchaseId)[2], isEndedKept = message === `${unknown} ${KEPT}`;
+  const isEndedUnknown = outcome.code === 'ended_record_unknown' && (message === unknown || isEndedKept);
   const isUnfinished = status === 'agreement_pending' && outcome.code !== STOPPED && (message === KEPT || isPageEnded);
-  if (!isEndedUnknown && !isUnfinished) return view;
+  const isRejected = status === 'agreement_rejected' && outcome.code !== STOPPED && (message === null || message === KEPT);
+  if (!isEndedUnknown && !isUnfinished && !isRejected) return view;
   try {
-    const { operation, history, snapshot } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
-    if (isEndedUnknown) return isFreedUnsent(operation, snapshot) ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.`) : view;
+    const { operation, history, snapshot, heldStep } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
+    // The saved records of a rejected purchase have to show no payment, as those of a cancelled one do.
+    if (isRejected && endingOf({ ...operation, status: 'cancelled' }, history)?.code !== 'ended_record_unknown') return view;
+    if (isEndedUnknown || isRejected) return isFreedUnsent(operation, snapshot) || isClaimUnsent(operation, snapshot, heldStep)
+      ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.${isEndedKept || message === KEPT ? ` ${KEPT}` : ''}`) : view;
     const start = unfinishedStart(operation, history, snapshot);
     if (!start || (isPageEnded && !start.endsAt)) return view;
     if (isPageEnded) return say(`${PAGE_ENDED} ${freeFrom(start.endsAt)} ${KEPT}`);

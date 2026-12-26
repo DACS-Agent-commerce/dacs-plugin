@@ -984,7 +984,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   const isOverdue = kept => approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && (isKept(kept.id) || isUnmatched(kept.id))));
 
   /** What is saved of a purchase, and after that the wallet's purchase journal, which has each claim before anything can leave. */
-  const savedOf = async purchaseId => ({ operation: readers.operation(purchaseId), history: historyOf(readers, purchaseId), snapshot: await journal.read() });
+  const savedOf = async purchaseId => ({ operation: readers.operation(purchaseId), history: historyOf(readers, purchaseId), snapshot: await journal.read(), heldStep: reconciliation.heldStep(purchaseId) });
   /** The client starts no purchase while another one is open. When that one is a Start without a payment, its refusal says which one it is. */
   async function withOpenStart(refusal) {
     if (refusal?.code !== 'unpaid_purchase_account_limit' || isSellerAnswer(refusal)) return refusal;
