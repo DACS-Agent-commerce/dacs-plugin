@@ -84,6 +84,7 @@
         "purchase_store_unsupported_temp_journal_mode",
         "readonly_only",
         "reconcile_ports_invalid",
+        "rpc_unavailable",
         "schema_migration_required",
         "state_ownership_required",
         "stop_seam_invalid",
@@ -99,6 +100,7 @@
         "wallet_purchase_store_invalid",
         "wallet_required",
         "wallet_state_dir_required",
+        "wallet_unavailable",
         "wrong-writer",
         "wrong_block",
         "wrong_wallet"
