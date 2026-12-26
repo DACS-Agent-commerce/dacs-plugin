@@ -1206,8 +1206,15 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (name === 'cancel') closeHandout(args.operationId);
     // At `prepare` the release runs first, so the room of an ended purchase is free when it is asked.
     return withWalletRelease(name, () => {
-      if (name === 'prepare' && boundJournal && !ops.findByKey(buyer.accountId, 'purchase', args.idempotencyKey)) {
-        assertJournalRoom({ journal: boundJournal, db, accountId: buyer.accountId, phase: 'start', now });
+      if (name === 'prepare' && boundJournal) {
+        try {
+          assertJournalRoom({ journal: boundJournal, db, accountId: buyer.accountId, phase: 'start', now });
+        } catch (error) {
+          if (error?.code !== 'journal_capacity' && error?.code !== 'prepared_purchase_limit') throw error;
+          // A repeat needs no new room and adds no preparation. The client still checks the saved request.
+          const key = args.idempotencyKey;
+          if (typeof key !== 'string' || !key || !ops.findByKey(buyer.accountId, 'purchase', key)) throw error;
+        }
       }
       return sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
     }, () => release(buyer));
