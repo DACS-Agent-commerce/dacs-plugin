@@ -1,4 +1,4 @@
-// The real step bridge registers each session on the router. Only its lock state goes into snapshots.
+// The pass clock stands still during each wallet pass. The real step bridge registers each session and snapshots show only its lock state.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createStepSessionOpener as opener, stepBridgeFor as bridge } from '../../../src/step-wallet.mjs';
 import { live } from './state.mjs';

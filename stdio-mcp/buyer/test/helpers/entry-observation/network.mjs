@@ -1,8 +1,9 @@
 // Sends the two reserved addresses of the entry's settings to the local doubles. Any other request throws and is counted.
-import { getCallSites } from 'node:util';
+import * as util from 'node:util';
 import { observation } from './state.mjs';
 
 if (process.env.NODE_ENV !== 'test' || process.env.DACS_TEST_ENTRY_OBSERVATION !== '1') throw new Error('test process required');
+if (typeof util.getCallSites !== 'function') throw new Error('Entry observation requires Node 22 or later with util.getCallSites.');
 const real = globalThis.fetch;
 const doubles = new Map([['https://rpc.invalid', process.env.DACS_TEST_NODE_DOUBLE], ['https://directory.invalid', process.env.DACS_TEST_DIRECTORY_DOUBLE]]);
 
@@ -16,7 +17,7 @@ globalThis.fetch = async (input, init) => {
   if (init?.method === 'POST' || init?.body !== undefined) {
     // The verified enrollment reader opens its own node owner over the entry owner's fetch.
     // Other observers use the entry owner directly, including the display reader after publication.
-    const calls = getCallSites(16);
+    const calls = util.getCallSites(16);
     const isEnrollment = calls.some(({ functionName, scriptName }, i) => functionName === 'fetchImpl'
       && scriptName.endsWith('/wallet/node-wallet-session.mjs') && calls[i + 1]?.scriptName === scriptName && calls[i + 1].functionName === 'fetchImpl');
     const reader = Object.keys(init?.headers ?? {})[0] === 'content-type' ? 'admission' : isEnrollment ? 'enrollment' : 'authority';

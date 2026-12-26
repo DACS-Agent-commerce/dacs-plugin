@@ -130,7 +130,7 @@ const allowed = {
     names: [], preloads: ['preload']},
   'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
   // It gives the shipped entry an observed module for seven of its own imports and counts permit entries in the pinned client module.
-  'test/helpers/entry-observation/loader.mjs': {replaces: 'one line of the pinned client permit gate, to count entries, while observing the entry and step registration',
+  'test/helpers/entry-observation/loader.mjs': {replaces: 'one line of the pinned client permit gate, to count entries, while observing the entry and step registration and holding the clock fixed during each wallet pass',
     names: ['../../../src/runtime.mjs', '../../../src/server.mjs', './approval-terminal.mjs', './buyer-adapter.mjs', './entry-events.mjs', './fee-ceilings.mjs', './observed-events.mjs', './observed-fees.mjs',
       './observed-mcp.mjs', './observed-runtime.mjs', './observed-stdio.mjs', './observed-step.mjs', './observed-terminal.mjs', './observed-tools.mjs', './runtime.mjs', './state.mjs', './step-wallet.mjs', './wallet/paid-approval.mjs',
       '@kynesyslabs/dacs-client', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/stdio.js', 'module', 'paid-approval is not an ES module',

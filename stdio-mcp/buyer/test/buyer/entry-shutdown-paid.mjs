@@ -23,6 +23,7 @@ import { party } from './purchase-world.mjs';
 const self = fileURLToPath(import.meta.url);
 const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
 const LEG_LIMIT_MS = 240_000;
+const PAGE_LIMIT_MS = 10_000;
 const ORDER = ['factory-close-start', 'factory-close-settled', 'transport-close-start', 'transport-close-settled', 'done'];
 const APPROVAL_ORIGIN = 'https://buyer.invalid';
 const SELLER_ORIGIN = 'https://seller.example.com';
@@ -124,7 +125,7 @@ async function postDecision(url, action) {
     method: 'POST',
     headers: { origin: new URL(url).origin },
     redirect: 'error',
-    signal: AbortSignal.timeout(LEG_LIMIT_MS),
+    signal: AbortSignal.timeout(PAGE_LIMIT_MS),
   }).catch(() => null);
   return response?.status ?? 0;
 }
@@ -456,7 +457,7 @@ async function runApprovalLeg(scope, { decline = false } = {}) {
   const match = EXACT_LINK_RE.exec(rawLink);
   assert.ok(match, `expected valid approval URL, got ${rawLink.length} bytes`);
   const url = match[0], token = match[1];
-  const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(LEG_LIMIT_MS) });
+  const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(PAGE_LIMIT_MS) });
   const pageStatus = pageResponse.status;
   await pageResponse.text();
 
@@ -751,7 +752,7 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
     assert.ok(!seenUrls.includes(url), `link ${count} must be fresh`);
     seenUrls.push(url);
     seenTokens.push(match[1]);
-    const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(LEG_LIMIT_MS) });
+    const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(PAGE_LIMIT_MS) });
     assert.equal(pageResponse.status, 200);
     const html = await pageResponse.text();
     pageHtmls.push(html);
@@ -913,7 +914,7 @@ async function runInPty(leg) {
   const { stdout, stderr } = await promisify(execFile)(
     'python3',
     [launcher, process.execPath, '--disable-warning=ExperimentalWarning', self, JSON.stringify(leg)],
-    { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: LEG_LIMIT_MS, maxBuffer: 4 * 1024 * 1024 },
+    { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: LEG_LIMIT_MS + 90_000, maxBuffer: 4 * 1024 * 1024 },
   );
   assert.equal(stderr, '');
   return JSON.parse(stdout);

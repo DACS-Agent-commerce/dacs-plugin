@@ -1,5 +1,5 @@
 // Gives the shipped entry an observed module for seven of its own imports, and counts permit entries in the pinned client module.
-// Terminal scenarios also observe the runtime's step registration. Each observed module runs the real one.
+// Terminal scenarios also observe step registration and hold the clock at the start of each wallet pass. Each observed module runs the real one.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';

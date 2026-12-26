@@ -23,7 +23,7 @@ test('an unfinished order stays with its original seller request after the answe
   assert.equal(request.scope.jobId, readers.operation(purchaseId).terms.protocol.jobId);
   const saved = () => ({
     operation: readers.operation(purchaseId), history: readers.history(purchaseId),
-    pages: w.links.length, effects: w.effects(), requests: [...seller.requests], reserved: w.reserved(),
+    pages: w.links.length, effects: w.effects(), calls: { ...seller.calls }, requests: [...seller.requests], reserved: w.reserved(),
   });
   const first = saved();
   assert.equal(first.requests.at(-1), request.body.route);

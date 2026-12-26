@@ -2,6 +2,7 @@
 // files share it, one for the order record and one for the payment. It is loaded after the test has set its environment.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { SpendLedger } from '../../dist/spend.js';
 import { createFactoryWorld, settle } from './factory-world.mjs';
 import { atOrderRecord } from './journal-cuts.mjs';
 import { amountsOf, BOTH_HELD, countedOf, movableClock } from './purchase-rows.mjs';
@@ -25,14 +26,17 @@ async function cutWorld(t, { page, number, kind }, moment, { at, ms }) {
 
 /**
  * The tests of one write. `write` has the page after which it is signed, its number among the wallet's writes, the kind of its records in the wallet's
- * journal, and in `ends` for each moment the status of the purchase and what was counted: pages, message signatures, transaction signatures, confirms and
+ * journal, the reservation stage, and in `ends` for each moment the status of the purchase and what was counted: pages, message signatures, transaction signatures, confirms and
  * broadcasts.
  */
 export function dayChangeTests(what, write) {
   for (const [moment, [status, counts]] of Object.entries(write.ends)) test(`${what}: a change of day ${moment} sends nothing`, async t => {
+    const coverage = t.mock.method(SpendLedger.prototype, 'egressSnapshot');
     const { w, cuts, count } = await cutWorld(t, write, moment, { at: MIDNIGHT - 1_000, ms: 1_001 }), { adapter } = await w.factory.get(), { value: view, error } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     assert.deepEqual([cuts, view?.status, view?.outcome.class === 'settled'], [[moment], status, false], error?.stack ?? JSON.stringify(view));
+    const refusal = coverage.mock.calls.find(call => call.error);
+    assert.deepEqual([refusal?.arguments[1], refusal?.error.code], [write.stage, 'purchase_reservation_day_changed']);
     assert.deepEqual(count(), counts, 'the write was signed and not sent');
     const id = view.purchaseId, held = () => [countedOf(w, id), amountsOf(w, id).map(({ day }) => day)], kept = [BOTH_HELD, [FIRST_DAY, FIRST_DAY]];
     assert.deepEqual(held(), kept, 'both amounts still count toward their own day');
