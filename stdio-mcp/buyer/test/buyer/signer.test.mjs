@@ -250,13 +250,14 @@ row('an approval whose expiresAt is missing, NaN, a string, negative or unsafe r
     }
     await refuses(w, 'approval_expired', () => w.guard.recordApproval1(owner, makePurchase({expiresAt: NOW}).approval1));
   });
-  await everyKind(w, async ({purchase, sign}) => {
-    w.now = purchase.approval1.expiresAt - 1;
-    w.elapsed = MINUTE - 1;
+  await everyKind(w, async ({purchase, sign, kind}) => {
+    const margin = approvalOf(kind) === 2 ? 1001 : 1;
+    w.now = purchase.approval1.expiresAt - margin;
+    w.elapsed = MINUTE - margin;
     await sign();
   }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE}), deadlineAt: LATE}));
-  await everyKind(w, async ({purchase, sign}) => {
-    w.now = purchase.approval1.expiresAt;
+  await everyKind(w, async ({purchase, sign, kind}) => {
+    w.now = purchase.approval1.expiresAt - (approvalOf(kind) === 2 ? 1000 : 0);
     await refuses(w, 'approval_expired', sign);
   }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE}), deadlineAt: LATE}));
 });
@@ -1615,9 +1616,9 @@ row('a node login for another request, a closed pass, no pass or any text is ref
 row('a claimed write whose approval expires during its send makes no later node login, signature or send', async t => {
   const expiresAt = NOW + 5_000;
   await stopsSends(t, 'approval_expired', ({w}) => { w.now = expiresAt; }, [['anchor-create', 'confirmTx'], ['payment', 'broadcastTx']], {expiresAt});
-  await everyPaid(t, async ({w, owner, input}) => {
+  await everyPaid(t, async ({w, owner, input, kind}) => {
     const run = await w.runPaid(owner, input);
-    w.now = expiresAt - 1;
+    w.now = expiresAt - (kind === 'payment' ? 1001 : 1);
     await sendsOnce(w, run);
   }, () => ({purchase: makePurchase({expiresAt})}));
 });
