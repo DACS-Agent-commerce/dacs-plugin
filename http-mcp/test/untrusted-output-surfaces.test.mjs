@@ -27,7 +27,7 @@ const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const KINDS = ['instruction', 'markup', 'control', 'long', 'link', 'lookalike'];
 /** Rows that do not meet the rule for a kind yet. An entry must go as soon as its row meets the rule. */
 const FOLLOW_UP_ROWS = [
-  { row: 'app:ledger', kind: 'control', reason: 'The view decodes the labelled text, so its escaped characters are raw again.' },
+  { caseNumber: 1, row: 'app:ledger', kind: 'control', reason: 'The view decodes the labelled text, so its escaped characters are raw again.' },
 ];
 /** The page and the App show these exact bytes on purpose, so a person can compute the hash again. They say so beside it. */
 const EXACT_BYTES = ['app:report#bytes', 'page:report#bytes'];

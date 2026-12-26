@@ -1,4 +1,4 @@
-// Finds every log call in src/ and bin/ by following logger bindings from createLogger, whatever their local name.
+// Follows logger bindings from createLogger in server, command and browser source, whatever their local name.
 // A use that cannot be followed is a problem, never a skip.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -39,18 +39,19 @@ export const PACKAGE_EVENTS = Object.freeze({
 /** An OAuth error line carries the provider's event name in place of its own. */
 export const LINE_EVENT_ALIASES = Object.freeze({ 'grant.error': 'oauth_error', 'authorization.error': 'oauth_error', server_error: 'oauth_error' });
 
-const modules = dir => readdirSync(join(root, dir), { recursive: true }).filter(file => file.endsWith('.mjs')).map(file => dir + '/' + file).sort();
+const modules = dir => readdirSync(join(root, dir), { recursive: true }).filter(file => /\.m?js$/.test(file)).map(file => dir + '/' + file).sort();
 
 const parsed = new Map();
-/** Parses src/ and bin/ with `edits` applied in memory. An edit whose text does not occur exactly once is refused. */
+/** Applies edits in memory. An edit whose text does not occur exactly once is refused. */
 function program(edits) {
-  const texts = new Map([...modules('src'), ...modules('bin'), ...modules('public')].map(file => [file, readFileSync(join(root, file), 'utf8')]));
+  const texts = new Map(['src', 'bin', 'scripts', 'public'].flatMap(modules).map(file => [file, readFileSync(join(root, file), 'utf8')]));
   for (const { file, find, replace } of edits) {
     assert.equal(texts.get(file)?.split(find).length, 2, 'edit_not_unique');
     texts.set(file, texts.get(file).replace(find, () => replace));
   }
   const options = { allowJs: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
-  const names = [...texts.keys()].filter(file => !file.startsWith('public/'));
+  // The bundled wallet dependencies are available for import resolution.
+  const names = [...texts.keys()].filter(file => !file.startsWith('public/portal/embedded-wallet/runtime-chunks/'));
   const built = ts.createProgram(names, options, {
     getSourceFile(name, target) {
       if (!texts.has(name)) return undefined;
@@ -98,7 +99,9 @@ export function scanLogCalls({ edits = [], fields = LOG_EVENT_FIELDS, calls = DY
   };
   const exported = ([file, name]) => functionOf(checker.getSymbolAtLocation(files.find(item => item.fileName === file))?.exports.get(name));
 
+  const checked = new Set();
   function callSite(call) {
+    checked.add(call);
     const { fileName } = call.getSourceFile(), [event, body, ...rest] = call.arguments;
     const add = (name, keys) => { const row = found.get(name) ?? new Set(); found.set(name, row); for (const key of keys) row.add(key); };
     const literal = event && ts.isStringLiteralLike(event) ? event.text : null;
@@ -207,6 +210,12 @@ export function scanLogCalls({ edits = [], fields = LOG_EVENT_FIELDS, calls = DY
   }
   for (const file of files) visit(file, node => {
     if (ts.isNamespaceImport(node) && resolved(node.name)?.exports === factory) report(node, 'unresolved-binding');
+    if (ts.isCallExpression(node) && !checked.has(node)) {
+      const method = node.expression;
+      const name = ts.isPropertyAccessExpression(method) ? method.name.text
+        : ts.isElementAccessExpression(method) && ts.isStringLiteralLike(method.argumentExpression) ? method.argumentExpression.text : null;
+      if (LEVELS.includes(name) && method.expression.getText() !== 'console') report(node, 'unresolved-logger');
+    }
     for (const { unread } of handoffs) if (unread && ts.isPropertyAccessExpression(node) && node.name.text === unread) report(node, 'returned-logger-read');
   });
 

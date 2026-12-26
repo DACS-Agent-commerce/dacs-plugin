@@ -83,8 +83,10 @@ function clean(value, keys, depth, room) {
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
   if (typeof value !== 'object' || depth > LOG_DEPTH_MAX) return LOG_NOT_LOGGED;
   if (!Array.isArray(value)) return keys ? pick(value, keys, () => null, depth, room) : LOG_NOT_LOGGED;
+  const length = value.length;
+  if (!Number.isSafeInteger(length) || length < 0) return LOG_NOT_LOGGED;
   const out = [];
-  for (let i = 0; i < value.length; i++) {
+  for (let i = 0; i < length; i++) {
     if (i === LOG_ENTRIES_MAX || room.left <= 0) return [...out, '…'];
     out.push(member(value, i, keys, depth, room) ?? null);
   }
@@ -94,9 +96,13 @@ function clean(value, keys, depth, room) {
 // An accessor is never called. A missing or undefined member is left out.
 function member(owner, key, keys, depth, room) {
   room.left -= 1;
-  const found = Object.getOwnPropertyDescriptor(owner, key);
-  if (!found || ('value' in found && found.value === undefined)) return undefined;
-  return 'value' in found ? clean(found.value, keys, depth + 1, room) : LOG_NOT_LOGGED;
+  try {
+    const found = Object.getOwnPropertyDescriptor(owner, key);
+    if (!found || ('value' in found && found.value === undefined)) return undefined;
+    return 'value' in found ? clean(found.value, keys, depth + 1, room) : LOG_NOT_LOGGED;
+  } catch {
+    return LOG_NOT_LOGGED;
+  }
 }
 
 function pick(owner, keys, nested, depth, room) {
@@ -106,6 +112,10 @@ function pick(owner, keys, nested, depth, room) {
     // A startup refusal carries both its own code and the cause of the binding decision.
     const name = refusal && key === 'code' ? 'cause' : refusal && key === 'cause' ? 'startupCause' : key;
     if (SENSITIVE.test(name)) continue;
+    if (room.left <= 0) {
+      out[name] = '…';
+      break;
+    }
     const value = member(owner, key, nested(key), depth, room);
     if (value !== undefined) out[name] = value;
   }
@@ -117,6 +127,11 @@ export function scrubFields(fields, event) {
   if (typeof event !== 'string') return { fields: LOG_NOT_LOGGED };
   const keys = EVENT_KEYS.get(event) ?? (LOG_CODE_EVENTS.codes.test(event) ? LOG_CODE_EVENTS.keys : null);
   if (!keys) return { fields: LOG_NOT_LOGGED };
-  if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) return {};
+  if (fields === null || typeof fields !== 'object') return {};
+  try {
+    if (Array.isArray(fields)) return {};
+  } catch {
+    return { fields: LOG_NOT_LOGGED };
+  }
   return pick(fields, keys, (key) => NESTED_KEYS.get(`${event}.${key}`), 0, { left: LOG_VALUES_MAX });
 }
