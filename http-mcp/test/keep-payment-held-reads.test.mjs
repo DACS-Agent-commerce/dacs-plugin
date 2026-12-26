@@ -40,9 +40,9 @@ test('cancel keeps the payment held while the relay table is unreadable and rele
   assert.deepEqual(w.seen(), { dialogs: 0, signatures: 0, relayed: 0, confirms: [], broadcasts: [] });
 });
 
-function assertWarning(w, order, code) {
-  const warning = w.h.logs.map(line => JSON.parse(line)).find(entry => entry.event === 'purchase_recovery_lane_unreadable');
-  assert.deepEqual([warning?.level, warning?.operationId, warning?.cause], ['warn', order.id, code]);
+function assertWarning(w, order, ...codes) {
+  const warnings = w.h.logs.map(line => JSON.parse(line)).filter(entry => entry.event === 'purchase_recovery_lane_unreadable');
+  assert.deepEqual(warnings.map(({ level, operationId, cause }) => [level, operationId, cause]), codes.map(code => ['warn', order.id, code]));
 }
 
 async function cancelWorld(t, inject) {
@@ -132,4 +132,53 @@ test('a repeated operation read keeps the client message for a reported payment 
   assert.equal(w.events(order, 'payment_uncertain').length, 1);
   assert.deepEqual(w.events(order, 'cancelled'), []);
   assert.deepEqual(w.seen(), seen);
+});
+
+test('two unavailable operation reads warn once with an unknown numeric code and propagate the second error', async t => {
+  const second = new Error('second read'), reads = [];
+  const w = await cancelWorld(t, ({ services }) => {
+    t.mock.method(services.ops, 'get', (...args) => {
+      reads.push(args);
+      throw reads.length === 1 ? Object.assign(new Error('first read'), { code: 123 }) : second;
+    }, { times: 2 });
+  });
+  const order = await w.handedOut('first'), { accountId } = w.buyer;
+  assert.equal((await w.pay(order, { last: 'signature' })).refused, null);
+  const seen = w.seen();
+  await assert.rejects(w.h.app.services.purchases.cancel({ accountId, operationId: order.id }), error => error === second);
+  assert.deepEqual(reads, [[accountId, order.id], [accountId, order.id]]);
+  assert.equal(w.status(order), 'payment_handoff');
+  assert.deepEqual(w.events(order, 'cancelled'), []);
+  assert.deepEqual(w.seen(), seen);
+  assertWarning(w, order, 'unknown');
+});
+
+test('a handoff with unreadable coordinates becomes uncertain once and logs unknown for long and missing codes', async t => {
+  const w = await cancelWorld(t, ({ services }) => {
+    t.mock.method(services.ops, 'get', () => { throw Object.assign(new Error(), { code: 'a'.repeat(65) }); }, { times: 1 });
+    t.mock.method(services.coordinates, 'get', () => { throw new Error(); }, { times: 1 });
+  });
+  const order = await w.handedOut('first');
+  assert.equal((await w.pay(order, { last: 'signature' })).refused, null);
+  assert.equal(w.status(order), 'payment_handoff');
+  await assertHeld(w, order);
+  assertWarning(w, order, 'unknown', 'unknown');
+});
+
+test('a repeated operation read reports the saved cancellation and logs unknown for a code containing spaces', async t => {
+  const w = await cancelWorld(t, ({ services }, answer) => {
+    assert.equal(answer.cancelled, true);
+    t.mock.method(services.ops, 'get', () => { throw Object.assign(new Error(), { code: 'read interrupted' }); }, { times: 1 });
+    return { operation: { ...answer.operation, status: 'payment_handoff' }, cancelled: false, message: 'Payment pending.' };
+  });
+  const order = await w.handedOut('first');
+  await w.pay(order, { fails: { step: 'dialog', code: 'user_rejected' } });
+  assert.equal((await w.report(order, 'user_rejected')).status, 'payment_handoff');
+  const seen = w.seen();
+  const answer = await w.h.app.services.purchases.cancel({ accountId: w.buyer.accountId, operationId: order.id });
+  assert.deepEqual([answer.cancelled, answer.operation.status, answer.message], [true, 'cancelled', `Already cancelled: ${order.id}.`]);
+  assert.equal(w.events(order, 'cancelled').length, 1);
+  assert.deepEqual(w.events(order, 'payment_uncertain'), []);
+  assert.deepEqual(w.seen(), seen);
+  assertWarning(w, order, 'unknown');
 });
