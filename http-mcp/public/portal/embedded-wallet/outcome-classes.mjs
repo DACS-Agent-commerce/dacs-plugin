@@ -23,7 +23,9 @@ const CONFIRM_FAILURES = new Set(['confirm_rejected', 'confirm_unknown']);
 const HASH = /^[0-9a-f]{64}$/;
 const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of this payment, so it sent nothing.',
   fee_limit_exceeded: "The network's fees for this step are above the limit you approved for it. Nothing was signed or sent. Cancel this purchase in ChatGPT.",
-  agreement_too_large: 'This Agreement is too large to send. Nothing was signed or sent.' };
+  agreement_too_large: 'This Agreement is too large to send. Nothing was signed or sent.',
+  tp1_earlier_order_pending: "This purchase can't go on because of an earlier order from this wallet. Nothing was signed or sent. You can start a new purchase when that earlier order is finished.",
+  journal_envelope_too_large: 'The wallet has no room to save this order. Nothing was signed or sent.' };
 const NOT_STARTED = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
 // A lane whose signing started and whose signed bytes were not saved: never sent, and never signed again.
 const USED_UP = {
