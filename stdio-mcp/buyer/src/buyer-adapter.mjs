@@ -548,6 +548,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
         demand(message === kept, 'approval_prompt_mismatch');
         demand(clock.now() < stepDeadlineOf(readers.operation(purchaseId)), 'approval_expired');
         await guard.expect(owner, { ...scope, kind, walletRequest: { method: 'sign', address, message }, material });
+        demand(clock.now() < stepDeadlineOf(readers.operation(purchaseId)), 'approval_expired');
         const { success, data } = await wallet.request({ method: 'sign', params: [message] });
         demand(success === true && data?.address === address && data.signature, 'wallet_signature_refused');
         return data.signature;

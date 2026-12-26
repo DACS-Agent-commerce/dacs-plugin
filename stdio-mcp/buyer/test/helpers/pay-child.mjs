@@ -29,11 +29,17 @@ try {
     },
   });
 
+  const progress = () => ({
+    questions: world.pages.filter(page => page.kind === 'pay-approval').length,
+    payments: world.pages.filter(page => page.kind === 'payment').length,
+    signatures: world.rig.counts().signatures,
+    broadcasts: world.node.broadcasts,
+  });
   if (mode === 'kill-after-claim') {
     world.on('guard.claimPreparedWrite', async (run, owner, input) => {
       const out = await run();
       if (input.kind === 'payment') {
-        if (readyFile) writeFileSync(readyFile, JSON.stringify({ revision: out.revision }));
+        if (readyFile) writeFileSync(readyFile, JSON.stringify({ revision: out.revision, ...progress() }));
         process.kill(process.pid, 'SIGKILL');
       }
       return out;
@@ -42,7 +48,7 @@ try {
 
   if (mode === 'kill-after-send') {
     world.on('service.reportWalletResult', async () => {
-      if (readyFile) writeFileSync(readyFile, JSON.stringify({ broadcasts: world.node.broadcasts }));
+      if (readyFile) writeFileSync(readyFile, JSON.stringify(progress()));
       process.kill(process.pid, 'SIGKILL');
     });
   }
@@ -66,6 +72,7 @@ try {
       purchaseId: res.value?.purchaseId ?? null,
       status: res.value?.status ?? null,
       pages: world.pages.length,
+      reservations: world.count('lane.reserveForPurchase'),
       broadcasts: world.node.broadcasts,
       signatures: world.rig.counts().signatures,
     };

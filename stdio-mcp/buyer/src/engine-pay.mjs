@@ -348,6 +348,7 @@ export function createPayDriver({
           const handOver = async () => {
             if (requireLive(owner, purchaseId, signBy, isStopped).status === 'approved') return service.prepareHandoff({ operationId, token });
             await guard.expect(owner, { purchaseId, approval: 2, kind: 'approval-proof', operationId, walletRequest: { method: 'sign', address, message: challengeMessage }, material: { challengeFields: challenge } });
+            requireLive(owner, purchaseId, capped, isStopped);
             const signed = await wallet.request({ method: 'sign', params: [challengeMessage] });
             requireLive(owner, purchaseId, signBy, isStopped);
             demand(signed?.success === true && isHex128(signed?.data?.signature), 'bad_signature');
