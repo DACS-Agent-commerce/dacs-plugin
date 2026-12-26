@@ -234,7 +234,7 @@ export async function runStart({
       const outcome = recovery ? result?.answer : result?.outcome;
       const message = outcome === 'submitted' ? 'The Agreement request was submitted and is waiting for confirmation.'
         : outcome === 'refused' ? 'The Agreement request was refused.'
-        : outcome === 'rejected' ? 'The wallet rejected the signed Agreement request.'
+        : outcome === 'rejected' ? 'Your wallet signed the Agreement request but did not send it.'
         : outcome === 'signed-held' ? 'The signed Agreement request is held. No broadcast is recorded.'
         : outcome === 'pending-retirement' ? 'Withdrawal of the Agreement request is pending.'
         : 'The Agreement outcome is unknown.';

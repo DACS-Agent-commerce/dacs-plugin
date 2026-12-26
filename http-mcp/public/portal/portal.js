@@ -895,6 +895,12 @@ async function purchaseFlow(id) {
   };
   let lastSuspensionId = null, writesSuspended = false, explicitRecheck = false;
   let recheckShown = false; // Whether the drawn page has the Re-check button. Texts name it only then.
+  function clearPendingCheck() {
+    if (!lastView?.writesSuspended) return;
+    if (lastView.poll?.pending || (lastView.evidence?.protocol?.nativePayment && UNKNOWN_STATUSES.has(lastView.status))) {
+      render({ ...lastView, poll: undefined, checkFailed: true });
+    }
+  }
   async function recheckUntilSettled() {
     const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
     explicitRecheck = false;
@@ -921,9 +927,8 @@ async function purchaseFlow(id) {
     recheckShown = true;
     return el('div', {}, action('Re-check DACS steps', async () => {
       explicitRecheck = true;
-      const before = lastView;
       try { render(await recheckUntilSettled()); } catch (error) {
-        if (lastView !== before && lastView?.writesSuspended && lastView.poll?.pending) render({ ...lastView, poll: undefined });
+        clearPendingCheck();
         endProof(error);
         await refreshIfStopped(error);
         throw error;
@@ -1280,7 +1285,7 @@ async function purchaseFlow(id) {
     if (resumable) nodes.push(...compact(
       view.writesSuspended === true ? el('p', {}, view.poll?.pending
         ? 'Checking this payment is in progress. No payment is sent again.'
-        : 'Checking this payment was paused while writes were stopped. Use “Re-check DACS steps” to continue. No payment is sent again.') : null,
+        : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,
       recheckAction(),
     ));
     else if (view.poll?.deadlineReached && !recheckShown) nodes.push(recheckAction());
@@ -1321,6 +1326,7 @@ async function purchaseFlow(id) {
     try {
       render(await recheckUntilSettled());
     } catch (error) {
+      clearPendingCheck();
       await refreshIfStopped(error);
       throw error;
     }

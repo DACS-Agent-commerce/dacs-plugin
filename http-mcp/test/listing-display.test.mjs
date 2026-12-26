@@ -64,6 +64,19 @@ test('search labels the seller title, category and price hint and keeps each fie
   assert.match(doc.text, /Not yet verified/);
 });
 
+test('search shows the seller claim without a name label when the display name is empty', async () => {
+  const { render } = await advertised('on');
+  for (const sellerIdentity of [undefined, modelSellerIdentity(identity)]) {
+    for (const sellerName of [undefined, sellerData(''), sellerData(' \u202e\n')]) {
+      const doc = render(search({ sellerName, sellerIdentity }));
+      assert.doesNotMatch(doc.text, /Seller-provided name/);
+      assert.equal(doc.querySelector('code').text, sellerIdentity ? 'seller' : 'seller…');
+      assert.equal(doc.text.includes('Observed'), Boolean(sellerIdentity));
+      assert.ok(doc.querySelectorAll('bdi').every(node => node.text.length));
+    }
+  }
+});
+
 test('listing details distinguish seller text from the verification result and checks', async () => {
   const { render } = await advertised('on');
   const doc = render({ ...row, description: sellerData('line\r\nnext'), price: { amount: '2\u2066 3' },

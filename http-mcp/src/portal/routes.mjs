@@ -452,6 +452,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // Whether the purchase is over and nothing about it is open. One whose outcome is unknown keeps its pause.
   const isEnded = operation => hasEnded(operation) && !shownAs(operation, operation.status).outcomeUnknown;
   const withNext = (evidence, next) => (evidence.protocol ? { ...evidence, protocol: { ...evidence.protocol, next } } : evidence);
+  // An unreadable history leaves the wallet held for display. Only a saved result can show its release.
+  const walletHold = operation => {
+    try { return walletHolder({ ops: operations, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }) === operation.id; }
+    catch { return 'unreadable'; }
+  };
   // The purchase as the Start routes answer it: its own saved members under the shown status, with no passive result reader asked.
   const answerView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), { status } = shownAs(operation, operation.status)) => ({
     id: operation.id,
@@ -468,13 +473,14 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     paused = Boolean(stopGuard?.isSuspended(operation.id)),
     expiredPause = endPurchase && paused && status === 'expired' && !outcomeUnknown && !earlierVersion && hasRunOut(operation, now),
     cancelledPause = paused && status === 'cancelled' && !outcomeUnknown && !earlierVersion && !extra.walletRelease,
-    holdsWallet = (expiredPause || cancelledPause) && operations && walletHolder({ ops: operations, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }) === operation.id,
+    holdsWallet = (expiredPause || cancelledPause) && operations && walletHold(operation),
+    releaseNotice = holdsWallet === 'unreadable' ? ' The wallet release cannot be read.' : '',
     suspended = paused && !CLOSED_PURCHASE_STATUSES.has(status),
-    stopped = Boolean((expiredPause || ((deliveryOpen || suspended) && !earlierVersion && !held)) && stopGuard?.stoppedNow()),
+    stopped = Boolean((expiredPause || ((deliveryOpen || suspended || cancelledPause) && !earlierVersion && !held)) && stopGuard?.stoppedNow()),
     pendingAction = endPurchase && !outcomeUnknown && status === 'agreement_pending',
     canDecline = answer.delivery?.state !== 'claimed' || answer.delivery.retirement === 'retired',
     told = earlierVersion ? earlierVersionText({ held, canDecline: Boolean(pendingAction && canDecline) })
-      : cancelledPause && holdsWallet ? 'This purchase was cancelled. Wallet release is unconfirmed. Ask ChatGPT to check the release for this purchase.'
+      : cancelledPause && holdsWallet ? `This purchase was cancelled.${releaseNotice} Its wallet may still be locked. Do not send its request again.${held || stopped ? '' : ' Preparing another purchase in ChatGPT tries the release again.'}`
       : deliveryOpen ? deliveryOpenText(operation.id, { held, stopped, paused })
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: held || Boolean(shown.held), stopped }) : null,
     // The sentence about a changed node stands after the text of the state and never in its place.
@@ -488,7 +494,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
       ...((earlierVersion && status === 'expired') || (cancelledPause && holdsWallet) ? { next: said(told) } : {}),
-      ...(expiredPause ? { next: said(holdsWallet ? 'The approval time has passed. This purchase still holds your wallet.' : 'The approval time has passed.') } : {}),
+      ...(expiredPause ? { next: said('The approval time has passed.' + (releaseNotice || (holdsWallet ? ' This purchase still holds your wallet.' : ''))) } : {}),
       ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${(paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(operation.id)}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),

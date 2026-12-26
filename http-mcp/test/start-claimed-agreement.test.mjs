@@ -48,7 +48,7 @@ test('Start describes the unknown outcome when the final purchase view is unavai
 for (const [outcome, message] of [
   ['submitted', /submitted and is waiting for confirmation/],
   ['refused', /request was refused/],
-  ['rejected', /wallet rejected the signed Agreement request/i],
+  ['rejected', /Your wallet signed the Agreement request but did not send it\./],
   ['signed-held', /signed Agreement request is held/],
   ['pending-retirement', /Withdrawal of the Agreement request is pending/],
   ...['unknown', 'broadcast-unknown', 'readback_only'].map(value => [value, /Agreement outcome is unknown/]),
@@ -61,6 +61,7 @@ for (const [outcome, message] of [
     const warnings = w.logs.filter(entry => entry.cls === 'warn');
     assert.equal(warnings.length, 1);
     assert.match(warnings[0].text, message);
+    assert.equal(warnings[0].text.includes('did not send'), outcome === 'rejected');
     assert.match(warnings[0].text, /stays on hold. Check its status again/);
     assert.deepEqual(w.signed, []);
   }

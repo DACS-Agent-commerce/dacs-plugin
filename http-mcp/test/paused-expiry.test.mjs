@@ -40,7 +40,7 @@ async function expired(t, { walletRelease, shown = {}, end = endAgreement, creat
     return data;
   };
   guard.commitObservation({ operationId: 'order', route: 'intent/sign' });
-  return { post, read, rows, calls, ops, stop, fetched: () => { state = 'claimed'; } };
+  return { post, read, rows, calls, ops, db, stop, fetched: () => { state = 'claimed'; } };
 }
 
 test('the expired view identifies a saved wallet hold until the purchase ends', async t => {
@@ -58,6 +58,23 @@ test('the expired view identifies a saved wallet hold until the purchase ends', 
   assert.deepEqual([calls, ended.status, ended.canDecline, rows()], [['agreement'], 'cancelled', undefined, []]);
 });
 
+for (const status of ['expired', 'cancelled']) test(`an unreadable event for the same wallet leaves the ${status} release unknown`, async t => {
+  const { db, ops, read, post, rows, calls } = await expired(t);
+  ops.record('order', 'protocol_wallet_anchor_intent', {});
+  if (status === 'cancelled') ops.transition('order', 'agreement_pending', 'cancelled');
+  const { operation } = ops.createIdempotent({ accountId: 'owner', kind: 'purchase', idempotencyKey: 'other', request: {},
+    status: 'cancelled', terms: read().terms, termsHash: 'other', expiresAt: read().expiresAt });
+  db.prepare('INSERT INTO operation_events (operation_id, seq, at, type, data) VALUES (?, 2, ?, ?, ?)').run(operation.id, read().expiresAt, 'other', '{');
+  assert.throws(() => ops.history(operation.id), SyntaxError);
+  const before = ops.history('order'), view = await post('view');
+  assert.equal(view.status, status);
+  assert.match(view.evidence.next, /wallet release cannot be read/i);
+  assert.doesNotMatch(view.evidence.next, /was released|is free/i);
+  if (status === 'expired') assert.equal(view.walletHeld, true);
+  else assert.match(view.evidence.next, /Do not send its request again/);
+  assert.deepEqual([view.walletRelease, view.writesSuspended, calls, rows(), ops.history('order')], [undefined, true, [], [['order', 'intent/sign']], before]);
+});
+
 test('a fetched request whose outcome is unknown stays paused with no end action', async t => {
   const { post, rows, fetched, calls } = await expired(t);
   fetched();
@@ -72,6 +89,9 @@ test('a refused No keeps the pause even when a separate action already ended the
   const refused = await post('decline', { page: 'agreement' });
   assert.equal(refused.ended.state, 'already-started');
   assert.deepEqual([refused.writesSuspended, rows()], [true, [['order', 'intent/sign']]]);
+  ops.record('order', 'protocol_wallet_anchor_intent', {});
+  const { evidence } = await post('view');
+  assert.match(evidence.next, /wallet may still be locked\. Do not send its request again\.$/);
 });
 
 test('an active stop keeps a paused expiry read only', async t => {
@@ -89,12 +109,13 @@ for (const state of ['try-again', 'uncertain']) test(`an ended purchase keeps it
   const answer = await post('decline', { page: 'agreement' });
   assert.deepEqual([answer.ended.state, answer.status, answer.walletRelease.state], ['ended', 'cancelled', state]);
   assert.equal(answer.writesSuspended, true);
+  assert.doesNotMatch(answer.evidence.next ?? '', /release|wallet|send/i);
   const reload = await post('view');
   assert.equal(reload.writesSuspended, true);
   assert.equal(reload.canDecline, undefined);
-  assert.match(reload.evidence.next, /wallet release is unconfirmed.*ChatGPT/i);
+  assert.equal(reload.evidence.next, 'This purchase was cancelled. Its wallet may still be locked. Do not send its request again.');
   ops.record('order', 'protocol_wallet_anchor_not_issued', {});
-  assert.doesNotMatch((await post('view')).evidence.next ?? '', /wallet release/i);
+  assert.doesNotMatch((await post('view')).evidence.next ?? '', /wallet release|still be locked/i);
   assert.deepEqual([calls, rows()], [['agreement'], [['order', 'intent/sign']]]);
 });
 

@@ -78,6 +78,25 @@ test('the text of a paused purchase offers no step while a stop is on', async (t
   assert.deepEqual(await said(), [open, open]);
 });
 
+test('a cancelled pause names the next release attempt only when purchases and writes are available', async t => {
+  const p = await prepared(t), kill = stopFile(p.w.h), { ops } = p.w.h.app.services;
+  p.pause();
+  ops.record(p.id, 'protocol_wallet_anchor_intent', {});
+  ops.transition(p.id, 'agreement_pending', 'cancelled');
+  const warning = 'This purchase was cancelled. Its wallet may still be locked. Do not send its request again.';
+  const open = warning + ' Preparing another purchase in ChatGPT tries the release again.';
+  const read = async () => {
+    const { page: { evidence } } = await p.texts();
+    assert.equal(evidence.protocol.next, evidence.next);
+    return evidence.next;
+  };
+  assert.equal(await read(), open);
+  kill.put();
+  assert.equal(await read(), warning);
+  kill.remove();
+  assert.equal(await read(), open);
+});
+
 test('a paused purchase that is shown as expired has the text of an expired one', async (t) => {
   // Its Agreement request is saved and no wallet fetched it, so its saved status stays agreement_pending until its page is opened.
   // The installed client gives the status with the time in mind. With `asSaved` it gives the saved status.

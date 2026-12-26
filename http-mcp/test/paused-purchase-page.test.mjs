@@ -55,12 +55,26 @@ test('a resumed payment check offers the next click after a pending answer and a
   assert.doesNotMatch(pendingText, /was paused/);
   assert.doesNotMatch(flow.text, /Checking this payment is in progress/);
   assert.match(flow.text, /was paused.*Re-check DACS steps/);
+  assert.doesNotMatch(flow.text, /writes were stopped/);
   await check().fire('click');
   assert.deepEqual(requests.filter(([action]) => action !== 'view'), [
     ['protocol/recheck', { token: 'token', resume: true }],
     ['protocol/recheck', { token: 'token' }],
     ['protocol/recheck', { token: 'token', resume: true }],
   ]);
+});
+
+test('a failed first read leaves a paused payment ready to check again', async t => {
+  const paused = {
+    status: 'payment_uncertain', evidence: { protocol: { stage: 'agreement-anchored', layers: {}, nativePayment: {} } },
+    writesSuspended: true,
+  };
+  const { flow, requests, button } = await openPage(t, paused, () => ({ error: 'unavailable', message: 'Check unavailable' }));
+  await button('dacs-recheck').fire('click');
+  assert.deepEqual(requests.slice(1), [['protocol/recheck', { token: 'token', resume: true }]]);
+  assert.doesNotMatch(flow.text, /in progress|writes were stopped/);
+  assert.match(flow.text, /Checking this payment was paused\./);
+  assert.equal(button('dacs-recheck').disabled, false);
 });
 
 test('a paused expired purchase shows its wallet hold and ends only on No', async t => {
@@ -96,7 +110,9 @@ test('a resumed check at the deadline keeps the next explicit resume available',
   };
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
+  let polls = 0;
   const { flow, requests, button } = await openPage(t, paused, () => {
+    if (++polls === 2) return { error: 'unavailable', message: 'Check unavailable' };
     now += 90001;
     return { ...paused, writesSuspended: false, poll: { pending: true } };
   });
@@ -107,6 +123,12 @@ test('a resumed check at the deadline keeps the next explicit resume available',
   assert.equal(check().disabled, false);
   await check().fire('click');
   assert.deepEqual(requests.slice(1), Array(2).fill(['protocol/recheck', { token: 'token', resume: true }]));
+  assert.doesNotMatch(flow.text, /in progress|writes were stopped/);
+  assert.match(flow.text, /Checking this payment was paused\./);
+  assert.equal(check().disabled, false);
+  await check().fire('click');
+  assert.deepEqual(requests.at(-1), ['protocol/recheck', { token: 'token', resume: true }]);
+  assert.match(flow.text, /Checking this payment is in progress/);
 });
 
 test('an expired purchase shows its expiry and the changed node notice together', async t => {
@@ -146,7 +168,7 @@ test('a stopped expiry names the purchase hold and the expiry even without a wal
 });
 
 test('a cancelled purchase displays the saved release guidance without another action', async t => {
-  const next = 'Wallet release is unconfirmed. Ask ChatGPT to check the release.';
+  const next = 'This purchase was cancelled. Its wallet may still be locked. Do not send its request again.';
   const { flow, button, requests } = await openPage(t, { status: 'cancelled', writesSuspended: true, evidence: { next } }, assert.fail);
   assert.ok(flow.text.includes(next));
   assert.doesNotMatch(flow.text, /Nothing more to do/);
@@ -167,7 +189,7 @@ export function openEmbeddedWallet(_panel, { onProviderReady }) {
   return {};
 }
 
-for (const fresh of [false, true]) test(`Start guards only an unchanged Agreement view (fresh ${fresh})`, async t => {
+function connection(t) {
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       return specifier === '/portal/assets/embedded-wallet-bridge.mjs'
@@ -175,6 +197,35 @@ for (const fresh of [false, true]) test(`Start guards only an unchanged Agreemen
     },
   });
   t.after(() => hooks.deregister());
+}
+
+for (const pending of [0, 1]) test(`a report check that ends after ${pending} pending reads offers a manual resume`, async t => {
+  connection(t);
+  const view = {
+    status: 'payment_uncertain', writesSuspended: true,
+    terms: { listing: {}, buyer: { wallet: '0xabc' }, seller: {}, price: {}, domain: { mode: 'simulated-fixture', network: 'test' } },
+    evidence: { protocol: { stage: 'agreement-anchored', layers: {}, nativePayment: {} } },
+  };
+  const txHash = 'a'.repeat(64), reported = { ...view, poll: { pending: true }, evidence: { ...view.evidence, reportedTxHash: txHash } };
+  let polls = 0, progress;
+  const { flow, button, requests } = await openPage(t, view, action => {
+    if (action === 'report') return reported;
+    progress = flow.text;
+    return polls++ < pending ? reported : { error: 'unavailable', message: 'Check unavailable' };
+  });
+  localStorage.getItem = key => key === 'dacs:payment:order' ? JSON.stringify({ txHash, nonce: 1 }) : null;
+  await document.getElementById('use-embedded').fire('click');
+  await document.getElementById('connect').fire('click');
+  assert.deepEqual(requests.map(([action]) => action), ['view', 'report', ...Array(pending + 1).fill('protocol/recheck')]);
+  assert.deepEqual(requests[1][1], { token: 'token', txHash });
+  assert.match(progress, /Checking this payment is in progress/);
+  assert.doesNotMatch(flow.text, /in progress|writes were stopped/);
+  assert.match(flow.text, /Checking this payment was paused\./);
+  assert.equal(button('dacs-recheck').disabled, false);
+});
+
+for (const fresh of [false, true]) test(`Start guards only an unchanged Agreement view (fresh ${fresh})`, async t => {
+  connection(t);
   const pending = {
     status: 'agreement_pending', canDecline: true,
     terms: { listing: {}, buyer: { wallet: '0xabc' }, seller: {}, price: {}, domain: { mode: 'simulated-fixture', network: 'test' } },

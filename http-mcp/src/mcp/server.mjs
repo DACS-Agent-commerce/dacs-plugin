@@ -435,8 +435,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
     const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
       const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
-      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
-        : shown?.earlierVersion ? { next: earlierVersionText({ held }) }
+      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
+        : shown?.earlierVersion ? { next: earlierVersionText({ held, canDecline: shown.status === 'agreement_pending' }) }
         : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
             stopped: stopNow(),
             paused: !held && Boolean(services.stopGuard?.isSuspended(id)) }) }

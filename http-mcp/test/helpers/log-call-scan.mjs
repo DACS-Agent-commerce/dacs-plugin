@@ -205,7 +205,7 @@ export function scanLogCalls({ edits = [], fields = LOG_EVENT_FIELDS, calls = DY
 
   const factory = checker.getSymbolAtLocation(files.find(file => file.fileName === LOG)).exports;
   assert.deepEqual([...factory.keys()], ['createLogger']);
-  const factories = [factory.get('createLogger')];
+  const factories = [factory.get('createLogger')], factoryNames = new Set();
   // The offline script loads the selected package's modules relative to its root.
   visit(files.find(file => file.fileName === 'scripts/off-surface.mjs'), node => {
     if (!ts.isCallExpression(node) || node.expression.getText() !== 'load' || node.arguments[0]?.text !== LOG) return;
@@ -213,11 +213,14 @@ export function scanLogCalls({ edits = [], fields = LOG_EVENT_FIELDS, calls = DY
     if (!ts.isAwaitExpression(node.parent) || !ts.isVariableDeclaration(declaration) || !ts.isObjectBindingPattern(declaration.name)) return report(node, 'unresolved-binding');
     for (const entry of declaration.name.elements) {
       if (keyOf(entry.propertyName ?? entry.name) !== 'createLogger' || !ts.isIdentifier(entry.name)) report(entry, 'unresolved-binding');
-      else factories.push(resolved(entry.name));
+      else {
+        factoryNames.add(entry.name);
+        factories.push(resolved(entry.name));
+      }
     }
   });
   for (const symbol of factories) for (const node of uses.get(symbol) ?? []) {
-    if (ts.isImportSpecifier(node.parent) || ts.isFunctionDeclaration(node.parent) || ts.isBindingElement(node.parent)) continue;
+    if (ts.isImportSpecifier(node.parent) || ts.isFunctionDeclaration(node.parent) || factoryNames.has(node)) continue;
     if (ts.isCallExpression(node.parent) && node.parent.expression === node) flow(node.parent, []);
     else report(node, 'unresolved-binding');
   }

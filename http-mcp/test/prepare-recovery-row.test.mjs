@@ -19,9 +19,10 @@ const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { postJson, recoveryRow, recoveryWorld } = await import('./helpers/switch-on-world.mjs');
 
 const EARLIER_VERSION_TEXT = earlierVersionText();
+const READ_ONLY = earlierVersionText({ canDecline: false });
 const WORKER = fileURLToPath(new URL('./fixtures/prepare-row-worker.mjs', import.meta.url));
 const LATER_ACTIONS = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
-const MISSING = { code: 'recovery_held', message: EARLIER_VERSION_TEXT, details: { cause: 'recovery_row_missing' } };
+const MISSING = { code: 'recovery_held', message: READ_ONLY, details: { cause: 'recovery_row_missing' } };
 // What no answer about such a purchase may claim.
 const CLAIMS = /nothing (was |is )?(signed|paid|sent|claimed|issued)|not (yet )?(signed|paid)|no payment/i;
 
@@ -205,12 +206,12 @@ test('the chat and the page tell the buyer of a purchase from an earlier version
   }
   const cancel = await tool(h, buyer.user, 'cancel_wallet_handoff', { operationId });
   // The chat's fixed frame around every tool error stays; the text is whole inside it.
-  assert.deepEqual([cancel.error, cancel.message.split('\n').at(-2), cancel.cancelled], ['recovery_held', JSON.stringify(EARLIER_VERSION_TEXT), undefined]);
+  assert.deepEqual([cancel.error, cancel.message.split('\n').at(-2), cancel.cancelled], ['recovery_held', JSON.stringify(READ_ONLY), undefined]);
 
   const post = (step) => postJson(h, `/portal/api/purchase/${operationId}/${step}`, { token, address: buyer.wallet, signature: 'TEST', challengeId: 'TEST' }, { origin: h.origin });
   for (const step of ['agreement/identity', 'agreement/plan', 'agreement/sign', 'challenge', 'approve', 'handoff', 'completion/request', 'completion/countersign']) {
     const { status: http, body } = await post(step);
-    assert.deepEqual([http, body.error, body.message], [409, 'recovery_held', EARLIER_VERSION_TEXT], step);
+    assert.deepEqual([http, body.error, body.message], [409, 'recovery_held', READ_ONLY], step);
   }
   const { body: view } = await post('view');
   assert.equal(view.evidence.protocol.next, EARLIER_VERSION_TEXT);
@@ -223,6 +224,28 @@ test('the chat and the page tell the buyer of a purchase from an earlier version
   assert.deepEqual(TABLES.map((table) => h.app.db.prepare(`SELECT * FROM ${table}`).all()), rows);
   const { status: http, body: ended } = await postJson(h, `/portal/api/purchase/${operationId}/decline`, { token, page: 'start' });
   assert.deepEqual([http, ended.status], [200, 'cancelled'], 'and it ends the purchase');
+});
+
+test('an earlier purchase past its deadline has read-only guidance on the page and in chat', async t => {
+  const world = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } }), { h } = world;
+  const buyer = await world.linkBuyer(), { operation: { id }, approvalUrl } = await prepare(world, buyer, 'earlier-expired');
+  const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
+  dropRow(world, id);
+  h.app.db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), id);
+  await world.restart();
+  h.app.services.stopGuard.commitObservation({ operationId: id, route: 'intent/sign', cause: 'stopped' });
+  const { status, body } = await postJson(h, `/portal/api/purchase/${id}/view`, { token });
+  assert.deepEqual([status, body.status, body.writesSuspended, body.canDecline], [200, 'expired', true, undefined]);
+  assert.doesNotMatch(body.evidence.next, /with No/);
+  assert.equal(body.evidence.next, READ_ONLY);
+  assert.equal(body.evidence.protocol.next, READ_ONLY);
+  const chat = await toolRaw(h, buyer.user, 'get_purchase_status', { operationId: id });
+  assert.equal(chat.structuredContent.status, 'expired');
+  assert.ok(chat.structuredContent.next.startsWith(READ_ONLY), chat.structuredContent.next);
+  assert.doesNotMatch(JSON.stringify(chat), /with No/);
+  const cancel = await tool(h, buyer.user, 'cancel_wallet_handoff', { operationId: id });
+  assert.equal(cancel.error, 'recovery_held');
+  assert.equal(cancel.message.split('\n').at(-2), JSON.stringify(READ_ONLY));
 });
 
 test('the text of an earlier version hides neither that a wallet may have the request nor a payment that is known', async (t) => {
@@ -247,8 +270,9 @@ test('the text of an earlier version hides neither that a wallet may have the re
     page.destroy();
     return { next, evidence, shown };
   }
-  const first = await read(unknown), both = `${EARLIER_VERSION_TEXT} ${outcomeUnknownText(unknown.id)}`;
-  assert.ok(first.next.startsWith(`${EARLIER_VERSION_TEXT} ${outcomeUnknownText(unknown.id, 'The purchase page')}`), first.next);
+  const first = await read(unknown), both = `${READ_ONLY} ${outcomeUnknownText(unknown.id)}`;
+  assert.doesNotMatch(first.next + first.shown, /with No/);
+  assert.ok(first.next.startsWith(`${READ_ONLY} ${outcomeUnknownText(unknown.id, 'The purchase page')}`), first.next);
   assert.equal(first.evidence.next, both);
   assert.ok(first.shown.includes(both), first.shown);
   const second = await read(paid);

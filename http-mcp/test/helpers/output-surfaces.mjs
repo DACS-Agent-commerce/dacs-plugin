@@ -882,6 +882,7 @@ async function drive(world, services, wallet, harness) {
 /** Request every purchase route once in each combination of the optional answer members that its composition allows. */
 async function driveShapes(world) {
   const { fixture, identity, delivery, discovered } = world;
+  const pauses = new Map();
   const rows = SURFACES.filter(row => json[row.route?.path] && row.route.path.startsWith(purchase) && !isStart(row.route.path) && !standalone.includes(row.route.path.slice(purchase.length)));
   const { operation, result, db } = world, saved = { status: operation.status, expiresAt: operation.expiresAt }, { verification } = result;
   // A purchase that is held after a restart: a check answers what it read back, and a wallet's report is kept beside the purchase.
@@ -890,7 +891,7 @@ async function driveShapes(world) {
   try {
     for (const portalAutoAdvance of ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
       fixture.useRouter({ portalAutoAdvance, showcaseLedger, sellerIdentities }, relay);
-      for (const nodeChanged of [false, true]) for (const planRunning of [false, true]) for (const [canDecline, expired] of [[false, false], [true, false], [true, true]]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
+      for (const nodeChanged of [false, true]) for (const planRunning of [false, true]) for (const canDecline of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
         Object.assign(fixture, { nodeChanged, planRunning, identity: cached, delivery });
         for (const surface of rows) {
           const action = surface.route.path.slice(purchase.length), handsOff = ['approve', 'handoff'].includes(action);
@@ -905,18 +906,34 @@ async function driveShapes(world) {
             result.verification = variant?.verification ?? verification;
             // A wallet that is free is answered without a sentence, so without `ended` too.
             // The view ends only a purchase that ran out; one whose request was fetched still waits for its Agreement.
-            // A pause may be observed while the end action is in flight.
-            fixture.paused = expired && !variant?.ended;
-            Object.assign(operation, saved, { status: expired ? 'expired' : canDecline ? 'agreement_pending' : variant?.ended ? 'cancelled' : variant?.status ?? saved.status },
+            Object.assign(operation, saved, { status: canDecline ? 'agreement_pending' : variant?.ended ? 'cancelled' : variant?.status ?? saved.status },
               variant?.ended ? { expiresAt: new Date(0).toISOString() } : {});
             const body = await (action === 'report' && variant?.restart ? world.request(surface.route.path, { token: world.token, txHash: 'a'.repeat(64), walletError: HOSTILE.instruction, walletErrorCode: 'payment_uncertain' }) : surface.drive(world));
             classify(discovered, surface.id, body, 'answer');
             reach(world, surface.id, fixture.answer);
+            if (canDecline) {
+              const { router, handoff, ending, restart } = fixture;
+              pauses.set(surface.id + '#' + branch(fixture.answer.keys), { surface, router, handoff, ending, restart, nodeChanged, planRunning, identity: cached });
+            }
           }
         }
       }
     }
   } finally { fixture.reset(); Object.assign(operation, saved); result.verification = verification; row.run(stored, operation.id); }
+  // Replay one fixture per distinct pending answer. A pause can also be observed during the end action.
+  return async function expiredPauses() {
+    try {
+      for (const { surface, ...scenario } of pauses.values()) {
+        Object.assign(fixture, scenario, { delivery, paused: !scenario.ending });
+        row.run(scenario.restart ? 'payment_handoff' : stored, operation.id);
+        Object.assign(operation, { status: 'expired', expiresAt: scenario.ending ? new Date(0).toISOString() : saved.expiresAt });
+        const body = await surface.drive(world);
+        classify(discovered, surface.id, body, 'answer');
+        reach(world, surface.id, fixture.answer);
+      }
+      return pauses.size;
+    } finally { fixture.reset(); Object.assign(operation, saved); row.run(stored, operation.id); }
+  };
 }
 
 const envs = { default: {}, intent: { DACS_INTENT_APPROVAL: 'on' }, auto: { DACS_PORTAL_AUTO_ADVANCE: 'on' },
