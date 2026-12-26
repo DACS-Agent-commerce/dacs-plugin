@@ -19,7 +19,7 @@ COPY public/ ./public/
 COPY skills/ ./skills/
 COPY plugin.json mcp.json ./
 
-RUN mkdir -p /data && chown -R node:node /data
+RUN mkdir -p /data && chown -R node:node /data && chmod 0700 /data
 USER node
 VOLUME ["/data"]
 EXPOSE 8787

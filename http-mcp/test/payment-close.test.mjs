@@ -200,13 +200,21 @@ test('a close between the admission of a signature request and its lease refuses
   const { s, p, id, parts, closes } = await secondTab(t), bound = await p.steps.bind(), before = transport.calls.length;
   const phases = () => parts().all('SELECT phase FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid', parts().grant(id).capability_hash).map(({ phase }) => phase);
   const held = holdNext(), asked = p.steps.signature(bound.body.binding, p.transfer);
+  let record, writes;
   try {
     await Promise.race([held.reached, asked.then(() => assert.fail('the signature request ended before reaching the transport'))]);
     assert.deepEqual([phases(), parts().grant(id).lease_hash], [['bind', 'signature'], null], 'the request is admitted and has no lease yet');
     await closes();
+    record = t.mock.method(s.w.admission, 'recordLease'); writes = t.mock.method(s.w.journal, 'put');
   } finally { held.open(); }
   assert.deepEqual(await asked, denied, 'the page gets no signature answer');
-  assert.deepEqual([parts().grant(id).lease_hash, parts().grant(id).expires_at, transport.calls.slice(before)], [null, 0, ['signature']]);
+  assert.equal(record.mock.callCount(), 1);
+  const { leaseId } = record.mock.calls[0].arguments[0];
+  assert.match(leaseId, /^[a-f0-9]{32}$/);
+  const claims = writes.mock.calls.map(call => call.arguments[1].claims).filter(Boolean);
+  assert.deepEqual(claims.map(list => list.map(claim => claim.leaseId)), [[leaseId], []], 'the transport removes the claim for the refused lease');
+  // The relay gives the lease back when it cannot save it for the closed payment.
+  assert.deepEqual([parts().grant(id).lease_hash, parts().grant(id).expires_at, transport.calls.slice(before)], [null, 0, ['signature', 'release']]);
   assert.equal(s.node.broadcasts.length, 1, 'the CREATE alone was sent');
 });
 

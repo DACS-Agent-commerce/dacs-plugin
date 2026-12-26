@@ -2,6 +2,8 @@
 // open in this file.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +18,7 @@ const { construction } = await import('../helpers/construction-observer-hook.mjs
 const { accepted, createFactoryWorld, RPC_URL, settle } = await import('../helpers/factory-world.mjs');
 const { countRequests, effectsOf, filesUnder, isPaymentFeeRead } = await import('../helpers/world-effects.mjs');
 const { expectResult } = await import('../helpers/tool-client.mjs');
+const { BOTH_HELD, countedOf, hiddenPayment, WITHOUT_RESULT } = await import('../helpers/purchase-rows.mjs');
 
 /** The address of the same chain over plain HTTP. */
 const PLAIN = { chainRpcUrl: RPC_URL.replace('https:', 'http:') };
@@ -89,4 +92,45 @@ test('a status read over plain HTTP never starts a payment and a new purchase re
     isOther = false;
     await buyThrough({}, { new_purchase: true }, ({ structuredContent: shown }, done) => assert.deepEqual([shown.outcome?.code, done.pages, readBeforePage], ['approval_declined', 1, [true, true]], JSON.stringify(shown)));
   });
+});
+
+test('after a restart no session key of the buyer is on disk and nothing more is signed', async t => {
+  const hidden = hiddenPayment(), reads = [];
+  const w = await countedWorld(t, { onRead(name, world) {
+    if (world?.node.broadcasts === 2 && ['getTransactionStatus', 'getTxByHash'].includes(name)) reads.push(name);
+    return hidden.onRead(name, world);
+  } });
+  const { adapter, readers } = await w.factory.get(), { value: sent, error } = await settle(adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+  assert.deepEqual([sent?.outcome.class, WITHOUT_RESULT.includes(sent?.status), w.links.length, w.node.broadcasts], ['unknown', true, 4, 2], error?.stack);
+  const { purchaseId } = sent, { jobId } = readers.operation(purchaseId).terms.protocol;
+  const { seed, publicKey } = w.sellers.at(-1).sessionSecrets(jobId);
+  assert.equal(seed.length, 32);
+  function checkFiles() {
+    const files = Object.keys(filesUnder(w.dir)).map(name => readFileSync(join(w.dir, name)));
+    const contains = bytes => files.some(file => file.includes(bytes) ||
+      ['hex', 'base64', 'base64url'].some(form => file.includes(bytes.toString(form).replace(/=+$/, ''))));
+    assert.ok(contains(publicKey), 'the files name the session public key');
+    assert.equal(contains(seed), false, 'the seller keeps the session private key');
+  }
+  const effects = () => {
+    const { openings, pages, messageSignatures, transactionSignatures, sellerRequests, directoryRequests, broadcasts } = w.effects();
+    return { openings, pages, messageSignatures, transactionSignatures, sellerRequests, directoryRequests, broadcasts, confirms: w.node.confirms };
+  };
+  const before = effects(), amounts = w.reserved();
+  assert.deepEqual(countedOf(w, purchaseId), BOTH_HELD);
+  await w.factory.close();
+  checkFiles();
+
+  const call = await w.serverTools();
+  reads.length = 0;
+  const { isError, structuredContent: view } = await call('dacs_buy', { purchaseId });
+  await Promise.allSettled(w.visits);
+  assert.deepEqual([isError ?? false, view.purchaseId, view.status, view.outcome.class, view.verified], [false, purchaseId, sent.status, 'unknown', undefined]);
+  assert.ok(reads.length > 0, 'the restarted buyer reads the payment from the node');
+  assert.deepEqual(effects(), before);
+  assert.deepEqual(w.reserved(), amounts);
+  checkFiles();
+  await call.close();
+  checkFiles();
 });

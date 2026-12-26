@@ -118,6 +118,7 @@ test('a purchase whose payment is unclear is never shown as unpaid, failed or ex
 });
 
 const OVER = (id) => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
+const FETCHED = 'A wallet already fetched the Agreement request for this purchase.';
 function saveRequest(h, { id, operation }, request, claimed) {
   const { db, services: { ops } } = h.app, { terms, accountId: buyer } = operation, { wallet } = terms.buyer;
   const value = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
@@ -193,13 +194,22 @@ test('each saved state of an open purchase reads expired after its window only w
       if (!restarted) seeded.set(name, [seed(name, hoursFromNow(1)), seed(name, hoursFromNow(-1))]);
       const [open, over] = seeded.get(name), rows = databaseRows(h.app.db), early = await read(open), late = await read(over);
       assert.equal(databaseRows(h.app.db), rows, 'reading saves nothing');
-      const unreadable = SAVED_STATES[name].unreadable;
+      const { status = 'agreement_pending', request, unreadable } = SAVED_STATES[name];
       assert.deepEqual([early.body.status, early.body.evidence.outcomeUnknown, ...early.chat.map(({ status }) => status)], [open.status, unreadable, open.status, open.status], 'before the end');
       if (unreadable) {
         assert.deepEqual(early.buttons, ['Re-check DACS steps']);
         assert.match(early.text, /It is not known whether/);
         assert.doesNotMatch(early.text, /time to approve this purchase is over/i);
-      } else assert.ok(early.buttons.some((button) => button !== 'Re-check DACS steps'), 'the control still offers its next step');
+        assert.ok(!early.text.includes(FETCHED), early.text);
+      } else if (status === 'agreement_pending' && request?.state === 'claimed') {
+        // The server refuses to end a purchase whose request a wallet fetched, so the page offers the check alone and says why.
+        assert.deepEqual(early.buttons, ['Re-check DACS steps'], 'a fetched request offers the check alone');
+        assert.ok(early.text.includes(FETCHED), early.text);
+        assert.equal(early.body.canDecline, false);
+      } else {
+        assert.ok(early.buttons.some((button) => button !== 'Re-check DACS steps'), 'the control still offers its next step');
+        assert.ok(!early.text.includes(FETCHED), early.text);
+      }
       assert.ok(!early.text.includes(OVER(open.id)));
 
       const { body, chat } = late, unknown = !SAVED_STATES[name].unfetched, shown = unknown ? over.status : 'expired';

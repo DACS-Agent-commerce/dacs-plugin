@@ -44,7 +44,8 @@ for (const [index, payload] of payloads.entries()) for (const toolName of ['sear
     assert.doesNotMatch(node.innerHTML, /\[object Object\]|<system>|<script>/);
     const escaped = payload.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
     assert.ok(node.innerHTML.includes(escaped), 'the App displays the decoded name as escaped text');
-    assert.ok(node.innerHTML.includes(`href="https://github.com/checked-seller/${escaped}"`), 'the App links the decoded, escaped URL');
+    assert.ok(node.innerHTML.includes(` · https://github.com/checked-seller/${escaped}: `), 'the App shows the decoded repository URL as text');
+    assert.doesNotMatch(node.innerHTML, /<a\b|href=|data-link/, 'the App builds no link from the decoded repository URL');
     assert.equal(saved.identities.github[0].signals.stars.top[0].name, payload, 'shared portal/cache data is not mutated');
     assert.equal(saved.identities.github[0].signals.stars.top[0].url, `https://github.com/checked-seller/${payload}`, 'shared portal/cache URL is not mutated');
     assert.ok(result.content.some(c => c.type === 'text' && c.text.includes('DACS_SELLER_DATA_JSON')));

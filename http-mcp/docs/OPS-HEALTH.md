@@ -30,6 +30,8 @@ Run as a user who can read the live database, its WAL and the selected journals 
 
 Output contains only IDs, hashes, recognized stages, timestamps, counts, amounts and fixed explanatory text. Full signed transactions, approval bytes, report contents, keys, session material, tokens and cookies are never projected.
 
+The text output is bounded: at most 128 entries of each list, 1,024 lines and 65,536 characters. A `…` shows where something was left out. Lines that need attention are kept before recent purchases. Control and format characters in a stored value are printed as `\u{HEX}`, and a value longer than 200 characters is cut. `--json` has none of these limits, and the exit code never depends on them.
+
 ## Thresholds
 
 Alerts fire strictly **after** the threshold, not at equality. Override any active stage with repeated `--threshold STAGE=SECONDS` flags (positive integer seconds), for example:

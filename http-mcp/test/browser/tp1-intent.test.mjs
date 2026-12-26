@@ -166,7 +166,9 @@ test('the served page loads the profile module and its record with intent approv
       const response = await fetch(h.origin + path), body = await response.text();
       seen.set(path, response.status);
       if (path.includes('demos-runtime')) continue; // the bundled wallet SDK imports nothing of the page
-      for (const [, name] of body.matchAll(/(?:from |import\()'((?:\.{1,2}|\/portal\/assets)\/[^']+)'/g)) queue.push(new URL(name, h.origin + path).pathname);
+      // A served module takes the first arm of `inBrowser ? import(...) : import(...)`; the second is for a run from files.
+      const loaded = body.replace(/inBrowser \? (import\('[^']+'\)) : import\('[^']+'\)/g, '$1');
+      for (const [, name] of loaded.matchAll(/(?:from |import\()'((?:\.{1,2}|\/portal\/assets)\/[^']+)'/g)) queue.push(new URL(name, h.origin + path).pathname);
     }
     for (const name of ['tp1-profile.mjs', 'tp1-identity-record.mjs', 'seller-session-delegation.mjs']) assert.equal(seen.get(`/portal/assets/${name}`), 200, name);
     assert.deepEqual([...seen].filter(([, status]) => status !== 200), []);

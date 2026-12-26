@@ -36,6 +36,7 @@ import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSy
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { CANDIDATE_DIR_ENV, readCandidate, installOffline, isolatedNpmEnv, lockProblems, seedOfflineCache } from './candidate-archives.mjs';
@@ -429,7 +430,6 @@ function freePort() {
   });
 }
 
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function parsePackageArgs(argv) {
   const args = { keep: false, candidateManifest: null, overallTimeoutMs: DEFAULT_PACKAGE_OVERALL_MS };
@@ -448,7 +448,7 @@ export const formatResult = (r) => `${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.detai
 // Server children started by this process, so the CLI backstop can stop them.
 const activeChildren = new Set();
 
-export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateManifest = null, keep = false, overallTimeoutMs = DEFAULT_PACKAGE_OVERALL_MS, onResult } = {}) {
+export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateManifest = null, keep = false, overallTimeoutMs = DEFAULT_PACKAGE_OVERALL_MS, onResult, afterInstall } = {}) {
   const results = [];
   const record = (r) => {
     results.push(r);
@@ -474,9 +474,6 @@ export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateMan
 
   const work = mkdtempSync(join(tmpdir(), 'dacs-ewpkg-'));
   summary.workDir = work;
-  let child = null;
-  let output = '';
-  const cookieKeys = [randomBytes(32).toString('base64url')];
   try {
     const env = isolatedNpmEnv(work);
     const packDir = join(work, 'pack');
@@ -514,6 +511,30 @@ export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateMan
     compareWalletFiles({ sourceFiles: tarFiles, artifactFiles: installedFiles, label: 'installed' }).forEach(record);
     add('installed package has no wallet-build directory', !existsSync(join(installedRoot, 'wallet-build')));
 
+    const candidate = readCandidate(process.env[CANDIDATE_DIR_ENV], resolve(packageRoot, '..'));
+    summary.sdkLockDigest = sdkLockDigest(candidate, lock);
+    await afterInstall?.({ installedRoot, project, work, frozenRoot, tarFiles });
+    await runInstalledBoot({ installedRoot, project, work, frozenRoot, configuration: 'disabled', lock, candidate, add, signal: overall });
+  } catch (error) {
+    add('package/install/boot', false, String(error?.message ?? error).slice(0, 500));
+  } finally {
+    if (!keep) {
+      rmSync(work, { recursive: true, force: true });
+      add('task work directory removed', !existsSync(work));
+    }
+  }
+  add(`run finished within the ${overallTimeoutMs}ms overall deadline`, !overall.aborted);
+  return { status: results.every((r) => r.ok) ? 'pass' : 'fail', results, summary };
+}
+
+// The caller owns the installed files and overall deadline.
+export async function runInstalledBoot({ installedRoot, project, work, frozenRoot, configuration, lock, candidate, add, signal: overall }) {
+  if (configuration !== 'disabled') throw new Error('expected the disabled package configuration');
+  let child = null;
+  let output = '';
+  const cookieKeys = [randomBytes(32).toString('base64url')];
+  let exited;
+  try {
     const port = await freePort();
     const origin = `http://127.0.0.1:${port}`;
     const pkg = JSON.parse(readFileSync(join(installedRoot, 'package.json'), 'utf8'));
@@ -529,54 +550,71 @@ export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateMan
         DACS_PORTAL_AUTO_ADVANCE: 'off',
         DACS_SHOWCASE_REPORT_VIEW: '0',
         DACS_ALLOW_INSECURE_LOCALHOST: '1',
-        DACS_DATA_DIR: join(work, 'data'),
+        DACS_DATA_DIR: mkdtempSync(join(work, 'data-')),
         DACS_OAUTH_COOKIE_KEYS: cookieKeys.join(','),
         DACS_LOG_LEVEL: 'warn',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeChildren.add(child);
-    child.once('exit', () => activeChildren.delete(child));
+    const stopped = new AbortController();
+    const polling = overall ? AbortSignal.any([overall, stopped.signal]) : stopped.signal;
+    let spawnError;
+    exited = new Promise((resolveExit) => {
+      const finish = (result) => {
+        activeChildren.delete(child);
+        stopped.abort();
+        resolveExit(result);
+      };
+      child.once('error', error => {
+        if (child.pid === undefined) {
+          spawnError = error;
+          finish(null);
+        }
+      });
+      child.once('exit', (code, signal) => finish({ code, signal }));
+    });
+    const closed = new Promise(resolveClose => child.once('close', resolveClose));
     const collect = (d) => {
       if (output.length < 256 * 1024) output += d;
     };
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
-    const exited = new Promise((r) => child.once('exit', (code, signal) => r({ code, signal })));
 
     let up = false;
-    for (const deadline = Date.now() + 30_000; Date.now() < deadline && !up && child.exitCode === null && !overall.aborted;) {
-      await delay(200);
-      up = await fetch(`${origin}/health`, { signal: boundedSignal(2000, overall) }).then((r) => r.ok).catch(() => false);
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline && !up && !polling.aborted;) {
+      await delay(200, undefined, { signal: polling }).catch(() => {});
+      if (polling.aborted) break;
+      up = await fetch(`${origin}/health`, { signal: boundedSignal(2000, polling) }).then(r => r.ok).catch(() => false);
     }
-    add('installed bin boots on 127.0.0.1 within 30s', up, up ? origin : `exit ${child.exitCode}`);
-    if (up) {
-      const health = await checkRunningServer({ origin, expectedFiles: tarFiles, frozenRoot, configuration: 'disabled', add, label: 'installed server', signal: overall });
-      const candidate = readCandidate(process.env[CANDIDATE_DIR_ENV], resolve(packageRoot, '..'));
-      const problems = checkRevisionBinding({ health, packageJson: pkg, lock, candidate });
-      summary.sdkLockDigest = sdkLockDigest(candidate, lock);
-      add('graph is bound to the plugin revision and the SDK manifest', !problems.length, problems.join('; ') || summary.sdkLockDigest);
+    const failure = spawnError ? `spawn ${spawnError.code ?? spawnError.message}` : `exit ${child.exitCode ?? child.signalCode}`;
+    add('installed bin boots on 127.0.0.1 within 30s', up, up ? origin : failure);
+    if (up && !stopped.signal.aborted) {
+      const health = await checkRunningServer({ origin, frozenRoot, configuration, add, label: 'installed server', signal: overall });
+      if (candidate) {
+        const problems = checkRevisionBinding({ health, packageJson: pkg, lock, candidate });
+        add('graph is bound to the plugin revision and the SDK manifest', !problems.length, problems.join('; ') || sdkLockDigest(candidate, lock));
+      }
     }
 
-    child.kill('SIGTERM');
-    const stop = await withTimeout(exited, 15_000, 'SIGTERM').catch(() => null);
-    add('SIGTERM shutdown exits 0 within 15s', stop?.code === 0, JSON.stringify(stop));
-    if (stop) child = null;
-    add('server output contains no cookie key', !cookieKeys.some((k) => output.includes(k)));
-  } catch (error) {
-    add('package/install/boot', false, String(error?.message ?? error).slice(0, 500));
-  } finally {
-    if (child) {
-      child.kill('SIGKILL');
-      await delay(200);
+    if (stopped.signal.aborted) {
+      if (!up) return;
+      add('installed bin stays up for checks', false, `exit ${child.exitCode ?? child.signalCode}`);
+      // The child's output streams can close after its exit event.
+      await withTimeout(closed, 5_000, 'server output').catch(() => {});
+    } else {
+      child.kill('SIGTERM');
+      const stop = await withTimeout(exited, 15_000, 'SIGTERM').catch(() => null);
+      add('SIGTERM shutdown exits 0 within 15s', stop?.code === 0, JSON.stringify(stop));
+      if (stop) child = null;
     }
-    if (!keep) {
-      rmSync(work, { recursive: true, force: true });
-      add('task work directory removed', !existsSync(work));
+    add('server output contains no cookie key', !cookieKeys.some((k) => output.includes(k)));
+  } finally {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      if (exited) await withTimeout(exited, 5_000, 'SIGKILL shutdown').catch(() => {});
     }
   }
-  add(`run finished within the ${overallTimeoutMs}ms overall deadline`, !overall.aborted);
-  return { status: results.every((r) => r.ok) ? 'pass' : 'fail', results, summary };
 }
 
 // Last resort if the run itself stops making progress: stop server children,

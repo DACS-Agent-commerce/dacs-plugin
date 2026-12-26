@@ -9,13 +9,14 @@ import { openDatabase } from '../../src/store/database.mjs';
 import * as client from '@kynesyslabs/dacs-client';
 import { createRelayAccess, RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
+import { emptyJournalOf } from './empty-journal.mjs';
 
 const db = openDatabase(process.argv[2]), accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid' });
 const ops = createOperationStore({ db, handoffSecret: 'TEST-'.repeat(8) }), starts = createStartIntents({ purchases: null, accounts });
 const delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
 const relayAccess = createRelayAccess({ db });
 const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane: createSignedLaneReader({ db }),
-  registeredNativeTransport: {}, currentBinding: () => ({ current: false }), stopped: () => false, clientNamespace: client,
+  registeredNativeTransport: {}, journalOf: emptyJournalOf, currentBinding: () => ({ current: false }), stopped: () => false, clientNamespace: client,
   feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: Date.now });
 let bound = null;
 

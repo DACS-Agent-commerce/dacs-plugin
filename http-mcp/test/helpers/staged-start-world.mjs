@@ -22,7 +22,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
 } });
 
 const express = (await import('express')).default;
-const { canonicalize } = await import('@kynesyslabs/dacs');
+const { canonicalize, contentHash } = await import('@kynesyslabs/dacs');
 const { PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
 const { createStartIntents } = await import('../../src/portal/start-intent.mjs');
@@ -47,7 +47,7 @@ export const refusal = (code, message = `TEST ${code}`, details) => new Operatio
 
 /** Each saved step as the client writes it: from the protocol state so far to the members it adds. */
 function clientSaves({ wallet, listing, at }) {
-  const buyer = wallet.claim, seller = SELLER.claim, listingPin = { listingId: listing.listingId, version: 1, contentHash: sha256Hex(canonicalize(listing)) };
+  const buyer = wallet.claim, seller = SELLER.claim, listingPin = { listingId: listing.listingId, version: 1, contentHash: contentHash(listing) };
   const challengeScope = { buyer, seller, jobId: JOB, listingPin, generatedAt: at }, contextScopeHash = sha256Hex(canonicalize(challengeScope)), expiresAt = at + 30 * MINUTE;
   const requestId = 'c0ffee00-0000-4000-8000-000000000001', scope = { buyer, seller, jobId: JOB, listingPin, contextScopeHash, agreementHash: null, route: '/dacs/v1/sessions/begin', expiresAt };
   const proofPayload = { requestId, jobId: JOB, buyer, seller, listingPin, scopeHash: sha256Hex(canonicalize(scope)), expiresAt };

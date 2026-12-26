@@ -1,3 +1,5 @@
+import { displayText } from '../util/display-text.mjs';
+import { OPERATOR_ENTRIES_MAX, OPERATOR_LINES_MAX, OPERATOR_UNITS_MAX, operatorLine as line } from './output-text.mjs';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 
 export const MAX_TIMELINE_LOG_BYTES = 4 * 1024 * 1024;
@@ -128,11 +130,13 @@ const stepKey = (event) => JSON.stringify([
 ]);
 
 export function purchaseTimeline(log, { truncated = false, cutPurchases } = {}) {
-  const steps=new Map(),summaries=new Map();
+  const steps=new Map(),summaries=new Map(),order=new Set();
   const add=(map,event)=>{const rows=map.get(event.purchaseId) ?? [];rows.push(event);map.set(event.purchaseId,rows);};
   for(const line of log.split('\n')) {
     const entry = parsePurchaseLine(line);
     if (!entry || entry === DAMAGED) continue;
+    order.delete(entry.purchaseId);
+    order.add(entry.purchaseId);
     if(entry.event==='purchase_step')add(steps,entry);
     else {
       for(const step of entry.steps){const event={...step,event:'purchase_step',purchaseId:entry.purchaseId,jobId:entry.jobId ?? null};if(valid(event))add(summaries,event);}
@@ -140,8 +144,9 @@ export function purchaseTimeline(log, { truncated = false, cutPurchases } = {}) 
   }
   const purchases=new Map();
   if (truncated) Object.defineProperty(purchases, 'truncated', { value: true });
-  for(const id of new Set([...steps.keys(),...summaries.keys()])) {
+  for(const id of order) {
     const rows=[], stepRows=steps.get(id), summaryRows=summaries.get(id);
+    if (!stepRows && !summaryRows) continue;
     let chosen;
     if (truncated && summaryRows && !stepRows) {
       chosen = summaryRows;
@@ -178,15 +183,67 @@ export function purchaseTimeline(log, { truncated = false, cutPurchases } = {}) 
   return purchases;
 }
 
-export function formatTimeline(log, { truncated = false, cutPurchases, olderOmitted, tooLongLines = 0, damagedPurchaseLines = 0 } = {}) {
-  const purchases = purchaseTimeline(log, { truncated, cutPurchases });
-  const notices = [];
+function* logNotices({ truncated = false, olderOmitted, tooLongLines = 0, damagedPurchaseLines = 0 }) {
   const showOlder = olderOmitted ?? (truncated && !tooLongLines && !damagedPurchaseLines);
-  if (showOlder) notices.push(OLDER_OMITTED_LINE);
-  if (tooLongLines > 0) notices.push(tooLongLines === 1 ? '1 line was too long and was left out' : `${tooLongLines} lines were too long and were left out`);
-  if (damagedPurchaseLines > 0) notices.push(damagedPurchaseLines === 1 ? '1 damaged or incomplete purchase line was left out' : `${damagedPurchaseLines} damaged or incomplete purchase lines were left out`);
-  if (purchases.size === 0) return notices.join('\n');
-  const heading = (id, events) => events.truncated ? `${id} ${CUT_OFF_LABEL}` : id;
-  const body = [...purchases].map(([id,events])=>[heading(id, events),'  elapsed ms | duration ms | gap ms | step',...events.map(event=>`  ${String(event.timestampMs-events[0].timestampMs).padStart(10)} | ${String(event.durationMs ?? '—').padStart(11)} | ${String(event.gapMs).padStart(6)} | ${event.artifactKind ? `${event.artifactKind} ` : ''}${event.step} ${event.phase}${event.action ? ` ${event.action}` : ''}${event.stage ? ` ${event.stage}` : ''}${event.hash ? ` ${event.hash.slice(0,12)}` : ''}${event.count>1 ? ` x${event.count} over ${event.lastTimestampMs-event.timestampMs} ms` : ''}`)].join('\n')).join('\n\n');
-  return notices.length ? `${notices.join('\n')}\n${body}` : body;
+  if (showOlder) yield (OLDER_OMITTED_LINE);
+  if (tooLongLines > 0) yield (tooLongLines === 1 ? '1 line was too long and was left out' : `${tooLongLines} lines were too long and were left out`);
+  if (damagedPurchaseLines > 0) yield (damagedPurchaseLines === 1 ? '1 damaged or incomplete purchase line was left out' : `${damagedPurchaseLines} damaged or incomplete purchase lines were left out`);
 }
+
+const LOG_LINES_MAX = 4096;
+/** Read newest first so a bounded number of reads reaches the end of the log. */
+export function* stringLineSource(text) {
+  for (let end = text.endsWith('\n') ? text.length - 1 : text.length; end > 0;) {
+    const start = text.lastIndexOf('\n', end - 1) + 1;
+    yield text.slice(start, end);
+    end = start - 1;
+  }
+}
+
+const cell=(value,width)=>displayText(value).padStart(width),optional=(value)=>value?line` ${value}`:'';
+const stepLine=(event,first)=>`  ${cell(event.timestampMs-first.timestampMs,10)} | ${cell(event.durationMs ?? '—',11)} | ${cell(event.gapMs,6)} | `
+  +(event.artifactKind?line`${event.artifactKind} `:'')+line`${event.step} ${event.phase}`+optional(event.action)+optional(event.stage)+optional(event.hash&&String(event.hash).slice(0,12))
+  +(event.count>1?line` x${event.count} over ${event.lastTimestampMs-event.timestampMs} ms`:'');
+function timelineText(purchases, cut, options) {
+  const notices = [...logNotices(options)], lines = [];
+  let units = notices.reduce((n, text) => n + text.length + 1, 0);
+  if (purchases.size > OPERATOR_ENTRIES_MAX) cut = true;
+  for (const [id, events] of [...purchases].slice(-OPERATOR_ENTRIES_MAX).reverse()) {
+    // Reserve the heading before taking steps so every visible step has a purchase.
+    const title = displayText(id) + (events.truncated ? ' ' + CUT_OFF_LABEL : '');
+    const header = '  elapsed ms | duration ms | gap ms | step';
+    const separator = lines.length ? 1 : 0;
+    units += title.length + header.length + 2 + separator;
+    const steps = [];
+    const count = Math.min(events.length, OPERATOR_ENTRIES_MAX);
+    for (let i = 1; i <= count; i++) {
+      const step = stepLine(events.at(-i), events[0]);
+      if (notices.length + lines.length + separator + 2 + i > OPERATOR_LINES_MAX || units + step.length + 1 > OPERATOR_UNITS_MAX) break;
+      steps.push(step);
+      units += step.length + 1;
+    }
+    if (steps.length < events.length) cut = true;
+    if (steps.length) {
+      if (separator) lines.push('');
+      lines.push(...steps, header, title);
+    }
+    if (steps.length < count) break;
+  }
+  if (cut) notices.push('…');
+  return notices.concat(lines.reverse()).join('\n');
+}
+/** Take up to 4,096 complete lines from a newest-first source and display them in log order. */
+export function formatTimelineSource(source,options={}) {
+  const lines = [];
+  let bytes = 0, next = source.next();
+  while (!next.done && lines.length < LOG_LINES_MAX) {
+    bytes += Buffer.byteLength(next.value) + (lines.length ? 1 : 0);
+    if (bytes > MAX_TIMELINE_LOG_BYTES) break;
+    lines.push(next.value);
+    next = source.next();
+  }
+  const cut = !next.done || next.value === true;
+  const purchases = purchaseTimeline(lines.reverse().join('\n'), cut ? { ...options, truncated: true } : options);
+  return timelineText(purchases, cut, options);
+}
+export function formatTimeline(log,options) { return formatTimelineSource(stringLineSource(log),options); }

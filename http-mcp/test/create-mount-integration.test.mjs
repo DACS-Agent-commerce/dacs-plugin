@@ -237,7 +237,7 @@ test('three purchase and intent compositions mount the specified routes once, an
     assert.equal(openServers(), servers, `intent approval ${label}: the refused start leaves no server open`);
 
     const dataDir = join(directory, `data-${label}`), port = await freePort();
-    mkdirSync(dataDir);
+    mkdirSync(dataDir, { mode: 0o700 });
     const bin = spawnBin({ binPath: BIN, env: enabledBinEnv({ node, dataDir, port, settings: { DACS_INTENT_APPROVAL: intent } }) });
     const [status] = await bin.closed;
     assert.equal(status, 2, `intent approval ${label}: ${bin.lines.join('\n')}`);

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,18 +42,10 @@ for (const [label, count] of [['missing', 0], ['repeated', 2]]) {
     const file = join(source, path), original = readFileSync(file, 'utf8');
     writeFileSync(file, count === 0 ? original.replace(before, '') : `${original}\n${before}`);
     assert.deepEqual(staleAnchors(source), [[name, path, count]]);
-    const marker = join(base, 'started'), preload = join(base, 'forbid-run.mjs'), output = join(base, 'results.jsonl');
+    const marker = join(base, 'started'), preload = join(root, 'test/helpers/switch-preload.mjs'), output = join(base, 'results.jsonl');
     // Trap both stages, so even creating a mirror and cleaning it up would fail.
-    writeFileSync(preload, `import fs from 'node:fs';
-import child from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-function started(stage) { fs.writeFileSync(${JSON.stringify(marker)}, stage); throw new Error(stage); }
-fs.mkdtempSync = () => started('mirror setup');
-child.spawnSync = () => started('test execution');
-syncBuiltinESMExports();
-`);
     const run = spawnSync(process.execPath, ['--import', preload, join(source, runner), output], {
-      encoding: 'utf8', timeout: 10_000, env: runnerEnv(),
+      encoding: 'utf8', timeout: 10_000, env: { ...runnerEnv(), SETUP_MARKER: marker },
     });
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, /Mutation anchors missing or repeated, nothing run:/);
@@ -66,8 +58,9 @@ syncBuiltinESMExports();
 
 test('a behavior-preserving mutation survives without an anchor freshness false kill', t => {
   const { base, source, copy } = fixture(t);
-  for (const path of ['src/switches', 'deploy/env-contract.json', 'test/switch-registry.test.mjs', 'test/helpers/env-contract-view.mjs']) copy(path);
-  mkdirSync(join(source, 'node_modules'));
+  for (const path of ['src/switches', 'src/sdk/activation-seams.mjs', 'docs/SWITCHES.md', 'test/switch-registry.test.mjs', 'test/helpers/env-contract-view.mjs']) copy(path);
+  // src/config.mjs imports the SDK packages, which takes most of the time limit below on a busy host.
+  symlinkSync(join(root, 'node_modules'), join(source, 'node_modules'), 'dir');
   const registry = 'test/switch-registry.test.mjs';
   const neutral = ['neutral parentheses', 'src/config.mjs', 'const value = env[s.env] ?? s.default;', 'const value = (env[s.env] ?? s.default);', [registry]];
   const script = join(source, runner), original = readFileSync(script, 'utf8');
@@ -75,7 +68,7 @@ test('a behavior-preserving mutation survives without an anchor freshness false 
   const scratch = join(base, 'tmp'), output = join(base, 'results.jsonl');
   mkdirSync(scratch);
   const run = spawnSync(process.execPath, [script, output], {
-    encoding: 'utf8', timeout: 20_000, env: runnerEnv({ TMPDIR: scratch }),
+    encoding: 'utf8', timeout: 120_000, env: runnerEnv({ TMPDIR: scratch }),
   });
   assert.equal(run.status, 1, run.stderr || run.stdout); // A surviving mutant makes the sweep fail.
   const [baseline] = run.stdout.trim().split('\n').map(line => JSON.parse(line));

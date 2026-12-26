@@ -1,5 +1,7 @@
 import { OperationError } from '../operations.mjs';
 import { APPROVAL_WITHDRAWN, approvalWithdrawnError } from '../sdk/approval-withdrawal.mjs';
+import { JOURNAL_FULL_CODE, JOURNAL_FULL_MESSAGE, JOURNAL_FULL_RELAY_CAUSE } from '../wallet/relay-journal-room.mjs';
+import { PAYMENT_WINDOW_ENDED, PAYMENT_WINDOW_ENDED_MESSAGE } from '../wallet/signed-relay-admission.mjs';
 
 const SIGNED_LANE = 'signed_relay_recovery_unavailable';
 
@@ -14,6 +16,8 @@ export const paymentAccessRefused = () => new OperationError(SIGNED_LANE, 'This 
 export function signedGrantRefusal(error) {
   if (!Object.hasOwn(Object(error), 'causeCode')) return error;
   if (error.causeCode === APPROVAL_WITHDRAWN) return approvalWithdrawnError(error);
+  if (error.causeCode === JOURNAL_FULL_RELAY_CAUSE) return new OperationError(JOURNAL_FULL_CODE, JOURNAL_FULL_MESSAGE);
+  if (error.causeCode === PAYMENT_WINDOW_ENDED) return new OperationError(PAYMENT_WINDOW_ENDED, PAYMENT_WINDOW_ENDED_MESSAGE);
   if (error.causeCode !== SIGNED_LANE) return error;
   return paymentAccessRefused();
 }

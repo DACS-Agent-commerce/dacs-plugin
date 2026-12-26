@@ -126,20 +126,24 @@ test('the purchase page reaches the portal script, stylesheet, wallet and runtim
 
 test('the enabled purchase page loads dispatch history from the Agreement creation stage', async t => {
   const stage = descriptor('public/portal-intent/create-stage.mjs');
-  // Select the browser imports before the graph reader scans both arms of each conditional.
-  const browser = source(stage.packedPath).toString().replace(
-    /inBrowser \? (import\([^)]+\)) : import\('\.\.\/portal\/embedded-wallet\/[^']+'\)/g, '$1');
-  const changes = new Map([[stage.packedPath, Buffer.from(browser)]]);
-  const hooks = applyIntentHooks(join(checker.PACKAGE_ROOT, portal));
-  const descriptors = assetsFor('enabled').map(d => {
-    if (d.transform !== 'intent-hook') return d;
-    // The frozen fixture already contains the hooked bytes.
-    changes.set(d.packedPath, hooks.get(d.packedPath.slice(portal.length)).body);
-    return { ...d, transform: 'none' };
-  });
-  assert.deepEqual(await qualifyServedGraph({ ...fixture(t, changes), configuration: 'enabled', descriptors }), []);
-  assert.ok(importsOf(browser, stage.servedUrl, 'js').some(edge =>
-    edge.kind === 'dynamic' && edge.servedUrl === mount + 'embedded-wallet/dispatch-history.mjs'));
+  const options = fixture(t);
+  const bodies = applyIntentHooks(join(checker.PACKAGE_ROOT, portal));
+  assert.deepEqual(await qualifyServedGraph({
+    ...options, configuration: 'enabled', descriptors: assetsFor('enabled'), hooks: { applyIntentHooks },
+    fetchAsset(d) {
+      const response = options.fetchAsset(d);
+      if (d.transform === 'intent-hook') response.body = bodies.get(d.packedPath.slice(portal.length)).body;
+      return response;
+    },
+  }), []);
+  const edges = importsOf(source(stage.packedPath).toString(), stage.servedUrl, 'js');
+  assert.deepEqual(edges.map(edge => [edge.kind, edge.servedUrl]), [
+    ['static', mount + 'intent/effect-context.mjs'],
+    ['static', mount + 'intent/intent.mjs'],
+    ['dynamic', mount + 'embedded-wallet/bounded-http.mjs'],
+    ['dynamic', mount + 'embedded-wallet/canonical-value.mjs'],
+    ['dynamic', mount + 'embedded-wallet/dispatch-history.mjs'],
+  ]);
 });
 
 test('each disabled response equals its frozen file, including the complete runtime graph', async t => {

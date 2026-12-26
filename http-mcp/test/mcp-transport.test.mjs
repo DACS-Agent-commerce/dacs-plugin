@@ -140,7 +140,7 @@ test('MCP Apps resources are listed with versioned URIs and empty CSP allowlists
   const { client } = await connect();
   const { resources } = await client.listResources();
   const uris = resources.map((r) => r.uri).sort();
-  assert.deepEqual(uris, ['ui://dacs/listings-v3.html', 'ui://dacs/status-v5.html']);
+  assert.deepEqual(uris, ['ui://dacs/listings-v3.html', 'ui://dacs/listings-v7.html', 'ui://dacs/status-v5.html']);
   const read = await client.readResource({ uri: 'ui://dacs/status-v5.html' });
   assert.equal(read.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.deepEqual(read.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });

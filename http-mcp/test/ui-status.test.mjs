@@ -10,7 +10,7 @@ import { linkedUser, toolRaw, seedSellerListing } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { contentHash } from '@kynesyslabs/dacs';
 import { SELLER_DATA_LABEL } from '../src/mcp/seller-content.mjs';
-import { STATUS_RENDER, SHOWCASE_STATUS_RENDER, ESC_HELPER, STATUS_RESOURCE_URI, LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, UI_RESOURCES, SHOWCASE_UI_RESOURCES, uiResources, uiHtml } from '../src/mcp/ui.mjs';
+import { STATUS_RENDER, SHOWCASE_STATUS_RENDER, ESC_HELPER, STATUS_RESOURCE_URI, LISTINGS_RESOURCE_URI, CURRENT_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, UI_RESOURCES, SHOWCASE_UI_RESOURCES, uiResources, uiHtml } from '../src/mcp/ui.mjs';
 import { reportDocument, reportProjection, rehash } from './helpers/purchased-report-dom.mjs';
 import { purchasedReportNarration } from '../public/portal/purchased-report.mjs';
 import { modelPurchaseView } from '../src/mcp/purchase-model-view.mjs';
@@ -66,9 +66,10 @@ before(async () => {
 });
 after(async () => h.close());
 
-test('buyer tools declare the versioned status view; listings view is v3 (seller-data envelopes, seller identities)', async () => {
+test('buyer tools declare the versioned status view and listing tools use v7', async () => {
   assert.equal(STATUS_RESOURCE_URI, 'ui://dacs/status-v5.html');
   assert.equal(LISTINGS_RESOURCE_URI, 'ui://dacs/listings-v3.html');
+  assert.equal(CURRENT_LISTINGS_RESOURCE_URI, 'ui://dacs/listings-v7.html');
   const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
   const client = new Client({ name: 'ui-test', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(h.mcpUrl)));
@@ -78,10 +79,10 @@ test('buyer tools declare the versioned status view; listings view is v3 (seller
     assert.equal(byName[name]._meta.ui.resourceUri, STATUS_RESOURCE_URI, name);
     assert.equal(byName[name]._meta['openai/outputTemplate'], STATUS_RESOURCE_URI, name);
   }
-  for (const name of ['search_agents', 'get_listing']) assert.equal(byName[name]._meta.ui.resourceUri, LISTINGS_RESOURCE_URI, name);
+  for (const name of ['search_agents', 'get_listing']) assert.equal(byName[name]._meta.ui.resourceUri, CURRENT_LISTINGS_RESOURCE_URI, name);
   // Presentation only: scope, annotations and output schema are unchanged.
   const { resources } = await client.listResources();
-  assert.deepEqual(resources.map((r) => r.uri).sort(), [LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI]);
+  assert.deepEqual(resources.map((r) => r.uri).sort(), [LISTINGS_RESOURCE_URI, CURRENT_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI]);
   await client.close();
 });
 
@@ -102,11 +103,11 @@ test('purchase and account rendering are unchanged', async () => {
 test('report switch off preserves the original renderer and HTML even when report bytes are present', () => {
   assert.equal(uiResources(), UI_RESOURCES);
   for (const r of UI_RESOURCES) assert.equal(uiHtml(uiResources().find((v) => v.uri === r.uri)), uiHtml(r));
-  // Byte snapshots of the two HTML resources: listings-v3
-  // (its pin in fixtures/publication-base-digests.json) and status-v5.
+  // Byte snapshots of listings v3, status v5 and listings v7.
   assert.deepEqual(UI_RESOURCES.map((r) => createHash('sha256').update(uiHtml(r)).digest('hex')), [
     '717983175bb1ba4c47d7853a1a59ffcb47abbc8c46f01125f8aee126d669a87a',
     'acb1e65cc2b9bf5038fb85a811595bec89bfb4c32aaa37b5eed7d35eac054f0e',
+    '4fa44a7d738e38e178c5c1bacb5a35ec2022eb3ca51c96d8725fa9ade5746f78',
   ]);
   const p = { operationId: 'TEST operation', status: 'settled_verified', terms: {}, protocol: reportProjection() };
   assert.equal(renderStatus(p), renderStatus({ ...p, protocol: undefined }));
@@ -179,7 +180,7 @@ test('enabled server references the versioned report view and keeps its resource
     assert.equal(byName[name]._meta['openai/outputTemplate'], REPORT_STATUS_RESOURCE_URI);
   }
   assert.equal(byName.get_purchase_status.annotations.readOnlyHint, true);
-  assert.deepEqual((await client.listResources()).resources.map((r) => r.uri).sort(), [LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI].sort());
+  assert.deepEqual((await client.listResources()).resources.map((r) => r.uri).sort(), [LISTINGS_RESOURCE_URI, CURRENT_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI].sort());
   const result = await client.readResource({ uri: REPORT_STATUS_RESOURCE_URI });
   assert.match(result.contents[0].text, /function renderPurchasedReport/);
   assert.deepEqual(result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });

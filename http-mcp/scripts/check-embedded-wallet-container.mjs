@@ -82,7 +82,7 @@ export async function waitForHealth(origin, timeoutMs, { fetchImpl = fetch, inte
   return { ok: false, waitedMs: Date.now() - started, detail: last };
 }
 
-export async function runContainerCheck({ origin, packageRoot, restartCycle = false, startupTimeoutMs = DEFAULT_STARTUP_MS, overallTimeoutMs = DEFAULT_CONTAINER_OVERALL_MS, onResult }) {
+export async function runContainerCheck({ origin, packageRoot, restartCycle = false, startupTimeoutMs = DEFAULT_STARTUP_MS, overallTimeoutMs = DEFAULT_CONTAINER_OVERALL_MS, onResult, afterSnapshot }) {
   const phase = restartCycle ? 'restart' : 'cold-start';
   const results = [];
   const add = (name, ok, detail) => {
@@ -93,19 +93,23 @@ export async function runContainerCheck({ origin, packageRoot, restartCycle = fa
   const overall = AbortSignal.timeout(overallTimeoutMs);
 
   const frozenRoot = mkdtempSync(join(tmpdir(), 'portal-snapshot-'));
-  let sourceFiles, health;
+  let expectedAssets, health;
   try {
     if (!existsSync(join(packageRoot, 'package.json'))) throw new Error('asset_missing: package.json');
-    sourceFiles = readSourceFiles(packageRoot, assetsFor('disabled').map(d => d.packedPath));
+    const paths = assetsFor('disabled').map(d => d.packedPath);
+    const sourceFiles = readSourceFiles(packageRoot, paths);
     writeFrozenRoot(sourceFiles, frozenRoot);
-    const runtimeProblems = checkRuntimeGraphFiles(sourceFiles);
-    const missing = walletAssetsFor(sourceFiles).filter((p) => !sourceFiles.has(p));
+    await afterSnapshot?.({ frozenRoot, sourceFiles });
+    const frozen = readSourceFiles(frozenRoot, paths);
+    expectedAssets = paths.map(path => ({ path, bytes: frozen.get(path).length, sha256: sha256(frozen.get(path)) }));
+    const runtimeProblems = checkRuntimeGraphFiles(frozen);
+    const missing = walletAssetsFor(frozen).filter((p) => !frozen.has(p));
     add('package-root source has every wallet asset and a complete, closed runtime module graph', missing.length === 0 && runtimeProblems.length === 0,
       [...missing.map((p) => `missing ${p}`), ...runtimeProblems].slice(0, 10).join('; '));
 
     health = await waitForHealth(origin, startupTimeoutMs, { signal: overall });
     add(`container answers /health within ${startupTimeoutMs}ms`, health.ok, health.ok ? `${health.waitedMs}ms` : health.detail);
-    if (health.ok) await checkRunningServer({ origin, expectedFiles: sourceFiles, frozenRoot, configuration: 'disabled', add, label: 'container', signal: overall });
+    if (health.ok) await checkRunningServer({ origin, frozenRoot, configuration: 'disabled', add, label: 'container', signal: overall });
   } catch (error) {
     add('container assets', false, error.message);
     return { phase, status: 'fail', results, expectedAssets: [] };
@@ -119,7 +123,7 @@ export async function runContainerCheck({ origin, packageRoot, restartCycle = fa
     status: results.every((r) => r.ok) ? 'pass' : 'fail',
     startupWaitMs: health.waitedMs,
     results,
-    expectedAssets: walletAssetsFor(sourceFiles).filter((p) => sourceFiles.has(p)).map((p) => ({ path: p, bytes: sourceFiles.get(p).length, sha256: sha256(sourceFiles.get(p)) })),
+    expectedAssets,
   };
 }
 

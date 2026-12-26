@@ -26,7 +26,7 @@ const STOPPED = [409, 'writes_stopped'];
 const SUSPENDED = [409, 'writes_suspended'];
 const CLAIMED_DELIVERY = { id: 'TEST-delivery', state: 'claimed', feeCeilingOs: '1' };
 
-async function stopStagedWorld(t, { stored = false, startupRefusal = null, stopWrap = null, options = {} } = {}) {
+async function stopStagedWorld(t, { stored = false, startupRefusal = null, stopWrap = null, options = {}, routerOptions = {} } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-staged-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const rawStop = createStopFileCheckSync({ dataDir, logger: SILENT_LOGGER });
@@ -48,7 +48,7 @@ async function stopStagedWorld(t, { stored = false, startupRefusal = null, stopW
   const world = await stagedWorld(t, {
     stored,
     options,
-    routerOptions: { stopGuard: guardProxy, ...(startupRefusal ? { startupRefusal } : {}) },
+    routerOptions: { stopGuard: guardProxy, ...(startupRefusal ? { startupRefusal } : {}), ...routerOptions },
   });
   const bindGuard = () => {
     currentGuard = createStopGuard({ stopped, db: world.db, dataDir, now: () => world.clock.at, logger: SILENT_LOGGER });
@@ -269,25 +269,6 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
     price: { amount: world.listing.pricing.price.amount, amountOs: String(BigInt(Math.round(Number(world.listing.pricing.price.amount) * 1e9))) },
   };
   world.write({ terms: JSON.stringify(fullTerms), terms_hash: sha256Hex(canonicalize(fullTerms)) });
-  // Match boundDelegation's listing contentHash (which excludes signature) consistently across begin and draft.
-  const pinHash = fullTerms.listing.contentHash;
-  world.points['saved:begin'] = () => {
-    const p = world.protocol(), sb = p.sessionBegin;
-    const scope = { ...sb.scope, listingPin: { ...sb.scope.listingPin, contentHash: pinHash } };
-    const challengeScope = { ...p.challengeScope, listingPin: { ...p.challengeScope.listingPin, contentHash: pinHash } };
-    const proofPayload = { ...sb.proofPayload, listingPin: { ...sb.proofPayload.listingPin, contentHash: pinHash }, scopeHash: sha256Hex(canonicalize(scope)) };
-    world.write({ protocol: { challengeScope, sessionBegin: { ...sb, scope, challengeScope, proofPayload, buyerProofMessage: `dacs-session-begin:v1:${canonicalize(proofPayload)}` } } });
-  };
-  // The saved request carries the saved proof, as the client writes it.
-  world.points['saved:body'] = () => {
-    const { sessionBegin: sb } = world.protocol();
-    world.write({ protocol: { sessionBegin: { ...sb, body: { ...sb.body, scope: sb.scope, challengeScope: sb.challengeScope, buyerProof: { ...sb.body.buyerProof, payload: sb.proofPayload } } } } });
-  };
-  world.points['saved:draft'] = () => {
-    const p = world.protocol();
-    const payload = { ...p.sessionDelegation.payload, listingPin: { ...p.sessionDelegation.payload.listingPin, contentHash: pinHash } };
-    world.write({ protocol: { sessionDelegation: { ...p.sessionDelegation, payload }, delegationMessage: `TEST-delegation:${canonicalize(payload)}` } });
-  };
   await suspendPurchase('start');
 
   // Direct HTTP retry without buyerClick stays suspended.
@@ -817,6 +798,77 @@ test('a clicked Start that waits while another request of the buyer saves a paus
   };
   assert.deepEqual(refused(await s.world.start({ buyerClick: true })), SUSPENDED, 'a failed begin step');
   assert.deepEqual([s.world.nonces.length, s.suspendRow().length], [0, 1]);
+});
+
+// Codes this server has a meaning of its own for, a name every object has, a code that is no plain one, and none.
+const OWN_CODES = ['writes_stopped', 'plan_in_progress', 'agreement_context_held', 'session_gone_reapprove', 'writes_suspended'];
+const SELLER_CODES = [...OWN_CODES, 'constructor', 'An odd code!', undefined];
+const START_CALLS = [['start', 'agreementBeginRequest'], ['begin', 'agreementBeginAccept'], ['begin', 'agreementIdentity'], ['delegation', 'agreementDelegation'],
+  ['presentation', 'agreementIdentityAccept'], ['context', 'agreementContextAccept'], ['context', 'agreementPlan'], ['sign', 'agreementSubmit']];
+const sellerAnswer = (code, details) => ({ error: 'seller_refused', message: details ? 'the seller did not accept this request' : 'the seller refused this request', ...(/^[a-z0-9_]+$/.test(code ?? '!') ? { cause: code } : {}), ...(details ? { details } : {}) });
+const askStage = (world, stage) => (stage === 'start' ? world.start({ buyerClick: true }) : world.stage(stage, world.signed[stage]()));
+
+test("a seller's refusal at each Start step is answered as the seller's, never as unfinished, moves nothing and saves no pause, and this server's own error with the same code answers as before", async (t) => {
+  for (const [stage, action] of START_CALLS) {
+    const run = async (error) => {
+      const { world, suspendRow } = await stopStagedWorld(t), record = stage === 'start' ? null : await world.openStage(stage);
+      world.fail(`${action}:entry`, error);
+      const { status, body } = await askStage(world, stage);
+      assert.equal(world.record(), record, `${action} ${error.code}: no step moved`);
+      const ownStop = error.code === 'writes_stopped' && !error.details;
+      assert.deepEqual([world.actions().filter((name) => name === action).length, suspendRow().map(row => [row.cause, row.route, row.operation_id])],
+        [1, ownStop ? [['writes_stopped', 'intent/' + stage, world.id]] : []], action);
+      if (ownStop && stage !== 'start') assert.deepEqual(body.details, { operationId: world.id, route: 'intent/' + stage });
+      return [status, body];
+    };
+    for (const code of SELLER_CODES) assert.deepEqual(await run(new OperationError(code, 'TEST seller text', { status: 403 })), [409, sellerAnswer(code, { status: 403 })], `${action} ${code}: the seller's`);
+    for (const code of OWN_CODES) {
+      const waits = stage !== 'start' && { plan_in_progress: 'plan_in_progress', agreement_context_held: 'context_attempt_pending' }[code];
+      const answer = await run(new OperationError(code, 'TEST'));
+      if (stage !== 'start' && code === 'writes_stopped') {
+        assert.deepEqual(answer, [409, { error: 'writes_suspended', message: 'this purchase was paused while writes were stopped; open it and continue', details: answer[1].details }]);
+        continue;
+      }
+      assert.deepEqual(answer, waits ? [202, { error: waits, message: 'this step has not finished; ask again without a new signature' }] : [409, { error: code, message: 'TEST' }], `${action} ${code}: this server's`);
+    }
+  }
+});
+
+test("a refusal the seller gave to an earlier step is answered as the seller's by that step and by a new Start, and saved steps that do not fit together answer as before", async (t) => {
+  const refusals = {
+    begin: ({ sessionBegin }, refusal) => ({ sessionBegin: { ...sessionBegin, refusal } }),
+    delegation: ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, bootstrapRefusal: refusal } }),
+    presentation: ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, identityRefusal: refusal } }),
+    context: (_p, refusal) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': { stage: 'answered', answerClass: 'definite', refusal } } }),
+  };
+  for (const [stage, refuse] of Object.entries(refusals)) for (const code of [...SELLER_CODES.filter(Boolean), 'bootstrap_disposition_invalid']) {
+    const { world, suspendRow } = await stopStagedWorld(t);
+    await world.openStage(stage);
+    world.write({ protocol: refuse(world.protocol(), { status: 403, error: code, message: 'TEST seller text' }) });
+    for (const again of ['its step', 'a new Start']) {
+      const { status, body } = again === 'its step' ? await world.stage(stage) : await world.start({ buyerClick: true });
+      assert.deepEqual([status, body, world.actions(), suspendRow()], [409, sellerAnswer(code), [], []], `${stage} ${code}: ${again}`);
+    }
+  }
+  const { world } = await stopStagedWorld(t);
+  await world.openStage('begin');
+  world.write({ protocol: { sessionBegin: { ...world.protocol().sessionBegin, requestId: 'TEST-other' } } });
+  assert.deepEqual(refused(await world.stage('begin')), REFUSED);
+  assert.deepEqual(refused(await world.start()), [409, 'bootstrap_disposition_invalid']);
+});
+
+test("a seller's refusal that ends the session at the plan step is answered as the seller's, and a plan that still runs or an end by the client itself answers as before", async (t) => {
+  const planned = async (end, error) => {
+    const { world, suspendRow } = await stopStagedWorld(t, { routerOptions: { operations: { getByHandoff: (...args) => world.ops.getByHandoff(...args) } } });
+    await world.openStage('context');
+    world.points['agreementPlan:entry'] = () => { world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', ...end } }, status: 'agreement_rejected' }); throw error; };
+    const { status, body } = await world.stage('context');
+    assert.deepEqual(suspendRow(), [], error.code);
+    return [status, body];
+  };
+  for (const code of SELLER_CODES.filter(Boolean)) assert.deepEqual(await planned({ code, status: 429 }, new OperationError(code, `${code}: TEST seller text`)), [409, sellerAnswer(code)], code);
+  assert.deepEqual(await planned({ code: 'seller_rate_limited', status: 429 }, new OperationError('plan_in_progress', 'TEST')), [202, { error: 'plan_in_progress', message: 'this step has not finished; ask again without a new signature' }]);
+  assert.deepEqual(await planned({ code: 'context_challenge_expired', local: true }, new OperationError('context_challenge_expired', 'TEST')), [409, { error: 'context_challenge_expired', message: 'TEST' }]);
 });
 
 test('a stop and a pause that belong to another purchase leave a waiting Start click as it is', async (t) => {

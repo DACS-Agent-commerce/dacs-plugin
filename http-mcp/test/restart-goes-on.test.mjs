@@ -9,7 +9,7 @@ const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const { contentHash } = await import('@kynesyslabs/dacs');
 const { createRecoveryRows, recoverAtStartup } = await import('../src/sdk/purchase-recovery.mjs');
 const { createRestartCheck, startRestartReadback } = await import('../src/sdk/restart-readback.mjs');
-const { paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
+const { includedAnswers, paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
 const { postJson, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 
@@ -310,7 +310,11 @@ test('a resume check that sees a new wallet link after the node answers saves no
   const { db } = p.w.h.app;
   db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')")
     .run(p.operationId, new Date().toISOString());
-  await p.w.restart();
+  // Finish the automatic read while the payment is pending. Only the resume click sees the included payment.
+  p.node.status = { state: 'pending' };
+  p.node.tx.status = 'pending';
+  assert.equal(await p.restart(), 'awaiting_inclusion');
+  Object.assign(p.node, includedAnswers(p.signed));
   let relinked = false;
   p.node.during = () => {
     if (!relinked) {

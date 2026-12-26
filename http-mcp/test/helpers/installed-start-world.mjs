@@ -104,7 +104,7 @@ export async function installedStart(t, { askWaitMs } = {}) {
   const signedLane = createSignedLaneReader({ db });
   delivery = createAgreementCreateDelivery({ db, starts, signedLane, now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase,
     endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
-  const signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: world.held.transport,
+  const signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: world.held.transport, journalOf: () => opened.journal,
     currentBinding: () => ({ current: true, binding: world.held.admission.binding }), stopped: stopGuard.stoppedNow, clientNamespace: client, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, now: clock.now });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });

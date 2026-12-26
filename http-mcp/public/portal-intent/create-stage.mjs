@@ -61,6 +61,8 @@ async function readRequest(encoded, requestHash) {
 const isClaim = (v, expected) => exactly(v, ['delivery', 'request', 'journalCapability', 'relayAccess']) && exactly(v.delivery, ['id', 'state', 'requestHash', 'kind', 'feeCeilingOs'])
   && Object.entries(expected).every(([key, value]) => v.delivery[key] === value) && nonEmpty(v.delivery.kind) && nonEmpty(v.request) && isCapability(v.journalCapability)
   && exactly(v.relayAccess, ['capability', 'expiresAt']) && isCapability(v.relayAccess.capability) && nonEmpty(v.relayAccess.expiresAt);
+export const pendingClaim = view => view?.status === 'agreement_pending' && view.delivery?.state === 'claimed' && view.delivery.retirement !== 'retired';
+
 const isView = (v, id) => plain(v) && v.id === id && nonEmpty(v.status) && nonEmpty(v.termsHash) && plain(v.evidence) && plain(v.terms)
   && ['listing', 'seller', 'price', 'buyer'].every((key) => plain(v.terms[key])) && nonEmpty(v.terms.network) && nonEmpty(v.terms.rail);
 
@@ -183,7 +185,8 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
       method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: canonicalJson(body), maxBytes, deadlineMs: DEADLINE_MS, accept, credentials: 'same-origin' });
     async function finish(outcome, code) {
       const view = await Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null);
-      return Object.freeze({ kind: 'create', outcome, code, view: isView(view, id) ? view : null });
+      if (!isView(view, id)) return Object.freeze({ kind: 'create', outcome, code, view: null });
+      return Object.freeze({ kind: 'create', outcome, code, view: pendingClaim(view) && view.canDecline ? { ...view, canDecline: false } : view });
     }
     const { intent, agreementHash } = gate.checkedClaimContext();
     let saved;

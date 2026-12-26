@@ -15,6 +15,7 @@ const { createOperationStore } = await import('../../src/operations.mjs');
 const { openDatabase } = await import('../../src/store/database.mjs');
 const { createRelayAccess } = await import('../../src/wallet/relay-access.mjs');
 const { createSignedLaneReader, createSignedRelayAdmission } = await import('../../src/wallet/signed-relay-admission.mjs');
+const { emptyJournalOf } = await import('./empty-journal.mjs');
 const { handoffPortal } = await import('./handoff-portal.mjs');
 const { openHeldTransport } = await import('./relay-world.mjs');
 
@@ -23,7 +24,7 @@ const now = () => at, db = openDatabase(path), held = await openHeldTransport();
 const ops = createOperationStore({ db, handoffSecret: 'TEST-kill-child-secret'.repeat(2), now }), accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid', now });
 const relayAccess = createRelayAccess({ db, now }), signedLane = createSignedLaneReader({ db });
 const signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery: { effectAuthority: () => ({ ok: false }), events: () => [] }, signedLane,
-  registeredNativeTransport: held.transport, currentBinding: () => ({ current: false }), stopped: () => false, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now });
+  registeredNativeTransport: held.transport, journalOf: emptyJournalOf, currentBinding: () => ({ current: false }), stopped: () => false, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now });
 const endAt = (point) => () => {
   if (stop !== point) return;
   writeSync(1, `${point}\n`);

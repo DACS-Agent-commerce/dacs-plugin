@@ -48,6 +48,24 @@ test('the installed client sends no request to a seller whose certificate names 
   assert.deepEqual([connects, requests, calls], [[`${SELLER_ADDRESS}:443`], [], []]);
 });
 
+test('a seller declines one Agreement and the next purchase on the same wallet gets one CREATE request', async t => {
+  const { seller, journal, calls, purchase, deliveries } = await deliveryFlow(t);
+  seller.refuseProposalFor(JOB);
+  const { refused } = await serveSeller(t, seller.answer);
+  const first = await purchase(JOB);
+  await first.submit();
+  assert.deepEqual([first.read().status, first.protocolState().stage], ['agreement_rejected', 'agreement-rejected']);
+  assert.match(first.lastAttempt().reason, /seller declined this proposal/);
+  assert.deepEqual([calls, deliveries(), await journal.entries()], [[], [], []]);
+
+  const second = await purchase(SECOND_JOB);
+  await second.submit();
+  assert.deepEqual(calls.map(({ id }) => id), [second.id]);
+  assert.deepEqual(deliveries().map(({ operation_id, state }) => [operation_id, state]), [[second.id, 'issued']]);
+  assert.deepEqual((await journal.entries()).map(([, entry]) => entry.logicalAddress), [`dacs3:agreement:${SECOND_JOB}`]);
+  assert.deepEqual(refused, []);
+});
+
 test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
   const { w, seller, journal, calls, purchase, deliveries } = await deliveryFlow(t), { refused } = await serveSeller(t, seller.answer);
   const first = await purchase(JOB);

@@ -336,8 +336,8 @@ canonical JSON bytes and digest, and refuses to start with
    `src/config.mjs`, `deploy/env-contract.json` or the env example.
 
 3. Test the switch in the feature's own test file: default off, every value,
-   an invalid value, and the held refusal if there is one. Assert the contract
-   entry and the name sets with `contractView()` and `runtimeNames()` from
+   an invalid value, and the held refusal if there is one. Assert the file's
+   contract entry with `switchView()` from
    `test/helpers/env-contract-view.mjs`. Never assert a digest of
    `src/config.mjs`. `test/switch-registry.test.mjs` already checks every switch
    file generically: its contract entry matches its runtime parsing, and its
@@ -424,8 +424,9 @@ derives that list from every module the hosted operator loads (a new
 or reflection method this scan cannot follow. Only global-object refusals in
 the generated SDK runtime are exempted, after checking its bytes against
 `runtime-manifest.json`; its environment reads and other refusals still count).
-`test/env-contract-defaults.test.mjs` checks that each
-static entry's `default` and `values` are what `loadConfig` does.
+`test/env-contract-defaults.test.mjs` checks that each switch file's `default`,
+`deployValue` and `values` are what `loadConfig` does, and so is each default
+that the example environment file states for a static setting.
 
 The order of the keys in the `loadConfig` result is not part of its contract:
 the switch keys come after the others. Compare config objects by key, never by
@@ -699,8 +700,7 @@ Commands run from `http-mcp/`.
    that the first error can change.
 4. In the PR's tests:
    - replace `contract.derivedFrom.sha256` assertions, and reads of
-     `env-contract.json` for the switch, with `contractView()` and
-     `runtimeNames()`;
+     `env-contract.json` for the switch, with `switchView()`;
    - drop `^DACS_X=` env example assertions;
    - for each pinned main hash or captured main output, write down what it
      covered. Replace it with an in-tree comparison (above) when the off check

@@ -7,23 +7,23 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { coords, startDoubles } from '../helpers/entry-observation/doubles.mjs';
-import { startEntry } from '../helpers/entry-observation/entry-child.mjs';
+import { coords, startDoubles, startSellerDouble } from '../helpers/entry-observation/doubles.mjs';
+import { beginBuy, purchaseEndedBefore, startEntry } from '../helpers/entry-observation/entry-child.mjs';
 import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
 import { createStartSeller, signedListing } from '../helpers/start-seller.mjs';
 import { party } from './purchase-world.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
+const LEG_LIMIT_MS = 240_000;
+const PAGE_LIMIT_MS = 10_000;
 const ORDER = ['factory-close-start', 'factory-close-settled', 'transport-close-start', 'transport-close-settled', 'done'];
 const APPROVAL_ORIGIN = 'https://buyer.invalid';
 const SELLER_ORIGIN = 'https://seller.example.com';
@@ -84,11 +84,16 @@ async function createBuyerKeystore(rootDir, fetchImpl, keystorePath) {
   }
 }
 
-function readLink(masterFd, timeoutMs = 15_000, readerState = null) {
-  const deadline = Date.now() + timeoutMs;
+function readLink(child, masterFd, readerState = null) {
+  const deadline = Date.now() + LEG_LIMIT_MS;
   const buf = Buffer.alloc(512);
   const state = readerState ?? { text: '' };
   return new Promise((resolve, reject) => {
+    let timer;
+    child.ended.then(() => {
+      clearTimeout(timer);
+      reject(new Error('the entry ended before the approval link was read'));
+    });
     const step = () => {
       const existing = LINK_RE.exec(state.text);
       if (existing) {
@@ -109,7 +114,7 @@ function readLink(masterFd, timeoutMs = 15_000, readerState = null) {
         if (error?.code !== 'EAGAIN') return reject(error);
       }
       if (Date.now() >= deadline) return reject(new Error('timed out waiting for approval link'));
-      setTimeout(step, 20);
+      timer = setTimeout(step, 20);
     };
     step();
   });
@@ -120,7 +125,7 @@ async function postDecision(url, action) {
     method: 'POST',
     headers: { origin: new URL(url).origin },
     redirect: 'error',
-    signal: AbortSignal.timeout(2000),
+    signal: AbortSignal.timeout(PAGE_LIMIT_MS),
   }).catch(() => null);
   return response?.status ?? 0;
 }
@@ -135,7 +140,7 @@ function readSqliteTables(file, queries) {
   try {
     const out = {};
     for (const [name, sql] of Object.entries(queries)) {
-      try { out[name] = db.prepare(sql).all(); } catch { out[name] = null; }
+      out[name] = db.prepare(sql).all();
     }
     return out;
   } finally { db.close(); }
@@ -146,8 +151,8 @@ function readSavedRecords(keystoreRealPath) {
   const walletJournalPath = `${keystoreRealPath}.wallet-journal.sqlite`;
   return {
     store: readSqliteTables(storePath, {
-      operations: 'SELECT id, account_id, kind, status, terms_hash, job_id, withdrawn_at FROM operations ORDER BY id',
-      events: 'SELECT operation_id, seq, type, data FROM operation_events ORDER BY operation_id, seq',
+      operations: 'SELECT * FROM operations ORDER BY id',
+      events: 'SELECT * FROM operation_events ORDER BY operation_id, seq',
       approvals: 'SELECT * FROM approvals ORDER BY rowid',
       savedPurchases: 'SELECT purchase_id, revision, record FROM stdio_saved_purchases ORDER BY purchase_id',
       charges: 'SELECT purchase_id, charged_os FROM stdio_purchase_charges ORDER BY purchase_id',
@@ -239,6 +244,7 @@ async function runStatusHttp(scope) {
   const { stateDir, keystorePath, heldId } = await makeReconcileState(scope);
   const purchaseConfig = { trustedNode, approvalOrigin: APPROVAL_ORIGIN, chainRpcUrl: 'http://127.0.0.1:53550/' };
   const child = await startEntry(scope, doubles, {
+    limitMs: LEG_LIMIT_MS,
     activation: 'testnet-tp1',
     env: { DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_DAILY_CAP_DEM: '1000' },
     flags: { DACS_TEST_ENTRY_PURCHASE_CONFIG: JSON.stringify(purchaseConfig) },
@@ -247,6 +253,8 @@ async function runStatusHttp(scope) {
   const beforeFiles = directorySnapshot(stateDir);
   const status = await child.call('dacs_purchase_status', { purchaseId: heldId });
   const afterStatusFiles = directorySnapshot(stateDir);
+  assert.equal(status.structuredContent.purchaseId, heldId);
+  assert.deepEqual(lockFiles(stateDir), []);
   const buy = await child.call('dacs_buy', coords);
   const snapBeforeEnd = await child.snapshot();
   child.endInput();
@@ -284,16 +292,19 @@ async function runStatusHttps(scope, { ended = false } = {}) {
     },
   });
   const { stateDir, keystorePath, heldId, matchedId } = await makeReconcileState(scope, { ended });
+  const { createColdStatus } = await import('../../src/cold-status.mjs');
+  const saved = createColdStatus({ keystorePath, chainRpcUrl: 'https://rpc.invalid/' }, () => null);
+  const a = await saved(heldId), b = await saved(matchedId);
   const purchaseConfig = { trustedNode, approvalOrigin: APPROVAL_ORIGIN };
   const child = await startEntry(scope, doubles, {
+    limitMs: LEG_LIMIT_MS,
     activation: 'testnet-tp1',
     env: { DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_DAILY_CAP_DEM: '1000' },
     flags: { DACS_TEST_ENTRY_PURCHASE_CONFIG: JSON.stringify(purchaseConfig) },
   });
   await started(child);
-  const buyPromise = child.call('dacs_buy', { purchaseId: UNKNOWN_PURCHASE_ID });
-  const timer = setTimeout(() => reached.reject(new Error('node hold was not reached in time')), 20_000);
-  try { await reached.promise; } finally { clearTimeout(timer); }
+  const buyPromise = beginBuy(child, { purchaseId: UNKNOWN_PURCHASE_ID });
+  await duringBuy(child, buyPromise, reached.promise, 'node hold');
 
   // Phase 1: while get() is held at the node double, status returns the saved view for both A and B.
   const countsBefore1 = structuredClone(doubles.counts);
@@ -305,10 +316,15 @@ async function runStatusHttps(scope, { ended = false } = {}) {
   const filesAfter1 = directorySnapshot(stateDir);
   const locks1 = lockFiles(stateDir);
   const snapAfter1 = await child.snapshot();
+  assert.equal(snapBefore1.factories[0].built, false);
+  assert.equal(snapAfter1.factories[0].heldStepCalls - snapBefore1.factories[0].heldStepCalls, 2, 'one lookup per status during setup');
+  assert.deepEqual(a1.structuredContent, a);
+  assert.deepEqual(b1.structuredContent, b);
 
   // Release the node hold and wait for the buy to finish (publishing the factory, then refusing the unknown ID).
   release.resolve();
   const buy = await buyPromise;
+  if (buy.error) throw buy.error;
   const snapPublished = await child.snapshot();
 
   // Phase 2: factory is published; A shows purchase_held_unmatched, B shows its saved view.
@@ -321,7 +337,18 @@ async function runStatusHttps(scope, { ended = false } = {}) {
   const filesAfter2 = directorySnapshot(stateDir);
   const locks2 = lockFiles(stateDir);
   const snapAfter2 = await child.snapshot();
+  assert.equal(a2.structuredContent.purchaseId, heldId);
+  assert.deepEqual(b2.structuredContent, b);
   const heldAfter2 = snapAfter2.factories[0]?.heldStepCalls ?? 0;
+
+  // The display reader still follows the block-zero fallback after publication.
+  assert.equal(snapPublished.factories[0].built, true);
+  const blocks = doubles.counts['node: block 2'] ?? 0;
+  const enrollments = doubles.counts['node: block 0 enrollment'] ?? 0;
+  const shown = await child.call('dacs_get_listing', coords);
+  assert.equal(shown.isError ?? false, false);
+  assert.equal(doubles.counts['node: block 0 enrollment'] ?? 0, enrollments);
+  assert.ok(doubles.counts['node: block 2'] > blocks);
 
   // Phase 3: after factory-close-settled (with done held), A returns its saved view again via callHandler.
   await child.arm({ holdDone: true });
@@ -335,6 +362,8 @@ async function runStatusHttps(scope, { ended = false } = {}) {
   const filesAfter3 = directorySnapshot(stateDir);
   const locks3 = lockFiles(stateDir);
   const snapAfter3 = await child.snapshot();
+  assert.deepEqual(a3.structuredContent, a);
+  assert.deepEqual([snapAfter3.permitEntries, snapAfter3.walletLocks], [0, []]);
   const heldAfter3 = snapAfter3.factories[0]?.heldStepCalls ?? 0;
   await child.release('releaseDone');
   const end = await child.end();
@@ -411,22 +440,24 @@ async function runApprovalLeg(scope, { decline = false } = {}) {
   };
   const purchaseConfig = { trustedNode, approvalOrigin: APPROVAL_ORIGIN };
   const child = await startEntry(scope, doubles, {
+    limitMs: LEG_LIMIT_MS,
     activation: 'testnet-tp1',
     prepare,
     flags: { DACS_TEST_ENTRY_PURCHASE_CONFIG: JSON.stringify(purchaseConfig) },
   });
   await started(child);
 
-  const pendingBuy = child.call('dacs_buy', coords).catch(() => null);
-  const linkSnap = await child.waitFor('entry-observation-link-written');
+  const pendingBuy = beginBuy(child, coords);
+  const linkSnap = await duringBuy(child, pendingBuy, child.waitFor('entry-observation-link-written', 1), 'first approval');
   assert.equal(linkSnap.redirects.terminal, true);
+  assert.ok(doubles.counts['node: block 0 enrollment'] > 0);
   assert.ok(!JSON.stringify(linkSnap).includes('/a/'), 'snapshot must never contain an approval link');
 
-  const rawLink = await readLink(masterFd);
+  const rawLink = await readLink(child, masterFd);
   const match = EXACT_LINK_RE.exec(rawLink);
   assert.ok(match, `expected valid approval URL, got ${rawLink.length} bytes`);
   const url = match[0], token = match[1];
-  const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) });
+  const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(PAGE_LIMIT_MS) });
   const pageStatus = pageResponse.status;
   await pageResponse.text();
 
@@ -438,7 +469,8 @@ async function runApprovalLeg(scope, { decline = false } = {}) {
     approveAfterCloseStatus = await postDecision(url, 'approve');
   } else {
     declineStatus = await postDecision(url, 'deny');
-    await pendingBuy;
+    const buy = await pendingBuy;
+    if (buy.error) throw buy.error;
     child.endInput();
     end = await child.end();
   }
@@ -448,23 +480,25 @@ async function runApprovalLeg(scope, { decline = false } = {}) {
     pageStatus,
     approveAfterCloseStatus,
     declineStatus,
+    walletLocks: end.snapshot.walletLocks,
+    permits: end.snapshot.permitEntries,
     recordsEqual: JSON.stringify(before) === JSON.stringify(after),
     beforeCounts: {
-      operations: before.store?.operations?.length ?? 0,
-      events: before.store?.events?.length ?? 0,
-      approvals: before.store?.approvals?.length ?? 0,
-      savedPurchases: before.store?.savedPurchases?.length ?? 0,
-      charges: before.store?.charges?.length ?? 0,
+      operations: before.store?.operations.length ?? 0,
+      events: before.store?.events.length ?? 0,
+      approvals: before.store?.approvals.length ?? 0,
+      savedPurchases: before.store?.savedPurchases.length ?? 0,
+      charges: before.store?.charges.length ?? 0,
     },
     afterCounts: {
-      operations: after.store?.operations?.length ?? 0,
-      events: after.store?.events?.length ?? 0,
-      approvals: after.store?.approvals?.length ?? 0,
-      savedPurchases: after.store?.savedPurchases?.length ?? 0,
-      charges: after.store?.charges?.length ?? 0,
+      operations: after.store?.operations.length ?? 0,
+      events: after.store?.events.length ?? 0,
+      approvals: after.store?.approvals.length ?? 0,
+      savedPurchases: after.store?.savedPurchases.length ?? 0,
+      charges: after.store?.charges.length ?? 0,
     },
-    beforeStatuses: before.store?.operations?.map(row => row.status) ?? [],
-    afterStatuses: after.store?.operations?.map(row => row.status) ?? [],
+    beforeStatuses: before.store?.operations.map(row => row.status) ?? [],
+    afterStatuses: after.store?.operations.map(row => row.status) ?? [],
     nodeState: { confirms: doubles.state.confirms, broadcasts: doubles.state.broadcasts },
     counts: doubles.counts,
     unexpected: doubles.unexpected,
@@ -527,10 +561,12 @@ function readOperationState(keystoreRealPath) {
   }));
 }
 
-async function waitWithTimeout(promise, label, timeoutMs = 60_000) {
+async function duringBuy(child, buy, promise, label) {
+  const purchaseEnded = buy.then(result => { throw purchaseEndedBefore(result, label); });
+  const entryEnded = child.ended.then(() => { throw new Error(`the entry ended before ${label}`); });
   let timer;
-  const late = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs); });
-  try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
+  const late = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), LEG_LIMIT_MS); });
+  try { return await Promise.race([promise, purchaseEnded, entryEnded, late]); } finally { clearTimeout(timer); }
 }
 
 async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHeld = false }) {
@@ -644,10 +680,8 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
   }
 
   const sellerErrors = [];
-  const sellerServer = createServer(async (request, response) => {
-    try {
-      let raw = '';
-      for await (const chunk of request) raw += chunk;
+  const sellerDouble = await startSellerDouble(scope, sellerErrors,
+    async (raw, response) => {
       const { origin, method, path, headers, body } = JSON.parse(raw);
       const route = `${method} ${path}`;
       const handler = seller.routes[route];
@@ -669,15 +703,7 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
         body: out.body ? Buffer.from(out.body).toString('base64') : '',
         rest: out.rest ?? 'end',
       }));
-    } catch (error) {
-      sellerErrors.push(error?.message ?? String(error));
-      response.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ close: true }));
-    }
-  });
-  sellerServer.listen(0, '127.0.0.1');
-  await once(sellerServer, 'listening');
-  scope.after(() => { sellerServer.closeAllConnections(); sellerServer.close(); });
-  const sellerDouble = `http://127.0.0.1:${sellerServer.address().port}`;
+    });
 
   let keystoreRealPath = null;
   let stateDirPath = null;
@@ -701,6 +727,7 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
 
   const purchaseConfig = { trustedNode, approvalOrigin: APPROVAL_ORIGIN };
   child = await startEntry(scope, doubles, {
+    limitMs: LEG_LIMIT_MS,
     activation: 'testnet-tp1',
     prepare,
     withSeller: true,
@@ -716,43 +743,16 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
   const pageHtmls = [];
   let afterStartPermitEntries = null;
 
-  let buyOutcome = null;
-  const buyCall = child.call('dacs_buy', buyCoords, { timeout: 180_000 }).then(
-    res => { buyOutcome = { ok: true, res }; },
-    err => { buyOutcome = { ok: false, err: err?.message ?? String(err) }; },
-  );
-
-  const diag = () => JSON.stringify({
-    linksWritten: child.linksWritten(),
-    sellerRequests: seller.requests,
-    sellerErrors,
-    unexpected: doubles.unexpected,
-    counts: doubles.counts,
-    buyOutcome,
-  });
-
+  const buyCall = beginBuy(child, buyCoords);
   const waitForLink = async count => {
-    await waitWithTimeout(new Promise((resolve, reject) => {
-      const check = () => {
-        if (child.linksWritten() >= count) return resolve();
-        if (buyOutcome) return reject(new Error(`dacs_buy ended before link ${count}: ${diag()}`));
-        setTimeout(check, 20);
-      };
-      check();
-    }), `link ${count}`).catch(async error => {
-      const snap = await child.snapshot().catch(() => null);
-      const ops = keystoreRealPath ? readOperationState(keystoreRealPath).map(op => ({ id: op.id, status: op.status, stage: op.state?.stage })) : [];
-      const saved = keystoreRealPath ? readSavedRecords(keystoreRealPath) : null;
-      const opEvents = saved?.store?.events ?? [];
-      throw new Error(`${error.message} buyRefusals=${JSON.stringify(snap?.buyRefusals)} ops=${JSON.stringify(ops)} opEvents=${JSON.stringify(opEvents)} ${diag()}`, { cause: error });
-    });
-    const url = await readLink(masterFd, 15_000, readerState);
+    await duringBuy(child, buyCall, child.waitFor('entry-observation-link-written', count), `link ${count}`);
+    const url = await readLink(child, masterFd, readerState);
     const match = EXACT_LINK_RE.exec(url);
     assert.ok(match, `expected valid approval URL for link ${count}`);
     assert.ok(!seenUrls.includes(url), `link ${count} must be fresh`);
     seenUrls.push(url);
     seenTokens.push(match[1]);
-    const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) });
+    const pageResponse = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(PAGE_LIMIT_MS) });
     assert.equal(pageResponse.status, 200);
     const html = await pageResponse.text();
     pageHtmls.push(html);
@@ -772,7 +772,7 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
     assert.equal(await postDecision(url4, 'approve'), 200);
   }
 
-  await waitWithTimeout(barrierReached.promise, leg === 'pay' ? 'payment confirmTx hold' : 'seller context hold');
+  await duringBuy(child, buyCall, barrierReached.promise, leg === 'pay' ? 'payment confirmTx hold' : 'seller context hold');
 
   const barrierSnap = await child.snapshot();
   const barrierCounts = {
@@ -814,7 +814,8 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
     child.endInput();
   }
   const end = await child.end();
-  if (!notifyWhileHeld) await buyCall.catch(() => {});
+  await buyCall;
+  assert.deepEqual(sellerErrors, []);
   const finalSnap = doneSnap ?? end.snapshot;
 
   const linkStatusesAfterClose = await Promise.all(seenUrls.map(url => postDecision(url, 'approve')));
@@ -827,7 +828,15 @@ async function runPurchaseLeg(scope, { leg, stopEvent = 'SIGTERM', notifyWhileHe
     ...readdirSync(stateDirPath).filter(name => name.endsWith('.purchase-lock')),
   ];
 
+  const [purchase] = recordsAtBarrier.store.operations;
+  const { createColdStatus } = await import('../../src/cold-status.mjs');
+  const status = await createColdStatus({ keystorePath: keystoreRealPath, chainRpcUrl: 'https://rpc.invalid/' }, () => null)(purchase.id);
   const result = {
+    walletLocks: [barrierSnap.walletLocks, finalSnap.walletLocks],
+    historyKept: recordsAtBarrier.store.events.length > 0
+      && JSON.stringify(recordsAfter.store.events.slice(0, recordsAtBarrier.store.events.length)) === JSON.stringify(recordsAtBarrier.store.events),
+    samePurchase: status.purchaseId === purchase.id && reservationsAfter.every(row => row.purchaseId === purchase.id),
+    paymentState: leg === 'pay' ? [status.outcome.class, recordsAfter.journal.entries[purchase.id].payment, recordsAfter.journal.approvals[purchase.id][2].closed] : null,
     leg,
     stopEvent,
     notifyWhileHeld,
@@ -905,15 +914,27 @@ async function runInPty(leg) {
   const { stdout, stderr } = await promisify(execFile)(
     'python3',
     [launcher, process.execPath, '--disable-warning=ExperimentalWarning', self, JSON.stringify(leg)],
-    { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: 240_000, maxBuffer: 4 * 1024 * 1024 },
+    { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: LEG_LIMIT_MS + 90_000, maxBuffer: 4 * 1024 * 1024 },
   );
   assert.equal(stderr, '');
   return JSON.parse(stdout);
 }
 
+function assertStepClosed(r) {
+  const [before, after] = r.walletLocks;
+  assert.ok(Array.isArray(before) && before.at(-1) === false, 'the active wallet is unlocked at the barrier');
+  assert.deepEqual(after, before.map(() => true), 'the same step wallets are locked at completion');
+  assert.equal(r.factories[0].closeCalls, 1);
+  assert.equal(r.historyKept, true, 'the original events are kept in order');
+  assert.equal(r.samePurchase, true);
+  assert.deepEqual(r.reservationsAfter, r.reservationsAtBarrier);
+  if (r.leg === 'pay') assert.deepEqual(r.paymentState, ['unknown', 'issued', false]);
+}
+
 function assertDrainedPurchase(r, { leg, stopEvent = 'SIGTERM', notifyWhileHeld = false }) {
   assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
   assert.equal(r.barrierFactories.length, 1);
+  assertStepClosed(r);
   assert.ok(r.barrierFactories[0].getCalls >= 1);
   assert.equal(r.barrierFactories[0].built, true);
   assert.equal(r.whileHeld.factoryCloseCalls, 1);
@@ -944,6 +965,7 @@ function assertDrainedPurchase(r, { leg, stopEvent = 'SIGTERM', notifyWhileHeld 
   }, 'no further permit, confirm, broadcast, seller command or effect after the barrier');
   assert.deepEqual(r.locksAfter, [], 'wallet lock is released on shutdown');
   assert.ok(r.linkStatusesAfterClose.every(status => status === 0), 'every approval page link is closed after shutdown');
+  assert.equal(r.opCountAfter, r.opCountBefore);
   assert.ok(r.opCountAfter >= 1 && r.eventsAfter >= r.eventsBefore, 'purchase history is kept');
   assert.equal(r.reservationsAfter.length, 2, 'both reservations exist');
   assert.deepEqual(r.reservationsAfter.map(row => [row.stage, row.released, row.remaining]), r.reservationsAtBarrier.map(row => [row.stage, row.released, row.remaining]));
@@ -1037,6 +1059,9 @@ if (process.argv[1] === self) {
         assert.equal(r.factories.length, 1);
         assert.deepEqual([r.factories[0].built, r.factories[0].closeCalls], [true, 1]);
         assert.deepEqual(r.nodeState, { confirms: 0, broadcasts: 0 });
+        assert.equal(r.beforeCounts.operations, 1);
+        assert.ok(r.beforeCounts.events > 0);
+        assert.deepEqual([r.permits, r.walletLocks], [0, []]);
         assert.equal(r.beforeCounts.approvals, 0);
         assert.equal(r.afterCounts.approvals, 0);
         assert.equal(r.recordsEqual, true, 'saved purchase, events, approvals and reservations stay unchanged');
@@ -1058,6 +1083,7 @@ if (process.argv[1] === self) {
     test('shutdown drains the active purchase before transport close', async t => {
       await t.test('payment leg', async () => {
         const r = await runInPty({ kind: 'pay-stop' });
+        assertStepClosed(r);
         assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
         assert.equal(r.linksCount, 4);
         assert.deepEqual(r.linkStatusesAfterClose, [0, 0, 0, 0], 'every approval page link is closed after shutdown');
@@ -1088,6 +1114,7 @@ if (process.argv[1] === self) {
         assert.deepEqual(r.wiring.map(({ closeCalls, closeIsFactoryClose, doneCalls }) => [closeCalls, closeIsFactoryClose, doneCalls]), [[1, true, 1]]);
         assert.equal(r.transports[0].closeCalls, 1);
         assert.equal(r.transports[0].mcpCloseCallbackCalls, 1);
+        assert.equal(r.opCountAfter, r.opCountBefore);
         assert.ok(r.opCountAfter >= 1 && r.eventsAfter >= r.eventsBefore, 'purchase history is kept');
         assert.ok(r.savedLimitOs && BigInt(r.savedLimitOs) > 0n && BigInt(r.savedLimitOs) < BigInt(r.installedCeilingOs), 'payment limit comes from saved purchase below 18 DEM');
         assert.deepEqual(r.writeLimitShows18, [false, false], 'payment write fee limit is not flat 18 DEM');
@@ -1106,6 +1133,7 @@ if (process.argv[1] === self) {
 
       await t.test('seller leg', async () => {
         const r = await runInPty({ kind: 'seller-stop' });
+        assertStepClosed(r);
         assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
         assert.equal(r.linksCount, 1);
         assert.deepEqual(r.linkStatusesAfterClose, [0], 'every approval page link is closed after shutdown');
@@ -1136,6 +1164,7 @@ if (process.argv[1] === self) {
         assert.deepEqual(r.wiring.map(({ closeCalls, closeIsFactoryClose, doneCalls }) => [closeCalls, closeIsFactoryClose, doneCalls]), [[1, true, 1]]);
         assert.equal(r.transports[0].closeCalls, 1);
         assert.equal(r.transports[0].mcpCloseCallbackCalls, 1);
+        assert.equal(r.opCountAfter, r.opCountBefore);
         assert.ok(r.opCountAfter >= 1 && r.eventsAfter >= r.eventsBefore, 'purchase history is kept');
         assert.equal(r.reservationsAfter.length, 2, 'both reservations exist');
         assert.deepEqual(r.reservationsAfter.map(row => [row.stage, row.released, row.remaining]), r.reservationsAtBarrier.map(row => [row.stage, row.released, row.remaining]));

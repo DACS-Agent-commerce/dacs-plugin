@@ -1,10 +1,11 @@
 // Gives the shipped entry an observed module for seven of its own imports, and counts permit entries in the pinned client module.
-// Each observed module runs the real one. Every other import passes unchanged.
+// Terminal scenarios also observe step registration and hold the clock at the start of each wallet pass. Each observed module runs the real one.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 
 const entry = new URL('../../../src/server.mjs', import.meta.url).href;
+const runtime = new URL('../../../src/runtime.mjs', import.meta.url).href;
 const paidApproval = new URL('./wallet/paid-approval.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href;
 const PAID_APPROVAL_SHA256 = '92ea30fb7f48d2d224c3ac82100cbe3e823da805aa076a9ab2ca1bd114e77a96';
 const PERMIT_LINE = "record.state = 'inFlight';";
@@ -29,6 +30,9 @@ splitPaidApproval(readFileSync(new URL(paidApproval)));
 
 registerHooks({
   resolve(specifier, context, next) {
+    if (process.env.DACS_TEST_ENTRY_PURCHASE_CONFIG && context.parentURL === runtime && specifier === './step-wallet.mjs') {
+      return { url: new URL('./observed-step.mjs', import.meta.url).href, shortCircuit: true };
+    }
     if (context.parentURL !== entry || !Object.hasOwn(observed, specifier)) return next(specifier, context);
     return { url: new URL(observed[specifier], import.meta.url).href, shortCircuit: true };
   },

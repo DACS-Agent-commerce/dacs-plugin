@@ -135,12 +135,45 @@ function directoryAnswer({ method, url }, _state, target) {
     const identity = target.custom ? targetListing.seller.identity : { bundleVersion: 1, presentedBy: targetClaim, claims: [{ ref: targetClaim }], presentation: {} };
     return ['seller', { identity, reputation: {}, deals: [], listings: [summary] }];
   }
-  if (pathname === '/api/dacs/listings' && query.get('primaryClaim') === targetClaim && query.get('profile') === 'dacs-v0.1') {
+  if (pathname === '/api/dacs/listings' && query.get('primaryClaim') === targetClaim && query.get('profile') === 'dacs-v0.1' && query.get('limit') === '50' && query.size === 3) {
     const item = target.custom ? summary : { ...summary, offering: targetListing.offering, pricing: targetListing.pricing };
     return ['listings', { listings: [item] }];
   }
   if (pathname === `/api/dacs/listings/${targetListing.listingId}/${targetListing.listingVersion}` && query.get('seller') === targetClaim) return ['listing', targetListing];
   return null;
+}
+
+export async function requestBody(request) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > MAX_BODY) {
+      request.resume();
+      throw new Error('request body too large');
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function listen(t, server) {
+  server.keepAliveTimeout = 0;
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+export function startSellerDouble(t, errors, handle) {
+  return listen(t, createServer(async (request, response) => {
+    try {
+      await handle(await requestBody(request), response);
+    } catch (error) {
+      errors.push(error?.message ?? String(error));
+      response.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ close: true }));
+    }
+  }));
 }
 
 /** Starts both doubles for the length of the test. `counts` and `unexpected` are live. */
@@ -153,18 +186,14 @@ export async function startDoubles(t, { enrollBlock = ENROLL_BLOCK, beforeNodeAn
   async function start(name, answerFor) {
     const server = createServer(async (request, response) => {
       const url = new URL(request.url, 'http://127.0.0.1');
-      let body = '', found;
-      for await (const chunk of request) if ((body += chunk).length > MAX_BODY) break;
-      try { found = answerFor({ method: request.method, url, body, headers: request.headers }, state, target); } catch { found = null; }
-      const label = found ? `${name}: ${found[0]}` : `${name}: ${request.method} ${url.pathname}${url.search} ${body.slice(0, 200)}`;
+      let found;
+      try { found = answerFor({ method: request.method, url, body: await requestBody(request), headers: request.headers }, state, target); } catch { found = null; }
+      const label = found ? `${name}: ${found[0]}` : `${name}: unexpected`;
       if (found) counts[label] = (counts[label] ?? 0) + 1; else unexpected.push(label);
       if (found && name === 'node' && beforeNodeAnswer) await beforeNodeAnswer(found[0], { counts, state, txType: found[2] ?? null });
       response.writeHead(found || name === 'node' ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(found ? found[1] : name === 'node' ? NODE_ERROR : { error: 'not_found' }));
     });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    t.after(() => { server.closeAllConnections(); server.close(); });
-    return `http://127.0.0.1:${server.address().port}`;
+    return listen(t, server);
   }
   return { node: await start('node', nodeAnswer), directory: await start('directory', directoryAnswer), counts, unexpected, state };
 }

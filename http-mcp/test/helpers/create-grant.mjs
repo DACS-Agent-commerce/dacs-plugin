@@ -1,6 +1,7 @@
 import * as clientNamespace from '@kynesyslabs/dacs-client';
 import { RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
+import { emptyJournalOf } from './empty-journal.mjs';
 
 /**
  * Builds the signed-relay admission over a test world's store and returns both the admission
@@ -12,6 +13,7 @@ export function testCreateAdmission({ db, relayAccess, accounts, delivery, signe
     db, relayAccess, accounts, delivery,
     signedLane: signedLane ?? createSignedLaneReader({ db, now }),
     registeredNativeTransport: {},
+    journalOf: emptyJournalOf,
     currentBinding: () => ({ current: true, binding: {} }),
     stopped: () => gates?.stopped?.() ?? false,
     recoveryHeld: id => gates?.recoveryHeld?.(id) ?? false,

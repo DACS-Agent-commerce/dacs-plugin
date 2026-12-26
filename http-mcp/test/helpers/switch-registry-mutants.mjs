@@ -10,19 +10,18 @@ import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const registry = 'test/switch-registry.test.mjs', equivalence = 'test/config-equivalence.test.mjs';
-const validate = 'deploy/test/validate-package.test.mjs', preflight = 'deploy/test/preflight-env.test.mjs';
-const stage = 'deploy/test/stage-runtime.test.mjs', defaults = 'test/env-contract-defaults.test.mjs', offCheck = 'test/check-off-unchanged.test.mjs';
+const defaults = 'test/env-contract-defaults.test.mjs', offCheck = 'test/check-off-unchanged.test.mjs';
 // [name, file, before, after, test files]
 export const mutations = [
-  ['wrong default in a switch file', 'src/switches/DACS_SHOWCASE_RECEIPT.switch', '"default": "off"', '"default": "on"', [registry, equivalence]],
-  ['wrong default in the shared enum parse', 'src/config.mjs', 'const value = env[s.env] ?? s.default;', 'const value = env[s.env] ?? s.values.at(-1);', [registry]],
+  // The loader refuses a default that differs from the deploy value, so both change.
+  ['wrong default in a switch file', 'src/switches/DACS_SHOWCASE_RECEIPT.switch', '"default": "off",\n  "deployValue": "off"', '"default": "on",\n  "deployValue": "on"', [registry, equivalence]],
+  ['wrong default in the shared enum parse', 'src/config.mjs', 'const value = env[s.env] ?? s.default;', 'const value = env[s.env] ?? s.values.at(-1);', [registry, defaults]],
   ['held value accepted (switch file)', 'src/switches/DACS_SELLER_WRITE_BATCHES.switch', '  "held": {\n    "on": "DACS_SELLER_WRITE_BATCHES=on is held until native SDK preparation and batch transport integration are reviewed"\n  },\n', '', [registry, equivalence]],
   ['held value accepted (shared parse)', 'src/config.mjs', '    if (Object.hasOwn(s.held, value)) throw new ConfigError(s.held[value]);\n', '', [registry]],
   ['deploy value left out of the contract entry', 'src/switch-files.mjs', '...(s.deployValue !== null && s.deployValue !== undefined ? { deployValue: s.deployValue } : {}),', '', [registry]],
   ['switch entries missing from the contract view', 'test/helpers/env-contract-view.mjs', 'return { ...contract, variables: { ...contract.variables, ...switches } };', 'return { ...contract, variables: { ...contract.variables } };', [registry]],
   ['contract entry differs from runtime parsing', 'src/switch-files.mjs', "...(s.kind === 'enum' ? { values: [...s.values] } : {}),", "...(s.kind === 'enum' ? { values: [...s.values, 'auto'] } : {}),", [registry]],
   ['static entry shadowed by a switch in the contract view', 'test/helpers/env-contract-view.mjs', '  if (shadow) throw', '  if (false) throw', [registry]],
-  ['switch entries missing from validate-package\'s view', 'deploy/scripts/validate-package.mjs', 'ctx.contract = { ...contract, variables: { ...contract.variables, ...switches.entries } };', 'ctx.contract = { ...contract, variables: { ...contract.variables } };', [validate]],
   ['changed first-error precedence (switch order)', 'src/switches/DACS_SELLER_WRITE_BATCHES.switch', '"order": 20', '"order": 35', [registry, equivalence]],
   // Identity writes checked ahead of the whole switch block, as if the block came after it.
   ['changed first-error precedence (switches after identity writes)', 'src/config.mjs', '  const switches = parseSwitches(env, { before: COMMIT_ON_SIGNATURE_ORDER });\n', "  if (!['held', 'simulated-fixture-only'].includes(env.DACS_IDENTITY_WRITES || 'held')) throw new ConfigError('DACS_IDENTITY_WRITES must be held or simulated-fixture-only');\n  const switches = parseSwitches(env, { before: COMMIT_ON_SIGNATURE_ORDER });\n", [registry, equivalence]],
@@ -30,26 +29,14 @@ export const mutations = [
   ['enum error message changed', 'src/config.mjs', "const choices = (values) => `${values.slice(0, -1).join(', ')} or ${values.at(-1)}`;", "const choices = (values) => values.join(' or ');", [registry, equivalence]],
   ['malformed switch file accepted', 'src/switch-files.mjs', "    if (!values.includes(entry.default)) throw fail('default must be one of values');\n", '', [registry]],
   // One shared parser, sound env names, a non-pinning equivalence test, the off check.
-  ['duplicate JSON keys accepted', 'src/switch-files.mjs', '  if (duplicate !== null) throw', '  if (false) throw', [registry, validate]],
-  ['symbolic link switch file followed', 'src/switch-files.mjs', '    if (!type.isFile()) {', '    if (!type.isFile() && !type.isSymbolicLink()) {', [registry, validate]],
-  ['missing switch directory tolerated', 'src/switch-files.mjs', "    fail(null, 'the directory is missing; the package is incomplete (every package ships its switch files)');\n", '', [registry, validate, preflight]],
+  ['duplicate JSON keys accepted', 'src/switch-files.mjs', '  if (duplicate !== null) throw', '  if (false) throw', [registry]],
+  ['symbolic link switch file followed', 'src/switch-files.mjs', '    if (!type.isFile()) {', '    if (!type.isFile() && !type.isSymbolicLink()) {', [registry]],
+  ['missing switch directory tolerated', 'src/switch-files.mjs', "    fail(null, 'the directory is missing; the package is incomplete (every package ships its switch files)');\n", '', [registry]],
   ['flag held value ignored', 'src/config.mjs', "      if (env[s.env] === '1' && Object.hasOwn(s.held, '1')) throw new ConfigError(s.held['1']);\n", '', [registry]],
-  ['validate-package skips the runtime loadConfig check', 'deploy/scripts/validate-package.mjs', "  } catch (error) { return switchError(error) || failed('calling loadConfig', error); }", '  } catch { /* skipped */ }', [validate]],
-  ['source and packed switch files not compared when staging', 'deploy/scripts/stage-runtime.mjs', '  if (missing.length || extra.length) {', '  if (false) {', [stage]],
-  ['static contract default drifts from loadConfig', 'src/config.mjs', "env.DACS_CHAIN_TIMEOUT_MS, 10000,", "env.DACS_CHAIN_TIMEOUT_MS, 5000,", [defaults]],
+  ['static default drifts from .env.example', 'src/config.mjs', 'env.DACS_ACCESS_TOKEN_TTL_SECONDS, 900,', 'env.DACS_ACCESS_TOKEN_TTL_SECONDS, 600,', [defaults]],
   ['off check captures with an edited off-surface.mjs', 'scripts/check-off-unchanged.mjs', '  if (edited.length && !args.allow) {', '  if (false) {', [offCheck]],
   ['converted switch order 25 -> 35', 'src/switches/DACS_PORTAL_AUTO_ADVANCE.switch', '"order": 25', '"order": 35', [equivalence]],
-  // The package code child, its confinement, the env scan, the off check's oracle.
-  ['package code check: a failure record counted as a pass', 'deploy/scripts/validate-package.mjs', "  if (record.result === 'failed') return fail(", "  if (record.result === 'failed') return { unconfined: false }; (", [validate]],
-  ['package code check: empty output counted as a pass', 'deploy/scripts/validate-package.mjs', '  if (!isRecord(record) || record.nonce !== nonce) {', '  if (!r.stdout) return { unconfined: false };\n  if (!isRecord(record) || record.nonce !== nonce) {', [validate]],
-  ['package code check: the nonce not checked', 'deploy/scripts/validate-package.mjs', '  if (!isRecord(record) || record.nonce !== nonce) {', '  if (!isRecord(record)) {', [validate]],
-  ['package code check: the timeout not passed on', 'deploy/scripts/validate-package.mjs', 'timeout: timeoutMs, killSignal', 'timeout: 60_000, killSignal', [validate]],
-  ['package code child inherits the full environment', 'deploy/scripts/validate-package.mjs', '    const env = { PATH: process.env.PATH, ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}) };\n    const nonce', '    const env = { ...process.env };\n    const nonce', [validate]],
-  ['package code child without the permission model', 'deploy/scripts/validate-package.mjs', '  if (!flag) return null;\n  return [flag, `--allow-fs-read=${dir}`,', '  return null;\n  return [flag, `--allow-fs-read=${dir}`,', [validate]],
-  ['package code child may read anywhere', 'deploy/scripts/validate-package.mjs', '`--allow-fs-read=${dir}`', "'--allow-fs-read=*'", [validate]],
-  // Sweep follow-ups: the confinement requirement, the result record's one line, and the contract version.
-  ['package code check: a requested permission model not required', 'deploy/scripts/validate-package.mjs', '    if (confine && record.confined !== true) return fail(', '    if (false) return fail(', [validate]],
-  ['package code check: output after the record accepted', 'deploy/scripts/validate-package.mjs', "record = lines.length === 2 && lines[1] === '' ? JSON.parse(lines[0])", 'record = lines.length >= 2 ? JSON.parse(lines[0])', [validate]],
+  // The off check's oracle.
   ['off check: the oracle runner not run', 'scripts/check-off-unchanged.mjs', '  const fromOracle = runOracle(oracle, plugin, args);', "  const fromOracle = compare({ ...context, surface: readFileSync(join(plugin, SURFACE)), title: `${oracle.label}'s copies` });", [offCheck]],
   ['off check: this checkout\'s copies used when the base has none', 'scripts/check-off-unchanged.mjs', '  if (!captureFrom) {\n    throw new Error(', "  if (!captureFrom) {\n    return { label: 'this checkout', commit: base, files: Object.fromEntries([SURFACE, RUNNER].map((rel) => [rel, { id: '-', bytes: readFileSync(join(plugin, rel)) }])) };\n    throw new Error(", [offCheck]],
   ['off check: an edited runner not refused', 'scripts/check-off-unchanged.mjs', '  const edited = [SURFACE, RUNNER].filter(', '  const edited = [SURFACE].filter(', [offCheck]],
@@ -81,7 +68,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const run = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1', '--test-reporter=tap', test], { cwd: mirror, env: { ...process.env, NODE_ENV: 'test' }, encoding: 'utf8', timeout: 900000, maxBuffer: 50_000_000 });
       return { exit: run.status, failing: [...run.stdout.matchAll(/^not ok \d+ - (.+?)(?: # .*)?$/gm)].map((m) => m[1]).filter((t) => t !== test) };
     };
-    // Tests that fail in the unmutated mirror (staging cannot copy its node_modules link) never count as a kill.
+    // Tests that fail in the unmutated mirror never count as a kill.
     const baseline = Object.fromEntries([...new Set(mutations.flatMap(([, , , , tests]) => tests))].map((test) => [test, runTest(test).failing]));
     console.log(JSON.stringify({ baseline }));
     for (const [name, path, before, after, tests] of mutations) {

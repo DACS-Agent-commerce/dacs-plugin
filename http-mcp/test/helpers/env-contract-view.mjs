@@ -36,6 +36,11 @@ export function contractView() {
   return envContract(JSON.parse(readFileSync(new URL('../../deploy/env-contract.json', import.meta.url), 'utf8')), root);
 }
 
+/** The contract entries of this package's switch files alone, keyed by env name; needs no static contract. */
+export function switchView(dir = root) {
+  return envContract({ contractVersion: 2, derivedFrom: {}, variables: {} }, dir).variables;
+}
+
 /** The sorted env names the runtime reads: those in src/config.mjs and the switches'. */
 export function runtimeNames() {
   const switches = Object.keys(readSwitchRegistry(root).entries);

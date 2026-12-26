@@ -8,12 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ConfigError, SWITCHES, loadConfig } from '../src/config.mjs';
-import { envContract, readSwitchRegistry } from './helpers/env-contract-view.mjs';
+import { envContract, readSwitchRegistry, switchView } from './helpers/env-contract-view.mjs';
 
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
 const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
-// The contract view of the switch files alone, without static entries.
-const switchView = () => envContract({ contractVersion: 2, derivedFrom: {}, variables: {} }, PACKAGE_ROOT).variables;
 const SRC = new URL('../src/', import.meta.url);
 // Only the switches that existed when the files were introduced are named
 // here, so adding a switch never edits this test.
@@ -151,7 +149,7 @@ test('a new switch is one new file: loadConfig, its check order and the contract
   assert.throws(() => load({ ...base, DACS_ZZ_NEW_MODE: 'shadow' }), { message: 'DACS_ZZ_NEW_MODE=shadow is held' });
   // An unordered new switch never pre-empts an existing switch's error.
   assert.throws(() => load({ ...base, DACS_ZZ_NEW_MODE: 'x', DACS_SHOWCASE_WALKTHROUGH: 'x' }), { message: 'DACS_SHOWCASE_WALKTHROUGH must be off or on' });
-  const view = envContract({ contractVersion: 2, derivedFrom: {}, variables: {} }, box.dir).variables;
+  const view = switchView(box.dir);
   assert.deepEqual(view.DACS_ZZ_NEW_MODE, { kind: 'enum', values: ['off', 'on', 'shadow'], default: 'off', deployValue: 'off', operator: true });
   assert.deepEqual(view.DACS_AA_NEW_FLAG, { kind: 'flag', default: '0', deployValue: '0', operator: true });
   // An order places a new switch between existing checks.

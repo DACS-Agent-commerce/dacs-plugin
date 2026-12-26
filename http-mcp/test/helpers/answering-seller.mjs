@@ -59,6 +59,8 @@ export function createAnsweringSeller({ held, clock, node, agreementBytes, price
   const listing = fixtureListing(wallet, { now, publicEndpoint: SELLER_ENDPOINT, schemaUrl, ...(price ? { price } : {}) }), listingPin = pinOf(listing);
   const inputFor = (buyerBundle, jobId, generatedAt) => agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote, signedVet });
   const sessions = new Map(), commands = [];
+  let refusedJob;
+  function refuseProposalFor(jobId) { refusedJob = jobId; }
 
   async function openSession({ buyer, jobId }) {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519'), notBefore = clock.now(), expiresAt = notBefore + 2 * HOUR;
@@ -89,6 +91,7 @@ export function createAnsweringSeller({ held, clock, node, agreementBytes, price
     const { jobId, buyer } = session.scope;
     assert.deepEqual([transportIdentity.jobId, transportIdentity.buyer, buyerIdentityBundle.presentedBy], [jobId, buyer, buyer]);
     assertPresented(buyerIdentityBundle);
+    if (jobId === refusedJob) return { disposition: 'rejected', reason: 'seller declined this proposal' };
     let published = null;
     const progress = await respondToFixedPriceAgreementProposalDurable({ proposal, transportIdentity, seller: { party: claim, algorithm: 'ed25519', sign: bytes => wallet.signBytes(bytes) } }, {
       store: createInMemoryFencedSessionStore(), workerId: 'TEST-seller', leaseTtlMs: 60_000,
@@ -157,7 +160,7 @@ export function createAnsweringSeller({ held, clock, node, agreementBytes, price
     return { status: 200, body, headers: { 'content-type': 'application/json', [DACS_SELLER_HTTP_HEADER]: peer, 'x-dacs-derived-request': Buffer.from(canonicalize({ envelope, request })).toString('base64url') } };
   }
 
-  return { wallet, listing, listingPin, inputFor, answer, openSession, commands };
+  return { wallet, listing, listingPin, inputFor, answer, openSession, commands, refuseProposalFor };
 }
 
 // The text that makes a signed Agreement with `wallet` as its seller exactly `size` canonical bytes long. The Listing's schema URL

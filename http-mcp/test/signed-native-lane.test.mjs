@@ -16,6 +16,7 @@ const { SIGNED_HASH, signedClaim, signedHistory } = await import('./helpers/crea
 const { signedWorld, approvePayment, lane, sendCreate, payable, finish, sendPayment, routes, secondGrant } = await import('./helpers/signed-relay-world.mjs');
 const { appWorld } = await import('./helpers/signed-app-world.mjs');
 const { openHeldTransport } = await import('./helpers/relay-world.mjs');
+const { saveSessionEnd } = await import('./helpers/session-end.mjs');
 
 const denied = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
 const count = (s, table, where = '1') => s.w.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
@@ -41,6 +42,7 @@ async function claimed(t, admission) {
 const paying = async t => {
   const s = await signedWorld(t);
   s.w.db.exec("UPDATE operations SET status='approved' WHERE id='purchase'");
+  saveSessionEnd(s.w.db, 'purchase');
   return Object.assign(s, {
     async handoff(options) {
       const post = await routes(t, s, options);
