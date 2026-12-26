@@ -245,7 +245,7 @@ test('a general pause saved at a start under the stop file does not block cancel
 
   unlinkSync(kill);
   await w.restart();
-  assert.ok(w.h.app.db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id = '*'").get(), 'general pause row remains present');
+  assert.equal(w.h.app.db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id = '*'").get(), undefined, 'general pause row is removed at a clean start');
 
   const { prepared } = await w.openSession(buyer);
   await w.restart();
@@ -253,6 +253,17 @@ test('a general pause saved at a start under the stop file does not block cancel
   const cancelled = await cancelText(w.h, buyer, prepared.id);
   assert.deepEqual(cancelled, { operationId: prepared.id, status: 'cancelled', cancelled: true, text: `Cancelled ${prepared.id}. Nothing was signed, claimed, issued or sent.` });
   assert.equal(w.h.app.db.prepare('SELECT status FROM operations WHERE id = ?').get(prepared.id).status, 'cancelled');
+
+  // Even if a general pause row is still present and the wallet is linked again, chat cancel asks only for the purchase's own pause.
+  const { operation: relinkedOp } = await w.h.app.services.purchases.prepare({ ...w.prepareArgs(buyer), idempotencyKey: 'relink-after-general' });
+  await w.restart();
+  w.h.app.db.prepare("INSERT OR REPLACE INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES ('*', ?, 'stopped_at_start', 'startup')").run(new Date().toISOString());
+  w.h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(buyer.wallet);
+  w.h.app.services.accounts.linkWallet({ accountId: buyer.accountId, address: buyer.wallet, challengeId: 'relink-after-general' });
+  const relinkedCancel = await cancelText(w.h, buyer, relinkedOp.id);
+  w.h.app.db.prepare("DELETE FROM stop_suspensions WHERE operation_id = '*'").run();
+  assert.deepEqual([relinkedCancel.operationId, relinkedCancel.status, relinkedCancel.cancelled], [relinkedOp.id, 'cancelled', true]);
+  assert.equal(w.h.app.db.prepare('SELECT status FROM operations WHERE id = ?').get(relinkedOp.id).status, 'cancelled');
 
   // A purchase with its own pause is still refused, its message names the purchase page, and nothing changes.
   const { operation: ownPaused } = await w.h.app.services.purchases.prepare({ ...w.prepareArgs(buyer), idempotencyKey: 'own-pause-after-general' });

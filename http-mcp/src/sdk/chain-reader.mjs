@@ -18,6 +18,14 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const SIMULATION_HEADER = 'x-dacs-simulation';
 // Only a chain fixture on this machine may mark its answers simulated; a remote node's marker is ignored.
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+/** Returns whether `rpcUrl` targets this machine's loopback address. */
+export function isLoopbackRpc(rpcUrl) {
+  try {
+    return LOOPBACK_HOSTS.has(new URL(rpcUrl).hostname);
+  } catch {
+    return false;
+  }
+}
 const UNSIGNED_SDK_HEADERS = Object.freeze({ identity: 'ed25519:', signature: '', timestamp: '' });
 const SIMULATED = 'simulated-fixture';
 const PUBLIC_READ = 'public-chain-read';
@@ -103,7 +111,7 @@ export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TI
   if (confirmedCopy !== null && typeof transactionStatus !== 'function') throw new TypeError('confirmedCopy needs a transactionStatus function');
   const endpoint = new URL(rpcUrl);
   const reads = delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionStatus);
-  const loopback = LOOPBACK_HOSTS.has(endpoint.hostname);
+  const loopback = isLoopbackRpc(endpoint);
   let markedSimulated = false;
 
   const observingFetch = async (input, init) => {

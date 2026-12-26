@@ -60,15 +60,26 @@ test('after the same wallet is linked again, a purchase with a sign of a payment
   });
 
   // The restart names a link that changed before it as the cause of the hold, and that cause answers ahead of the pause.
-  for (const [scope, restart, code] of [['this purchase', 'before', 'writes_suspended'], ['every purchase', 'before', 'writes_suspended'], ['this purchase', 'after', HELD]]) await t.test(`a saved pause of ${scope}, with a restart ${restart} the new link`, async (t) => {
+  for (const [scope, restart, code] of [['this purchase', 'before', 'writes_suspended'], ['every purchase and of this one', 'before', 'writes_suspended'], ['this purchase', 'after', HELD]]) await t.test(`a saved pause of ${scope}, with a restart ${restart} the new link`, async (t) => {
     const w = await startToDeliveryWorld(t), order = await unfetched(w);
     await newLink(w, restart);
-    pause(w, scope === 'this purchase' ? order.id : '*');
+    pause(w, order.id);
+    if (scope !== 'this purchase') pause(w, '*');
     const before = await w.saved(), quiet = outside(w);
     await assert.rejects(cancel(w, order), { code });
     assert.deepEqual([await w.saved(), outside(w)], [before, quiet]);
     w.h.app.db.exec('DELETE FROM stop_suspensions');
     assert.equal((await cancel(w, order)).cancelled, true, 'without the pause the same cancel passes');
+  });
+
+  await t.test('a saved pause of every purchase, with a restart before the new link: only the purchase\'s own pause counts', async (t) => {
+    const w = await startToDeliveryWorld(t), order = await unfetched(w);
+    await newLink(w, 'before');
+    pause(w, '*');
+    const quiet = outside(w);
+    assert.equal((await cancel(w, order)).cancelled, true);
+    assert.deepEqual([w.status(order), outside(w)], ['cancelled', quiet]);
+    assert.deepEqual(w.h.app.db.prepare('SELECT operation_id FROM stop_suspensions').all().map((row) => row.operation_id), ['*'], 'the general row stays as it was');
   });
 
   // The mark says that a handout was about to ask the client. Nothing was handed out, and once it is closed nothing gets a grant.

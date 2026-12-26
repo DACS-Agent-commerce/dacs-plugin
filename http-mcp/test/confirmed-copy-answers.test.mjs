@@ -675,7 +675,7 @@ test('the passive database copy of a restart leaves nothing on disk and keeps th
       verifyDealOver,
       pathHeld: () => true,
     },
-    db: s.w.db, ops: s.w.ops, coordinates, journal: s.w.journal, held, deliver: async () => {}, now: () => nowMs,
+    db: s.w.db, ops: s.w.ops, coordinates, journal: s.w.journal, held, deliver: async () => {}, now: () => nowMs, paused: () => false, stopped: () => false,
   });
   t.after(() => rc.close());
 

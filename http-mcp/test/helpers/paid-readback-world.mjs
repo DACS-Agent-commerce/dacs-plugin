@@ -66,12 +66,20 @@ export const includedAnswers = (signed, blockNumber = PAID_BLOCK) => ({ status: 
  * so `deliveries` counts how often that step starts. Resolves the world with `signed`, `verify()` (the page's recheck),
  * `state()`, what is kept of the purchase and of its wallet, `outcomes()`, the logged outcomes of the check after a restart,
  * `restart(after)`, which restarts the app, calls `after` and resolves the next outcome, and `secondServer(logs)`, which
- * starts another app on the same data folder. With `client.held` set to true the client answers as a package held as a whole.
+ * starts another app on the same data folder. With `client.held` set to true the client answers as a package held as a whole; with
+ * `client.verifyDeal(read, request)` set, every readback of a payment answers what that gives; with `client.transportRefusal` set,
+ * a buyer session that opens then gets that refusal in place of its seller transport.
  */
 export async function paidPurchase(t, { node = paymentNode(), reported = true, retained = true, signed: given, terms: changeTerms, settings, configure, fetchImpl, nodeWalletNamespace, delivery, client = {} } = {}) {
   const deliveries = [];
   const recheck = async (operation) => { deliveries.push(operation.id); await delivery?.(operation); return operation; };
-  const base = { ...installedClient, createPurchaseService: (options) => installedClient.createPurchaseService(client.held ? { ...options, passiveOnly: true } : options) };
+  const base = { ...installedClient, createPurchaseService(options) {
+    const service = installedClient.createPurchaseService(client.held ? { ...options, passiveOnly: true } : options);
+    return client.verifyDeal ? { ...service, verifyDeal: async (request) => client.verifyDeal(service.verifyDeal, request) } : service;
+  }, createSourceDemoSellerTransport(options) {
+    if (client.transportRefusal) throw client.transportRefusal;
+    return installedClient.createSourceDemoSellerTransport(options);
+  } };
   const purchaseClientNamespace = sessionProtocolClient(base, { recheck });
   const w = await admittedSessionWorld(t, { node, settings, configure, ...(nodeWalletNamespace ? { nodeWalletNamespace } : {}), appOptions: { purchaseClientNamespace, ...(fetchImpl ? { fetchImpl } : {}) } });
   const buyer = await w.linkBuyer(), { prepared, journal, sourceCapability } = await w.openSession(buyer);

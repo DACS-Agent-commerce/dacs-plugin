@@ -24,7 +24,7 @@ const { until } = await import('./helpers/paid-readback-world.mjs');
 
 const { chainIdentity: CHAIN, network: NETWORK } = TP1_APPROVED_IDENTITY_RECORD;
 const HELD = 'recovery_readback_only';
-const ON_HOLD = 'This purchase is on hold after a restart. A wallet may have its request. Do not start or pay it a second time.';
+const ON_HOLD = 'This purchase is on hold after a restart. A wallet fetched the Agreement request. No payment was handed out. Do not start or pay it a second time.';
 // A server with SDK purchases on has these two settings; the page's sign and recheck then ask the saved delivery first.
 const SERVED = { intentApproval: 'on', portalAutoAdvance: 'off' };
 const asSigner = (role, wallet) => ({ role, address: wallet.address, primaryClaim: wallet.claim, signBytes: wallet.signBytes });
@@ -204,7 +204,7 @@ test('a CREATE check whose signal ends during its read writes nothing, and the n
   c.node.storage.include(c.signedCreate);
   let clock = 1_000_000;
   const rc = createRestartCheck({ parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: () => clock });
+    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: () => clock, paused: () => false, stopped: () => false });
   t.after(() => rc.close());
   const operation = services.ops.get(c.accountId, c.operationId), before = await services.clientJournal.entries(), stage = async () => (await createLaneView({ journal: services.clientJournal }).get(c.lane)).stage;
   c.node.during = () => control.abort();
@@ -281,7 +281,7 @@ test('two simultaneous recheck clicks on an included Agreement CREATE finish the
   const { db, services } = c.w.h.app;
   const holds = new Map([[c.operationId, HELD]]);
   const rc = createRestartCheck({ parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
-    journal: services.clientJournal, held: holds, deliver: async () => {}, now: c.clock.now });
+    journal: services.clientJournal, held: holds, deliver: async () => {}, now: c.clock.now, paused: () => false, stopped: () => false });
   t.after(() => rc.close());
 
   let release;
@@ -333,7 +333,7 @@ test('a CREATE found on the first read finishes the real journal without a secon
           },
         },
         db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-        held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now,
+        held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now, paused: () => false, stopped: () => false,
       });
       t.after(() => rc.close());
 
@@ -365,7 +365,7 @@ test('a CREATE found on the first read finishes the real journal without a secon
   };
   const rc = createRestartCheck({
     parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
-    journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now,
+    journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now, paused: () => false, stopped: () => false,
   });
   t.after(() => rc.close());
   const out = await rc.recheck(services.ops.get(c.accountId, c.operationId));
@@ -401,7 +401,7 @@ test('an explicit resume of the CREATE check still stops and saves a pause when 
   let stopChecks = 0;
   const rc = createRestartCheck({
     parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
-    journal: services.clientJournal, held: holds, deliver: async () => {}, now: c.clock.now,
+    journal: services.clientJournal, held: holds, deliver: async () => {}, now: c.clock.now, paused: () => false,
     stopped: () => {
       db.exec('BEGIN IMMEDIATE');
       db.exec('COMMIT');
@@ -430,7 +430,7 @@ test('a pause before opening the CREATE source or between the node read and real
   const rcBefore = createRestartCheck({
     parts: { ...services.switchOn.restartParts, openCreateSource: async (...args) => { opens += 1; return services.switchOn.restartParts.openCreateSource(...args); } },
     db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now, paused: () => true,
+    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now, paused: () => true, stopped: () => false,
   });
   t.after(() => rcBefore.close());
   assert.equal((await rcBefore.recheck(op)).outcome, 'readback_only');
@@ -443,7 +443,7 @@ test('a pause before opening the CREATE source or between the node read and real
   const rcBetween = createRestartCheck({
     parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
     journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {},
-    now: c.clock.now, paused: () => pausedNow,
+    now: c.clock.now, paused: () => pausedNow, stopped: () => false,
   });
   t.after(() => rcBetween.close());
   assert.equal((await rcBetween.recheck(op)).outcome, 'readback_only');
@@ -491,7 +491,7 @@ test('a finished lane record of an earlier purchase of the same wallet, or any l
     await laneView.put(c.lane, mutated);
     const rc = createRestartCheck({
       parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
-      journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now,
+      journal: services.clientJournal, held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: c.clock.now, paused: () => false, stopped: () => false,
     });
     const out = await rc.recheck(op);
     await rc.close();
@@ -507,7 +507,7 @@ test('a failure opening the CREATE source returns chain_unavailable instead of t
   const rc = createRestartCheck({
     parts: { ...services.switchOn.restartParts, openCreateSource: async () => { opens += 1; throw new Error('TEST create source refused'); } },
     db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: () => clock,
+    held: new Map([[c.operationId, HELD]]), deliver: async () => {}, now: () => clock, paused: () => false, stopped: () => false,
   });
   t.after(() => rc.close());
   const op = services.ops.get(c.accountId, c.operationId);
@@ -527,7 +527,7 @@ function checkOver(t, c, { journal = {}, resumed, ...options } = {}) {
     return { ...bridge, async resume(input) { const out = await bridge.resume(input); await resumed(given.walletFactory().journal); return out; } };
   };
   const rc = createRestartCheck({ parts: { ...base, ...(resumed ? { createPurchaseWalletBridge: bridgeOver } : {}) }, db, ops: services.ops, coordinates: services.coordinates,
-    journal: { ...services.clientJournal, ...journal }, held: holds, deliver: async () => {}, now: c.clock.now, ...options });
+    journal: { ...services.clientJournal, ...journal }, held: holds, deliver: async () => {}, now: c.clock.now, paused: () => false, stopped: () => false, ...options });
   t.after(() => rc.close());
   return { rc, holds, real: services.clientJournal, walletKey: `sr2/wallet/${c.lane}`, op: services.ops.get(c.accountId, c.operationId) };
 }
@@ -578,6 +578,24 @@ test('a stop that comes while the check waits for the wallet lock writes no reco
     const { outcome, retryAfterMs } = await rc.recheck(op, { resume });
     assert.deepEqual([outcome, retryAfterMs], ['readback_only', RECHECK_BOUNDS.basePauseMs], `resume: ${resume}`);
     assert.deepEqual(saved, [c.operationId]);
+    assert.deepEqual(await clientJournal.entries(), before);
+    assert.equal(holds.get(c.operationId), HELD);
+  }
+});
+
+test('a wallet that is linked again during the read, or while the check waits for the wallet lock, gets no record of the CREATE written', async (t) => {
+  for (const moment of ['read', 'lock']) for (const resume of [false, true]) {
+    const c = await claimedCreateWorld(t), locks = [];
+    c.node.storage.include(c.signedCreate);
+    const { clientJournal } = c.services(), before = await clientJournal.entries();
+    let current = true;
+    const { rc, op, holds, walletKey } = checkOver(t, c, {
+      journal: { withWalletLock: (key, work) => { locks.push(key); if (moment === 'lock') current = false; return clientJournal.withWalletLock(key, work); } },
+      resumed: async () => { if (moment === 'read') current = false; },
+      linkCurrent: () => current,
+    });
+    assert.equal((await rc.recheck(op, { resume })).outcome, 'link_changed', `${moment}, resume: ${resume}`);
+    assert.deepEqual(locks.includes(walletKey), moment === 'lock', 'a change during the read is seen before the lock is taken');
     assert.deepEqual(await clientJournal.entries(), before);
     assert.equal(holds.get(c.operationId), HELD);
   }

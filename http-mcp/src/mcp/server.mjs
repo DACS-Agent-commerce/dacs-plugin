@@ -16,7 +16,8 @@ import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkProofCode, linkToken } from '../portal/routes.mjs';
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
-import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
@@ -433,12 +434,14 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
     const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
-      const held = purchasePathHeld();
+      const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
       const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
         : shown?.earlierVersion ? { next: earlierVersionText({ held }) }
         : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
-            stopped: !held && Boolean(services.stopGuard?.stoppedNow()),
-            paused: !held && Boolean(services.stopGuard?.isSuspended(id)) }) } : null;
+            stopped: stopNow(),
+            paused: !held && Boolean(services.stopGuard?.isSuspended(id)) }) }
+        : !CLOSED_PURCHASE_STATUSES.has(shown?.status ?? status) && services.stopGuard?.isSuspended(id)
+          ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: held || Boolean(shown?.held), stopped: stopNow() }) } : null;
       return { status, ...shown, told };
     };
     const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation)) => ({
@@ -556,7 +559,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       };
       out.next += lockedText(r.operation);
       // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
-      if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
+      if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) {
+        out.next = `${out.next} ${shown.nodeChanged ? NODE_CHANGED_TEXT : 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.'}`;
+      }
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
     }));
 
@@ -580,7 +585,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome, held: shown.held === true });
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
       const verification = out.verification;
-      const unsaved = verification.outcome === 'readback_only' && verification.observation?.status === 'included'
+      const unsaved = !shown.clientHeld && verification.outcome === 'readback_only' && verification.observation?.status === 'included'
         && verification.termsMatch === true && services.ops.get(account.id, id).status !== 'settled_verified';
       const advice = unsaved ? ' This payment matches your purchase, but it is not saved on it yet. Open your own purchase page to save it.' : '';
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}${payment ? `. ${payment}` : ` (${outcome}).`} ${out.next}${layerText(out.protocol)}`, advice + linkReminder(out));

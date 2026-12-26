@@ -62,6 +62,38 @@ test('two reports with different hashes at once are each answered by their own w
   const next=poll.poll('purchase',async()=>({stage:'verified'}),()=>({hash}));assert.deepEqual(await next,{result:{stage:'verified'},pending:false});assert.equal(clock.timers.size,0);
 });
 
+test('a second report never drops the settled outcome of the first report',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),ends=[];let hash=null,calls=0;
+  const work=()=>{calls++;return new Promise(resolve=>ends.push(resolve));};
+  const first=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h1');
+  await tick();
+  hash='h1';
+  clock.advance(1000);
+  assert.deepEqual(await first,{result:{hash:'h1'},pending:true});
+  const second=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h2');
+  await tick();
+  ends[0]({hash:'h1',stage:'paid'});await tick();
+  ends[1]({hash:'h2',stage:'other'});
+  assert.deepEqual(await second,{result:{hash:'h2',stage:'other'},pending:false});
+  const next=poll.poll('purchase',work,()=>({hash}));
+  await tick();
+  ends[2]?.({hash:'h3',stage:'fresh'});
+  assert.equal(calls,2);
+  assert.deepEqual(await next,{result:{hash:'h1',stage:'paid'},pending:false});
+});
+
+test('a report that comes after an earlier one finished uncollected is answered after one poll, and the next poll joins its work',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),ends=[];let hash='h1';
+  const work=()=>new Promise(resolve=>ends.push(resolve));
+  const first=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h1');await tick();clock.advance(1000);assert.equal((await first).pending,true);
+  ends[0]({hash:'h1',stage:'paid'});await tick();
+  let answer=null;const second=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h2').then(value=>{answer=value;});await tick();
+  hash='h2';clock.advance(1000);await tick();
+  assert.deepEqual(answer,{result:{hash:'h2'},pending:true});await second;
+  const next=poll.poll('purchase',work,()=>({hash}));await tick();ends[1]({hash:'h2',stage:'other'});
+  assert.deepEqual(await next,{result:{hash:'h2',stage:'other'},pending:false});assert.equal(ends.length,2);assert.equal(clock.timers.size,0);
+});
+
 // Fake clock: timers fire only when the test advances time.
 function fakeClock(){
   const timers=new Map();let time=0,seq=0;

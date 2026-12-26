@@ -92,7 +92,7 @@ const probe = '/portal/wallet-extension-probe', rpc = '/portal/api/wallet-rpc';
 const authorize = '/portal/authorize/:uid/api/', link = '/portal/api/link/', identityPath = '/portal/api/identity/:id/';
 const purchase = purchasePath + '/';
 const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended evidence';
-const optional = 'planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
+const optional = 'nodeChanged planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
 const sometimes = { view: [...endings, 'paymentNotSent'], decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll', 'paymentNotSent'], 'protocol/recheck': ['paymentStatus', 'verification', 'paymentNotSent'], 'auto/recheck': ['paymentNotSent'] };
@@ -167,8 +167,8 @@ extras.handoff = extras.approve;
 // The purchase as the Start routes answer it, and the members every other purchase route adds.
 const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
 const stagedTerms = expand('terms.', 'profile buyer.accountId protocol.wireProfile.id protocol.wireProfile.revision protocol.wireProfile.base protocol.wireProfile.chainIdentity protocol.wireProfile.pinVersion protocol.sellerTransport.profile protocol.sellerTransport.delegation');
-const purchaseFields = [...answerFields, ...ledger, 'linkExpiresAt sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline autoAdvance.requiresSignature evidence.paymentMode', ...expand('evidence.protocol.', protocol),
-  'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
+const purchaseFields = [...answerFields, ...ledger, 'linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline autoAdvance.requiresSignature evidence.paymentMode', ...expand('evidence.protocol.', protocol),
+  'evidence.protocol.next evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
 const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'native-payment/readback', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context'];
 for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : START_ROUTES.includes(action) ? [...answerFields, ...stagedTerms] : purchaseFields), fields].join(' ');
@@ -554,7 +554,7 @@ function branches(path) {
   const sellers = [[], ['sellerName'], ['sellerName', 'sellerIdentity']];
   if (START_ROUTES.includes(action)) return all(combine([[...keys].filter(key => !words(optional).includes(key))], sellers).map(answer => branch(answer)));
   let answers = [words(purchaseKeys)];
-  for (const option of words('planRunning canDecline autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
+  for (const option of words('nodeChanged planRunning canDecline autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
   answers = combine(answers, sellers);
   const some = sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
@@ -798,8 +798,8 @@ async function driveShapes(world) {
   try {
     for (const portalAutoAdvance of ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
       fixture.useRouter({ portalAutoAdvance, showcaseLedger, sellerIdentities }, relay);
-      for (const planRunning of [false, true]) for (const canDecline of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
-        Object.assign(fixture, { planRunning, identity: cached });
+      for (const nodeChanged of [false, true]) for (const planRunning of [false, true]) for (const canDecline of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
+        Object.assign(fixture, { nodeChanged, planRunning, identity: cached });
         for (const row of rows) {
           const action = row.route.path.slice(purchase.length), handsOff = ['approve', 'handoff'].includes(action);
           if ((action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
@@ -835,7 +835,7 @@ async function compose(env, mounted) {
   const identity = { status: 'observed', label: 'fixture', otherAssociations: 0, unrecognizedEntries: 0,
     evidence: { mode: 'simulated-fixture', network: null, rpcOrigin: null, observedAt: 'fixture', note: 'fixture', readLimits: IDENTITY_READ_LIMITS },
     identities: { github: [{ value: text, url: HOSTILE.link, signals }], x: [], domains: [] } };
-  const unused = { planRunning: false, identity, handoff: null, ending: null, router: null, signedCreate: false }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
+  const unused = { nodeChanged: false, planRunning: false, identity, handoff: null, ending: null, router: null, signedCreate: false }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
   const sellerIdentities = { read: () => fixture.identity, cached: () => fixture.identity, search: rows => rows.map(item => ({ ...item, sellerIdentity: identity })) };
   const report = { kind: 'dacs-chatgpt-plugin/fixture-test-report', title: text, body: [text] };
   const protocol = { ...operation.state.protocol, layers: { service: 'test-report-delivered-and-verified' } };
@@ -867,7 +867,8 @@ async function compose(env, mounted) {
       if (fixture.router) return fixture.router(req, res, next);
       next();
     });
-    const build = more => createPortalRouter({ ...options, purchases, identityActions, sellerIdentities,
+    const shownPurchase = asked => ({ ...(options.shownPurchase?.(asked) ?? { status: asked.status }), ...(fixture.nodeChanged ? { nodeChanged: true } : {}) });
+    const build = more => createPortalRouter({ ...options, purchases, identityActions, sellerIdentities, shownPurchase,
       createDelivery: { ...(options.createDelivery ?? { forOperation: () => null }), signedCreate: () => ({ provenSigned: fixture.signedCreate, mayBeSigned: fixture.signedCreate }), wasFetched: () => fixture.signedCreate },
       startIntents: options.startIntents && createStartIntents({ ...options, purchases }), ...more });
     const built = [build()];
