@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1669 (verbatim 335, edited 240, changed here 158, added 936).
+Files: 1670 (verbatim 335, edited 240, changed here 158, added 937).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -532,6 +532,7 @@ Files: 1669 (verbatim 335, edited 240, changed here 158, added 936).
 | `stdio-mcp/buyer/test/buyer/offline-doubles.test.mjs` | `516fd0c73d82a8f28c5a0de6ce7b182057e5b105` | added: the seller and wallet cases moved from `page-unit.test.mjs` |
 | `stdio-mcp/buyer/test/buyer/open-order.test.mjs` | `aaaa12104f4218fe1a73e6044e6d2d157173a099` | added: tests of a purchase that goes on from its recorded order: the payment needs the same recorded order with the same content, and an order that was already sent goes on while the seller takes no new ones |
 | `stdio-mcp/buyer/test/buyer/overdue-limit.test.mjs` | `0a764f0a4e780ac04bea291cb86828de2b42359c` | added: checks a repeated and a new request for a Listing with an overdue purchase and a missing limit |
+| `stdio-mcp/buyer/test/buyer/overdue-stop.test.mjs` | `19818ace68dc44722bf79748b5b75935e68e7194` | added: check that a stop during an overdue order read ends the Listing check before the order's reservations or any later order are read |
 | `stdio-mcp/buyer/test/buyer/paid-continuation-limit.test.mjs` | `ce1108cb086986a9effffc8872876c1979ed3f4b` | added: tests for paid continuation under lowered, used-up, and zero limits; then changed here: verify paid record with used-up limit refuses new_purchase |
 | `stdio-mcp/buyer/test/buyer/paid-history.test.mjs` | `26abba7a617b0c630b5f9e79093030feb4852003` | added: check that a verified purchase keeps its order reservation on the original UTC day and both ledger entries stay unchanged on restart and repeat read |
 | `stdio-mcp/buyer/test/buyer/paid-projection.test.mjs` | `161fc5a9db2077dcdec6dbfee8ce510f285afc84` | added: compare a paid purchase and its delivery across two local processes |
