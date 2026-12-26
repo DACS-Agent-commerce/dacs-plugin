@@ -1244,7 +1244,6 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       unreadable(error);
       // Recheck only the buyer's saved operation under this lock. Its current status is required.
       operation = ops.get(accountId, operationId);
-      if (operation?.status === 'payment_uncertain') return { operation, cancelled: false, message: paymentKeptText(operationId) };
     }
     const { id, status } = operation;
     if (!paymentIsOut(status)) {

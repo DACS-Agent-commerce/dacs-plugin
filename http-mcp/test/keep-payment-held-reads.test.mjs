@@ -6,13 +6,15 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 
-async function assertHeld(w, order) {
+const leaseMessage = id => `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
+
+async function assertHeld(w, order, { message, ...extra } = {}) {
   const { id } = order, coordinates = w.coordinates(order), seen = w.seen();
   const { isError, content, structuredContent } = await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: id });
   assert.notEqual(isError, true);
-  assert.deepEqual(structuredContent, { operationId: id, status: 'payment_uncertain', cancelled: false });
+  assert.deepEqual(structuredContent, { operationId: id, status: 'payment_uncertain', cancelled: false, ...extra });
   assert.deepEqual(content.map(item => item.text), [
-    `Not cancelled: nothing shows that this payment was never sent. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`,
+    message ?? `Not cancelled: nothing shows that this payment was never sent. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`,
   ]);
   assert.equal(w.status(order), 'payment_uncertain');
   assert.equal(w.events(order, 'payment_uncertain').length, 1);
@@ -43,7 +45,7 @@ function assertWarning(w, order, code) {
   assert.deepEqual([warning?.level, warning?.operationId, warning?.cause], ['warn', order.id, code]);
 }
 
-async function heldWithLease(t, inject) {
+async function cancelWorld(t, inject) {
   let armed = true;
   const purchaseClientNamespace = {
     ...installedClient,
@@ -55,25 +57,28 @@ async function heldWithLease(t, inject) {
           const answer = await service.cancel(args);
           if (armed) {
             armed = false;
-            inject(w.h.app);
+            return inject(w.h.app, answer) ?? answer;
           }
           return answer;
         },
       };
     },
   };
-  const w = await declinedPaymentWorld(t, { appOptions: { purchaseClientNamespace } }), order = await w.handedOut('first');
+  const w = await declinedPaymentWorld(t, { appOptions: { purchaseClientNamespace } });
+  return w;
+}
+
+async function heldWithLease(t, inject, expected) {
+  const w = await cancelWorld(t, inject), order = await w.handedOut('first');
   assert.equal((await w.pay(order, { last: 'signature' })).refused, null);
   assert.equal((await w.report(order, 'upstream_unavailable')).status, 'payment_uncertain');
   const seen = w.seen();
-  await assertHeld(w, order);
+  await assertHeld(w, order, expected?.(order));
   assertWarning(w, order, 'read_unavailable');
   assert.equal(w.laneOfApp(order), 'signed');
   const { content, structuredContent } = await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: order.id });
   assert.deepEqual(structuredContent, { operationId: order.id, status: 'payment_uncertain', cancelled: false });
-  assert.deepEqual(content.map(item => item.text), [
-    `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${order.id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`,
-  ]);
+  assert.deepEqual(content.map(item => item.text), [leaseMessage(order.id)]);
   assert.deepEqual(w.events(order, 'cancelled'), []);
   assert.deepEqual(w.seen(), seen);
 }
@@ -101,8 +106,30 @@ test('one unavailable coordinate read keeps the payment held and the next cancel
   });
 });
 
-test('one unavailable operation read keeps the payment held and the next cancel reports its lease', async t => {
-  await heldWithLease(t, ({ services }) => {
+test('a repeated operation read keeps the payment held and reports the lease and the other wallet release', async t => {
+  const walletRelease = { state: 'free', purchaseId: 'pur_ended' };
+  await heldWithLease(t, ({ services }, answer) => {
     t.mock.method(services.ops, 'get', unreadable, { times: 1 });
+    return { ...answer, walletRelease };
+  }, order => ({ walletRelease, message: leaseMessage(order.id) }));
+});
+
+test('a repeated operation read keeps the client message for a reported payment hash', async t => {
+  const hash = 'a'.repeat(64), message = 'Read back the reported payment.';
+  const w = await cancelWorld(t, ({ services }, answer) => {
+    assert.equal(services.coordinates.reportHash(answer.operation.id, hash), true);
+    t.mock.method(services.ops, 'get', unreadable, { times: 1 });
+    return { ...answer, message };
   });
+  const order = await w.handedOut('first');
+  assert.equal((await w.pay(order, { last: 'signature' })).refused, null);
+  assert.equal((await w.report(order, 'upstream_unavailable')).status, 'payment_uncertain');
+  const seen = w.seen();
+  const answer = await w.h.app.services.purchases.cancel({ accountId: w.buyer.accountId, operationId: order.id });
+  assert.deepEqual([answer.cancelled, answer.operation.status, answer.message], [false, 'payment_uncertain', message]);
+  assertWarning(w, order, 'read_unavailable');
+  assert.equal(w.coordinates(order).reportedTxHash, hash);
+  assert.equal(w.events(order, 'payment_uncertain').length, 1);
+  assert.deepEqual(w.events(order, 'cancelled'), []);
+  assert.deepEqual(w.seen(), seen);
 });
