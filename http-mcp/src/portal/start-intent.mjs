@@ -30,6 +30,7 @@
 // The records are in memory only. After a restart a purchase whose seller
 // session had begun gets no new Start here.
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
@@ -253,7 +254,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
           });
         const afterBegin = fresh();
         unpaused();
-        if (result.message !== saved(afterBegin).sessionBegin?.buyerProofMessage) throw refused('the begin message is not the saved one');
+        const begin = saved(afterBegin).sessionBegin;
+        if (!begin || result.message !== begin.buyerProofMessage || !isDeepStrictEqual(saved(result.operation).sessionBegin?.scope, begin.scope)) throw refused('the begin message or scope is not the saved one');
       }
       try { nonce = await chain.getAddressNonce(first.wallet); } catch { /* Refused below. */ }
       const row = fresh();
@@ -386,7 +388,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       }
       if (plan?.kind === 'begin') {
         ({ p, plan, result } = await step.call('agreementIdentity', { address: step.record.wallet }));
-        step.need(result.delegation?.message === p.delegationMessage);
+        step.need(isDeepStrictEqual(result.delegation, draftOf(p)));
       }
       step.need(plan === null);
       return advance(step.record, { stage: 'delegation' }, { delegation: draftOf(p) });
@@ -425,7 +427,11 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (plan.next && !p.contextAcceptance?.resolved && !contextUnknown(p)) ({ p, plan } = await step.call('agreementContextAccept'));
       if (plan?.next) {
         step.need(p.contextAcceptance?.resolved || contextUnknown(p));
-        ({ plan } = await step.call('agreementPlan', { signature: keptPresentation(p), intentGeneratedAt: p.challengeScope.generatedAt }));
+        const planned = await step.call('agreementPlan', { signature: keptPresentation(p), intentGeneratedAt: p.challengeScope.generatedAt });
+        plan = planned.plan;
+        const { request } = planned.result, stored = planned.p.planned;
+        step.need(stored && request && request.agreementMessage === stored.agreementMessage);
+        if (stored.agreementMessage || request.agreementHash !== undefined) step.need(request.agreementHash === stored.plan?.agreementHash);
       }
       step.need(plan?.kind === 'accepted');
       return advance(step.record, { stage: 'sign' }, { identity: plan.identity, challengeScope: plan.challengeScope, context: plan.context, agreement: plan.agreement });

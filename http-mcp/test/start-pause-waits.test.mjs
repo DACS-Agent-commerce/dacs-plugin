@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { tp1WireProfile } from '../public/portal/tp1-profile.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { createAgreementCreateDelivery } from '../src/portal/agreement-create-delivery.mjs';
@@ -11,15 +12,18 @@ import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs
 import { purchasePause } from './helpers/purchase-pause.mjs';
 
 const wallet = '0x' + 'ab'.repeat(32), id = 'order', jobId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
-const scope = { buyer: 'did:demos:agent:' + wallet.slice(2), seller: 'seller', jobId };
+const listingPin = { listingId: 'listing', version: 1, contentHash: 'c1'.repeat(32) }, requestId = 'c0ffee00-0000-4000-8000-000000000002';
+const named = { buyer: 'did:demos:agent:' + wallet.slice(2), seller: 'seller', jobId, listingPin, expiresAt: 1 };
+const scope = { ...named, contextScopeHash: 'c2'.repeat(32), agreementHash: null, route: '/dacs/v1/sessions/begin' };
+const proofPayload = { requestId, ...named, scopeHash: sha256Hex(canonicalize(scope)) };
 
 // A saved answer at the signed step. The delivery reader can give it back without asking for a signature.
 function signedAnswer() {
-  const bundle = { sessionNonce: 'saved' };
+  const bundle = { sessionNonce: 'saved' }, { buyer, seller } = scope;
   return {
-    sessionBegin: { scope, requestId: 'begin', proofPayload: { requestId: 'begin' }, buyerProofMessage: 'proof', claim: 'did:demos:agent:session' },
-    sessionDelegation: { payload: { ...scope, sessionPublicKey: 'session' }, signature: 'saved' }, delegationMessage: 'delegation',
-    challenge: bundle, challengeScope: { generatedAt: 1 }, identity: { bundle, message: 'identity' }, buyerBundle: {},
+    sessionBegin: { scope, requestId, proofPayload, buyerProofMessage: `dacs-session-begin:v1:${canonicalize(proofPayload)}`, claim: 'did:demos:agent:session' },
+    sessionDelegation: { payload: { buyer, seller, jobId, listingPin, sessionPublicKey: 'session' }, signature: 'saved' }, delegationMessage: 'delegation',
+    challenge: bundle, challengeScope: { generatedAt: 1 }, identity: { bundle, message: 'identity' }, buyerBundle: { ...bundle, presentation: { signatures: [{ signature: 'saved' }] } },
     contextChallenge: { answer: bundle }, contextAcceptance: { resolved: {} },
     planned: { draft: { generatedAt: 1, parties: ['buyer', 'seller'].map(role => ({ role, vetRecordRef: {} })) } },
     signatures: { agreement: 'saved' },
