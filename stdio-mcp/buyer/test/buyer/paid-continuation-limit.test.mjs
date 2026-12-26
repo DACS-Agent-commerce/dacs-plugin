@@ -76,7 +76,7 @@ async function unpaidAnchoredWorld(t) {
   return { w, purchaseId };
 }
 
-for (const [label, applyLimit] of [
+for (const [label, applyLimit, invalidSetting] of [
   ['lowered below used', w => setLimit(w, 1n)],
   ['used up', w => {
     const used = Object.values(daysOf(w)).reduce((s, v) => s + BigInt(v), 0n);
@@ -84,6 +84,8 @@ for (const [label, applyLimit] of [
   }],
   ['zero saved limit', w => setLimit(w, 0n)],
   ['zero configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = '0'; }],
+  ['no configured limit', w => { delete w.env.DEMOS_DAILY_CAP_DEM; }, true],
+  ['a malformed configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = 'abc'; }, true],
 ]) {
   for (const [formName, argsOf] of [['by purchaseId', id => ({ purchaseId: id })], ['by repeated order', (_id, w) => w.request]]) {
     test(`paid purchase continues with ${label} (${formName})`, async t => {
@@ -96,6 +98,11 @@ for (const [label, applyLimit] of [
       assert.equal(res.structuredContent.purchaseId, purchaseId);
       assert.equal(res.structuredContent.status, 'settled_verified', JSON.stringify(res.structuredContent));
       assert.equal(res.structuredContent.verified, undefined, 'must run live readback, not return cold saved view');
+      if (invalidSetting) {
+        const fresh = await call('dacs_buy', { ...w.request, new_purchase: true });
+        assert.equal(fresh.isError, true);
+        assert.deepEqual(fresh.structuredContent, { code: 'purchase_limit_invalid', message: OUTWARD_REFUSALS.purchase_limit_invalid });
+      }
       const afterEffects = snapshotEffects(w);
       assert.equal(afterEffects.links, beforeEffects.links, 'no approval page opened');
       assert.equal(afterEffects.transactions, beforeEffects.transactions, 'no transaction signed');
