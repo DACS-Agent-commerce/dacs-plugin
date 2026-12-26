@@ -5,7 +5,7 @@ import { gateRefusalText } from './purchase-gates.mjs';
 import { isReserved } from './journal.mjs';
 import { HOST_STOPS as STOPS } from './purchase-store.mjs';
 import { isEntryIssued, UNSENT } from './reservation-lane.mjs';
-import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isPaymentRetry, isSellerAnswer, markPaymentRetry, markRefusalProof, OUTWARD_REFUSALS } from './seller-output.mjs';
+import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isPaymentRetry, isSellerAnswer, markPaymentRetry, OUTWARD_REFUSALS } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
 export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);

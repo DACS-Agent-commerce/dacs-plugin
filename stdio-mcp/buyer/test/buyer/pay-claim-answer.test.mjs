@@ -94,7 +94,7 @@ for (const [at, status, code] of [
     if (status === 'approved') {
       world.on('service.approve', async run => {
         const original = Object.getOwnPropertyDescriptor(world.node, 'nonce');
-        Object.defineProperty(world.node, 'nonce', { get() { fail('rpc_unavailable'); } });
+        Object.defineProperty(world.node, 'nonce', { get() { return fail('rpc_unavailable'); } });
         try { return await run(); } finally { Object.defineProperty(world.node, 'nonce', original); }
       });
       const first = await buy();
