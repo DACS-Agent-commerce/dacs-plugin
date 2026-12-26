@@ -71,14 +71,18 @@ to read an existing store without creating one.
   `active` so nothing overwrites it: a crash after it leaves the purchase unknown,
   not refused. No write is repeated; recovery reads the chain instead, and
   no MCP tool here performs that readback.
+- An `issued` journal entry or a claim whose outcome is unknown blocks a new
+  purchase. An `approved` write has not been claimed and does not by itself
+  block a new purchase.
 - An order record starts as `approved`. Using the approval marks it `claimed`,
   and the first request marks it `issued` before it leaves. For a claim,
   `buyer/src/reconcile.mjs` checks the purchase records and wallet history for
   requests, including those under another step with the same address or nonce.
   Only proof that no request started lets it mark the claim `unsent`, end the
   purchase, retire the plan and close the approval. A closed `unsent` order
-  frees the wallet only while the history still supports it. Its amount stays
-  charged. An uncertain request keeps the wallet held.
+  frees the wallet only while the wallet history still shows that no request
+  started. Both reserved amounts stay charged. An uncertain request keeps the
+  wallet held.
 
 ## Trust boundaries
 
