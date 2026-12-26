@@ -80,7 +80,10 @@ const paymentRetries = new WeakSet();
 export const markPaymentRetry = outcome => { paymentRetries.add(outcome); };
 export const isPaymentRetry = outcome => paymentRetries.has(outcome);
 // Keep the output list independent of the payment driver, which loads only for purchases.
-const PAY_LOCAL_CODES = words('approval_binding_missing approval_intent_invalid approval_step_active approval_write_issued approval_write_unclaimed bad_signature paid_approval_mismatch paid_approval_stale payment_terms_cancelled purchase_authority_refused purchase_composition_invalid purchase_journal_commit_uncertain purchase_journal_conflict purchase_journal_write_refused purchase_lane_owner_required purchase_release_unproven purchase_reservation_day_changed purchase_reservation_unbound rpc_unavailable seller_delegation_expiring_payment_unresolved seller_receipt_reservation_insufficient wallet_fenced wallet_lane_mismatch wallet_unavailable');
+const PAY_LOCAL_CODES = words('agreement_unverified commitment_unverified peer_signature_invalid '
+  + 'discovery_status_invalid discovery_content_type_invalid discovery_json_rejected discovery_invalid discovery_signer_wrong discovery_signature_invalid '
+  + 'discovery_endpoint_mismatch discovery_listing_missing discovery_capabilities_unsupported discovery_expired '
+  + 'approval_binding_missing approval_intent_invalid approval_step_active approval_write_issued approval_write_unclaimed bad_signature paid_approval_mismatch paid_approval_stale payment_terms_cancelled purchase_authority_refused purchase_composition_invalid purchase_journal_commit_uncertain purchase_journal_conflict purchase_journal_write_refused purchase_lane_owner_required purchase_release_unproven purchase_reservation_day_changed purchase_reservation_unbound rpc_unavailable seller_delegation_expiring_payment_unresolved seller_receipt_reservation_insufficient wallet_fenced wallet_lane_mismatch wallet_unavailable');
 const isOwnCode = outcome => {
   const { code, transportInvoked } = outcome;
   if (isPaymentRetry(outcome) && ['rpc_unavailable', 'wallet_unavailable'].includes(code)) return true;
