@@ -76,7 +76,7 @@ for (const [end, late] of [['close'], ['deadline'], ['close', true], ['deadline'
     let first, next;
     a.bind({ signal: client.signal }).then(answer => { first = answer; }, error => { first = error.name; });
     await until('first account proof', () => g.held(a.id));
-    const start = Date.now();
+    const start = performance.now();
     g.answer(a.id); g.hold(a.id);
     await until('second account proof', () => g.held(a.id));
     const answerProof = g.take(a.id);
@@ -98,7 +98,8 @@ for (const [end, late] of [['close'], ['deadline'], ['close', true], ['deadline'
     await until('first request finishes', () => first);
     if (end === 'close') assert.equal(first, 'AbortError');
     else if (end === 'deadline') {
-      assert.ok(Date.now() - start >= busyWaitMs);
+      // The timer uses whole milliseconds. Round the elapsed interval up to its tick.
+      assert.ok(Math.ceil(performance.now() - start) >= busyWaitMs);
       assert.deepEqual([first.status, first.body.error], [409, 'relay_busy']);
     } else ok(first, 'a');
     await until('second buyer gets the connection', () => next);

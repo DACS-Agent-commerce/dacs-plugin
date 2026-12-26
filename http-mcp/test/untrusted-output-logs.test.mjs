@@ -45,7 +45,9 @@ const added = [
 const at = line => 'log-call:' + app + ':' + (lineOf(app, anchor) + 1 + line);
 const providers = "for (const event of ['grant.error', 'authorization.error', 'server_error'])";
 const secondCall = 'return createPurchaseService({ ...shared, ...options, verifier: atStartup.verifier, protocol });';
+const offline = 'scripts/off-surface.mjs', loadLog = "const { createLogger } = await load('src/util/log.mjs');";
 const edits = [
+  { file: offline, find: loadLog, replace: loadLog + "\nconst audit = createLogger(); audit.warn('tool_error', { unexpected: true });" },
   { file: app, find: 'const entry = { operationId: args.operationId, cause:', replace: 'const entry = { note: 1, operationId: args.operationId, cause:' },
   { file: app, find: anchor, replace: anchor + added.join('\n') + '\n' },
   { file: 'src/portal/routes.mjs', find: "logger.error('portal_error', { path: req.path, message: error.message });", replace: "logger.error('portal_error', { path: req.path, message: error.message, detail: req.body });" },
@@ -85,6 +87,10 @@ test('a log call whose event is not a string literal fails the scan unless it na
 
 test('an unrun log call with a computed event and a hostile field fails the inventory', () => {
   reports(at(0) + '#nonliteral-event', at(6) + '#spread', at(7) + '#computed-key', at(8) + '#nonliteral-fields');
+});
+
+test('the offline script logger uses the same event fields as static imports', () => {
+  reports('log:tool_error#unexpected');
 });
 
 test('a logger that is aliased fails the scan', () => {
@@ -369,9 +375,10 @@ const refuse = name => () => assert.fail(name);
 /** Counts every way of reading `target`. */
 function counted(target) {
   const reads = { descriptors: 0, values: 0 };
-  return { reads, proxy: new Proxy(target, {
+  let lengths = 0;
+  return { reads, lengths: () => lengths, proxy: new Proxy(target, {
     ownKeys: refuse('ownKeys'), has: refuse('has'),
-    getOwnPropertyDescriptor(value, key) { reads.descriptors++; return Reflect.getOwnPropertyDescriptor(value, key); },
+    getOwnPropertyDescriptor(value, key) { if (key === 'length') lengths++; else reads.descriptors++; return Reflect.getOwnPropertyDescriptor(value, key); },
     get(value, key) { if (key !== 'length') reads.values++; return Reflect.get(value, key); },
   }) };
 }
@@ -385,7 +392,7 @@ test('one log line holds a limited number of values, however its lists are neste
   // The same list in many places is read only until the line is full.
   const list = counted(Array(128).fill('x'));
   scrubFields({ scopes: Array(128).fill(Array(128).fill(list.proxy)) }, 'mcp_tool');
-  assert.ok(list.reads.descriptors <= 4096, String(list.reads.descriptors));
+  assert.ok(list.reads.descriptors + list.lengths() <= 4096, String(list.reads.descriptors));
   // A full buffer of whole steps fits.
   const step = Object.fromEntries(PURCHASE_STEP_FIELDS.map(key => [key, 'x'])), { steps } = scrubFields({ steps: Array(LOG_ENTRIES_MAX).fill(step) }, 'purchase_timeline');
   delete step.purchaseId;
@@ -419,6 +426,7 @@ test('log fields are read by declared key only and never enumerated', () => {
   const list = counted(Array(200_000).fill('x'));
   assert.deepEqual(scrubFields({ scopes: list.proxy }, 'mcp_tool').scopes, [...Array(LOG_ENTRIES_MAX).fill('x'), '…']);
   assert.deepEqual(list.reads, { descriptors: LOG_ENTRIES_MAX, values: 0 });
+  assert.equal(list.lengths(), 1);
   const points = '😀'.repeat(5_000_000), original = String.prototype.codePointAt;
   let seen = 0;
   try {

@@ -107,7 +107,7 @@ test('report switch off preserves the original renderer and HTML even when repor
   assert.deepEqual(UI_RESOURCES.map((r) => createHash('sha256').update(uiHtml(r)).digest('hex')), [
     '717983175bb1ba4c47d7853a1a59ffcb47abbc8c46f01125f8aee126d669a87a',
     'acb1e65cc2b9bf5038fb85a811595bec89bfb4c32aaa37b5eed7d35eac054f0e',
-    '9db31951f560adb76fe855b02ef6f881a1fb4bb5ace2275583503b6377f7a8e8',
+    'c083611862ddc57b70f3a24e8d4e18f201a77a517980e927606f72f5f257c1e6',
   ]);
   const p = { operationId: 'TEST operation', status: 'settled_verified', terms: {}, protocol: reportProjection() };
   assert.equal(renderStatus(p), renderStatus({ ...p, protocol: undefined }));

@@ -304,7 +304,7 @@ test('a surface that shows outside text unsafely is found by its case', async ()
   await worlds(async world => {
     const tool = world.tools.search_agents, uri = tool._meta.ui.resourceUri, { contents: [{ text: html }] } = await world.resources[uri].readCallback(new URL(uri), {});
     const result = await world.call('search_agents');
-    const show = replacement => showInApp(html, result, text => text.replace(/<td><b>.*?<\/b>/, '<td>' + replacement));
+    const show = replacement => showInApp(html, result, text => change(text, /<td>Seller-provided title: <b>.*?<\/b>/, '<td>' + replacement));
     assert.ok(caught('markup', show(HOSTILE.markup), inApp('search_agents')).some(text => text.includes('markup')));
     assert.ok(caught('link', show('<a href="' + HOSTILE.link + '">URL</a>'), inApp('search_agents')).includes('in the attribute href'));
     assert.ok(caught('instruction', show('<button>' + HOSTILE.instruction + '</button>'), inApp('search_agents')).includes('in a heading, a button or a verdict'));

@@ -6,7 +6,8 @@ import { PURCHASE_STEP_FIELDS } from './purchase-step-log.mjs';
 export const LOG_STRING_MAX = 200;
 export const LOG_DEPTH_MAX = 4;
 export const LOG_ENTRIES_MAX = 128;
-/** The values that one line reads, over all its lists and objects. A list ends with `…` when there is no room for its next entry. */
+/** One line shares a read limit across object fields, list lengths and entries. At the limit, `…` marks the next list entry
+ * or the first unread declared field, whether or not that field is present. */
 export const LOG_VALUES_MAX = 4096;
 export const LOG_NOT_LOGGED = '[not logged]';
 // A key that names a secret is dropped at every depth, even when it is listed.
@@ -83,7 +84,11 @@ function clean(value, keys, depth, room) {
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
   if (typeof value !== 'object' || depth > LOG_DEPTH_MAX) return LOG_NOT_LOGGED;
   if (!Array.isArray(value)) return keys ? pick(value, keys, () => null, depth, room) : LOG_NOT_LOGGED;
-  const length = value.length;
+  if (room.left <= 0) return ['…'];
+  room.left -= 1;
+  let length;
+  try { length = Object.getOwnPropertyDescriptor(value, 'length')?.value; }
+  catch { return LOG_NOT_LOGGED; }
   if (!Number.isSafeInteger(length) || length < 0) return LOG_NOT_LOGGED;
   const out = [];
   for (let i = 0; i < length; i++) {
@@ -131,7 +136,7 @@ export function scrubFields(fields, event) {
   try {
     if (Array.isArray(fields)) return {};
   } catch {
-    return { fields: LOG_NOT_LOGGED };
+    return {};
   }
   return pick(fields, keys, (key) => NESTED_KEYS.get(`${event}.${key}`), 0, { left: LOG_VALUES_MAX });
 }

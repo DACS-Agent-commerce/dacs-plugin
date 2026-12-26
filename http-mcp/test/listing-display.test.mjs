@@ -57,6 +57,9 @@ test('search labels the seller title, category and price hint and keeps each fie
   assert.ok(doc.text.includes('Seller-provided category: A B'));
   assert.ok(doc.text.includes('Seller-provided price hint: 1 2 D EM'));
   assert.ok(doc.text.includes('Seller name'));
+  assert.ok(doc.text.includes('Seller-provided name: Seller name'));
+  assert.deepEqual(doc.querySelectorAll('bdi').map(node => node.text), ['Verified <service>', 'A B', 'Seller name', '1 2', 'D EM']);
+  assert.ok(render(search({ priceHint: undefined })).text.includes('Seller-provided price hint: ? D EM'));
   assert.equal(doc.querySelector('service'), null);
   assert.match(doc.text, /Not yet verified/);
 });
@@ -68,6 +71,7 @@ test('listing details distinguish seller text from the verification result and c
   assert.ok(doc.text.includes('Seller-provided title: Verified <service>'));
   assert.ok(doc.text.includes('Seller-provided description: line next'));
   assert.ok(doc.text.includes('Seller-provided price: 2 3 DEM'));
+  assert.deepEqual(doc.querySelectorAll('bdi').map(node => node.text), ['Verified <service>', '2 3', 'line next']);
   assert.equal(doc.querySelector('span[class=bad]').text, 'Not transactable');
   assert.match(doc.text, /✗ Owner/);
   const fallback = render({ listingId: 'sample', transactable: true });
@@ -98,6 +102,15 @@ test('the App shows identity and decoded repository fields as single lines of te
   assert.deepEqual(doc.querySelectorAll('a,one'), []);
   assert.doesNotMatch(doc.text, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
   const entry = sellerIdentity.identities.github[0];
+  assert.ok(doc.text.includes('Seller-provided name (not verified): Seller name'));
+  assert.doesNotMatch(doc.text, /punycode|archived/);
+  entry.punycode = true;
+  entry.signals.stars.top[0].archived = true;
+  sellerIdentity.identities.web = [];
+  const marked = render(search({ sellerIdentity }));
+  assert.match(marked.text, /account \(punycode \/ IDNA A-label\)/);
+  assert.match(marked.text, /2 stars \(archived\)/);
+  assert.match(marked.text, /web: None observed/);
   const long = 'a'.repeat(SELLER_DATA_MAX + 1);
   entry.value = entry.url = long;
   entry.signals.stars.top[0].name = entry.signals.stars.top[0].url = sellerData(long);

@@ -31,7 +31,7 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 // listings-v3 is unchanged; v6 shows decoded repository names and URLs as text (github-signals-showcase-combined).
 const LISTINGS_SHA256 = {
   'ui://dacs/listings-v3.html': '717983175bb1ba4c47d7853a1a59ffcb47abbc8c46f01125f8aee126d669a87a',
-  'ui://dacs/listings-v7.html': '9db31951f560adb76fe855b02ef6f881a1fb4bb5ace2275583503b6377f7a8e8',
+  'ui://dacs/listings-v7.html': 'c083611862ddc57b70f3a24e8d4e18f201a77a517980e927606f72f5f257c1e6',
   'ui://dacs/listings-v6.html': 'e62a6169a58500793f076d636cbec4bbacbf68833b1022505ec5a40d71ad0809',
 };
 const REPORT_HTML = uiHtml(uiResources({ reportView: true }).find((r) => r.uri === REPORT_STATUS_RESOURCE_URI));

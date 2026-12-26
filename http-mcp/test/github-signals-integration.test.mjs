@@ -50,8 +50,12 @@ test('on: checked fields and labels survive search schema, text, App, prepare_pu
     const {Client,StreamableHTTPClientTransport}=await import('@modelcontextprotocol/client');const client=new Client({name:'github-schemas',version:'1'});
     await client.connect(new StreamableHTTPClientTransport(new URL(h.mcpUrl)));
     try { const tools=Object.fromEntries((await client.listTools()).tools.map(t=>[t.name,t]));
-      for(const name of ['search_agents','get_listing'])assert.equal(tools[name]._meta.ui.resourceUri,'ui://dacs/listings-v7.html');
+      for(const name of ['search_agents','get_listing']){
+        assert.equal(tools[name]._meta.ui.resourceUri,'ui://dacs/listings-v7.html');
+        assert.equal(tools[name]._meta['openai/outputTemplate'],'ui://dacs/listings-v7.html');
+      }
       const resources=await client.listResources();assert.ok(resources.resources.some(r=>r.uri==='ui://dacs/listings-v6.html'));
+      assert.ok(resources.resources.some(r=>r.uri==='ui://dacs/listings-v7.html'));
       assert.match((await client.readResource({uri:'ui://dacs/listings-v7.html'})).contents[0].text,/e\.signals/);
       assert.match((await client.readResource({uri:'ui://dacs/listings-v6.html'})).contents[0].text,/e\.signals/);
       for(const identity of [tools.search_agents.outputSchema.properties.results.items.properties.sellerIdentity,tools.prepare_purchase.outputSchema.properties.sellerIdentity]) {

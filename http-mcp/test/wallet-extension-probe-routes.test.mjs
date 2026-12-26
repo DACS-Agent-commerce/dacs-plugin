@@ -67,7 +67,7 @@ const legacy = {
   // The page's load error and each text of the showcase ledger are drawn as one plain line.
   // Paused expiries show wallet status and available actions. Pending checks keep the resume click.
   // Agreement actions follow the latest view and saved retirement.
-  'portal.js': 'dfb7ada679f45763697f449534febb543029b47a3b8dc2d6fe850d7a6887966c',
+  'portal.js': '400c98f34a9d5d5e532b19b506f2c2d24c31e64cb1f86f155d50f5e4bfac1549',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

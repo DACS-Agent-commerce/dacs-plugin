@@ -123,7 +123,7 @@ function sellerListings(document, sd) {
         '<table><tr><th>Service</th><th>Seller</th><th>Price hint</th></tr>' + d.results.map(r =>
           '<tr><td>Seller-provided title: <b>' + field(r.title) + '</b><div class="muted">' + esc(r.listingId) + ' v' + esc(r.version) +
           (r.category ? ' · Seller-provided category: ' + field(r.category) : '') + '</div></td><td>' +
-          (r.sellerIdentity ? '<p>Seller-provided name (not verified): <bdi>' + esc(sanitizeSellerName(line(r.sellerName))) + '</bdi></p>' : field(r.sellerName)) +
+          (r.sellerIdentity ? '<p>Seller-provided name (not verified): ' + field(r.sellerName) + '</p>' : 'Seller-provided name: ' + field(r.sellerName)) +
           '<div class="muted"><code>' + esc(r.sellerIdentity ? r.seller : r.seller.slice(0, 28)) + (r.sellerIdentity ? '' : '…') + '</code></div>' +
           identity(r.sellerIdentity) + '</td><td>Seller-provided price hint: ' + field(r.priceHint, '?') + ' ' + field(r.currency) + '</td></tr>').join('') + '</table>';
       return;
@@ -139,7 +139,7 @@ function sellerListings(document, sd) {
   }
   return render;
 }
-const currentListingsRender = `const SELLER_DATA_MAX=${SELLER_DATA_MAX};` + functions(sellerTextLine, sanitizeSellerName, listing.sd, sellerListings());
+const currentListingsRender = `const SELLER_DATA_MAX=${SELLER_DATA_MAX};` + functions(sellerTextLine, listing.sd, sellerListings());
 
 // Classification order: a result with an agentId (no current tool answers one)
 // before purchase operations (operationId) before account. Chain verification is shown only when the

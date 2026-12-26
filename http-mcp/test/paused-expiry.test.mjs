@@ -5,11 +5,11 @@ import express from 'express';
 import { createOperationStore } from '../src/operations.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
-import { NODE_CHANGED_TEXT } from '../src/sdk/purchase-refusals.mjs';
+import { earlierVersionText, NODE_CHANGED_TEXT } from '../src/sdk/purchase-refusals.mjs';
 import { purchasePause } from './helpers/purchase-pause.mjs';
 import { PUBLIC_ORIGIN, recordingLogger } from './helpers/relay-world.mjs';
 
-async function expired(t, { walletRelease, shown = {}, end = endAgreement, createDelivery } = {}) {
+async function expired(t, { walletRelease, shown = {}, end = endAgreement, createDelivery, evidence = {} } = {}) {
   const { db, guard, rows, stop } = purchasePause(t), calls = [];
   const ops = createOperationStore({ db, handoffSecret: Buffer.alloc(32) });
   db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify({ buyer: { wallet: 'buyer' }, seller: {} }), 'order');
@@ -17,7 +17,7 @@ async function expired(t, { walletRelease, shown = {}, end = endAgreement, creat
   let state = 'issued';
   const delivery = { releaseRecord: () => ({ complete: true, delivery: { state } }) };
   const purchases = {
-    portalOperation: read, portalEvidence: () => ({}),
+    portalOperation: read, portalEvidence: () => evidence,
     status: () => ({ operation: { ...read(), status: read().status === 'agreement_pending' ? 'expired' : read().status } }),
   };
   const router = createPortalRouter({
@@ -79,6 +79,7 @@ test('an active stop keeps a paused expiry read only', async t => {
   stop();
   const view = await post('view');
   assert.deepEqual([view.status, view.canDecline, view.writesStopped, view.walletHeld], ['expired', false, true, false]);
+  assert.equal(view.purchaseHeld, true);
   assert.deepEqual([calls, rows()], [[], [['order', 'intent/sign']]]);
 });
 
@@ -88,8 +89,31 @@ for (const state of ['try-again', 'uncertain']) test(`an ended purchase keeps it
   const answer = await post('decline', { page: 'agreement' });
   assert.deepEqual([answer.ended.state, answer.status, answer.walletRelease.state], ['ended', 'cancelled', state]);
   assert.equal(answer.writesSuspended, true);
-  assert.equal((await post('view')).writesSuspended, true);
+  const reload = await post('view');
+  assert.equal(reload.writesSuspended, true);
+  assert.equal(reload.canDecline, undefined);
+  assert.match(reload.evidence.next, /wallet release is unconfirmed.*ChatGPT/i);
+  ops.record('order', 'protocol_wallet_anchor_not_issued', {});
+  assert.doesNotMatch((await post('view')).evidence.next ?? '', /wallet release/i);
   assert.deepEqual([calls, rows()], [['agreement'], [['order', 'intent/sign']]]);
+});
+
+test('a paused earlier purchase past expiry gives the same read-only guidance with or without protocol evidence', async t => {
+  const evidence = { protocol: { next: 'previous step' } };
+  const { post, calls, rows } = await expired(t, { shown: { earlierVersion: true }, evidence });
+  const view = await post('view');
+  assert.equal(view.canDecline, undefined);
+  assert.equal(view.evidence.protocol.next, view.evidence.next);
+  assert.match(view.evidence.next, /earlier version.*Do not pay again/);
+  delete evidence.protocol;
+  assert.equal((await post('view')).evidence.next, view.evidence.next);
+  assert.deepEqual([calls, rows()], [[], [['order', 'intent/sign']]]);
+});
+
+test('earlier purchase wording offers No only for an available action', () => {
+  assert.doesNotMatch(earlierVersionText({ canDecline: false }), /with No/);
+  assert.doesNotMatch(earlierVersionText({ held: true, canDecline: true }), /with No/);
+  assert.match(earlierVersionText({ canDecline: true }), /with No/);
 });
 
 test('No waits for a saved end even with an accepted answer', async t => {

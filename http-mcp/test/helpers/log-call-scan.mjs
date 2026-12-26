@@ -1,5 +1,6 @@
 // Follows logger bindings from createLogger in server, command and browser source, whatever their local name.
-// A use that cannot be followed is a problem, never a skip.
+// Outside the bundled runtime chunks, also check literal level calls on other receivers.
+// This fallback does not resolve detached methods or computed levels on untracked objects.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -23,6 +24,7 @@ export const DYNAMIC_LOG_CALLS = Object.freeze([
 export const LOGGER_HANDOFFS = Object.freeze([
   { file: 'src/app.mjs', expression: 'routerFactories.portal(routeInputs.portal)', to: ['src/portal/routes.mjs', 'createPortalRouter'] },
   { file: 'src/app.mjs', expression: 'routerFactories.agreementCreate(routeInputs.agreementCreate)', to: ['src/portal/agreement-create-routes.mjs', 'createAgreementCreateRouter'] },
+  { file: 'scripts/off-surface.mjs', expression: "createApp({ config, logger: createLogger({ level: 'error', sink: () => {} }) })", to: ['src/app.mjs', 'createApp'] },
   { file: 'src/sdk/enabled-bin-startup.mjs', expression: 'createApp({ config, preparedOwner, recorderNamespace, logger, fetchImpl, tp1Relay: null })', to: ['src/app.mjs', 'createApp'] },
   { file: 'src/sdk/switch-on.mjs', expression: 'createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs })', package: '@kynesyslabs/dacs-client' },
   { file: 'src/sdk/switch-on.mjs', expression: 'createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs })', package: '@kynesyslabs/dacs-client' },
@@ -62,7 +64,7 @@ function program(edits) {
     // Only relative modules are followed; a package function stays unresolved.
     resolveModuleNames: (specifiers, from) => specifiers.map(specifier => {
       const file = join(dirname(from), specifier);
-      return specifier.startsWith('.') && texts.has(file) ? { resolvedFileName: file, extension: '.mjs' } : undefined;
+      return specifier.startsWith('.') && texts.has(file) ? { resolvedFileName: file, extension: file.endsWith('.js') ? '.js' : '.mjs' } : undefined;
     }),
     fileExists: name => texts.has(name), readFile: name => texts.get(name), writeFile() {}, getCurrentDirectory: () => '',
     getCanonicalFileName: name => name, getDefaultLibFileName: () => 'lib.d.ts', getNewLine: () => '\n', useCaseSensitiveFileNames: () => true,
@@ -203,8 +205,19 @@ export function scanLogCalls({ edits = [], fields = LOG_EVENT_FIELDS, calls = DY
 
   const factory = checker.getSymbolAtLocation(files.find(file => file.fileName === LOG)).exports;
   assert.deepEqual([...factory.keys()], ['createLogger']);
-  for (const node of uses.get(factory.get('createLogger')) ?? []) {
-    if (ts.isImportSpecifier(node.parent) || ts.isFunctionDeclaration(node.parent)) continue;
+  const factories = [factory.get('createLogger')];
+  // The offline script loads the selected package's modules relative to its root.
+  visit(files.find(file => file.fileName === 'scripts/off-surface.mjs'), node => {
+    if (!ts.isCallExpression(node) || node.expression.getText() !== 'load' || node.arguments[0]?.text !== LOG) return;
+    const declaration = node.parent.parent;
+    if (!ts.isAwaitExpression(node.parent) || !ts.isVariableDeclaration(declaration) || !ts.isObjectBindingPattern(declaration.name)) return report(node, 'unresolved-binding');
+    for (const entry of declaration.name.elements) {
+      if (keyOf(entry.propertyName ?? entry.name) !== 'createLogger' || !ts.isIdentifier(entry.name)) report(entry, 'unresolved-binding');
+      else factories.push(resolved(entry.name));
+    }
+  });
+  for (const symbol of factories) for (const node of uses.get(symbol) ?? []) {
+    if (ts.isImportSpecifier(node.parent) || ts.isFunctionDeclaration(node.parent) || ts.isBindingElement(node.parent)) continue;
     if (ts.isCallExpression(node.parent) && node.parent.expression === node) flow(node.parent, []);
     else report(node, 'unresolved-binding');
   }

@@ -921,7 +921,9 @@ async function purchaseFlow(id) {
     recheckShown = true;
     return el('div', {}, action('Re-check DACS steps', async () => {
       explicitRecheck = true;
+      const before = lastView;
       try { render(await recheckUntilSettled()); } catch (error) {
+        if (lastView !== before && lastView?.writesSuspended && lastView.poll?.pending) render({ ...lastView, poll: undefined });
         endProof(error);
         await refreshIfStopped(error);
         throw error;
@@ -1170,6 +1172,7 @@ async function purchaseFlow(id) {
       const notice = ev.next ?? (view.walletHeld ? 'This paused purchase has expired. This purchase still holds your wallet.' : 'This paused purchase has expired.');
       const actionText = view.canDecline
         ? (view.walletHeld ? ' Choose “No, end this purchase” to request release.' : '')
+        : view.writesStopped && view.purchaseHeld ? ' You cannot end this expired purchase while writes are stopped and purchases are on hold.'
         : view.writesStopped ? ' You cannot end this expired purchase while writes are stopped.'
         : ' You cannot end this expired purchase while purchases are on hold.';
       nodes.push(el('p', { class: 'warn', role: 'alert' }, notice + actionText));
@@ -1183,8 +1186,8 @@ async function purchaseFlow(id) {
         // A completed Start without a fresh view leaves only the status check usable.
         if (lastView !== view) return;
         stale = true;
-        for (const id of ['dacs-sign-agreement', 'dacs-decline']) {
-          const button = $('flow').querySelector(`[id="${id}"]`);
+        for (const buttonId of ['dacs-sign-agreement', 'dacs-decline']) {
+          const button = $('flow').querySelector(`[id="${buttonId}"]`);
           if (button) {
             button.hidden = true;
             button.removeAttribute?.('data-action');

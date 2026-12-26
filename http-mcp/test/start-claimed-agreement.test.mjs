@@ -45,6 +45,27 @@ test('Start describes the unknown outcome when the final purchase view is unavai
   assert.match(warnings[0], /unknown.*on hold.*check/i);
 });
 
+for (const [outcome, message] of [
+  ['submitted', /submitted and is waiting for confirmation/],
+  ['refused', /request was refused/],
+  ['rejected', /wallet rejected the signed Agreement request/i],
+  ['signed-held', /signed Agreement request is held/],
+  ['pending-retirement', /Withdrawal of the Agreement request is pending/],
+  ...['unknown', 'broadcast-unknown', 'readback_only'].map(value => [value, /Agreement outcome is unknown/]),
+]) test(`Start describes ${outcome} while the Agreement remains on hold`, async () => {
+  const fixture = await makeStagedFixture({ resumeKind: 'signed' });
+  for (const view of [null, { ...fixture.baseView, status: 'agreement_pending', delivery: { state: 'claimed' } }]) {
+    const w = makeStagedWorld(fixture, { dialog: request => { request.onShown?.(); return true; } });
+    const result = await runStart({ ...w.runArgs(), stage5: async () => ({ kind: 'create', outcome, view }) });
+    assert.equal(result.outcome, outcome);
+    const warnings = w.logs.filter(entry => entry.cls === 'warn');
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].text, message);
+    assert.match(warnings[0].text, /stays on hold. Check its status again/);
+    assert.deepEqual(w.signed, []);
+  }
+});
+
 test('recovery without a saved claim says the purchase stays on hold', async () => {
   const { result, warnings } = await start('create-recovery', assert.fail);
   assert.equal(result.code, 'descriptor_missing');

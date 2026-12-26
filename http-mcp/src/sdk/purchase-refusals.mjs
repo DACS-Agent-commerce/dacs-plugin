@@ -23,10 +23,9 @@ export const WALLET_RELEASE_STATES = Object.freeze(['free', ...Object.keys(RELEA
 export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
 
 /**
- * Returns the text of a purchase from before recovery rows were written by `prepare`. The server doesn't know how far it got, so it
- * says no more. `held` is the purchase hold, which refuses the No.
+ * Returns the text of a purchase from before recovery rows were written by `prepare`. The page can offer No only when it shows the action.
  */
-export const earlierVersionText = ({ held = false } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
+export const earlierVersionText = ({ held = false, canDecline = true } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held || !canDecline ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
 const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {}) => {
   const request = requestFetched === true ? 'A wallet fetched the Agreement request.'
     : requestFetched === false ? 'No wallet fetched the Agreement request.'

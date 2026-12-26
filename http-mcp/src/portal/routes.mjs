@@ -467,10 +467,14 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     answer = answerView(operation, {}, sellerIdentity, shown), held = purchasePathHeld(),
     paused = Boolean(stopGuard?.isSuspended(operation.id)),
     expiredPause = endPurchase && paused && status === 'expired' && !outcomeUnknown && !earlierVersion && hasRunOut(operation, now),
-    holdsWallet = expiredPause && operations && walletHolder({ ops: operations, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }) === operation.id,
+    cancelledPause = paused && status === 'cancelled' && !outcomeUnknown && !earlierVersion && !extra.walletRelease,
+    holdsWallet = (expiredPause || cancelledPause) && operations && walletHolder({ ops: operations, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }) === operation.id,
     suspended = paused && !CLOSED_PURCHASE_STATUSES.has(status),
     stopped = Boolean((expiredPause || ((deliveryOpen || suspended) && !earlierVersion && !held)) && stopGuard?.stoppedNow()),
-    told = earlierVersion ? earlierVersionText({ held })
+    pendingAction = endPurchase && !outcomeUnknown && status === 'agreement_pending',
+    canDecline = answer.delivery?.state !== 'claimed' || answer.delivery.retirement === 'retired',
+    told = earlierVersion ? earlierVersionText({ held, canDecline: Boolean(pendingAction && canDecline) })
+      : cancelledPause && holdsWallet ? 'This purchase was cancelled. Wallet release is unconfirmed. Ask ChatGPT to check the release for this purchase.'
       : deliveryOpen ? deliveryOpenText(operation.id, { held, stopped, paused })
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: held || Boolean(shown.held), stopped }) : null,
     // The sentence about a changed node stands after the text of the state and never in its place.
@@ -483,16 +487,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
+      ...((earlierVersion && status === 'expired') || (cancelledPause && holdsWallet) ? { next: said(told) } : {}),
       ...(expiredPause ? { next: said(holdsWallet ? 'The approval time has passed. This purchase still holds your wallet.' : 'The approval time has passed.') } : {}),
       ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${(paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(operation.id)}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
-    ...(endPurchase && !outcomeUnknown && status === 'agreement_pending' ? {
-      canDecline: answer.delivery?.state !== 'claimed' || answer.delivery.retirement === 'retired',
-    } : {}),
-    ...(expiredPause ? {
+    ...(pendingAction ? { canDecline } : expiredPause ? {
       canDecline: !held && !stopped,
       writesStopped: stopped,
+      purchaseHeld: held,
       walletHeld: Boolean(holdsWallet),
     } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:!outcomeUnknown&&requiresSignature(operation)}}:{}),
