@@ -46,9 +46,11 @@ test('early exit for create-recovery leaves an earlier Start open unless the rec
   assert.deepEqual(refusing.counts(), { beginCalls: 0, finishCalls: 0, active: true });
 
   // When stage5 returns without calling end(), beginStart was never called and the earlier approval stays.
-  const answer = { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false };
+  const answer = { kind: 'recovery', answer: 'readback_only', code: 'start_superseded', scope: null, recheck: false };
   const passive = await withOpenEarlierStart(fx, { stage5: async () => answer });
-  assert.deepEqual(await runStart({ ...passive.w.runArgs(), gate: passive.gate }), answer);
+  const progress = [];
+  assert.strictEqual(await runStart({ ...passive.w.runArgs(), gate: passive.gate, log: text => progress.push(text) }), answer);
+  assert.deepEqual(progress, ['This can take up to about 40 seconds.', 'Another Start is active. The recovery dialog was not opened.']);
   assert.deepEqual(passive.counts(), { beginCalls: 0, finishCalls: 0, active: true });
 
   // Without stage5, recheck runs and the earlier approval stays.

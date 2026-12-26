@@ -8,15 +8,24 @@ import { TP1_IDENTITY_RECORD, sameWireProfile } from '../public/portal/seller-se
 import * as portal from '../public/portal-intent/intent.mjs';
 import { now, offlinePurchase, purchase } from './helpers/tp1-create-content.mjs';
 
-const page = globalThis.__startPage = {};
-const sources = {
-  '/portal/assets/embedded-wallet-bridge.mjs': 'export const sessionFactory = (args) => globalThis.__startPage.session(args);',
-  '/portal/assets/embedded-wallet/ui.mjs': 'export const createIndexedDbVaultStore = () => ({ get: async () => null }); export const mountEmbeddedWallet = (_root, options) => { globalThis.__startPage.options = options; return {}; };',
-  '/portal/assets/embedded-wallet/sdk-provider.mjs': 'export class EmbeddedWalletError extends Error {} export const INTENT_SOURCE_PHASE_FENCE = true;',
-  '/portal/assets/embedded-wallet/bounded-http.mjs': 'export const boundedJson = (url, opts) => globalThis.__startPage.bounded(url, opts);',
-};
+import { createDurableRecordStore } from '../public/portal/embedded-wallet/effect-records.mjs';
+import { createSessionBoundary } from '../public/portal/embedded-wallet/session-boundary.mjs';
+import { createFakeLocks } from './helpers/wallet-fence-doubles.mjs';
+import { createDescriptorStore } from '../public/portal/agreement-create-descriptor.mjs';
+import { createFakeIndexedDb } from './helpers/indexeddb-double.mjs';
+
+const page = {};
+export const sessionFactory = (args) => page.session(args);
+export const createIndexedDbVaultStore = () => ({ get: async () => null });
+export const mountEmbeddedWallet = (_root, options) => { page.options = options; return {}; };
+export class EmbeddedWalletError extends Error {}
+export const INTENT_SOURCE_PHASE_FENCE = true;
+export const boundedJson = (url, opts) => page.bounded(url, opts);
+
+const substitutes = new Set(['/portal/assets/embedded-wallet-bridge.mjs', '/portal/assets/embedded-wallet/ui.mjs',
+  '/portal/assets/embedded-wallet/sdk-provider.mjs', '/portal/assets/embedded-wallet/bounded-http.mjs']);
 const hooks = registerHooks({ resolve(specifier, context, next) {
-  if (sources[specifier]) return { url: `data:text/javascript,${encodeURIComponent(sources[specifier])}`, shortCircuit: true };
+  if (substitutes.has(specifier)) return { url: import.meta.url, shortCircuit: true };
   if (specifier === '/portal/assets/seller-session-delegation.mjs') return next(new URL('../public/portal/seller-session-delegation.mjs', import.meta.url).href, context);
   if (specifier === '/portal/assets/seller-text.mjs') return next(new URL('../public/portal/seller-text.mjs', import.meta.url).href, context);
   if (/^\/portal\/assets\/agreement-create-(descriptor|journal)\.mjs$/.test(specifier)) return next(new URL(`../public/portal/${specifier.split('/').at(-1)}`, import.meta.url).href, context);
@@ -32,17 +41,20 @@ globalThis.indexedDB = { open() {
 } };
 globalThis.location ??= new URL('https://portal.example/');
 const start = await import('../public/portal-intent/start.mjs');
-test.after(() => { hooks.deregister(); delete globalThis.__startPage; delete globalThis.indexedDB; });
+test.after(() => { hooks.deregister(); delete globalThis.indexedDB; });
 
 const plain = offlinePurchase(portal), testnet = purchase(sameWireProfile);
 const provider = { isDacsEmbeddedWallet: true, isLocked: () => false };
 
 /** Opens the wallet as the page does and counts dialogs and signatures. */
 async function open(options) {
-  const w = { dialogs: [], signed: [] };
+  const w = { dialogs: [], signed: [], calls: [] };
   page.session = ({ approve, fenceSdk }) => {
     fenceSdk(class {});
-    return { isLocked: () => false, getPublicAccount: () => ({ address: testnet.wallet }), request: async ({ method, params, effect }) => {
+    return { isLocked: () => false, getPublicAccount: () => ({ address: testnet.wallet }), request: async (args) => {
+      const { method, params, effect } = args;
+      w.calls.push(args);
+      if (w.history && method === 'readEffectHistory') return w.history(params[0].lane);
       if (method === 'readEffectHistory') return { success: true, data: { lane: params[0].lane, identity: null, hash: null, records: [] } };
       if (!await approve({ method, address: testnet.wallet, message: params[0] })) return { success: false };
       w.signed.push(params[0]);
@@ -52,7 +64,7 @@ async function open(options) {
     } };
   };
   await start.openEmbeddedWallet({}, options);
-  await page.options.sessionFactory({ approve: async (request) => { w.dialogs.push(request); request.onShown?.(); return true; } });
+  await page.options.sessionFactory({ approve: async (request) => { w.dialogs.push(request); w.onDialog?.(); request.onShown?.(); return true; } });
   return w;
 }
 function stageStartAnswer(input, { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, delegationPayload = input.start.delegation?.payload } = {}) {
@@ -117,7 +129,7 @@ test('production start.mjs returns the answer of the Start sequence itself', asy
     return { status: 200, json };
   };
   const result = await start.run({ id: testnet.view.id, token: 'token', address: testnet.wallet, api: async () => ({}), recheck: async () => { rechecked += 1; return {}; }, log() {} });
-  assert.deepEqual(result, { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
+  assert.deepEqual(result, { kind: 'recovery', answer: 'readback_only', code: 'descriptor_unreadable', scope: null, recheck: false });
   assert.ok(Object.isFrozen(result));
   assert.deepEqual([w.dialogs.map(({ method, informationOnly }) => [method, informationOnly]), w.signed, rechecked], [[['showRecoveryReadback', true]], [], 0]);
 });
@@ -129,4 +141,97 @@ test('a testnet Start checks its app-session authorization against the approved 
   const w = await open({ sdk: true });
   await assert.rejects(run(testnet, { delegationPayload: { ...payload, profile: { ...payload.profile, chainIdentity: 'ab'.repeat(32) } } }), { code: 'intent_mismatch', field: 'delegation' });
   assert.deepEqual([w.dialogs, w.signed], [[], []]);
+});
+
+test('the page reads the create lane once and shows the wallet refusal or the signed history before Close', async (t) => {
+  t.mock.method(Date, 'now', () => now);
+  const old = globalThis.indexedDB;
+  globalThis.indexedDB = createFakeIndexedDb();
+  t.after(() => { globalThis.indexedDB = old; });
+  const w = await open({ sdk: true }), json = stageStartAnswer(testnet);
+  const id = testnet.view.id, lane = JSON.stringify(['create', id]);
+  const scope = { agreementHash: 'ab'.repeat(32), approvalRevision: 'start:' + 'cd'.repeat(32) };
+  const saved = { operationId: id, deliveryId: 'del_1', requestHash: 'ef'.repeat(32), request: '{}', kind: 'create',
+    ...scope, journalCapability: 'j'.repeat(43), relayCapabilities: [{ capability: 'r'.repeat(43), expiresAt: json.expiresAt }], confirmation: null };
+  const store = createDescriptorStore({ indexedDB: globalThis.indexedDB });
+  await store.commit(saved);
+  json.start = { ...json.start, delegation: null, resume: { kind: 'create-recovery', delivery: { id: saved.deliveryId, state: 'claimed' } } };
+  const posts = [], messages = [];
+  page.bounded = async (url, opts) => {
+    posts.push(url);
+    assert.ok(opts.accept(json, { status: 200 }));
+    return { status: 200, json };
+  };
+  const data = { lane, identity: { operationId: id, pinVersion: 'earlier' }, hash: '23'.repeat(32),
+    records: [{ seq: 1, kind: 'signed', passId: 'first' }] };
+  for (const [history, answer, code] of [
+    [{ success: false, error: { code: 'wallet_unavailable', message: 'private' } }, 'readback_only', 'wallet_unavailable'],
+    [{ success: true, data, error: null }, 'signed-held', null],
+  ]) {
+    w.history = () => history;
+    const result = await start.run({ id, token: 'token', address: testnet.wallet, api: () => assert.fail('unexpected view'),
+      log: (message) => messages.push(message) });
+    assert.deepEqual(result, { kind: 'recovery', answer, code, scope, recheck: false });
+    assert.deepEqual(w.calls.splice(0), [{ method: 'readEffectHistory', params: [{ lane }] }]);
+    assert.deepEqual(w.signed, []);
+    assert.deepEqual(w.dialogs.splice(0).map(({ method, informationOnly, message }) => [method, informationOnly, message]),
+      [['showRecoveryReadback', true, portal.describeRecovery(result)]]);
+    if (code) assert.ok(portal.describeRecovery(result).includes('Code: wallet_unavailable'));
+    assert.equal(posts.length, 1);
+    assert.ok(posts.pop().endsWith('/start'));
+    assert.deepEqual(messages.splice(0), ['This can take up to about 40 seconds.']);
+    assert.deepEqual(await store.read(id), saved);
+  }
+});
+
+test('after reopening the page each recovery reads the stored create history before its dialog', async (t) => {
+  t.mock.method(Date, 'now', () => now);
+  const old = globalThis.indexedDB;
+  t.after(() => { globalThis.indexedDB = old; });
+  const data = new Map(), indexedDB = createFakeIndexedDb({ data }), locks = createFakeLocks();
+  const id = testnet.view.id, lane = JSON.stringify(['create', id]);
+  const scope = { agreementHash: 'ab'.repeat(32), approvalRevision: 'start:' + 'cd'.repeat(32) };
+  const saved = { operationId: id, deliveryId: 'del_1', requestHash: 'ef'.repeat(32), request: '{}', kind: 'create',
+    ...scope, journalCapability: 'j'.repeat(43), relayCapabilities: [{ capability: 'r'.repeat(43), expiresAt: testnet.view.expiresAt }], confirmation: null };
+  const store = createDescriptorStore({ indexedDB });
+  await store.commit(saved);
+  const effects = createDurableRecordStore({ indexedDB, locks });
+  const fields = { operationId: id, lane, pinVersion: 'earlier', approvalRevision: scope.approvalRevision, passId: 'first' };
+  const bytes = new TextEncoder().encode(JSON.stringify({ hash: 'ab'.repeat(32) }));
+  await effects.append(lane, 0, { ...fields, kind: 'signed', bytes, workflow: 'create' });
+  const json = stageStartAnswer(testnet);
+  json.start = { ...json.start, delegation: null, resume: { kind: 'create-recovery', delivery: { id: saved.deliveryId, state: 'claimed' } } };
+  globalThis.indexedDB = createFakeIndexedDb({ data });
+  const w = await open({ sdk: true });
+  const boundary = createSessionBoundary({ address: testnet.wallet, indexedDB: globalThis.indexedDB, locks });
+  const order = [];
+  w.onDialog = () => order.push('dialog');
+  w.history = async key => {
+    const history = await boundary.history(key);
+    order.push('history');
+    return { success: true, data: history, error: null };
+  };
+  page.bounded = async (url, opts) => {
+    order.push(url.split('/').at(-1));
+    assert.ok(opts.accept(json, { status: 200 }));
+    return { status: 200, json };
+  };
+  const api = async (url, body) => {
+    assert.deepEqual([url, body], ['/portal/api/purchase/' + id + '/view', { token: 'token' }]);
+    order.push('view');
+    return { id, status: 'settled_verified' };
+  };
+  for (const recheck of [false, true]) {
+    if (recheck) await effects.append(lane, 1, { ...fields, kind: 'broadcast-started', stage: 'broadcast' });
+    const before = await effects.history(lane);
+    const result = await start.run({ id, token: 'token', address: testnet.wallet, api, log() {} });
+    assert.deepEqual(result, { kind: 'recovery', answer: recheck ? 'broadcast-unknown' : 'signed-held', code: null, scope, recheck });
+    assert.ok(Object.isFrozen(result) && Object.isFrozen(result.scope));
+    assert.deepEqual(order.splice(0), recheck ? ['start', 'history', 'view', 'dialog'] : ['start', 'history', 'dialog']);
+    assert.deepEqual(w.calls.splice(0), [{ method: 'readEffectHistory', params: [{ lane }] }]);
+    assert.deepEqual(w.dialogs.splice(0).map(req => [req.informationOnly, req.message]), [[true, portal.describeRecovery(result)]]);
+    assert.deepEqual(w.signed, []);
+    assert.deepEqual(await effects.history(lane), before);
+    assert.deepEqual(await store.read(id), saved);
+  }
 });

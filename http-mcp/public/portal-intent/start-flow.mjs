@@ -231,7 +231,13 @@ export async function runStart({
     err.bootstrapCode = sellerTextLine(resume.code);
     throw err;
   }
-  if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : (recheck ? await recheck() : started);
+  if (resume?.kind === 'create-recovery') {
+    if (!stage5) return recheck ? await recheck() : started;
+    log('This can take up to about 40 seconds.');
+    const result = await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true });
+    if (result?.code === 'start_superseded') log('Another Start is active. The recovery dialog was not opened.');
+    return result;
+  }
   if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
   if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
   const fence = gate.beginStart(address);

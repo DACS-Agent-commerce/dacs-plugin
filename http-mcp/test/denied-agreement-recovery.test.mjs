@@ -1,7 +1,6 @@
 // F1 repair boundaries. Actual OAuth/MCP,
 // portal, loopback broker and packaged SDK wallet over a reopenable SQLite
 // journal; approvals are synthetic consent and the chain is a local fixture.
-// The accepting control is I4 in dacs-current-broker-interactions.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nodeBrokerSetup } from './helpers/current-broker-interactions.mjs';

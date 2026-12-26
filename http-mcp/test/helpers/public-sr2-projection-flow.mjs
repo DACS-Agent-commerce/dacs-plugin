@@ -6,7 +6,9 @@ import { linkPackagedWallet } from './offline-agreement-fixture.mjs';
 import { memoryAnchorJournal } from './dacs-storage-anchor-wallet-fixture.mjs';
 import { linkedUser, tool, tokenFrom } from './flows.mjs';
 import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
-import { createOfflineAgreementBrokerClient } from '../../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 
 globalThis.window ??= globalThis;
 globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wallet/', currentScript: null };

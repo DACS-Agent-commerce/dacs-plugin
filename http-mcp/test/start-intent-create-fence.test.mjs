@@ -19,7 +19,9 @@ import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
 import { OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL, operatorAuthLine } from '../public/portal-intent/intent.mjs';
 import { createDevnetAgreementWalletTransport } from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { createOfflineAgreementBrokerClient } from '../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './helpers/create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './helpers/create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 
 let counter = 0;
 // Node2's declared CREATE debit: the 4 DEM ceiling per write (start-intent-devnet).

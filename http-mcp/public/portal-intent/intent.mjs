@@ -750,9 +750,16 @@ const RECOVERY_MESSAGES = Object.freeze({
   retired: 'The request to create this Agreement has been retired. Nothing was signed or sent now.',
 });
 
-/** Fixed plain-language message for a recovery dialog answer, plus a code line when present. */
+/** Fixed plain-language message for a recovery dialog answer, plus code and scope lines when present. */
 export function describeRecovery(answer) {
   const message = Object.hasOwn(RECOVERY_MESSAGES, answer?.answer) ? RECOVERY_MESSAGES[answer.answer] : null;
   if (!message) throw new TypeError('describeRecovery needs a known recovery answer');
-  return typeof answer.code === 'string' && answer.code.length > 0 ? `${message}\nCode: ${answer.code}` : message;
+  const lines = [message];
+  if (typeof answer.code === 'string' && answer.code.length > 0) lines.push(`Code: ${answer.code}`);
+  const scope = answer.scope;
+  if (scope && typeof scope === 'object' && typeof scope.agreementHash === 'string' && scope.agreementHash.length > 0
+    && typeof scope.approvalRevision === 'string' && scope.approvalRevision.length > 0) {
+    lines.push(`Agreement: ${scope.agreementHash} (${scope.approvalRevision})`);
+  }
+  return lines.join('\n');
 }

@@ -3,7 +3,15 @@
 import { approvalRevision } from './effect-context.mjs';
 import { IntentMismatch, canonicalJson, createClaimMessage, sha256Hex } from './intent.mjs';
 
-const READBACK_ONLY_ANSWER = Object.freeze({ kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
+const inBrowser = !import.meta.url.startsWith('file:');
+const [{ BOUNDED_DEADLINE_MS, withDeadline }, { canonicalValue }, { deriveDispatchHistory }] = await Promise.all([
+  inBrowser ? import('/portal/assets/embedded-wallet/bounded-http.mjs') : import('../portal/embedded-wallet/bounded-http.mjs'),
+  inBrowser ? import('/portal/assets/embedded-wallet/canonical-value.mjs') : import('../portal/embedded-wallet/canonical-value.mjs'),
+  inBrowser ? import('/portal/assets/embedded-wallet/dispatch-history.mjs') : import('../portal/embedded-wallet/dispatch-history.mjs'),
+]);
+
+const MAX_HISTORY_RECORDS = 64;
+const RETIRE_STATES = Object.freeze(['pending-retirement', 'retired']);
 const GATE_METHODS = ['checkedClaimContext', 'signCreateClaim', 'expectAgreementCreate', 'coverCreate', 'openReadbackOnly'];
 const CLAIM_REPLY_MAX_BYTES = 98_304, SMALL_REPLY_MAX_BYTES = 4_096, REQUEST_MAX_BYTES = 65_536, DEADLINE_MS = 35_000, RETIRE_WAIT_MS = 2_000;
 const defaultSetTimer = (fn, ms) => {
@@ -11,11 +19,34 @@ const defaultSetTimer = (fn, ms) => {
   timer.unref?.();
   return () => clearTimeout(timer);
 };
+const SAFE_CODE = /^[a-z][a-z0-9_-]{0,63}$/, HEX64 = /^[0-9a-f]{64}$/;
+const RECORD_KEYS = new Set(['seq', 'kind', 'stage', 'passId', 'cause']);
 const nonEmpty = (v) => typeof v === 'string' && v.length > 0;
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const exactly = (v, keys) => plain(v) && Object.keys(v).length === keys.length && keys.every((key) => Object.hasOwn(v, key));
 const isCapability = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v);
 const publicCode = (error) => (typeof error?.code === 'string' && /^[a-z0-9_]{1,64}$/.test(error.code) ? error.code : null);
+
+const safeCode = (value, fallback) => (typeof value === 'string' && SAFE_CODE.test(value) ? value : fallback);
+const recoveryAnswer = (answer, code, scope, recheck = false) => Object.freeze({
+  kind: 'recovery', answer, code,
+  scope: scope ? Object.freeze({ agreementHash: scope.agreementHash, approvalRevision: scope.approvalRevision }) : null,
+  recheck,
+});
+
+/** Returns the wallet effect lane identifier for one Agreement CREATE purchase. */
+export function createEffectLane(operationId) {
+  return JSON.stringify(['create', operationId]);
+}
+
+function validHistoryRecord(record) {
+  if (!plain(record)) return false;
+  for (const key of Object.keys(record)) if (!RECORD_KEYS.has(key)) return false;
+  if (!Number.isSafeInteger(record.seq) || typeof record.kind !== 'string' || typeof record.passId !== 'string') return false;
+  if (record.stage !== undefined && typeof record.stage !== 'string') return false;
+  if (record.cause !== undefined && (!exactly(record.cause, ['code']) || typeof record.cause.code !== 'string')) return false;
+  return true;
+}
 
 // The claimed request as text, or null unless it is strict base64 and UTF-8 of the canonical request with this hash.
 async function readRequest(encoded, requestHash) {
@@ -46,8 +77,8 @@ function outcomeOf(answer, nonce) {
   return as('unknown', code, 'unknown');
 }
 
-/** Builds the stage 5 handler; recovery opens one read-only dialog with no network or signing calls. */
-export function createStage5({ descriptors, makeJournal, boundedJson, session, now, setTimer = defaultSetTimer } = {}) {
+/** Builds the stage 5 handler; recovery checks saved state and opens one read-only dialog. */
+export function createStage5({ descriptors, makeJournal, boundedJson, session, now, setTimer = defaultSetTimer, clock } = {}) {
   if (typeof now !== 'function') throw new TypeError('createStage5 needs a now function');
   return async function stage5({ id, token, address, gate, api, origin, start, recovery } = {}) {
     if (!nonEmpty(id)) throw new TypeError('stage5 needs a non-empty id');
@@ -68,10 +99,81 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
       || !Number.isFinite(expiryMs) || new Date(expiryMs).toISOString() !== wire) {
       throw new IntentMismatch('recovery', 'this purchase has no claimed Agreement delivery to show', { prefix: 'Nothing was signed now: ' });
     }
-    const next = Object.freeze({ wallet: address, expiresAt: expiryMs, answer: READBACK_ONLY_ANSWER });
-    await gate.openReadbackOnly(next);
-    return READBACK_ONLY_ANSWER;
+    return recover({ id, token, address, gate, api, expiryMs });
   };
+
+  // One step of a recovery, with the time limit that the reads and the removal of the saved record share.
+  function bounded(work) {
+    return withDeadline(Promise.resolve().then(work), BOUNDED_DEADLINE_MS, clock);
+  }
+
+  async function recover({ id, token, address, gate, api, expiryMs }) {
+    async function finish(result) {
+      if (gate.active === true) return recoveryAnswer('readback_only', 'start_superseded', result.scope, false);
+      await gate.openReadbackOnly(Object.freeze({ wallet: address, expiresAt: expiryMs, answer: result }));
+      return result;
+    }
+
+    let descriptor;
+    try { descriptor = await bounded(() => descriptors.read(id)); }
+    catch { return finish(recoveryAnswer('readback_only', 'descriptor_unreadable', null)); }
+    if (descriptor === null) return finish(recoveryAnswer('readback_only', 'descriptor_missing', null));
+    const scope = { agreementHash: descriptor.agreementHash, approvalRevision: descriptor.approvalRevision };
+
+    let history;
+    try { history = await bounded(() => session.readCreateHistory(id)); }
+    catch (error) { return finish(recoveryAnswer('readback_only', safeCode(error?.code, 'history_unavailable'), scope)); }
+
+    if (!exactly(history, ['lane', 'identity', 'hash', 'records']) || history.lane !== createEffectLane(id)
+      || !Array.isArray(history.records) || history.records.length > MAX_HISTORY_RECORDS
+      || ![...history.records].every(validHistoryRecord)) {
+      return finish(recoveryAnswer('readback_only', 'history_malformed', scope));
+    }
+
+    if (history.records.length === 0) {
+      if (history.identity !== null || history.hash !== null) return finish(recoveryAnswer('readback_only', 'history_malformed', scope));
+      return finish(await retire(id, token, descriptor, scope));
+    }
+
+    const onlyStarted = history.records.length === 1 && history.records[0].kind === 'signing-started';
+    if (!plain(history.identity) || !(onlyStarted && history.hash === null) && (typeof history.hash !== 'string' || !HEX64.test(history.hash))) {
+      return finish(recoveryAnswer('readback_only', 'history_malformed', scope));
+    }
+    const verdict = deriveDispatchHistory(history.records);
+    if (!verdict.signed) return finish(recoveryAnswer('readback_only', 'lane_unsigned', scope));
+    if (verdict.neverDispatched && verdict.confirmation !== 'unknown') return finish(recoveryAnswer('signed-held', null, scope));
+
+    let viewCode = null;
+    try { await bounded(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })); }
+    catch (error) { viewCode = safeCode(error?.code, 'view_unavailable'); }
+    return finish(recoveryAnswer('broadcast-unknown', viewCode, scope, true));
+  }
+
+  async function retire(id, token, descriptor, scope) {
+    const accept = (json, { status }) => (status === 200
+      ? exactly(json, ['retirement']) && exactly(json.retirement, ['state']) && typeof json.retirement.state === 'string'
+      : plain(json) && typeof json.error === 'string');
+    let reply;
+    try {
+      reply = await boundedJson(`/portal/api/purchase/${encodeURIComponent(id)}/agreement-create/retire`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-dacs-create-journal': descriptor.journalCapability },
+        body: canonicalValue({ token, hash: null, history: [] }),
+        maxBytes: SMALL_REPLY_MAX_BYTES,
+        accept,
+        ...(clock !== undefined && { clock }),
+      });
+    } catch (error) {
+      return recoveryAnswer('readback_only', safeCode(error?.code, 'retire_refused'), scope);
+    }
+    if (reply.status !== 200) return recoveryAnswer('readback_only', safeCode(reply.json.error, 'retire_refused'), scope);
+    const { state } = reply.json.retirement;
+    if (!RETIRE_STATES.includes(state)) return recoveryAnswer('readback_only', 'retire_malformed', scope);
+    if (state === 'retired') {
+      await bounded(() => descriptors.remove(id, { retirement: 'retired' })).catch(() => {});
+    }
+    return recoveryAnswer(state, null, scope);
+  }
 
   // A refusal before the claim is sent is thrown. After that every way out gives one outcome with one last read of the purchase.
   async function forward({ id, token, gate, api, origin, startId }) {
