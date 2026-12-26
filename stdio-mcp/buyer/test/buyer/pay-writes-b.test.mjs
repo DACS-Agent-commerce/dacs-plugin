@@ -16,10 +16,13 @@ const payPages = world => world.pages.filter(p => p.kind === 'payment');
 let sharedTpl = null;
 const getTpl = t => sharedTpl ??= createAnchoredTemplate(t);
 
+/** The client takes the proof and hands out no payment, because the network fee is over the limit just then. It keeps the purchase approved. */
+const takeProofOnly = async (world, run) => { const { networkFee } = world.node; world.node.networkFee = 1000; try { await run(); } catch { /* The caller gives its own answer. */ } finally { world.node.networkFee = networkFee; } };
+
 test('33w-12: refused/null handoff and write-fee-cap stop before payment bind', async t => {
   await t.test('approved with refused set keeps approvals and makes zero binds', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    world.on('service.approve', async () => ({ operation: world.readers.operation(anchored.id), payload: null, refused: 'seller_receipt_reservation_insufficient' }));
+    world.on('service.approve', async run => { await takeProofOnly(world, run); return { operation: world.readers.operation(anchored.id), payload: null, refused: 'seller_receipt_reservation_insufficient' }; });
     const res = await world.pay(anchored);
     assert.equal(res.value.outcome.code, 'seller_receipt_reservation_insufficient');
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
@@ -30,7 +33,7 @@ test('33w-12: refused/null handoff and write-fee-cap stop before payment bind', 
 
   await t.test('thrown write-fee-cap keeps purchase approved with zero cancels or binds', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    world.on('service.approve', async () => { throw coded('write-fee-cap'); });
+    world.on('service.approve', async run => { await takeProofOnly(world, run); throw coded('write-fee-cap'); });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
@@ -365,7 +368,7 @@ test('33w-29: changed network fee on new block refreshes and pays once; unexpect
 });
 
 test('33w-31: one Approval 2 question per purchase (repeated call, concurrent calls, and pre-question control)', async t => {
-  await t.test('(a) repeated call after post-answer refusal refuses approval_write_spent with 1 Approval 2 page total', async t => {
+  await t.test('(a) a post-answer refusal ends the purchase, and a repeated call changes nothing with 1 Approval 2 page total', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     let checkCalls = 0;
     world.on('lane.checkBudget', async run => {
@@ -374,17 +377,17 @@ test('33w-31: one Approval 2 question per purchase (repeated call, concurrent ca
       return run();
     });
     const r1 = await world.pay(anchored);
-    assert.equal(r1.value.outcome.code, 'purchase_budget_cap_exceeded');
+    assert.deepEqual([r1.value.outcome.code, r1.value.outcome.cause], ['order_recorded_never_paid', 'purchase_budget_cap_exceeded']);
     world.on('lane.checkBudget', null);
     const r2 = await world.pay(anchored);
     const r3 = await world.pay(anchored);
-    assert.equal(r2.value.outcome.code, 'approval_write_spent');
-    assert.equal(r3.value.outcome.code, 'approval_write_spent');
+    assert.equal(r2.value.outcome.code, 'order_recorded_never_paid');
+    assert.equal(r3.value.outcome.code, 'order_recorded_never_paid');
     assert.equal(world.pages.filter(p => p.kind === 'pay-approval').length, 1);
     assert.equal(world.node.broadcasts, 0);
   });
 
-  await t.test('(b) two concurrent pay calls show 1 Approval 2 page and second refuses approval_write_spent', async t => {
+  await t.test('(b) two concurrent pay calls show 1 Approval 2 page, one ends the purchase and the other changes nothing', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     let checkCalls = 0;
     world.on('lane.checkBudget', async run => {
@@ -393,9 +396,10 @@ test('33w-31: one Approval 2 question per purchase (repeated call, concurrent ca
       return run();
     });
     const [r1, r2] = await Promise.all([world.pay(anchored), world.pay(anchored)]);
-    const codes = [r1.value?.outcome?.code ?? r1.code, r2.value?.outcome?.code ?? r2.code];
+    const codes = [r1.value?.outcome?.cause ?? r1.value?.outcome?.code ?? r1.code, r2.value?.outcome?.cause ?? r2.value?.outcome?.code ?? r2.code];
     assert.ok(codes.includes('purchase_budget_cap_exceeded'), JSON.stringify(codes));
-    assert.ok(codes.includes('approval_write_spent') || codes.includes('journal_locked'), JSON.stringify(codes));
+    assert.ok(codes.includes('order_recorded_never_paid') || codes.includes('journal_locked'), JSON.stringify(codes));
+    assert.equal(world.count('service.cancel'), 1);
     assert.equal(world.pages.filter(p => p.kind === 'pay-approval').length, 1);
     assert.equal(world.node.broadcasts, 0);
   });

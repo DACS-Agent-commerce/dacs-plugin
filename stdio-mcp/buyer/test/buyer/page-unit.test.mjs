@@ -815,7 +815,7 @@ const renewalPayload = {version: '1', kind: 'seller-session-delegation', buyer: 
 const RENEWAL = {purchaseId: PURCHASE, operationId: PURCHASE, expiresAt: START + 60_000, payload: renewalPayload,
   message: 'dacs-seller-http:v1:delegation:' + canonicalize(renewalPayload) + ' é😀'};
 const fields = (changes = {}) => ({...structuredClone({payload: renewalPayload, message: RENEWAL.message, sessionPublicKey: renewalPayload.sessionPublicKey,
-  purchaseId: PURCHASE, operationId: PURCHASE}), ...changes});
+  purchaseId: PURCHASE, operationId: PURCHASE, expiresAt: RENEWAL.expiresAt}), ...changes});
 const rejectsWith = (code, promise, name) => assert.rejects(promise, error => {
   assert.ok(error instanceof OperationError, name + ': ' + error?.stack);
   assert.equal(error.code, code, name);
@@ -925,6 +925,7 @@ test('a selection is used once, for exactly the renewal that was shown', async t
     'another payload member': {payload: {...renewalPayload, jobId: 'OTHER'}}, 'one member more': {payload: {...renewalPayload, note: 'x'}}, 'no payload': {payload: undefined},
     'another message': {message: RENEWAL.message.replace('é', 'e')}, 'half a character pair': {message: RENEWAL.message.replace('😀', '\ud83d')}, 'no message': {message: undefined},
     'another key': {sessionPublicKey: OTHER_KEY}, 'another purchase': {purchaseId: 'pur_BCDEFGHIJKLMNOPQ'}, 'another operation': {operationId: 'other'},
+    'a later end': {expiresAt: RENEWAL.expiresAt + 1}, 'an earlier end': {expiresAt: RENEWAL.expiresAt - 1}, 'no end': {expiresAt: undefined},
   };
   for (const [name, change] of Object.entries(changes)) {
     const {selection} = await h.approved();

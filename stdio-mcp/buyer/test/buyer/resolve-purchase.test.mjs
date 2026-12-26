@@ -697,6 +697,7 @@ test('a settlement is repaired only on the kind of proof that its name asks for,
   const executed = Object.freeze({kind: 'executed', feeOs: ceiling}), revoked = Object.freeze({kind: 'revoked', bindingClosedRevision: 1, clientOperation: 'cancelled'});
   for (const [name, ...changes] of [
     ['a cancelled write for an executed one', named(':executed', none), proven(revoked)], ['an executed write for a cancelled one', named(':revoked', whole), proven(executed)],
+    ['an outcome that the wallet did not register', named(':executed', whole), given => ({...proven(executed)(given), settlementEvidence: {...proven(executed)(given).settlementEvidence, isVerifiedEvidence: () => false}})],
     ['a failed write', named(':failed-unused', whole)], ['a held one', named(':held', whole)], ['a name without a kind', named('', whole)], ['a longer kind', named(':not-executed', whole)],
   ]) noCall(await command(w, id, {ports: given => changes.reduce((ports, change) => change(ports), given)}), name, {says: UNCLEAR});
   // An earlier settlement left less of one amount than this one would keep.
@@ -1138,6 +1139,8 @@ test('a purchase that is unknown, not held or held for another reason gets no op
   const NOT_HELD = 'The opening check found no mismatch hold for this purchase.', ELSEWHERE = 'This purchase is held for another reason, which this command cannot end.';
   noCall(await command(w, other), 'a purchase that matches', {says: NOT_HELD});
   for (const [step, says] of [[null, NOT_HELD], [ANCHOR_OPEN, ELSEWHERE], ['payment-readback-unavailable', ELSEWHERE]]) noCall(await command(w, id, {ports: given => ({...given, heldStep: () => step})}), `held at ${step}`, {says});
+  // The client answers with another purchase than the one that was asked for, or with none.
+  for (const change of [operation => ({...operation, id: other}), () => undefined]) noCall(await command(w, id, {ports: given => ({...given, readers: {...given.readers, operation: asked => change(given.readers.operation(asked))}})}), 'a saved purchase of another name', {says: UNCLEAR});
   // An open move or an open release of an unsent Start on either part leaves the purchase to its own resume.
   const zero = text(parts(0n, 0n, 0n)), view = change => given => ({...given, journal: {...given.journal, liveView: () => { const shown = structuredClone(given.journal.liveView()); change(shown); return shown; }}});
   for (const stage of ['anchor', 'payment']) {

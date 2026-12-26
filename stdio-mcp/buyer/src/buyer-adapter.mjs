@@ -487,8 +487,11 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
       requireUnsent(owner, purchaseId);
       const { revision: bindingClosedRevision } = await guard.closeBinding(owner, { purchaseId, approval: 1 });
       done.ended = true;
-      if (journal.liveView().reservations.some(row => row.purchaseId === purchaseId && ['open', 'linked'].includes(row.state))) {
-        await lane.releaseUnsentStart(owner, { purchaseId, operationId, bindingClosedRevision });
+      const reserved = journal.liveView().reservations.filter(row => row.purchaseId === purchaseId && ['open', 'linked'].includes(row.state));
+      if (reserved.length) {
+        // An order record whose payment got no debit was not bound yet. Its release saves which write it was for.
+        const unbound = reserved.length === 1 ? { anchorWriteId: readAnchorReservedWriteId(readers.operation(purchaseId)) } : {};
+        await lane.releaseUnsentStart(owner, { purchaseId, operationId, bindingClosedRevision, ...unbound });
         done.reservation = 'released';
       }
     } catch (error) { done.reservation = codeOf(error); }

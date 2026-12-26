@@ -70,6 +70,41 @@ test('the stop check stops on each kill file, a bad state directory, a missing k
   }
 });
 
+test('the stop check looks in the folder the keystore path led to at the start and in the one it leads to now, and stops while it leads nowhere', t => {
+  const {root, stateDir, keystorePath, target} = workspace(t), [other, third] = ['other', 'third'].map(name => join(root, name));
+  for (const folder of [other, third]) { fs.mkdirSync(folder); fs.writeFileSync(join(folder, 'example'), ''); }
+  const leadTo = path => { fs.unlinkSync(keystorePath); fs.symlinkSync(path, keystorePath); }, guards = createGuards({stateDir, keystorePath});
+  for (const marker of ['KILL', 'STOP']) {
+    // The link moves to a folder with a stop file.
+    fs.writeFileSync(join(other, marker), '');
+    check(guards, false);
+    leadTo(join(other, 'example'));
+    check(guards, true);
+    fs.unlinkSync(join(other, marker));
+    check(guards, false);
+    // The stop file is in the folder that the link moved away from.
+    fs.writeFileSync(join(root, 'keys', marker), '');
+    check(guards, true);
+    leadTo(join(third, 'example'));
+    check(guards, true);
+    fs.unlinkSync(join(root, 'keys', marker));
+    check(guards, false);
+    leadTo(join(root, 'missing'));
+    check(guards, true);
+    leadTo(target);
+    check(guards, false);
+  }
+  // Without the folder of the start there is no answer, also when the path leads somewhere later.
+  leadTo(join(root, 'missing'));
+  const late = createGuards({stateDir, keystorePath});
+  leadTo(target);
+  check(late, true);
+  // A caller that resolved the path itself says where it led, and the path may have moved since.
+  fs.writeFileSync(join(other, 'STOP'), '');
+  check(createGuards({stateDir, keystorePath, startedPath: join(other, 'example')}), true);
+  check(createGuards({stateDir, keystorePath, startedPath: target}), false);
+});
+
 test('the stop check treats every kind of marker entry as stopped, reads the keystore path fresh on every call, and refuses malformed options', t => {
   const options = workspace(t);
   for (const value of [undefined, null, 2, 'invalid', {}, Object.assign(() => {}, options)]) {

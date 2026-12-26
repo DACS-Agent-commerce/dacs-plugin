@@ -2582,6 +2582,21 @@ async function onlyReadsBack(w, purchase, shown, writeState) {
   }));
   w.reset();
 }
+/** Take a payment that was never claimed over in a new step of the same process: only its refresh passes, and nothing is signed or sent. */
+async function takesOver(w, purchase, shown) {
+  w.node({height: 7});
+  const fresh = altered(shown, (copy, details) => { details.referenceBlock = 7; }), acts = () => ({...w.effects(), journal: null}), before = acts();
+  await w.journal.withLock(owner => w.step(owner, purchase, shown.approval, async () => {
+    for (const call of [() => w.claim(owner, shown), () => w.record(owner, shown), () => w.record(owner, fresh)]) await refuses(w, SPENT, call);
+    await refusesPhases(w, UNCLAIMED);
+    await w.refresh(owner, fresh);
+    await refusesPhases(w, UNCLAIMED);
+  }));
+  assert.deepEqual(acts(), before);
+  assert.deepEqual([(await w.guard.retained(fresh)).writeState, (await w.guard.retained(fresh)).content], ['approved', fresh.content]);
+  w.reset();
+  return fresh;
+}
 const failedSend = async (w, {shown, permit}, code, used) => {
   const {transactionSignatures, dispatches} = w.effects(), answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs), after = w.effects();
   assert.deepEqual([answer.success, answer.error.code], [false, code]);
@@ -2614,9 +2629,11 @@ row('A write that may have been signed is only read back', async t => {
       await refuses(w, SPENT, () => w.record(owner, shown));
     }, {purchase});
     w.reset();
-    await onlyReadsBack(w, purchase, shown, writeState(kind));
+    const isKept = kind === 'payment' && writeState(kind) === 'approved';
+    if (isKept) shown = await takesOver(w, purchase, shown);
+    else await onlyReadsBack(w, purchase, shown, writeState(kind));
     await w.reopen();
-    await onlyReadsBack(w, purchase, shown, writeState(kind));
+    await (isKept ? takesOver(w, purchase, shown) : onlyReadsBack(w, purchase, shown, writeState(kind)));
   }
 });
 

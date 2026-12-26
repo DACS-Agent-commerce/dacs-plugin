@@ -114,7 +114,7 @@ const CHECKS = {
     return message && {message, expiresAt: Infinity};
   },
   [PROOF]({material: {challengeFields: fields}, operation, approved}) {
-    return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) &&
+    return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) && isPaymentLimit(operation, approved.feeCeilingOs) &&
       {message: purchaseApprovalChallengeText(fields), expiresAt: Date.parse(fields.expiresAt)};
   },
 };
@@ -135,9 +135,9 @@ const CHECKS = {
  * - recordPreparedWrite(owner, {purchaseId, approval, kind, operationId, content, material, originalRequest}) resolves {revision} once
  *   the wallet's preview of a paid write is stored. A stored one refuses every repeat, identical bytes included.
  * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. A payment that was
- *   approved on an earlier connection and never claimed may be replaced in a new step too. Only the height, the network fee and its totals
- *   may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be the current one. The buyer approves
- *   each preview first.
+ *   approved in an earlier step and never claimed may be replaced in a new step too, unless its claim was tried on this connection. Only the
+ *   height, the network fee and its totals may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be
+ *   the current one. The buyer approves each preview first.
  * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once a payment is marked `issued` or an order
  *   record `claimed`. A step tries it once, after the permit and right before the wallet request. Later the write is only read back in this
  *   step, or on this connection.
@@ -184,7 +184,7 @@ export function createApprovalGuard(ports) {
   }
   const wall = () => readClock(() => clock.now()), steady = () => readClock(monotonic);
   const checkPayee = payee => demand(assertPayeeAllowed(payee) === undefined, 'purchase_payee_not_allowed');
-  // Written so that a time which is not a number counts as past.
+  // Written so that a time which is not a number counts as past. A calendar that cannot be read marks whichever step is open.
   function checkUnexpired(expiresAt, code = 'approval_expired') {
     const now = wall();
     if (Number.isNaN(now) && current) current.clocksParted = true;
@@ -213,15 +213,15 @@ export function createApprovalGuard(ports) {
   // checkClocks compares the two and refuses a counter that ran backwards.
   function timeLeft(step) {
     const {deadlineAt, endsAt} = step, counter = steady(), now = wall();
-    // A counter that ran backwards never extends the timer; checkClocks still runs last and refuses the step.
+    // A counter that ran backwards never extends the timer, and marks the step: checkClocks, which refuses it, may read it right again.
     const left = Math.min(endsAt - Math.max(counter, step.lastSteady), deadlineAt - now);
-    if (Number.isNaN(left)) step.clocksParted = true;
+    if (Number.isNaN(left) || counter < step.lastSteady) step.clocksParted = true;
     demand(left > 0, 'unavailable');
     step.lastSteady = Math.max(step.lastSteady, counter);
     return left;
   }
   // The clocks started together. If they moved apart, a clock could not be read or the counter ran backwards, the time of the step is
-  // not known. The step remembers that, so it stays refused when the clocks come together again.
+  // not known. The step remembers that, so it stays refused when the clocks come together again. Time that ran out is not remembered.
   function checkClocks(step) {
     const {deadlineAt, endsAt} = step, counter = steady(), gap = (endsAt - counter) - (deadlineAt - wall());
     if (!(counter >= step.lastSteady && Math.abs(gap) <= MAX_CLOCK_GAP_MS)) step.clocksParted = true;
@@ -377,7 +377,7 @@ export function createApprovalGuard(ports) {
       return Buffer.byteLength(text) <= MAX_SIGN_BYTES && JSON.parse(text, (_, member) => Object.freeze(member));
     });
     requireTextSizes('delegation', {payload: canonicalize(payload), request: canonicalize({method: 'sign', address: payload.buyer, message})});
-    const {sessionPublicKey} = payload, selected = {payload, message, sessionPublicKey, purchaseId, operationId};
+    const {sessionPublicKey} = payload, selected = {payload, message, sessionPublicKey, purchaseId, operationId, expiresAt};
     demand(consumeApprovedSelection(approvedSelection, selected) === undefined, 'approval_selection_invalid');
     /** Everything the renewal rests on. Returns the approved terms and the text of the saved delegation. */
     function check() {

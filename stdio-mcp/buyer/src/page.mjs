@@ -220,7 +220,7 @@ const renewalOf = input => checkedCard(() => {
     ['Money', 'No money moves. This only renews the key of the seller session.']];
   demand(showsAll(rows));
   const isShown = offered => canonicalize(offered.payload) === payloadText && offered.message === message && offered.sessionPublicKey === sessionPublicKey &&
-    offered.purchaseId === purchaseId && offered.operationId === operationId;
+    offered.purchaseId === purchaseId && offered.operationId === operationId && offered.expiresAt === expiresAt;
   return {card: Object.freeze({headline: 'RENEW the seller session key', rows, digest}), operationId, expiresAt, isStopped: stopGuard(stopped), isShown};
 });
 /** The use of each selection that a renewal page issued, by the selection itself. */
