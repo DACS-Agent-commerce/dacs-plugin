@@ -1848,7 +1848,7 @@ test('a seller that leaves the operator list between the two checks keeps the pu
   const { structuredContent: view } = await (await toolsOf(t, w))('dacs_buy', w.request);
   await Promise.allSettled(w.visits);
   assert.deepEqual([view.outcome?.class, view.status, view.next, view.message], ['unknown', 'agreement_pending', 'none', unclaimedText(endOf(w, view.purchaseId))], inspect(view));
-  assert.ok(view.outcome.code.text.includes(`"${MISMATCH}"`), inspect(view.outcome));
+  assert.equal(view.outcome.code, 'buyer_operation_refused', inspect(view.outcome));
   assert.deepEqual([w.seller.requests, w.sigs, w.node.confirms, w.node.broadcasts, w.links.length], [['begin'], { messages: 1, transactions: 0 }, 0, 0, 1]);
   assert.deepEqual(stagesOf(w), BOTH_KEPT);
 });
