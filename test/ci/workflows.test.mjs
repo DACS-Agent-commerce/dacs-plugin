@@ -865,8 +865,11 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const suiteOf = (job) => stepsOf(job).filter((step) => /\bnpm run test:buyer(?!:installed|:floor)/.test(step)).map(parseStep).map(({ run, env }) => ({ run, env }));
     const limitOf = (job) => /^ {4}timeout-minutes: (\d+)$/m.exec(job)?.[1];
     const automatic = jobsOf(readWorkflow(BUYER_WORKFLOW))['buyer-tests'];
-    const whole = { run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}' } };
-    assert.deepEqual(suiteOf(automatic), [{ ...whole, run: `${whole.run} -- --shard \${{ matrix.shard }}/2` }]);
+    const whole = { run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/buyer-npm-cache' } };
+    assert.deepEqual(suiteOf(automatic), [{
+      run: `${whole.run} -- --shard \${{ matrix.shard }}/2`,
+      env: { ...whole.env, DACS_BUYER_CANDIDATE_DIR: '${{ runner.temp }}/stdio-sdk-candidate', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/stdio-buyer-npm-cache' },
+    }]);
     assert.deepEqual(suiteOf(jobs.buyer), [whole]);
     assert.equal(limitOf(automatic), '45');
     assert.equal(limitOf(jobs.buyer), limitOf(automatic));

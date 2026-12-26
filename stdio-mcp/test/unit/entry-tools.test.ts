@@ -271,7 +271,8 @@ test('plugin entry over stdio registers the exact expected tools and no buyer to
   assert.ok(combos.length > 0, 'at least one accepted mode combination must run');
   await runPooled(combos, 3, async (combo) => {
     const names = await listStdioTools(combo);
-    assertEntryTools(names, EXPECTED_STDIO_TOOLS, `stdio (${combo.label})`);
+    const expected = EXPECTED_STDIO_TOOLS.filter(name => combo.walletMode !== 'purchase-only' || !name.startsWith('demos_dacs_'));
+    assertEntryTools(names, expected, `stdio (${combo.label})`);
   });
   assert.deepEqual(
     combos.map((c) => [c.walletMode, c.buyerWalletMode]),
@@ -279,6 +280,9 @@ test('plugin entry over stdio registers the exact expected tools and no buyer to
       [undefined, undefined],
       [undefined, 'off'],
       [undefined, 'keystore'],
+      ['off', undefined],
+      ['off', 'off'],
+      ['off', 'keystore'],
       ['purchase-only', undefined],
       ['purchase-only', 'off'],
       ['purchase-only', 'keystore'],
@@ -302,6 +306,9 @@ test('plugin entry over stdio with writes enabled registers the exact expected w
       [undefined, undefined],
       [undefined, 'off'],
       [undefined, 'keystore'],
+      ['off', undefined],
+      ['off', 'off'],
+      ['off', 'keystore'],
     ],
   );
   await runPooled(combos, 3, async (combo) => {
@@ -321,7 +328,8 @@ test('plugin entry over keyless http registers the exact expected tools and no b
   assert.ok(combos.length > 0, 'at least one accepted mode combination must run');
   await runPooled(combos, 3, async (combo) => {
     const names = await listHttpTools(combo);
-    assertEntryTools(names, EXPECTED_HTTP_TOOLS, `http (${combo.label})`);
+    const expected = EXPECTED_HTTP_TOOLS.filter(name => combo.walletMode !== 'purchase-only' || !name.startsWith('demos_dacs_'));
+    assertEntryTools(names, expected, `http (${combo.label})`);
   });
 });
 

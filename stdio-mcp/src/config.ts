@@ -14,6 +14,11 @@ export type ConfirmChannelName = 'tty' | 'desktop' | 'stderr' | 'webhook';
 export interface Config {
   /** DEMOS_WALLET_MODE=purchase-only: the legacy tools may not open the wallet or sign. */
   purchaseOnly?: boolean;
+  buyerWalletMode?: 'keystore';
+  directoryOrigin?: string;
+  chainRpcUrl?: string;
+  trustedNodePublicKey?: string;
+  purchaseDailyCapOs?: bigint;
   network: 'testnet' | 'mainnet';
   rpcUrl: string;
   /** True when the RPC host is on the built-in testnet list. */
@@ -65,6 +70,18 @@ function env(e: NodeJS.ProcessEnv, k: string): string | undefined {
   // an unset Claude Code plugin option can arrive as an empty string or an unsubstituted reference
   if (t === '' || t.startsWith('${')) return undefined;
   return t;
+}
+
+function walletMode<T extends string>(raw: string | undefined, setting: string, enabled: T): T | undefined {
+  if (raw === undefined || raw === 'off') return undefined;
+  if (raw === enabled) return enabled;
+  throw Object.assign(new Error(`The ${setting} must be off or ${enabled}. Correct it in the plugin settings and restart.`),
+    { code: 'wallet_mode_invalid' });
+}
+
+// The endpoint and pin checks need the exact configured text.
+function buyerSetting(raw: string | undefined): string | undefined {
+  return raw === '' || raw?.includes('${') ? undefined : raw;
 }
 
 function truthy(v: string | undefined): boolean {
@@ -124,8 +141,8 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   }
   const rpcIsKnownTestnet = KNOWN_TESTNET_HOSTS.has(host);
 
-  const capDem = env(e, 'DEMOS_DAILY_CAP_DEM') ?? '10';
-  const dailyCapOs = demToOs(capDem);
+  const capDem = env(e, 'DEMOS_DAILY_CAP_DEM');
+  const dailyCapOs = demToOs(capDem ?? '10');
 
   const allowRaw = env(e, 'DEMOS_RECIPIENT_ALLOWLIST');
   const recipientAllowlist = allowRaw
@@ -168,17 +185,20 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   const codeFallback = env(e, 'DEMOS_CODE_FALLBACK') === undefined ? true : truthy(env(e, 'DEMOS_CODE_FALLBACK'));
   if (!approvalPage && !codeFallback) throw new Error('at least one of DEMOS_APPROVAL_PAGE / DEMOS_CODE_FALLBACK must be on');
 
-  // not env(): an unsubstituted ${...} reference must refuse here, not read as unset
-  const rawWalletMode = e.DEMOS_WALLET_MODE?.trim();
-  const walletMode = rawWalletMode === '' ? undefined : rawWalletMode;
-  // never echo the value: it is operator input of any length
-  if (walletMode !== undefined && walletMode !== 'purchase-only') throw new Error('DEMOS_WALLET_MODE must be unset or purchase-only');
+  const purchaseOnly = walletMode(e.DEMOS_WALLET_MODE, 'wallet mode setting (DEMOS_WALLET_MODE)', 'purchase-only') !== undefined;
+  const buyerWalletMode = walletMode(e.DACS_BUYER_WALLET_MODE, 'buyer wallet setting (DACS_BUYER_WALLET_MODE)', 'keystore');
 
   // the default Directory is testnet: a mainnet setup gets discovery only from an explicit Directory
   const directoryRaw = env(e, 'DACS_DIRECTORY_URL');
+  const buyerOrigin = buyerSetting(e.DACS_DIRECTORY_ORIGIN);
 
   return {
-    purchaseOnly: walletMode === 'purchase-only',
+    purchaseOnly,
+    buyerWalletMode,
+    directoryOrigin: buyerOrigin?.trim() ? buyerOrigin : undefined,
+    chainRpcUrl: buyerSetting(e.DACS_CHAIN_RPC_URL),
+    trustedNodePublicKey: buyerSetting(e.DACS_TRUSTED_NODE_PUBLIC_KEY),
+    purchaseDailyCapOs: capDem === undefined ? undefined : dailyCapOs,
     network,
     rpcUrl,
     rpcIsKnownTestnet,

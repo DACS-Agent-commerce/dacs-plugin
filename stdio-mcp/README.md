@@ -55,6 +55,20 @@ Claude Code plugin does not start it.
 - **Without a wallet mode only `dacs_search` works.** There is no offline mode.
 
 See the [buyer guide](BUYER.md) to install and start it.
+
+The plugin accepts five buyer options. Both `wallet_mode` and `buyer_wallet_mode`
+default to `off`. Leave them off for legacy discovery. Choosing `purchase-only` for
+`wallet_mode` hides the legacy DACS tools on both transports and disables legacy
+signing. With `buyer_wallet_mode` set to `keystore` as well, the plugin requires
+testnet, no mainnet opt-in and a `directory_origin` for the buyer Directory.
+The plugin checks the two modes, the network and that a Directory origin is set.
+The node and key options have no effect yet. The four buyer tools still run
+only on the separate server, which uses `DEMOS_RPC_URL` for purchases.
+
+The three text options `directory_origin`, `chain_rpc_url` and
+`trusted_node_public_key` default to empty. The `rpc_url` option configures
+legacy reads.
+
 The [design note](BUYER-DESIGN.md) explains who signs, who sends, what is kept, and
 what a restart does. Everything else on this page is about the `demos_*` server.
 
@@ -211,13 +225,20 @@ steps from `stdio-mcp/` in separate shells or subshells so each starts there.
 
 ```bash
 set -e
-node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
-node ../scripts/ci/seed-sdk-cache.mjs stdio "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-npm-cache"
+node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+node ../scripts/ci/seed-sdk-cache.mjs buyer "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-npm-cache"
 npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
+npm --prefix buyer ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
 npm run build
 npm test                    # unit tests (mocked SDK, no network)
 npm run test:integration    # read-only test; needs DEMOS_RPC_URL; not run for this import
 ```
+
+The launcher checks the local buyer installation even with both modes off.
+The root build stages the buyer files and needs only the root dependencies.
+In a checkout, install both dependency sets before launching.
+
+If the launcher says “Install the plugin again”, follow the checkout instructions above.
 
 ### Install in Claude Code
 
@@ -260,7 +281,7 @@ Run the validated cache install and build in the installed plugin folder
 [same setup](#install) in the clone's `stdio-mcp/` folder.
 Then restart Claude Code or run `/mcp`.
 
-Then run `/demos:demos-find <what you want>`. It is written to search and check, using
+With `wallet_mode` off, run `/demos:demos-find <what you want>`. It is written to search and check, using
 two read-only tools: `demos_dacs_discover` on the public DACS Directory, then
 `demos_dacs_listing_check` on the hit you pick. It passes no revocation result,
 so a Listing whose other checks pass comes back `indeterminate`: revocation is
@@ -369,7 +390,7 @@ once one exists.
 | `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600). The folder of the file (for a link, of the file it points to) must be writable for the wallet lock, and the file must have only one name (no second hard link); otherwise nothing is signed |
 | `DEMOS_KEYSTORE_PASSPHRASE` / `DEMOS_KEYSTORE_PASSPHRASE_FILE` | — | Keystore passphrase, or a chmod-600 file that holds it |
 | `DEMOS_MNEMONIC_FILE` | — | Plaintext mnemonic file (chmod 600). Discouraged; use a keystore |
-| `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
+| `DEMOS_WALLET_MODE` | `off` | The plugin option takes the place of a `DEMOS_WALLET_MODE` set in your shell. If you had `purchase-only` there, set `wallet_mode` to it. Unset and `off` select the normal mode. `purchase-only` disables legacy key loading and signing and hides the legacy DACS tools. Empty text and all other values stop startup. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) also stops legacy signing for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
 | `DEMOS_DAILY_CAP_DEM` | `10` | Per-UTC-day cap on amount + fees. Once a purchase was reserved from the same state directory, the daily purchase limits in [BUYER.md](BUYER.md) also apply. The approval page shows what is left of this wallet's own cap. The daily purchase limits can leave less. |
 | `DEMOS_RECIPIENT_ALLOWLIST` | — | Comma-separated addresses |
 | `DEMOS_CONFIRM_CHANNELS` | `tty,desktop` | Any of `tty`, `desktop`, `webhook`, `stderr` |

@@ -432,7 +432,7 @@ async function runVerifiedBuyer({ record, approval, candidateDir, cache, tempora
   if (failed) return failed;
   rmSync(path.join(STDIO_ROOT, 'dist'), { recursive: true, force: true });
   // The buyer tests write their results file to TMPDIR.
-  const runEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: false, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir, TMPDIR: temporary };
+  const runEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: false, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir, DACS_BUYER_NPM_CACHE: cache, TMPDIR: temporary };
   const commands = ['npm run build', ...BUYER_ROW.commands].map((command) => ['stdio-mcp', ...command.split(' ').slice(1)]);
   return await runNpm(commands, runEnv, deadlineMs) ?? creditFor(BUYER_ROW.runtimes);
 }
