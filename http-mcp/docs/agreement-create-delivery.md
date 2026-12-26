@@ -57,7 +57,14 @@ and history digest. It returns no bytes and permits no new claim or signature.
 The app database and client's wallet journal have separate transactions. A lost claim
 answer leaves the purchase readback-only; no capability or delivery is reissued.
 If the client committed its handoff before the delivery was stored, resume remains
-readback-only and a claim challenge reports `delivery_missing`. Start a new purchase.
+readback-only and a claim challenge reports `delivery_missing`. The wallet stays held.
+A purchase with no request is complete only when its saved account and wallet agree,
+its events are consecutive and neither the client's `walletAnchorClaimed` mark nor its
+`protocol_wallet_anchor_claimed` event, a CREATE grant or a delivery event is present.
+An issued request also has no claim time or journal capability. A fetched request
+has one grant for its saved bytes. The grant's signing time, lease and confirmed
+hashes must agree with the admissions in order. A record that cannot establish
+the outcome permits no release, new signature or send. Check it again by readback.
 The host supplies mounting and the admission, binding and stop inputs.
 
 ## Journal and results

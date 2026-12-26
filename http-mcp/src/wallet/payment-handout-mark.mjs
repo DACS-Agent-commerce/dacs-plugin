@@ -5,6 +5,7 @@
 // - `payment_handout_ungranted`: a marked payment is about to go to a page without a grant. From then on no mark of this purchase
 //   says anything, whichever request or server start wrote it. It is saved before the answer leaves, so without it none left.
 // - `payment_handout_closed`: every mark saved so far gets no grant any more.
+import { beforeHandoff, markedHandout, paymentHistory } from './relay-record.mjs';
 import { newId } from '../util/ids.mjs';
 import { transaction } from '../store/database.mjs';
 
@@ -12,28 +13,25 @@ const MARKED = 'payment_handout_marked', UNGRANTED = 'payment_handout_ungranted'
 
 /** Whether the client handed this purchase's payment out: its saved transfer, its own event or a status after the handout. */
 export function paymentHandedOut(db, operationId) {
-  return Boolean(
-    db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id=?').get(operationId)
-    || db.prepare(`SELECT 1 FROM operation_events WHERE operation_id=? AND type='${HANDED}'`).get(operationId)
-    || db.prepare(`SELECT 1 FROM operations WHERE id=? AND kind='purchase'
-      AND status NOT IN ('agreement_pending','awaiting_approval','approved','agreement_rejected','terms_changed','superseded','expired','cancelled')`).get(operationId),
-  );
+  const operation = db.prepare("SELECT status FROM operations WHERE id=? AND kind='purchase'").get(operationId);
+  return !beforeHandoff(operation, paymentHistory(db, operationId))
+    || Boolean(db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id=?').get(operationId));
 }
 
 function eventsOf(db, operationId) {
-  const rows = db.prepare(`SELECT seq, type, json_extract(data, '$.markId') AS markId FROM operation_events
-    WHERE operation_id=? AND type IN ('${MARKED}','${UNGRANTED}','${CLOSED}','${HANDED}') ORDER BY seq`).all(operationId);
+  const rows = paymentHistory(db, operationId);
+  if (!rows) throw new Error('payment_history_unreadable');
   const of = type => rows.filter(row => row.type === type);
   return { marked: of(MARKED), ungranted: of(UNGRANTED), closed: of(CLOSED), handed: of(HANDED) };
 }
 
 /**
  * Whether the saved history shows that a payment handed out without a grant never reached a page: the one handout came after
- * a mark, and no answer gave the payment out without a grant. Database errors and unreadable events throw.
+ * a mark, and no answer gave the payment out without a grant. Database errors throw.
  */
 export function handoutMarked(db, operationId) {
-  const { marked, ungranted, handed } = eventsOf(db, operationId);
-  return handed.length === 1 && ungranted.length === 0 && marked.length > 0 && marked[0].seq < handed[0].seq
+  const events = paymentHistory(db, operationId);
+  return Boolean(events && markedHandout(events))
     && Boolean(db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id=?').get(operationId));
 }
 
@@ -70,7 +68,7 @@ export function createHandoutMarks({ db, now }) {
     /** Whether the mark `markId` came before the one handout of this payment and is not closed. */
     grantable(operationId, markId) {
       if (typeof markId !== 'string') return false;
-      const { marked, closed, handed } = eventsOf(db, operationId), mark = marked.find(row => row.markId === markId);
+      const { marked, closed, handed } = eventsOf(db, operationId), mark = marked.find(row => row.data.markId === markId);
       return Boolean(mark) && handed.length === 1 && mark.seq < handed[0].seq && closed.every(({ seq }) => seq < mark.seq);
     },
     /** Closes the marks saved so far. The database refuses a grant for a closed mark. */

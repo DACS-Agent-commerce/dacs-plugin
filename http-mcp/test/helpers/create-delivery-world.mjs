@@ -55,7 +55,7 @@ export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'tes
 /** The purchase `id` as the operation store returns it, or undefined. */
 export function loadPurchase(db, id) {
   const row = db.prepare('SELECT * FROM operations WHERE id = ?').get(id);
-  return row && { id: row.id, accountId: row.account_id, status: row.status, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
+  return row && { id: row.id, kind: row.kind, accountId: row.account_id, status: row.status, createdAt: row.created_at, handoffExpiresAt: row.handoff_expires_at, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
     state: JSON.parse(row.state), expiresAt: row.expires_at };
 }
 

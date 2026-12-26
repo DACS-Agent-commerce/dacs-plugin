@@ -687,7 +687,12 @@ test('the store lets a native payment end as cancelled only with its proof', asy
   const unsigned = fresh();
   for (const sql of [confirmed(), failure()]) assert.equal(unsigned.run(sql).changes, 1, sql);
   refusedFrom(unsigned, 'a failed payment with a confirmed hash on a grant that no request signed');
-  passes(changed(confirmed(), failure()), 'a failed payment whose grant confirmed the reported transaction');
+  refusedFrom(changed(confirmed(), failure()), 'a confirmation needs its admissions');
+  const reported = changed(confirmed(), failure());
+  reported.run("UPDATE signed_relay_grants SET lease_hash=? WHERE kind='pay'", HASH);
+  for (const phase of ['signature', 'confirmTx']) reported.run(`INSERT INTO signed_relay_auth
+    SELECT ?,capability_hash,approved_hash,?,signed_at FROM signed_relay_grants WHERE kind='pay'`, sha256Hex(phase), phase);
+  passes(reported, 'a failed payment whose grant confirmed the reported transaction');
 
   // Purchases without a native payment, and other endings, are as before.
   const plain = fresh();
@@ -712,7 +717,7 @@ test('the active composition always has the close, and refuses every purchase ac
   const sdk = await composed(parts => { given.push(parts); return createPaymentClose(parts); }), [parts] = given;
   assert.deepEqual([given.length, Object.keys(parts).sort()], [1, ['accounts', 'binding', 'db', 'log', 'now', 'recovery', 'signedLane']]);
   assert.equal(parts.binding(), sdk.currentBindingDigest());
-  assert.equal(parts.signedLane(lane('unknown')), 'unsigned');
+  assert.equal(parts.signedLane(lane('unknown')), 'unknown');
   assert.ok(!JSON.stringify(Object.keys(sdk)).includes('closePayment'), 'no member of the composition offers it');
   const unavailable = { name: 'OperationError', code: 'not_configured' };
   await assert.rejects(sdk.purchases.prepare(prepareArgs(h, user)), error => error.code !== unavailable.code);

@@ -11,12 +11,31 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError, sellerSessionTransitionState } from '@kynesyslabs/dacs-client';
 import { transaction, isUniqueViolation } from './store/database.mjs';
 import { newId, sha256Hex } from './util/ids.mjs';
+import { PAYMENT_OPEN_STATUSES } from './sdk/purchase-refusals.mjs';
+import { handoffExpiry } from './wallet/relay-access.mjs';
 import { CONFIRMED_PAYMENT_COPY_EVENT } from './wallet/confirmed-payment-copy.mjs';
 
 // The client's class, so the client's recovery branches recognise this store's errors.
 export { OperationError };
 
 const PURCHASE_HANDOFF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const DELIVERED = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed']);
+
+/** Scope of an authenticated purchase link, from the stored operation and both clocks. */
+export function purchaseLinkAccess(operation, now) {
+  if (operation?.kind !== 'purchase') return null;
+  const expiry = handoffExpiry(operation.handoffExpiresAt);
+  let business, wall;
+  try { business = now(); wall = Date.now(); } catch { return null; }
+  if (![business, wall, expiry].every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms <= 8640000000000000)) return null;
+  if (expiry > Math.max(business, wall)) return 'live';
+  if (expiry <= Date.parse(operation.createdAt)) return null;
+  if (PAYMENT_OPEN_STATUSES.includes(operation.status)) return 'readback';
+  const stage = operation.state?.protocol?.stage;
+  return operation.status === 'settled_verified' && operation.terms?.protocol && typeof stage === 'string' && stage
+    && !DELIVERED.has(stage) && !/-(rejected|failed)$/.test(stage) ? 'readback' : null;
+}
 
 function hydrate(row) {
   if (!row) return null;
@@ -32,7 +51,7 @@ function hydrate(row) {
     termsHash: row.terms_hash,
     state: JSON.parse(row.state),
     expiresAt: row.expires_at,
-    // Purchase links expire seven days after creation. Older rows and other operation kinds may have no expiry.
+    // The approval window for a purchase link ends seven days after creation. Older rows and other operation kinds may have no expiry.
     handoffExpiresAt: row.handoff_expires_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

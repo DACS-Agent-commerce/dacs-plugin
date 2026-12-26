@@ -1,0 +1,196 @@
+// The saved purchase, the request it approved and the relay's admissions are read together.
+// A record that cannot establish either stage has no authority to release or dispatch.
+import { agreementRequestHash, DEVNET_AGREEMENT_KIND } from '@kynesyslabs/dacs-client';
+import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
+import { CONFIRMED_PAYMENT_COPY_EVENT } from './confirmed-payment-copy.mjs';
+import { sameWallet } from './signed-relay-request.mjs';
+
+export const AUTH_LIMIT = 16;
+export const AUTH_RETENTION_MS = 720000;
+const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const text = value => typeof value === 'string' && value.length > 0;
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const exact = (row, keys) => Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row, key));
+const GRANT = ['capability_hash', 'operation_id', 'account_id', 'wallet', 'kind', 'approved_hash', 'issuer', 'expires_at',
+  'lane_stage', 'first_signed_phase', 'signed_at', 'lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'];
+const AUTH = ['auth_hash', 'capability_hash', 'request_hash', 'phase', 'admitted_at'];
+const BEFORE_HANDOFF = ['agreement_pending', 'awaiting_approval', 'approved', 'agreement_rejected', 'terms_changed', 'superseded', 'expired', 'cancelled'];
+
+function need(ok, cause = 'record_unreadable') {
+  if (!ok) throw Object.assign(new Error(cause), { closeCause: cause });
+}
+function parse(value) {
+  need(text(value));
+  return JSON.parse(value);
+}
+
+/** Returns the purchase events in sequence, or null for unreadable data or a gap. Store errors throw. */
+export function paymentHistory(db, id) {
+  const events = db.prepare('SELECT seq,type,data FROM operation_events WHERE operation_id=? ORDER BY seq').all(id);
+  for (const [index, event] of events.entries()) {
+    if (event.seq !== index + 1 || !text(event.type) || !text(event.data)) return null;
+    try { event.data = JSON.parse(event.data); } catch { return undefined; }
+    if (!object(event.data)) return null;
+    if (event.type === 'payment_handout_marked' && (!exact(event.data, ['markId']) || !text(event.data.markId))) return null;
+  }
+  return events;
+}
+
+/** A handout with no grant can only be accounted for by a preceding mark and no ungranted answer. */
+export function markedHandout(events) {
+  const handed = events.filter(event => event.type === 'payment_handoff');
+  return handed.length === 1 && events.some(event => event.type === 'payment_handout_marked' && event.seq < handed[0].seq)
+    && !events.some(event => event.type === 'payment_handout_ungranted');
+}
+
+/** A missing purchase or a broken history cannot establish a state before handoff. */
+export function beforeHandoff(operation, events) {
+  return BEFORE_HANDOFF.includes(operation?.status) && Boolean(events) && !events.some(event => event.type === 'payment_handoff');
+}
+
+function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
+  need(exact(grant, GRANT) && hash(grant.capability_hash) && grant.account_id === operation.account_id
+    && grant.issuer === (kind === 'pay' ? 'handoff' : 'claim') && sameWallet(grant.wallet, wallet)
+    && hash(approved) && grant.approved_hash === approved && Number.isSafeInteger(grant.expires_at) && grant.expires_at >= 0, 'grant_differs');
+  const rows = db.prepare('SELECT * FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid').all(grant.capability_hash);
+  const leased = grant.lease_hash !== null, confirmed = grant.confirmed_hash !== null;
+  if (grant.lane_stage === 'unsigned') {
+    need(!close, 'lane_unsigned');
+    need(grant.expires_at > 0 && grant.first_signed_phase === null && grant.signed_at === null && !leased && !confirmed
+      && grant.confirmed_canonical_hash === null && !rows.length, 'grant_differs');
+    return;
+  }
+  need(grant.lane_stage === 'signed' && grant.first_signed_phase === 'bind'
+    && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at, 'grant_differs');
+  if (close) need(!leased && !confirmed && grant.confirmed_canonical_hash === null, 'grant_leased');
+  // Earlier stores swept expired CREATE binds. A bind without a lease can only be retired on the chain's proof.
+  if (kind === 'create' && !rows.length && !leased && !confirmed && grant.confirmed_canonical_hash === null
+    && grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS) return;
+  need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at, 'admissions_broken');
+  let previous = grant.signed_at;
+  for (const row of rows) {
+    need(exact(row, AUTH) && hash(row.auth_hash) && hash(row.request_hash) && Number.isSafeInteger(row.admitted_at)
+      && row.admitted_at <= at && row.admitted_at >= previous, 'admissions_broken');
+    previous = row.admitted_at;
+  }
+  let signature = false, confirmation = false, broadcast = false, sent = false;
+  for (const { phase } of rows) {
+    if (phase === 'bind') continue;
+    if (phase === 'signature' && !signature) signature = true;
+    else if (phase === 'confirmTx' && leased && signature && !broadcast) confirmation = true;
+    else if (phase === 'broadcast' && confirmation && !broadcast) broadcast = true;
+    else if (phase === 'broadcastTx' && broadcast && !sent) sent = true;
+    else need(false, 'admitted_beyond_signature');
+  }
+  need((!leased || (hash(grant.lease_hash) && signature)) && confirmed === confirmation
+    && (confirmed ? hash(grant.confirmed_hash) && hash(grant.confirmed_canonical_hash) : grant.confirmed_canonical_hash === null), 'admissions_broken');
+}
+
+/** Compares the approved transfer and the purchase's payment terms. */
+export function paymentAgrees(operation, row, approved, wallet) {
+  const { seller, price } = parse(operation.terms);
+  return row?.kind === 'dem-transfer' && row.payload_hash === sha256Hex(canonicalize(parse(row.payload))) && approved?.terms_hash === operation.terms_hash
+    && sameWallet(approved?.signer_address, wallet) && sameWallet(row.from_address, wallet)
+    && sameWallet(row.target, seller.payee) && typeof row.amount_os === 'string' && row.amount_os === price.amountOs;
+}
+
+function checkPayment(db, operation, terms, wallet, events, grant, close) {
+  const { id } = operation;
+  const row = db.prepare('SELECT * FROM write_coordinates WHERE operation_id=?').get(id);
+  const report = db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id=? ORDER BY tx_hash IS NULL').get(id);
+  const used = db.prepare('SELECT 1 FROM wallet_nonce_consumptions WHERE operation_id=?').get(id);
+  const handed = events.filter(event => event.type === 'payment_handoff'), [handoff] = handed;
+  const copy = events.some(event => event.type === CONFIRMED_PAYMENT_COPY_EVENT);
+  if (!row && !close) {
+    need(beforeHandoff(operation, events) && !grant && !report && !used && !copy
+      && !events.some(event => event.type === 'payment_handout_ungranted' || event.type === 'payment_close_checked'));
+    return null;
+  }
+  const approval = db.prepare('SELECT * FROM approvals WHERE operation_id=?').get(id);
+  need(paymentAgrees(operation, row, approval, wallet) && row.network === terms.network
+    && Number.isSafeInteger(row.nonce_fence) && row.nonce_fence >= 0 && row.expected_nonce === row.nonce_fence + 1
+    && (!close || (row.payload_hash === close.payloadHash && row.nonce_fence === close.nonceFence)), 'payment_differs');
+  const { content } = parse(row.payload);
+  need(object(content) && content.type === 'native', 'payload_differs');
+  const amount = typeof content.amount === 'string' && /^(0|[1-9][0-9]*)$/.test(content.amount) ? BigInt(content.amount)
+    : Number.isSafeInteger(content.amount) && content.amount >= 0 ? BigInt(content.amount) * 1000000000n : null;
+  need(content.nonce === row.expected_nonce && sameWallet(content.from, wallet) && sameWallet(content.to, row.target)
+    && amount === BigInt(row.amount_os), 'payload_differs');
+  need(handed.length === 1 && handoff.data.nonceFence === row.nonce_fence && handoff.data.expectedNonce === row.expected_nonce
+    && handoff.data.payloadHash === row.payload_hash, 'history_broken');
+  if (close || grant?.lane_stage !== 'signed') {
+    need([row.reported_tx_hash, row.reported_at, row.observation, row.verified_at].every(value => value === null)
+      && report?.tx_hash == null && !used && !events.some(({ type, seq, data }) => type === 'payment_close_checked'
+        || (seq > handoff.seq && (data.txHash != null || data.hashNamed === true || data.nonce > row.nonce_fence))), 'payment_evidence');
+  }
+  if (copy && !close) need(grant?.lane_stage === 'signed' && hash(grant.confirmed_hash), 'payment_evidence');
+  if (!grant) need(!close && !report && markedHandout(events), 'lane_unsigned');
+  return { approved: row.payload_hash, content, copy };
+}
+
+function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
+  const { id } = operation;
+  const delivery = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id=?').get(id);
+  const saved = db.prepare('SELECT delivery_id FROM purchase_session_recovery WHERE operation_id=?').get(id);
+  const claims = events.filter(event => event.type === 'protocol_wallet_anchor_claimed');
+  need(object(protocol) && (protocol.walletAnchorClaimed === undefined || protocol.walletAnchorClaimed === true));
+  const deliveryId = delivery?.delivery_id ?? saved?.delivery_id ?? id;
+  const stages = db.prepare('SELECT seq,kind,body FROM agreement_create_events WHERE delivery_id=? ORDER BY seq').all(deliveryId);
+  need(stages.every(({ seq, body }, index) => seq === index + 1 && object(parse(body))), 'history_broken');
+  if (!delivery) {
+    need(!protocol.walletAnchorClaimed && !claims.length && !protocol.walletAnchorReceipt && !protocol.agreement && !grant && !stages.length);
+    return { delivery: null };
+  }
+  need(text(delivery.delivery_id) && (!saved || saved.delivery_id === delivery.delivery_id) && delivery.account_id === operation.account_id
+    && delivery.wallet === terms.buyer.wallet && delivery.terms_hash === operation.terms_hash && delivery.kind === DEVNET_AGREEMENT_KIND
+    && delivery.request_bytes instanceof Uint8Array && sha256Hex(delivery.request_bytes) === delivery.request_hash);
+  const request = parse(Buffer.from(delivery.request_bytes).toString());
+  need(agreementRequestHash(request) === delivery.request_hash && request.kind === delivery.kind && request.jobId === operation.job_id
+    && request.network === terms.network && request.owner === 'did:demos:agent:' + delivery.wallet.slice(2));
+  // An earlier client could store the request without a claim. A saved claim always names this request.
+  need(protocol.walletAnchorClaimed ? claims.length === 1 && claims[0].data.requestHash === delivery.request_hash : !claims.length);
+  const started = text(delivery.start_record_id) && text(delivery.claim_expires_at) && /^[1-9][0-9]*$/.test(delivery.claim_expires_at)
+    && Number.isSafeInteger(Number(delivery.claim_expires_at));
+  if (delivery.state === 'issued') {
+    need(!grant && !stages.length && !protocol.walletAnchorReceipt && !protocol.agreement && delivery.claimed_at === null && delivery.journal_capability_hash === null
+      && (started || (delivery.start_record_id === null && delivery.claim_expires_at === null)));
+  } else {
+    need(delivery.state === 'claimed' && started && text(delivery.claimed_at) && Number.isFinite(Date.parse(delivery.claimed_at))
+      && hash(delivery.journal_capability_hash) && (issuing ? !grant && !stages.length : grant));
+    if (stages.some(({ kind, body }) => kind !== 'retirement' || parse(body).hash != null)) {
+      need(grant?.lane_stage === 'signed' && hash(grant.lease_hash));
+    }
+  }
+  return { approved: delivery.request_hash, delivery };
+}
+
+/**
+ * Returns the lane and its checked rows. Only the close also requires an unleased signed grant. More than one grant makes the lane
+ * unknown. With `own`, a capability hash, only that grant is read: a request is checked on its own grant, and the store lets one sign.
+ */
+export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = false, own = null } = {}) {
+  try {
+    const operation = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'").get(id);
+    need(operation && text(operation.account_id), 'purchase_state');
+    const terms = parse(operation.terms), wallet = terms.buyer?.wallet, state = parse(operation.state);
+    need(object(state) && (!Object.hasOwn(state, 'protocol') || object(state.protocol)) && text(wallet) && (terms.buyer.accountId === undefined || terms.buyer.accountId === operation.account_id), 'buyer_differs');
+    if (close || terms.protocol?.profile) need(contentHash(terms) === operation.terms_hash, 'terms_differ');
+    const events = paymentHistory(db, id);
+    need(events !== undefined, 'record_unreadable');
+    need(events && (events.length || !terms.protocol?.profile), 'history_broken');
+    const grants = db.prepare('SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind=? AND capability_hash=coalesce(?,capability_hash)').all(id, kind, own);
+    need(grants.length <= 1, 'grant_differs');
+    const [grant] = grants;
+    const record = kind === 'pay' ? checkPayment(db, operation, terms, wallet, events, grant, close)
+      : checkCreate(db, operation, terms, state.protocol, events, grant, issuing);
+    if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close);
+    if (close) need(!record.copy, 'payment_evidence');
+    return { lane: grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
+  } catch (error) {
+    if (error?.code?.startsWith('ERR_SQLITE')) throw error;
+    if (error.closeCause || error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError || error.code === 'ERR_OUT_OF_RANGE') {
+      return { lane: 'unknown', cause: error.closeCause ?? 'record_unreadable' };
+    }
+    throw error;
+  }
+}

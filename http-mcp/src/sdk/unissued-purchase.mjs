@@ -26,7 +26,8 @@ export function unissuedPurchase({ db, coordinates, delivery, signedLane, accoun
     if (complete !== true || !isObject(protocol)) return false;
     // The relay's grant of a CREATE is saved with the fetch of its request, so a request without a fetch has none. No later status
     // comes before that fetch.
-    if (request === null || request.state === 'issued') return row.status === BEFORE_APPROVAL && !hasSignedRelayGrant(db, operationId);
+    if (request === null || request.state === 'issued') return row.status === BEFORE_APPROVAL
+      && signedLane({ operationId, kind: 'create' }) === 'unsigned' && !hasSignedRelayGrant(db, operationId);
     return request.state === 'claimed' && isSettled(row.status, protocol);
   } catch { return false; }
 }

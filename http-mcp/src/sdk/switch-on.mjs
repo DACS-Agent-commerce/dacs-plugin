@@ -19,7 +19,7 @@
 // lazy passive-only service built with the startup binding. A session's claim is
 // its wallet's, which the wallet-link challenge proved; a wallet named in a request
 // only selects among the account's own linked wallets. A call for a wallet its
-// account no longer owns, or by an expired handoff link, answers not_found before
+// account no longer owns, or outside the scope of its handoff link, answers not_found before
 // any session. The paid purchase path is held (./purchase-hold.mjs): every purchase
 // action after `prepare`, and the delivery of a saved Agreement CREATE, refuses before a buyer
 // session is built. An action on a purchase outside the Agreement mode
@@ -62,6 +62,7 @@ import { ConfigError } from '../config.mjs';
 import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
+import { purchaseLinkAccess } from '../operations.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
 import { assertJournalRoom } from '../wallet/relay-journal-room.mjs';
@@ -398,7 +399,66 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
   return { open, openRecord, lookup, settled, retireAll };
 }
 
-const handoffOpen = (operation, now) => handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now());
+const handoffOpen = (operation, now) => purchaseLinkAccess(operation, now) === 'live';
+const readsPayment = (action, args) => (action === 'reportWalletResult' || action === 'protocolRecheck')
+  && args.resume === undefined && args.resumeSuspensionId === undefined;
+
+// A saved report can be ready while the buyer is still waiting for delivery evidence.
+export function purchaseReadAccess(operation, now) {
+  let at;
+  const access = purchaseLinkAccess(operation, () => { at = now(); return at; });
+  if (access === 'live' || operation?.kind !== 'purchase') return access;
+  const expiry = handoffExpiry(operation.handoffExpiresAt);
+  if (!(expiry > handoffExpiry(operation.createdAt))) return null;
+  if (access === 'readback') return access;
+  const protocol = operation.state?.protocol;
+  if (operation.status !== 'settled_verified' || !operation.terms?.protocol || protocol?.stage !== 'delivery-ready'
+    || !protocol.delivery?.report) return null;
+  let wall;
+  try { wall = Date.now(); } catch { return null; }
+  return [at, wall].every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms <= 8640000000000000)
+    && expiry <= Math.max(at, wall) ? 'readback' : null;
+}
+
+// A check may finish the purchase it was admitted to read. Only its own saved result can answer that call.
+export function closingPurchase({ initial, operation, token, ops, accounts, now }) {
+  if (purchaseReadAccess(initial, now) !== 'readback') return false;
+  const stage = operation?.state?.protocol?.stage;
+  const final = ['payment_failed', 'payment_mismatch', 'superseded', 'cancelled'].includes(operation?.status)
+    || (operation?.status === 'settled_verified' && (['delivered', 'awaiting-countersignature', 'completed'].includes(stage)
+      || (typeof stage === 'string' && /-(rejected|failed)$/.test(stage))));
+  if (!final) return false;
+  const saved = ops.getByHandoff(initial.id, token);
+  if (!saved || saved.accountId !== initial.accountId || saved.kind !== 'purchase' || saved.id !== initial.id
+    || saved.handoffExpiresAt !== initial.handoffExpiresAt || saved.createdAt !== initial.createdAt
+    || saved.termsHash !== initial.termsHash || !isDeepStrictEqual(saved.terms, initial.terms)
+    || !isDeepStrictEqual(operation, saved)) throw notFound();
+  owned(accounts, saved.accountId, saved.terms.buyer.wallet);
+  return true;
+}
+
+// The link no longer opens the client reader. Project the saved handoff and
+// observation under the same limits as the payment page.
+export function closingEvidence(operation, coordinates, ops) {
+  const saved = coordinates.get(operation.id), observation = saved?.observation;
+  const paymentMode = observation?.chainMode ?? null, transfer = observation?.observation;
+  const reportedTxHash = saved?.reportedTxHash ?? null, at = transfer?.includedAt;
+  const prepared = operation.state?.preparedVerification?.evidence;
+  const listingMode = prepared?.chainMode ?? null, directoryMode = prepared?.directoryMode ?? null;
+  const commitment = ops.history(operation.id).findLast(event => event.type === 'payment_handoff')?.data?.commitment ?? null;
+  const blockNumber = transfer?.blockNumber ?? null;
+  const includedAt = Number.isSafeInteger(at) && at >= 0 && at <= 8640000000000000 ? new Date(at).toISOString() : null;
+  const receipt = operation.status === 'settled_verified' && saved?.verifiedAt && observation ? {
+    txHash: transfer?.txHash ?? reportedTxHash, blockNumber, includedAt,
+    amountOs: transfer?.amountOs ?? null, chainMode: paymentMode, verifiedAt: saved.verifiedAt,
+    observationScope: 'single-rpc', finality: 'not-established', attribution: 'tuple-only', fulfillment: 'not-triggered',
+    rpcOrigin: observation.rpcOrigin ?? null, commitmentOnChain: false,
+  } : null;
+  return { linkClosed: true, listingMode, directoryMode, paymentMode, reportedTxHash, commitment, receipt, blockNumber, includedAt,
+    networkIdentity: installedClient.networkIdentityLabel(operation.terms.domain),
+    simulated: [listingMode, directoryMode, paymentMode].includes('simulated-fixture'),
+    protocol: installedClient.protocolView(operation), next: installedClient.purchaseNext(operation, paymentMode) };
+}
 
 function owned(accounts, accountId, wallet) {
   if (typeof wallet !== 'string' || accounts.walletOwner(wallet) !== accountId) throw notFound();
@@ -409,12 +469,20 @@ function owned(accounts, accountId, wallet) {
 // operation's buyer wallet: by handoff token (portal), whose handoff must still be open, or by account (MCP). prepare
 // acts for the requested or only wallet of the account. Either way the account must own the wallet. The answer carries
 // the named operation, if any.
-function buyerResolver({ ops, accounts, now }) {
-  return (args = {}) => {
+function buyerResolver({ ops, accounts, now, readback }) {
+  return (args = {}, action) => {
     if (args.operationId !== undefined) {
       const byHandoff = Object.hasOwn(args, 'token');
       const operation = byHandoff ? ops.getByHandoff(args.operationId, args.token) : ops.get(args.accountId, args.operationId);
-      if (!operation || (byHandoff && !handoffOpen(operation, now))) throw notFound();
+      if (!operation || (args.accountId !== undefined && args.accountId !== operation.accountId)) throw notFound();
+      if (byHandoff) {
+        const access = purchaseReadAccess(operation, now);
+        if (!access || (access === 'readback' && !readsPayment(action, args))) throw notFound();
+        if (access === 'readback') readback(operation.id, args.token);
+        if (access === 'readback' && action === 'reportWalletResult' && operation.status === 'settled_verified') {
+          throw new OperationError('invalid_report', 'a settled purchase takes no new wallet report');
+        }
+      }
       return { ...owned(accounts, operation.accountId, operation.terms?.buyer?.wallet), operation };
     }
     const wallets = accounts.listWallets(args.accountId).map((w) => w.address);
@@ -575,9 +643,12 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }) 
 
   async function dispatchBuyerAction({ accountId, wallet, action, args, relinkCancel = (call) => call() }) {
     const service = await open(accountId, wallet, { forRelay: true }), invoke = () => relinkCancel(() => service[action](args));
-    if (!ORDER_ACTIONS.has(action) && !COMPLETION_ACTIONS.has(action) && !COMMITTED_ACTIONS.has(action)) return invoke();
+    if (!ORDER_ACTIONS.has(action) && !COMPLETION_ACTIONS.has(action) && !COMMITTED_ACTIONS.has(action)) {
+      if (Object.hasOwn(args, 'token')) buyerFor(args, action);
+      return invoke();
+    }
     // Opening a session can take seconds, so the purchase and the credential are read again before the class is fixed.
-    const { operation, ...buyer } = buyerFor(args);
+    const { operation, ...buyer } = buyerFor(args, action);
     if (!operation || buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
     if (!gateClassOf(action, operation)) return invoke();
     const session = lookup(accountId, wallet);
@@ -736,7 +807,8 @@ function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
 // purchase first and the seller gate runs the call as a recheck. A held purchase's status, evidence and plan come from
 // the passive reader, and its status says so.
 // `present()` says whether the process reader is really there: it can be built and has every passive member.
-function createPassiveReaders({ ops, accounts, now, open, lookup, settled, buildReader, tokens, off, held, linkChanged, pathHeld, admitEffect, dispatchRecheck, mayRecheckBindingChanged }) {
+function createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, settled, buildReader, tokens, off, held, linkChanged, pathHeld, admitEffect, dispatchRecheck, mayRecheckBindingChanged }) {
+  const finalReads = new WeakMap();
   let reader;
   function requireReader(name) {
     reader ??= buildReader();
@@ -751,23 +823,34 @@ function createPassiveReaders({ ops, accounts, now, open, lookup, settled, build
     if (typeof service[name] !== 'function') off[name]();
     return service;
   }
-  function livePurchase(operation, id) {
-    if (!operation || operation.id !== id || operation.kind !== 'purchase' || !handoffOpen(operation, now)) throw notFound();
+  function livePurchase(operation, id, token) {
+    const access = purchaseReadAccess(operation, now);
+    if (!access || operation.id !== id) throw notFound();
+    // A read past the approval window also needs the client's own portal admission.
+    if (access === 'readback') {
+      buyer(operation);
+      try {
+        const admitted = requireReader('portalOperation').portalOperation(id, token ?? ops.handoffTokenFor(id));
+        if (admitted?.id !== id || admitted.accountId !== operation.accountId) throw notFound();
+      } catch (error) {
+        if (error?.code === 'not_found') throw notFound();
+        throw error;
+      }
+    }
     return operation;
   }
   function buyer(operation) {
     return owned(accounts, operation.accountId, operation.terms?.buyer?.wallet);
   }
   function byLink(id, token) {
-    const operation = livePurchase(ops.getByHandoff(id, token), id);
+    const operation = livePurchase(ops.getByHandoff(id, token), id, token);
     buyer(operation);
     return operation;
   }
   function authenticated(snapshot) {
     const token = tokens.get(snapshot);
     if (!token) throw notFound();
-    const operation = ops.getByHandoff(snapshot.id, token);
-    if (!operation || operation.kind !== 'purchase') throw notFound();
+    const operation = livePurchase(ops.getByHandoff(snapshot.id, token), snapshot.id, token);
     return { operation, token };
   }
   function sessionFor(name, operation) {
@@ -801,6 +884,12 @@ function createPassiveReaders({ ops, accounts, now, open, lookup, settled, build
       return { ...result, recoveryHeld: held.has(id), linkChanged: linkChanged(id) };
     },
     portalEvidence(snapshot) {
+      const final = finalReads.get(snapshot);
+      if (final) {
+        finalReads.delete(snapshot);
+        if (!closingPurchase({ ...final, operation: snapshot, ops, accounts, now })) throw notFound();
+        return closingEvidence(snapshot, coordinates, ops);
+      }
       const { operation, token } = authenticated(snapshot);
       const service = sessionFor('portalEvidence', operation) ?? reader;
       return service.portalEvidence(operation.id, token);
@@ -816,6 +905,7 @@ function createPassiveReaders({ ops, accounts, now, open, lookup, settled, build
         return { operation, wallet: buyer(operation).wallet };
       }
       const { operation: initial, wallet } = admit();
+      const readback = purchaseReadAccess(initial, now) === 'readback';
       const service = requireReader('verifyDeal');
       const token = ops.handoffTokenFor(operationId);
       const request = { accountId, operationId, token, txHash };
@@ -839,6 +929,10 @@ function createPassiveReaders({ ops, accounts, now, open, lookup, settled, build
           ? await rawVerifyDeals.get(opened.service)({ ...request, attachOnly: true })
           : await dispatchRecheck({ operation, invoke: (service) => runAsPurchase(request, () => sessionMember('verifyDeal', service).verifyDeal({ ...request, attachOnly: true })) });
       } else result = await service.verifyDeal(request);
+      if (readback && closingPurchase({ initial, operation: result.operation, token, ops, accounts, now })) {
+        finalReads.set(result.operation, { initial, token });
+        return { ...result, linkClosed: true };
+      }
       admit();
       tokens.set(result.operation, token);
       return result;
@@ -1071,7 +1165,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
     }),
   });
-  const buyerFor = buyerResolver({ ops, accounts, now });
+  const buyerFor = buyerResolver({ ops, accounts, now, readback: (id, token) => passive.readers.portalOperation(id, token) });
   const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup });
   const rows = createRecoveryRows({ db, now, provenUnfetched: id => delivery.provenUnfetched(id) });
   const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
@@ -1137,7 +1231,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const protocol = createProtocolPurchases({ ...options, db, ops, coordinates, store: purchaseStore, fetchImpl, now, chain, buyerAccess });
     return createPurchaseService({ ...shared, ...options, verifier: atStartup.verifier, protocol });
   }
-  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, lookup, settled, buildReader, tokens, off, held,
+  const passive = atStartup ? createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, settled, buildReader, tokens, off, held,
     linkChanged: id => {
       const row = rows.get(id);
       return Boolean(row) && (accounts.walletOwner(row.wallet) !== row.account_id || accounts.walletLinkGeneration(row.wallet) !== row.binding_generation);
@@ -1154,7 +1248,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
       throw new OperationError('invalid_request', 'a purchase id is required');
     }
-    const { accountId, wallet, operation } = buyerFor(args);
+    const { accountId, wallet, operation } = buyerFor(args, name);
     assertAgreementMode(name, { args, operation });
     assertPurchasePathOpen(name);
     return { accountId, wallet };
@@ -1187,7 +1281,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, retireFetched: fetchedRequest.retireFetched, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, retireFetched: fetchedRequest.retireFetched, delivery, signedLane, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
   // When this cannot be read or saved the cancel ends here with that error, and the client is not asked.
   const unclosed = new WeakSet();
@@ -1202,7 +1296,20 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
-    if (name === 'cancel') closeHandout(args.operationId);
+    if (name === 'cancel') {
+      const { operationId } = args, { accountId } = buyer;
+      const purchase = ops.get(accountId, operationId);
+      if (['agreement_pending', 'awaiting_approval', 'approved'].includes(purchase?.status)
+        && (signedLane({ operationId, kind: 'pay' }) !== 'unsigned'
+          || (purchase.status === 'agreement_pending' && !delivery.releaseRecord({ operationId, accountId }).complete))) {
+        throw new OperationError('recovery_held', 'It is not known whether the wallet signed or sent this request. Do not approve it again.');
+      }
+      if (paymentIsOut(purchase?.status) && !hasPayGrant(db, operationId)
+        && signedLane({ operationId, kind: 'pay' }) !== 'unsigned') {
+        return keepPaymentHeld(args, new OperationError('recovery_held', 'The payment outcome is unknown.'));
+      }
+      closeHandout(operationId);
+    }
     // At `prepare` the release runs first, so the room of an ended purchase is free when it is asked.
     return withWalletRelease(name, () => {
       if (name === 'prepare' && boundJournal) {
@@ -1316,7 +1423,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const repeatedCancel = createRepeatedCancel({ db, ops });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
-  const signedLane = createSignedLaneReader({ db }), handoutMarks = createHandoutMarks({ db, now });
+  const signedLane = createSignedLaneReader({ db, now }), handoutMarks = createHandoutMarks({ db, now });
   // Each session's client gets this one action for that session's own purchases. Without it every purchase action is refused (admitBuyer).
   let closePayment = null;
   try {
@@ -1535,6 +1642,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     // `clientHeld` says that the outcome is unknown only because the client is held, `held` whether the purchase is on hold, `earlierVersion` that it is so for its missing recovery row, except one whose payment is verified.
     shownPurchase({ accountId, operationId, status }) {
       const shown = { ...shownPurchase({ ops, delivery, signedLane, accountId, operationId, status, now }), held: held.has(operationId) };
+      if (purchaseReadAccess(ops.get(accountId, operationId), now) === 'readback') shown.linkReadbackOnly = true;
       if (!shown.outcomeUnknown && unknownByHold({ accountId, operationId, status })) Object.assign(shown, { outcomeUnknown: true, paymentUnknown: true, clientHeld: true });
       // A cancelled purchase without a payment handed out has nothing left to read back.
       if (isNodeChangedReadback({ operationId }) && !(shown.status === 'cancelled' && !coordinates.get(operationId))) shown.nodeChanged = true;

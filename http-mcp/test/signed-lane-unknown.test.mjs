@@ -16,7 +16,7 @@ const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.
 const { deliveryWorld } = await import('./helpers/create-delivery-world.mjs');
 const { emptyJournalOf } = await import('./helpers/empty-journal.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
-const { PUBLIC_ORIGIN, recordingLogger, seedPurchase } = await import('./helpers/relay-world.mjs');
+const { PUBLIC_ORIGIN, recordingLogger, seedPurchase, testClock } = await import('./helpers/relay-world.mjs');
 const { saveSessionEnd } = await import('./helpers/session-end.mjs');
 const { approvePayment, routes, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
@@ -211,6 +211,7 @@ test('grantPayment rejects missing proof, foreign proof, proof of another purcha
 
   // Once the lane is signed, even an unused proof for this purchase is refused with recovery_unavailable.
   db.exec("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind', signed_at=1 WHERE operation_id='purchase' AND kind='pay'");
+  db.exec("INSERT INTO signed_relay_auth SELECT lower(hex(randomblob(32))),capability_hash,approved_hash,'bind',signed_at FROM signed_relay_grants WHERE kind='pay'");
   assert.equal(signedLane({ operationId: 'purchase', kind: 'pay' }), 'signed');
   denies(() => api.preparePaymentGrant({ operationId: 'purchase' }), 'recovery_unavailable');
   denies(() => api.grantPayment({ operationId: 'purchase', relay: relay2, proof: secondOwnProof }), 'recovery_unavailable');
@@ -224,8 +225,10 @@ test('grantPayment rejects missing proof, foreign proof, proof of another purcha
 });
 
 test('a portal without signedAdmission still issues a relay capability as today', async (t) => {
-  const w = deliveryWorld();
+  // The page's link is also checked against the wall clock.
+  const w = deliveryWorld({ clock: testClock(Date.now()) });
   t.after(w.close);
+  w.db.prepare("UPDATE operations SET handoff_expires_at=? WHERE id='purchase'").run(new Date(w.clock.now() + 3_600_000).toISOString());
   approvePayment(w);
   w.purchases.prepareHandoff = async () => ({ operation: w.load(), payload: { transaction: 'payment' } });
   const app = express();

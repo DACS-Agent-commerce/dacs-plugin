@@ -938,7 +938,7 @@ async function purchaseFlow(id) {
   const recheckAction = () => {
     recheckShown = true;
     return el('div', {}, action('Re-check DACS steps', async () => {
-      explicitRecheck = true;
+      explicitRecheck = !lastView?.linkReadbackOnly;
       try { render(await recheckUntilSettled()); } catch (error) {
         clearPendingCheck();
         endProof(error);
@@ -947,7 +947,9 @@ async function purchaseFlow(id) {
       } finally { explicitRecheck = false; }
       await giveKnownHash();
     }, { cls: 'secondary', id: 'dacs-recheck' }),
-    el('p', { id: 'dacs-recheck-note', class: 'muted' }, 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
+    el('p', { id: 'dacs-recheck-note', class: 'muted' }, lastView?.linkReadbackOnly
+      ? 'Rechecking does not ask your wallet to sign or send a payment.'
+      : 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
   };
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent. Only the wallet and network
   // of this purchase are asked: another wallet's record says nothing about this payment.
@@ -985,7 +987,7 @@ async function purchaseFlow(id) {
   let givenHash = null;
   const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
   async function sendReport(body) {
-    // The server takes a hash that comes with the wallet's error as a note about that error, so the payment's own hash still goes out alone.
+    // Only a standalone hash counts as the browser's separate payment report.
     const answered = () => { if (body.txHash && !body.walletError) givenHash = bareHash(body.txHash); };
     let reported;
     // The report of a stopped server takes a hash only in its bare form.
@@ -1066,11 +1068,11 @@ async function purchaseFlow(id) {
     unsent = { ended: true };
     render(lastView);
   };
-  const unsentText = (status) => {
+  const unsentText = (status, readOnly) => {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
     const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
-      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms} You can ask to cancel this purchase.`;
+      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms}${readOnly ? '' : ' You can ask to cancel this purchase.'}`;
     return `${message} Keep your order number: ${id}.`;
   };
   const termsRows = (view) => {
@@ -1105,8 +1107,25 @@ async function purchaseFlow(id) {
       else if (unsent && !unsent.ended && view.status === 'cancelled') unsent.status = 'cancelled';
     }
     const t = view.terms;
-    const linkReminder = view.linkExpiresAt ? el('p', { class: 'warn' },
-      `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
+    const readOnly = view.linkReadbackOnly || view.linkClosed;
+    const paid = view.status === 'settled_verified';
+    const stage = ev.protocol?.stage;
+    const pending = UNKNOWN_STATUSES.has(view.status) || (paid && stage && !['delivered', 'awaiting-countersignature', 'completed'].includes(stage)
+      && !/-(rejected|failed)$/.test(stage) && (stage !== 'delivery-ready' || ev.protocol.delivery?.report));
+    const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
+    // The server's saved facts prove it. What this page saw itself, a payment note, a reported hash or an unknown outcome comes first.
+    const notSent = view.paymentNotSent === true && !(typeof unsent === 'object' && unsent) && !paymentNotes.read(id) && !ev.reportedTxHash && !ev.outcomeUnknown;
+    const linkReminder = view.linkClosed ? el('p', { class: 'warn' }, 'This link has closed. Save or print this result now.')
+      : view.linkReadbackOnly ? el('p', { class: 'warn' },
+        'You cannot approve anything new with this link. ',
+        paid && (writesSuspended || view.sellerSuspension) ? 'Payment verified. The pending delivery is paused. This link can only read the saved status.'
+          : paid ? 'Payment verified. Use “Re-check DACS steps” to check the pending delivery. Save your report when it appears.'
+          : 'Use “Re-check DACS steps” to check the payment.',
+        !paid && !proven && !notSent && !ev.reportedTxHash && ['payment_handoff', 'payment_uncertain'].includes(view.status)
+          ? ' With the matching wallet and network connected, this browser can report a payment automatically from a saved transaction hash.' : '')
+      : view.linkExpiresAt ? el('p', { class: 'warn' }, pending
+        ? `Approvals end on ${new Date(view.linkExpiresAt).toLocaleString()}. You may still be able to check a pending payment or delivery after that. Save your report when it appears.`
+        : `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
     const report = showcaseReportView ? el('section', { id: 'purchased-report', class: 'purchased-report' }) : null;
     if (report) renderPurchasedReport(report, ev.protocol);
     if (view.status === 'settled_verified' && ev.receipt) {
@@ -1138,12 +1157,12 @@ async function purchaseFlow(id) {
         view.verification?.outcome === 'chain_unproven' && view.paymentStatus ? el('p', { role: 'status' }, view.paymentStatus) : null,
         el('p', { id: 'payment-observation-limits', class: 'warn', role: 'note' }, 'This is one RPC node’s view of a transfer that matches your approved payer, payee, amount and reserved nonce slot. It is not finality, it is not a purchase-specific receipt (a DEM transfer carries no purchase commitment), and it does not start or confirm delivery of the service.'),
         renderShowcaseProgress(view.showcaseProgress, el),
-        ...protocolNodes(ev.protocol, true, t.protocol?.transportBinding),
+        ...protocolNodes(ev.protocol, !readOnly, t.protocol?.transportBinding),
         report,
         // A notSaved view is one check that lost to newer saved progress, and a
         // saved counter-signature is only read back: re-check, never sign again.
-        ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned ? action(simLabel('Counter-sign completed bundle'), () => countersign(t), { id: 'dacs-countersign' }) : null,
-        view.poll?.deadlineReached || (ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage))) ? recheckAction() : null,
+        readOnly ? null : ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned ? action(simLabel('Counter-sign completed bundle'), () => countersign(t), { id: 'dacs-countersign' }) : null,
+        view.linkClosed ? null : view.linkReadbackOnly || view.poll?.deadlineReached || (ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage))) ? recheckAction() : null,
       ));
       return;
     }
@@ -1152,16 +1171,13 @@ async function purchaseFlow(id) {
     // names the "Approve DEM testnet purchase" step it stands in for, because
     // existing tests outside core find these pages by those phrases.
     let heading;
-    const asked = ev.outcomeUnknown ? null : view.status; // With an unknown outcome the buyer is asked for no step.
+    const asked = readOnly || ev.outcomeUnknown ? null : view.status; // With an unknown outcome the buyer is asked for no step.
     const agreementOnly = ev.protocol?.limits?.payment === 'held';
     const claimed = view.status === 'agreement_pending' && view.delivery?.state === 'claimed';
     const canSignAgreement = !ev.protocol?.notSaved && !claimed && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage));
     if (asked === 'agreement_pending') heading = canSignAgreement ? sim('Review and sign the DACS Agreement') : sim('DACS Agreement status');
     else if (simulatedProfile) heading = asked === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
     else heading = asked === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
-    const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
-    // The server's saved facts prove it. What this page saw itself, a payment note, a reported hash or an unknown outcome comes first.
-    const notSent = view.paymentNotSent === true && !(typeof unsent === 'object' && unsent) && !paymentNotes.read(id) && !ev.reportedTxHash && !ev.outcomeUnknown;
     const paymentStage = asked === 'awaiting_approval' || asked === 'approved';
     const heldState = view.recoveryHeld === true || view.linkChanged === true;
     const nodeChangedText = "This purchase is only read back, because the server's node or its settings were changed. Do not pay again.";
@@ -1199,15 +1215,29 @@ async function purchaseFlow(id) {
     // Before payment, or once the server has read it back, a note says nothing new.
     const noteless = ['agreement_pending', 'broadcast_reported', 'settled_verified', 'payment_failed', 'payment_mismatch'];
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
-    if (keptPayment && (note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
+    if (keptPayment && (view.linkReadbackOnly || note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
     const noteAt = nodes.length;
-    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : `Nothing was paid. The payment was not sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: ${id}.`));
+    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status, readOnly) : `Nothing was paid. The payment was not sent, and this page will not send it.${readOnly ? '' : ' You can ask to cancel this purchase.'} Keep your order number: ${id}.`));
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
     // asked for, or that is proven not sent, is not unknown and offers it only while paused.
-    const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
+    const resumable = !readOnly && !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
     let stale = false;
     const decline = () => action('No, end this purchase', async () => !stale && render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' });
-    if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
+    if (view.linkClosed) {
+      nodes.push(el('p', { role: 'status' }, `Final status: ${view.status}.`));
+      if (ev.reportedTxHash || ev.paymentMode || ev.blockNumber != null || ev.includedAt) nodes.push(details([
+        ...(ev.reportedTxHash ? [['Reported transaction', ev.reportedTxHash]] : []),
+        ...(ev.blockNumber != null ? [['Block', ev.blockNumber]] : []),
+        ...(ev.includedAt ? [['Included at', new Date(ev.includedAt).toLocaleString()]] : []),
+        ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : []),
+      ]));
+      if (ev.next) nodes.push(el('p', {}, ev.next));
+    } else if (view.linkReadbackOnly) {
+      if (!paid && !proven && !notSent) nodes.push(el('p', { class: 'warn' }, 'Payment status is unknown. Do not pay again.'));
+      if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : [])]));
+      if (ev.outcomeUnknown && ev.next) nodes.push(el('p', {}, ev.next));
+      if (!recheckShown) nodes.push(recheckAction());
+    } else if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'expired' && writesSuspended && typeof view.canDecline === 'boolean') {
       const notice = ev.next ?? (view.walletHeld ? 'This paused purchase has expired. This purchase still holds your wallet.' : 'This paused purchase has expired.');
       const actionText = view.canDecline
@@ -1327,14 +1357,15 @@ async function purchaseFlow(id) {
         : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,
       recheckAction(),
     ));
-    else if (view.poll?.deadlineReached && !recheckShown) nodes.push(recheckAction());
-    const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
+    else if (!view.linkClosed && view.poll?.deadlineReached && !recheckShown) nodes.push(recheckAction());
+    const statusText = readOnly && view.verification?.outcome !== 'chain_unproven' ? null
+      : view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
     const waitSeconds = (ms) => { const s = Math.max(1, Math.ceil(ms / 1000)); return s === 1 ? '1 second' : `${s} seconds`; };
     const nextCheckText = Number.isFinite(view.verification?.retryAfterMs) && view.verification.retryAfterMs > 0
       ? `${view.verification.outcome === 'recheck_limit' ? 'Re-check limit reached; ' : view.verification.outcome === 'recheck_paused' ? 'Re-check is paused; ' : ''}next check is available in ${waitSeconds(view.verification.retryAfterMs)}.`
       : null;
     for (const text of [view.ended?.text, proven || notSent ? null : statusText, nextCheckText]) if (text) nodes.push(el('p', { role: 'status' }, text));
-    if (note) nodes.splice(noteAt, 0, ...paymentWarning(note));
+    if (note && !readOnly) nodes.splice(noteAt, 0, ...paymentWarning(note));
     flow(...compact(...nodes));
   };
   // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown

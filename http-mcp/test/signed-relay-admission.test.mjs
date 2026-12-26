@@ -216,7 +216,7 @@ function rollback(w, work) {
 }
 // Drops the store's own guards on a signed payment, so that a check is seen to refuse a changed row by itself. Only inside rollback().
 function unguard(w) {
-  for (const name of ['signed_payment_fixed', 'native_payment_cancel_proven']) w.db.exec('DROP TRIGGER ' + name);
+  for (const name of ['signed_payment_fixed', 'native_payment_cancel_proven', 'native_payment_record']) w.db.exec('DROP TRIGGER ' + name);
 }
 
 test('the lane reader and payment grant share one durable signed predicate', t => {
@@ -867,7 +867,7 @@ test('a payment is refused when its agreement transaction cannot be read back', 
   const fixture = await accepted(t), p = await purchase(t, fixture), { w, c } = p;
   const missing = () => over(p, p.tx, 'create_unreadable');
   rollback(w, () => p.send(confirm(p.tx)));
-  for (const sql of ["DELETE FROM signed_relay_auth; DELETE FROM signed_relay_grants WHERE kind='create'",
+  for (const sql of ["DELETE FROM signed_relay_auth WHERE capability_hash IN (SELECT capability_hash FROM signed_relay_grants WHERE kind='create'); DELETE FROM signed_relay_grants WHERE kind='create'",
     "UPDATE signed_relay_grants SET confirmed_hash=null WHERE kind='create'",
     "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DROP TRIGGER agreement_create_deliveries_no_delete; DELETE FROM agreement_create_deliveries']) {
     rollback(w, () => { w.db.exec(sql); missing(); });

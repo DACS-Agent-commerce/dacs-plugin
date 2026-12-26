@@ -3,6 +3,7 @@ const WAITING=['agreement-signing','agreement-anchored','committed','seller-comm
 // A notSaved view is one check's own unsaved copy: it offers nothing to sign,
 // so the page reads again instead of waiting for the buyer.
 export function purchasePhase(view){
+  if(view.linkClosed)return 'ended';
   const p=view.evidence?.protocol;
   if(FAILED.includes(view.status)||p?.stage?.endsWith('-rejected')||p?.stage==='completed')return 'ended';
   if(view.evidence?.outcomeUnknown)return 'readback';
@@ -93,13 +94,14 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
   }
   async function check(){
     if(disposed)return null;
+    if(view?.linkClosed)return view;
     if(inflight)return inflight;
     clear();
     inflight=Promise.resolve().then(()=>read(txHash)).then(next=>{
       const changed=purchaseProgress(view)!==purchaseProgress(next);
       delay=changed?500:Math.min(delay*2,8000);
       recovering=paused;retire(next);
-      if(!paused&&!stopped){observe(next);render(next);}
+      if(!stopped&&(!paused||next.linkClosed)){observe(next);render(next);}
       return next;
     }).catch(error=>{
       conflict(error);

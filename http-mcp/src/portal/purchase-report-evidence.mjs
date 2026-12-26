@@ -1,10 +1,9 @@
 // Keeps a wallet's payment report as unverified evidence without continuing the purchase. The report is the page's
 // word: it is stored for display and never changes a status, settles anything or reaches the seller.
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
-import { OperationError } from '../operations.mjs';
+import { OperationError, purchaseLinkAccess } from '../operations.mjs';
 import { transaction } from '../store/database.mjs';
 import { cutText } from '../util/text.mjs';
-import { handoffExpiry } from '../wallet/relay-access.mjs';
 
 const MAX_OPERATION_ID_LENGTH = 256;
 const MAX_HANDOFF_TOKEN_LENGTH = 1024;
@@ -19,7 +18,6 @@ const REPORTABLE_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'br
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
 // An unpaired surrogate is stored and hashed as U+FFFD, so two different ids or tokens could match one stored value.
 const boundedText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && value.isWellFormed();
-const validClock = (ms) => Number.isSafeInteger(ms) && ms >= 0;
 const invalidReport = (message) => new OperationError('invalid_report', message);
 
 // The report as stored and hashed, with null for each absent member. Empty error text counts as absent.
@@ -41,7 +39,7 @@ const walletReport = (row) => ({ seq: row.seq, txHash: row.tx_hash, walletError:
  * handoff the token opens, and returns `{ operation, verification: null, walletReports }`: the purchase unchanged and
  * every report kept for it, oldest first, as `{ seq, txHash, walletError, walletErrorCode, recordedAt }`. An identical
  * report is kept once. It is synchronous, and calls no purchase action, seller, signer or relay.
- * Throws OperationError and stores nothing: `not_found` for an unknown, mismatched or expired handoff, `not_configured`
+ * Throws OperationError and stores nothing: `not_found` for an unknown, mismatched or closed handoff, `not_configured`
  * when the purchase cannot be read, `invalid_report` for a malformed report or a purchase in another status, and
  * `evidence_limit` for a ninth different report. A failed write throws the store's own error.
  */
@@ -50,11 +48,6 @@ export function createPurchaseReportRecorder({ db, ops, now = () => Date.now() }
   const reports = db.prepare('SELECT * FROM purchase_wallet_reports WHERE operation_id = ? ORDER BY seq');
   const insert = db.prepare(`INSERT INTO purchase_wallet_reports (operation_id, seq, report_digest, tx_hash, wallet_error, wallet_error_code, recorded_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
-
-  // NaN, which validClock refuses, for a clock that throws.
-  function currentTime() {
-    try { return now(); } catch { return NaN; }
-  }
 
   function readPurchase(operationId, token) {
     try {
@@ -70,17 +63,18 @@ export function createPurchaseReportRecorder({ db, ops, now = () => Date.now() }
     if (!boundedText(operationId, MAX_OPERATION_ID_LENGTH) || !boundedText(token, MAX_HANDOFF_TOKEN_LENGTH)) throw refused;
     const { row, operation } = readPurchase(operationId, token);
     if (!row || row.kind !== 'purchase' || !matches(HASH, row.handoff_token_hash)) throw refused;
-    const admittedAt = currentTime(), expiry = handoffExpiry(row.handoff_expires_at);
-    if (![admittedAt, Date.now()].every((clock) => validClock(clock) && expiry > clock)) throw refused;
     if (!operation || operation.id !== operationId || operation.kind !== 'purchase' || operation.accountId !== row.account_id) throw refused;
+    let admittedAt;
+    const access = purchaseLinkAccess(operation, () => { admittedAt = now(); return admittedAt; });
+    if (operation.handoffExpiresAt !== row.handoff_expires_at || !access) throw refused;
     const wallet = operation.terms?.buyer?.wallet;
     if (typeof wallet !== 'string' || !wallet) throw refused;
-    return { operation, admittedAt };
+    return { operation, admittedAt, access };
   }
 
   function record({ operationId, token, txHash, walletError, walletErrorCode }) {
-    const { operation, admittedAt } = admit(operationId, token);
-    if (!REPORTABLE_STATUSES.has(operation.status)) throw invalidReport(`a purchase that is ${operation.status} takes no wallet report`);
+    const { operation, admittedAt, access } = admit(operationId, token);
+    if (access !== 'readback' && !REPORTABLE_STATUSES.has(operation.status)) throw invalidReport(`a purchase that is ${operation.status} takes no wallet report`);
     const report = readReport({ txHash, walletError, walletErrorCode });
     const digest = sha256Hex(canonicalize(report));
     const walletReports = transaction(db, () => {
