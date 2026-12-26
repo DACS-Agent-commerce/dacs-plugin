@@ -63,9 +63,16 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
   need(grant.lane_stage === 'signed' && grant.first_signed_phase === 'bind'
     && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at, 'grant_differs');
   if (close) need(!leased && !confirmed && grant.confirmed_canonical_hash === null, 'grant_leased');
+  const aged = grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS;
+  // A retained lease still proves signing activity after the admissions expire.
+  if (aged && leased && !rows.length) {
+    need(hash(grant.lease_hash) && (confirmed ? hash(grant.confirmed_hash) && hash(grant.confirmed_canonical_hash)
+      : grant.confirmed_canonical_hash === null), 'admissions_broken');
+    return;
+  }
   // Earlier stores swept expired CREATE binds. A bind without a lease can only be retired on the chain's proof.
   if (kind === 'create' && !rows.length && !leased && !confirmed && grant.confirmed_canonical_hash === null
-    && grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS) return;
+    && aged) return;
   need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at, 'admissions_broken');
   let previous = grant.signed_at;
   for (const row of rows) {
