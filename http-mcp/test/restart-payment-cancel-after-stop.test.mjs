@@ -22,6 +22,7 @@ test('a payment that stopped before signing is cancelled from the chat after a s
   assert.equal(JSON.parse(stopped.content[0].text).error, 'writes_stopped');
   unlinkSync(kill);
   await w.restart();
+  assert.deepEqual(pausesOf(w.h.app.db), [order.id], 'a clean start removes the general row and keeps the purchase\'s own pause');
 
   // Held and paused: the wallet gets no signature, and it stays blocked for another purchase.
   const { status, body } = await order.steps.bind();
@@ -29,7 +30,7 @@ test('a payment that stopped before signing is cancelled from the chat after a s
   await assert.rejects(w.prepare('while-paused'), unresolved(order));
   const before = w.seen();
   assert.deepEqual(await w.cancel(order), FREED);
-  assert.deepEqual(pausesOf(w.h.app.db), ['*', order.id]);
+  assert.deepEqual(pausesOf(w.h.app.db), [order.id]);
   assert.equal((await order.steps.bind()).status, 403);
   assert.deepEqual(w.seen(), { ...before, relayed: before.relayed + 1 }, 'no payment dialog, no signature and nothing at the node');
   assert.notEqual((await w.prepare('after-the-cancel')).operation.id, order.id);

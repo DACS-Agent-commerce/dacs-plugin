@@ -69,6 +69,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   const insertMissingRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
     VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
   const deleteExactRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ? AND observed_at = ? AND cause = ?');
+  const deleteGeneralRow = db.prepare("DELETE FROM stop_suspensions WHERE operation_id = '*'");
   // The saved pauses without those of purchases that are finished: closed, or paid with every protocol step done and the buyer's copy
   // read back. A purchase whose saved text cannot be read is not finished.
   const pauses = db.prepare(`SELECT s.operation_id, s.observed_at, o.account_id, o.status, o.updated_at
@@ -215,15 +216,18 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   }
   function start() {
     const hadMarker = markerPresent();
-    if (!hadMarker && !rawStopped()) return;
+    if (!hadMarker && !rawStopped()) {
+      // This row pauses nothing by itself, so a failed delete is only logged. The next clean start tries again.
+      try { deleteGeneralRow.run(); } catch (error) { logger?.warn?.('stop_suspension_general_delete_failed', { code: error?.code ?? 'unknown' }); }
+      return;
+    }
     const at = isoNow(), cause = hadMarker ? 'unrecorded_stop' : 'stopped_at_start';
     let ids;
     try { ids = allPurchases.all().map((r) => r.id); } catch (error) { failCommit(error); return; }
     if (commitRows([['*', at, cause, 'startup'], ...ids.map((id) => [id, at, cause, 'startup'])]) && hadMarker) clearMarker();
   }
   /**
-   * The stop and what is still paused. Changes no row. The general row stays saved after a stop, because no saved row says whether another
-   * server process still holds one. It counts while this server sees a stop or the marker of an unsaved one. While that marker lies in the
+   * The stop and what is still paused. A clean start removes the general row; individual purchase pauses stay. While the marker lies in the
    * data folder the stop is not acknowledged: this server or another one with the same data folder could not save it.
    * `shownAs({ accountId, operationId, status })` is how the page shows a purchase; one that ran out with an unknown outcome is not finished.
    * Neither is one that nobody can say this of, nor one beyond the first MOST_ASKED.

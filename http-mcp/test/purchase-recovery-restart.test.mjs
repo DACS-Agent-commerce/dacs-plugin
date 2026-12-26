@@ -187,7 +187,7 @@ test("the expected-failure list holds no row for the restart recovery test, whic
   assert.ok(readFileSync(new URL('../' + file, import.meta.url), 'utf8').includes('test(' + JSON.stringify(title) + ','));
 });
 
-test("a readback that fails leaves the row recovering and the purchase held, and the next restart finishes recovery", async t => {
+test("a lane read that fails logs the lane as unreadable, advances the row to recovered, and keeps the purchase readback-only", async t => {
   const { h, args } = await issued(t);
   const { recoverAtStartup, recoverPurchaseSession } = await import('../src/sdk/purchase-recovery.mjs');
   const { db, services: { switchOn } } = h.app;
@@ -195,13 +195,21 @@ test("a readback that fails leaves the row recovering and the purchase held, and
     assert.equal(recoveryRow(h, id).state, 'recovering');
     return switchOn.readPurchaseHistory(id);
   } };
-  const failure = new Error('read failed'), heldIds = new Map(), { operationId } = args;
+  const failure = new Error('read failed'), heldIds = new Map(), { operationId } = args, info = [];
   const journal = { get() { assert.equal(recoveryRow(h, operationId).state, 'recovering'); throw failure; } };
-  await assert.rejects(recoverPurchaseSession({ operationId, descriptor, journal, db }),
-    error => error.code === 'recovery_readback_failed' && error.cause === failure);
-  await recoverAtStartup({ descriptor, journal, db, held: heldIds, logger: { warn() {} } });
-  assert.equal(heldIds.get(operationId), 'recovery_readback_failed');
-  assert.equal(recoveryRow(h, operationId).state, 'recovering');
+  const direct = await recoverPurchaseSession({ operationId, descriptor, journal, db });
+  assert.deepEqual([direct.state, direct.outcome.laneStage, direct.outcome.finished], ['recovered', 'unreadable', null]);
+  assert.equal(recoveryRow(h, operationId).state, 'recovered');
+  // Rewind the row to test recoverAtStartup with the same failing lane read.
+  const row = recoveryRow(h, operationId), names = Object.keys(row);
+  db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(operationId);
+  db.prepare(`INSERT INTO purchase_session_recovery (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`)
+    .run(...Object.values({ ...row, state: 'active', revision: 1 }));
+  const counts = await recoverAtStartup({ descriptor, journal, db, held: heldIds, logger: { info: (e, r) => info.push({ e, r }), warn() {} } });
+  assert.deepEqual(counts, { recovered: 1, refused: 0, missingRow: 0 });
+  assert.equal(heldIds.get(operationId), 'recovery_readback_only');
+  assert.equal(recoveryRow(h, operationId).state, 'recovered');
+  assert.deepEqual([info[0].r.outcome.laneStage, info[0].r.outcome.finished], ['unreadable', null]);
   await h.restart();
   assert.equal(recoveryRow(h, operationId).state, 'recovered');
   await assert.rejects(handoff(h, args), held());

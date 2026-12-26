@@ -56,7 +56,7 @@ import { openDatabase } from './store/database.mjs';
 import { createAccountService } from './accounts.mjs';
 import { createChallengeService } from './wallet/challenges.mjs';
 import { OperationError, createOperationStore } from './operations.mjs';
-import { createDemosChainReader } from './sdk/chain-reader.mjs';
+import { SIMULATION_HEADER, createDemosChainReader, isLoopbackRpc } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
 import { createRestartCheck, startRestartReadback } from './sdk/restart-readback.mjs';
@@ -208,8 +208,18 @@ async function assembleApp(options, cleanup) {
   const directory = config.directory ? createDirectoryClient({ ...config.directory, fetchImpl }) : null;
   // With SDK purchases on, the Listing verifier and the purchase service read storage programs, the chain identity,
   // nonces and transfers through the client's public testnet reader, pinned to the SDK record's chain identity.
+  // A remote node's simulation header is ignored so one marked response cannot latch the public reader until restart.
+  const chainFetch = config.chain && !isLoopbackRpc(config.chain.rpcUrl)
+    ? async (input, init) => {
+      const response = await fetchImpl(input, init);
+      if (!response.headers.has(SIMULATION_HEADER)) return response;
+      const headers = new Headers(response.headers);
+      headers.delete(SIMULATION_HEADER);
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    }
+    : fetchImpl;
   const chainReads = config.chain && config.sdkPurchases === 'on'
-    ? createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network: 'testnet', pinnedIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, timeoutMs: config.chain.timeoutMs, fetchImpl })
+    ? createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network: 'testnet', pinnedIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, timeoutMs: config.chain.timeoutMs, fetchImpl: chainFetch })
     : null;
   const chain = config.chain ? createDemosChainReader({ ...config.chain, fetchImpl, chainReads }) : null;
   // One raw synchronous KILL check shared by delivery, both SDK factories, stop guard and wallet relay.
@@ -412,15 +422,17 @@ async function assembleApp(options, cleanup) {
           if (entry.cause === 'recovery_generation_changed') logger.info('purchase_restart_delivery_failed', entry);
           else logger.warn('purchase_restart_delivery_failed', entry);
         });
+      // A resume that comes under a new link reads nothing back here: it goes on to the recovery gate, which decides it. A plain check
+      // reads and saves a payment under a new link too.
+      const { linkCurrent } = createRecoveryRows({ db, now });
       const check = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
+        linkCurrent: (id) => linkCurrent(id, accounts),
         paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
         stopped: (id) => {
           if (!stopGuard.stoppedNow()) return false;
           stopGuard.commitObservation({ operationId: id, route: 'restart-readback', cause: 'stopped' });
           return true;
         } });
-      // A resume under a new link reads nothing back here, so it goes on to the recovery gate, which decides it.
-      const { linkCurrent } = createRecoveryRows({ db, now });
       restartCheck = { ...check, recheck: (operation, options) => (options?.resume && !linkCurrent(operation.id, accounts) ? null : check.recheck(operation, options)) };
       cleanup.closeRestartSource = () => restartCheck.close();
     }
@@ -464,7 +476,7 @@ async function assembleApp(options, cleanup) {
       if (!config.chain) return { status: 'unavailable' };
       try {
         const reader = createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network: network === TP1_APPROVED_IDENTITY_RECORD.network ? 'testnet' : network, pinnedIdentity: chainIdentity,
-          timeoutMs: config.chain.timeoutMs, fetchImpl });
+          timeoutMs: config.chain.timeoutMs, fetchImpl: chainFetch });
         const nonce = await reader.getAddressNonce(wallet);
         return Number.isSafeInteger(nonce) && nonce >= 0 ? { status: 'observed', nonce } : { status: 'unavailable' };
       } catch { return { status: 'unavailable' }; }
@@ -499,7 +511,7 @@ async function assembleApp(options, cleanup) {
   purgeTimer.unref();
 
   // In the background: the server answers while the payments that may be out are read back.
-  if (restartCheck) cleanup.stopRestartReadback = startRestartReadback({ ...restartCheck, logger, now });
+  if (restartCheck) cleanup.stopRestartReadback = startRestartReadback({ ...restartCheck, logger, now, stopped: () => stopGuard.stoppedNow() });
 
   const close = () => closeApp(cleanup);
   const switchOn = sdk ? Object.freeze({ ...sdk, routeInputs, tp1Relay }) : null;

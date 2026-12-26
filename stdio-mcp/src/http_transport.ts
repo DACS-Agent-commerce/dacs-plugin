@@ -69,7 +69,6 @@ function closeQuietly(resource: { close: () => Promise<void> } | undefined): voi
 export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string; port: number; authPath: string; close: () => Promise<void> }> {
   if (deps.surface !== 'keyless') throw new Error('HTTP transport requires the keyless surface');
   const token = randomBytes(32).toString('hex');
-  const authPath = writeAuthFile(deps.config.stateDir, token);
   let boundPort = 0;
   const http = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (!bearerMatches(headerOne(req.headers.authorization), token)) {
@@ -117,7 +116,7 @@ export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string
       }
     }
   });
-  await new Promise<void>((resolve, reject) => {
+  const authPath = await new Promise<string>((resolve, reject) => {
     http.once('error', reject);
     http.listen(port, KEYLESS_BIND, () => {
       const addr = http.address();
@@ -127,7 +126,12 @@ export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string
         return;
       }
       boundPort = addr.port;
-      resolve();
+      // Publish synchronously before the event loop can dispatch a request.
+      try {
+        resolve(writeAuthFile(deps.config.stateDir, token));
+      } catch (cause) {
+        http.close(() => reject(cause));
+      }
     });
   });
   return {

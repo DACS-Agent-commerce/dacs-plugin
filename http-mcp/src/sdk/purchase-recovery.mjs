@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { canonicalize } from '@kynesyslabs/dacs';
+import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
 import { transaction } from '../store/database.mjs';
 import { sha256Hex } from '../util/ids.mjs';
@@ -7,7 +7,7 @@ import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mj
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
 import { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } from './activation-seams.mjs';
 import { purchasePathHeld } from './purchase-hold.mjs';
-import { RESTART_HELD_TEXT, earlierVersionText } from './purchase-refusals.mjs';
+import { PAYMENT_OPEN_STATUSES, restartHeldText, earlierVersionText } from './purchase-refusals.mjs';
 
 /** The durable states of a purchase reservation, including the final write fence. */
 export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered', 'terminal']);
@@ -28,6 +28,15 @@ export const rowMissing = () => new OperationError('recovery_held', earlierVersi
 /** Returns a digest stable across connections. Invalid binding fields fail canonicalization. */
 export function bindingDigestOf({ profile, recordDigest, local: { endpoint, transportAuthority } }) {
   return sha256Hex(canonicalize({ profile, recordDigest, endpoint, transportAuthority }));
+}
+
+const CHAIN_HEX = /^[0-9a-f]{64}$/;
+/** Returns whether saved purchase terms name the given network and chain identity and match their saved digest. */
+export function savedChainMatches(terms, termsHash, { network, chainIdentity } = {}) {
+  if (!terms || typeof terms !== 'object' || Array.isArray(terms)) return false;
+  if (!text(network) || typeof chainIdentity !== 'string' || !CHAIN_HEX.test(chainIdentity)) return false;
+  if (!text(termsHash) || contentHash(terms) !== termsHash) return false;
+  return terms.network === network && terms.domain?.network === network && terms.domain?.chainIdentity === chainIdentity;
 }
 
 /** Returns whether no gated action remains. A paid purchase can still need a countersignature. */
@@ -150,8 +159,8 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
  * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true. After a new link of the same
  * wallet the descriptor's `relinkDecision(args)` may answer for a `cancel` with an object, which the gate returns, and its
  * `mayRecheckRelinked(args)` lets the `protocolRecheck` of a paid purchase pass when the caller marks it `plain`, each also after
- * a restart. Neither reserves anything. A `protocolRecheck` that resumes or attaches comes without the mark and is decided like
- * every other effect.
+ * a restart. `mayRecheckBindingChanged(args)` lets the `protocolRecheck` of a paid purchase whose node was changed pass when it is
+ * marked `plain` or `resume`. None of them reserves anything. Every other `protocolRecheck` is decided like every other effect.
  */
 export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
   return (args, marks) => {
@@ -161,8 +170,16 @@ export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
       const decision = descriptor.relinkDecision?.(args);
       if (decision) return decision;
     }
-    if (args?.effect === 'protocolRecheck' && marks?.plain === true && descriptor.mayRecheckRelinked?.(args) === true) return undefined;
-    if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) throw new OperationError('recovery_held', RESTART_HELD_TEXT, { cause });
+    if (args?.effect === 'protocolRecheck') {
+      if (marks?.plain === true && descriptor.mayRecheckRelinked?.(args) === true) return undefined;
+      if ((marks?.plain === true || marks?.resume === true) && descriptor.mayRecheckBindingChanged?.(args) === true) return undefined;
+    }
+    if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) {
+      const nodeChanged = cause === 'recovery_binding_changed' && descriptor.isNodeChangedReadback?.(args) === true;
+      let proof;
+      try { proof = descriptor.readRestartProof?.(args?.operationId); } catch { proof = undefined; }
+      throw new OperationError('recovery_held', restartHeldText({ ...proof, nodeChanged }), { cause });
+    }
     return descriptor.reserveEffectIds(args);
   };
 }
@@ -185,11 +202,17 @@ function retainedLane(row) {
 }
 const stageOf = stage => typeof stage === 'string' && stage.length <= STAGE_LIMIT ? stage : null;
 
-/** Builds the descriptor's two local readers. They return bounded summaries and propagate database errors. */
-export function createRecoveryReaders({ db, accounts }) {
+/**
+ * Builds the descriptor's local readers. The first two return bounded summaries and propagate database errors. `readRestartProof`
+ * says of a purchase whether a wallet fetched its Agreement request and whether a payment was handed out: true, false or null for
+ * not known. It answers false only when what decides a release of the wallet says so: `releaseRecord` (the delivery's), `signedLane`
+ * and `hasPayGrant`. Without them it never does.
+ */
+export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane, hasPayGrant }) {
   const purchase = db.prepare("SELECT account_id, terms, terms_hash, state, status FROM operations WHERE id = ? AND kind = 'purchase'");
   const delivery = db.prepare(`SELECT delivery_id, state, request_hash, start_record_id, request_bytes, wallet
     FROM agreement_create_deliveries WHERE operation_id = ?`);
+  const paymentRow = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ? LIMIT 1');
   const events = db.prepare('SELECT seq, at, type FROM operation_events WHERE operation_id = ? ORDER BY seq LIMIT ?');
   const stages = db.prepare(`SELECT seq, kind,
     CASE WHEN json_type(body, '$.stage') = 'text' THEN json_extract(body, '$.stage') END AS stage FROM agreement_create_events
@@ -213,11 +236,34 @@ export function createRecoveryReaders({ db, accounts }) {
     return { operationEvents: operationEvents.slice(0, HISTORY_READ_LIMIT), truncated,
       deliveryEvents: deliveryEvents.slice(0, HISTORY_READ_LIMIT).map(event => ({ ...event, stage: stageOf(event.stage) })) };
   }
-  return { readRetainedPurchase, readPurchaseHistory };
+  const orUnknown = read => { try { return read(); } catch { return null; } };
+  function requestFetched(operationId, row) {
+    if (delivery.get(operationId)?.state === 'claimed') return true;
+    const record = releaseRecord({ accountId: row.account_id, operationId }), protocol = JSON.parse(row.state)?.protocol;
+    if (record?.complete !== true || !protocol || typeof protocol !== 'object') return null;
+    // The client sets its mark before it saves the request, so a mark without a saved request says nothing.
+    return record.delivery?.state === 'issued' || (record.delivery === null && !protocol.walletAnchorClaimed) ? false : null;
+  }
+  function paymentHandedOut(operationId, { status }) {
+    if (paymentRow.get(operationId) || PAYMENT_OPEN_STATUSES.includes(status) || status === 'settled_verified') return true;
+    return signedLane({ operationId, kind: 'pay' }) === 'unsigned' && hasPayGrant(db, operationId) === false ? false : null;
+  }
+  function readRestartProof(operationId) {
+    const row = orUnknown(() => validRecoveryId(operationId) && purchase.get(operationId));
+    if (!row) return { requestFetched: null, paymentHandedOut: null };
+    return { requestFetched: orUnknown(() => requestFetched(operationId, row)), paymentHandedOut: orUnknown(() => paymentHandedOut(operationId, row)) };
+  }
+  return { readRetainedPurchase, readPurchaseHistory, readRestartProof };
 }
 
-/** Reads one reservation locally. Throws OperationError on changed context, a stale revision or a failed lane read. */
-export async function recoverPurchaseSession({ operationId, descriptor, journal, db, now = Date.now }) {
+// The code of an error as a log may name it. Its text can quote what was read, so it is never logged.
+const codeOf = error => (typeof error?.code === 'string' && /^[\w-]{1,64}$/.test(error.code) ? error.code : 'unknown');
+
+/**
+ * Reads one reservation locally. Throws OperationError on changed context or a stale revision. A lane that cannot be read is
+ * reported as unreadable in the outcome, and `logger` warns with the code of the error.
+ */
+export async function recoverPurchaseSession({ operationId, descriptor, journal, db, logger, now = Date.now }) {
   if (!validRecoveryId(operationId)) fail('invalid_request');
   const rows = createRecoveryRows({ db, now }), row = rows.get(operationId);
   if (!row) fail('recovery_row_missing');
@@ -228,16 +274,20 @@ export async function recoverPurchaseSession({ operationId, descriptor, journal,
   rows.advance(operationId, 'recovering', row.revision);
   const { operationEvents, deliveryEvents, truncated } = descriptor.readPurchaseHistory(operationId);
   const { status, stage, delivery } = retained;
-  let record;
+  let record, laneUnreadable = false;
   if (delivery?.lane) {
     try { record = await createLaneView({ journal }).get(delivery.lane); }
-    catch (cause) { throw new OperationError('recovery_readback_failed', 'wallet journal read failed', undefined, { cause }); }
+    catch (error) {
+      laneUnreadable = true;
+      logger?.warn('purchase_recovery_lane_unreadable', { operationId, code: codeOf(error) });
+    }
   }
   const state = retained.recoveryTerminal ? 'terminal' : 'recovered';
   rows.advance(operationId, state, row.revision + 1);
-  return { operationId, state, outcome: { status, stage, delivery: delivery?.state ?? null, laneStage: stageOf(record?.stage),
-    finished: Boolean(record?.anchorReceipt && record.observation), operationEvents: operationEvents.length,
-    deliveryEvents: deliveryEvents.length, truncated } };
+  return { operationId, state, outcome: { status, stage, delivery: delivery?.state ?? null,
+    laneStage: laneUnreadable ? 'unreadable' : stageOf(record?.stage),
+    finished: laneUnreadable ? null : Boolean(record?.anchorReceipt && record.observation),
+    operationEvents: operationEvents.length, deliveryEvents: deliveryEvents.length, truncated } };
 }
 
 /** Holds all unfinished purchases before the first readback. Returns counts and rejects on database failure. */
@@ -250,7 +300,7 @@ export async function recoverAtStartup({ descriptor, journal, db, held, logger, 
   const counts = { recovered: 0, refused: 0, missingRow: 0 };
   for (const { id: operationId } of pending) {
     try {
-      const result = await recoverPurchaseSession({ operationId, descriptor, journal, db, now });
+      const result = await recoverPurchaseSession({ operationId, descriptor, journal, db, logger, now });
       held.set(operationId, 'recovery_readback_only');
       logger.info('purchase_recovery_readback', result);
       counts.recovered++;

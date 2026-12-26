@@ -137,7 +137,7 @@ test('one restart check over a saved copy asks the status through readNode once'
       },
     },
     db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: holds, deliver: async () => {}, now: Date.now,
+    held: holds, deliver: async () => {}, now: Date.now, paused: () => false, stopped: () => false,
   });
   const outcome = await check(due()[0], new AbortController().signal);
   await close();
@@ -177,7 +177,7 @@ test('an abort during a restart check reaches the node status read and settles n
       },
     },
     db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: holds, deliver: async () => {}, now: Date.now,
+    held: holds, deliver: async () => {}, now: Date.now, paused: () => false, stopped: () => false,
   });
   const pending = check(due()[0], controller.signal);
   let waitTimer;
@@ -318,7 +318,7 @@ test('a restart with a saved copy stays held when the node answers wrong, late, 
     };
     const { check, due, close } = createRestartCheck({
       parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
-      journal: services.clientJournal, held: holds, deliver: async () => {}, now: Date.now,
+      journal: services.clientJournal, held: holds, deliver: async () => {}, now: Date.now, paused: () => false, stopped: () => false,
     });
     const outcome = await check(due()[0], control.signal).catch((error) => error?.message ?? 'aborted');
     await close();
@@ -355,7 +355,7 @@ test('the restart read keeps the journal copy first when it matches, without an 
       },
     },
     db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: holds, deliver: async () => {}, now: Date.now,
+    held: holds, deliver: async () => {}, now: Date.now, paused: () => false, stopped: () => false,
   });
   assert.equal(await check(due()[0], new AbortController().signal), 'verified');
   await close();
@@ -428,7 +428,7 @@ test('restart readback does not use the saved copy of another purchase of the sa
       },
     },
     db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: holds, deliver: async () => { p.deliveries.push(p.operationId); }, now: Date.now,
+    held: holds, deliver: async () => { p.deliveries.push(p.operationId); }, now: Date.now, paused: () => false, stopped: () => false,
   });
   const outcome = await check(due()[0], new AbortController().signal);
   await close();
@@ -580,7 +580,7 @@ test('restart readback keeps allowUnretained false on observeTransfer while obse
       },
     },
     db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
-    held: holds, deliver: async () => {}, now: Date.now,
+    held: holds, deliver: async () => {}, now: Date.now, paused: () => false, stopped: () => false,
   });
   await check(due()[0], new AbortController().signal);
   await close();

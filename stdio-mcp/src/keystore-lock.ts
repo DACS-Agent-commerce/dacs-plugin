@@ -51,14 +51,16 @@ function take(keystorePath: string): { path: string; content: string } {
     }
     throw cause;
   }
-  const { ino } = fstatSync(fd);
   try {
+    let ino: number | undefined;
     try {
+      // Save the token first so the closed-file check can identify the lock even if fstat fails.
       writeFileSync(fd, content);
+      ino = fstatSync(fd).ino;
       fsyncSync(fd);
     } catch (cause) {
       // Its content may be incomplete, so this call knows its file by the inode. No other file can have that while this one is open.
-      removeIf(path, () => lstatSync(path).ino === ino);
+      removeIf(path, () => lstatSync(path).ino === (ino ?? fstatSync(fd).ino));
       throw cause;
     } finally {
       closeSync(fd);
