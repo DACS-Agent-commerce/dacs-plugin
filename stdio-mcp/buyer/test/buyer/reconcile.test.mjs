@@ -321,7 +321,7 @@ test('an order record whose intent was never claimed gets its amount back exactl
       assert.deepEqual([w.bytes(), w.record(id, 'anchor').settlements.map(row => row.id), w.intents(id).map(row => row.state)], [after, [settlementId], ['done']], `${drop}, after a restart: ${again}`);
     }
   }
-  // Only the dropped intent may follow the cancel. The client writes this other event when it could not release the plan.
+  // A dropped intent may follow cancellation. An empty release refusal leaves the anchor reserved.
   const {w, id} = await endedStart(t, {intent: 'unclaimed'}), before = w.bytes();
   w.ops().record(id, 'protocol_wallet_anchor_release_refused', {});
   await w.run();
