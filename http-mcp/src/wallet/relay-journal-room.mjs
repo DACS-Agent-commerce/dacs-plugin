@@ -13,7 +13,7 @@ export const JOURNAL_FULL_RELAY_CAUSE = 'signed_relay_journal_full';
 export const JOURNAL_FULL_MESSAGE = "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. Nothing was signed or paid in this step.";
 export const JOURNAL_WARN_PERCENT = 80;
 
-// From effect-boundary.mjs + devnet-native-transport.mjs: each pass writes
+// The wallet's confirm and dispatch passes together write six history rows.
 // p1/signed, p1/confirm-started, p1/confirm-acknowledged, p2/signed,
 // p2/dispatch-started, p2/dispatch-acknowledged (6 eb/ rows; 3 remain after confirm).
 export const ROWS_PER_TX = 6;

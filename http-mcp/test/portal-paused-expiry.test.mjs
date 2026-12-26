@@ -103,7 +103,7 @@ async function expiredPage(t, overrides) {
     location: { pathname: '/portal/purchase/TEST', hash: '#t=TEST' }, history: { replaceState() {} } };
   for (const [key, value] of Object.entries(globals)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
-    t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });
+    t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else assert.ok(Reflect.deleteProperty(globalThis, key)); });
     Object.assign(globalThis, { [key]: value });
   }
   await import(`../public/portal/portal.js?${encodeURIComponent(t.name)}`);

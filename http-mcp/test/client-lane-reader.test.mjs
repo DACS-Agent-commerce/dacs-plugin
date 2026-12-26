@@ -39,5 +39,7 @@ test('the server builds one lane reader', () => {
   assert.deepEqual(built, ['app.mjs', 'app.mjs', join('sdk', 'switch-on.mjs'), join('sdk', 'switch-on.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
   const grantReaders = files.filter((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8').includes('signed_relay_grants'))
     .map((entry) => relative(SRC, join(entry.parentPath, entry.name))).sort();
-  assert.deepEqual(grantReaders, [join('portal', 'agreement-create-delivery.mjs'), join('store', 'database.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
+  // Journal capacity uses grant existence, confirmed_hash and capability_hash for broadcast lookup.
+  // Only the lane reader checks lane_stage to decide whether a transaction is signed.
+  assert.deepEqual(grantReaders, [join('portal', 'agreement-create-delivery.mjs'), join('store', 'database.mjs'), join('wallet', 'relay-journal-room.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
 });

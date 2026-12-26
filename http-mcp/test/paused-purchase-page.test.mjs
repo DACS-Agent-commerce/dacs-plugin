@@ -19,7 +19,7 @@ async function openPage(t, initial, answer) {
   };
   for (const [key, value] of Object.entries(globals)) {
     const before = Object.getOwnPropertyDescriptor(globalThis, key);
-    t.after(() => { if (before) Object.defineProperty(globalThis, key, before); else delete globalThis[key]; });
+    t.after(() => { if (before) Object.defineProperty(globalThis, key, before); else assert.ok(Reflect.deleteProperty(globalThis, key)); });
     Object.defineProperty(globalThis, key, { configurable: true, value });
   }
   await import(`../public/portal/portal.js?case=${encodeURIComponent(t.name)}`);

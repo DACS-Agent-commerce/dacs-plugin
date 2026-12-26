@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { loadConfig } from '../../scripts/public-gate/gate.mjs';
 import { GateInputError } from '../../scripts/public-gate/objects.mjs';
@@ -48,6 +48,23 @@ function scanned(scan, files, config = CONFIG, oid = PLANTED_BLOB) {
   return scan({ entries: toEntries(files, oid), config, limits: LIMITS }).map((finding) => `${finding.rule} ${finding.kind} ${finding.entry.path} ${finding.line ?? '-'}`);
 }
 
+const dotLines = (n) => [`see https://a${'.'.repeat(n)}x/y`, `see https://a${'。'.repeat(n)}x/y`, `see //a${'.'.repeat(n)}x/y`, `see https://a${'%2e'.repeat(n)}%/y`];
+const spaceLines = (n) => [`x = url(${' '.repeat(n)}//${OTHER})`, `const a = "${' '.repeat(n)}//${OTHER}";`, `${' '.repeat(n)}//${OTHER}`];
+
+function runLongScan(shape) {
+  return spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'long-lines', shape], { encoding: 'utf8', timeout: 10_000 });
+}
+
+if (process.argv[2] === 'long-lines') {
+  const dots = process.argv[3] === 'dots', n = 400_000;
+  const entries = dots
+    ? toEntries({ 'docs/dots.md': dotLines(n).join('\n') + '\n' }, PLANTED_BLOB)
+    : [...toEntries({ 'src/spaces.mjs': spaceLines(n).join('\n') + '\n' }, PLANTED_BLOB),
+      { position: 2, path: 'web/spaces.css', oid: 'c'.repeat(40), bytes: Buffer.from('.x { background: url(' + ' '.repeat(n) + '//' + OTHER + '); }\n') }];
+  const config = { ...CONFIG, ipDispositions: [] };
+  const found = (scan) => scan({ entries, config, limits: LIMITS }).map((finding) => (dots ? finding.rule : finding.entry.path) + ' ' + finding.line).join(',');
+  process.stdout.write(found(scanHosts) + ';' + found(scanIps));
+} else {
 test('hosts: a host with no exact allow-list entry in a URL or host:port fails with rule, file and line in code, Markdown, JSON, YAML and a path name', () => {
   const files = {
     'src/client.mjs': `const first = 1;\nconst url = 'https://${OTHER}/rpc';\nconst hostPort = '${OTHER}:8545';\n`,
@@ -258,17 +275,10 @@ test('hosts and IPs: a URL host with a very long run of dots inside it is read i
   // Trimming the dots that end a host once retried the trim from every dot of a run: 40,000 dots took about 1.5 s in R-HOST and 0.5 s
   // in R-IP, and the time grew with the square of the run. Ten times as many dots would take minutes; the child is killed long before.
   const config = { ...CONFIG, ipDispositions: [] };
-  const lines = (n) => [`see https://a${'.'.repeat(n)}x/y`, `see https://a${'。'.repeat(n)}x/y`, `see //a${'.'.repeat(n)}x/y`, `see https://a${'%2e'.repeat(n)}%/y`];
-  const short = { 'docs/dots.md': lines(2).join('\n') + '\n' };
+  const short = { 'docs/dots.md': dotLines(2).join('\n') + '\n' };
   assert.deepEqual(scanned(scanHosts, short, config), [1, 2, 3].map((line) => `R-HOST content docs/dots.md ${line}`));
   assert.deepEqual(scanned(scanIps, short, config), []);
-  const script = `import { scanHosts, scanIps } from ${JSON.stringify(pathToFileURL(path.join(REPO_ROOT, 'scripts/public-gate/rules-address.mjs')).href)};
-    const lines = ${lines.toString()};
-    const entries = [{ position: 1, path: 'docs/dots.md', oid: 'b'.repeat(40), bytes: Buffer.from(lines(400_000).join('\\n') + '\\n') }];
-    const config = ${JSON.stringify(config)};
-    const found = (scan) => scan({ entries, config, limits: { maxReportEntries: 1000 } }).map((finding) => finding.rule + ' ' + finding.line).join(',');
-    process.stdout.write(found(scanHosts) + ';' + found(scanIps));`;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 10_000 });
+  const result = runLongScan('dots');
   assert.equal(result.signal, null, 'both scans finished before their deadline');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'R-HOST 1,R-HOST 2,R-HOST 3;');
@@ -279,19 +289,10 @@ test('hosts and IPs: a code line with a very long run of spaces before a `//` is
   // walking back over the whole run of spaces: 40,000 spaces before `//a` took about 1.5 s in R-HOST, and the time grew with the square of
   // the run. A `//` is now required at the position before the lookbehind is tried, so a run of spaces is passed over once.
   const config = { ...CONFIG, ipDispositions: [] };
-  const lines = (n) => [`x = url(${' '.repeat(n)}//${OTHER})`, `const a = "${' '.repeat(n)}//${OTHER}";`, `${' '.repeat(n)}//${OTHER}`];
-  const short = { 'src/spaces.mjs': lines(2).join('\n') + '\n', 'web/spaces.css': `.x { background: url(${' '.repeat(2)}//${OTHER}); }\n` };
+  const short = { 'src/spaces.mjs': spaceLines(2).join('\n') + '\n', 'web/spaces.css': `.x { background: url(${' '.repeat(2)}//${OTHER}); }\n` };
   assert.deepEqual(scanned(scanHosts, short, config), ['R-HOST content src/spaces.mjs 1', 'R-HOST content web/spaces.css 1']);
   assert.deepEqual(scanned(scanIps, short, config), []);
-  const script = `import { scanHosts, scanIps } from ${JSON.stringify(pathToFileURL(path.join(REPO_ROOT, 'scripts/public-gate/rules-address.mjs')).href)};
-    const OTHER = ${JSON.stringify(OTHER)};
-    const lines = ${lines.toString()};
-    const entries = [{ position: 1, path: 'src/spaces.mjs', oid: 'b'.repeat(40), bytes: Buffer.from(lines(400_000).join('\\n') + '\\n') },
-      { position: 2, path: 'web/spaces.css', oid: 'c'.repeat(40), bytes: Buffer.from('.x { background: url(' + ' '.repeat(400_000) + '//' + OTHER + '); }\\n') }];
-    const config = ${JSON.stringify(config)};
-    const found = (scan) => scan({ entries, config, limits: { maxReportEntries: 1000 } }).map((finding) => finding.entry.path + ' ' + finding.line).join(',');
-    process.stdout.write(found(scanHosts) + ';' + found(scanIps));`;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 10_000 });
+  const result = runLongScan('spaces');
   assert.equal(result.signal, null, 'both scans finished before their deadline');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'src/spaces.mjs 1,web/spaces.css 1;');
@@ -821,3 +822,4 @@ test('the shipped configuration passes this repository\'s own files under both r
   assert.deepEqual(found, []);
   assert.equal(result.status, 0, result.stderr);
 });
+}
