@@ -9,6 +9,7 @@ import { readFileSync, lstatSync, realpathSync, readlinkSync, readdirSync, mkdte
 import { dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { purchaseTimeline, readLogTail } from './purchase-timeline.mjs';
+import { OPERATOR_LINES_MAX, OPERATOR_UNITS_MAX, operatorEntries, operatorLine as line, operatorLinesText, operatorListText } from './output-text.mjs';
 
 const minute=60_000,sha=(value)=>createHash('sha256').update(value).digest('hex');
 const HASH=/^[0-9a-f]{64}$/,ID=/^pur_[A-Za-z0-9_-]{16}$/;
@@ -663,23 +664,31 @@ export function opsHealth({databasePath,operatorState=null,logPath=null,logTail,
   const logOlderOmitted=tail?Boolean(tail.olderOmitted??(tail.truncated&&!tail.tooLongLines&&!tail.damagedPurchaseLines)):false;
   return {format:'dacs-ops-health/v2',legacyPublications,at:new Date(now).toISOString(),healthy:stuck.length===0&&unconfirmed.length===0&&authority.unavailable.length===0&&authority.mismatch.length===0&&!legacyPublications.some(row=>OPEN_PUBLICATIONS.has(row.status)),...(logOlderOmitted?{logTruncated:true}:{}),...(tail?.tooLongLines>0?{logLinesTooLong:tail.tooLongLines}:{}),...(tail?.damagedPurchaseLines>0?{logDamagedPurchaseLines:tail.damagedPurchaseLines}:{}),purchases,stuck,seller:{journals,unconfirmed},signatureAuthorityUnavailable:authority.unavailable,signatureFormMismatch:authority.mismatch,thresholdsMs:configured};
 }
-export function formatOpsHealth(report) {
-  const lines=[`${report.healthy?'HEALTHY':'STUCK'} ${report.at}`];
-  if(report.logTruncated)lines.push('server log: older purchase lines were not read');
-  if(report.logLinesTooLong>0)lines.push(report.logLinesTooLong===1?'server log: 1 line was too long and was left out':`server log: ${report.logLinesTooLong} lines were too long and were left out`);
-  if(report.logDamagedPurchaseLines>0)lines.push(report.logDamagedPurchaseLines===1?'server log: 1 damaged or incomplete purchase line was left out':`server log: ${report.logDamagedPurchaseLines} damaged or incomplete purchase lines were left out`);
-  for(const purchase of report.purchases){
-    lines.push(`purchase ${purchase.purchaseId} stage=${purchase.stage} ageMs=${purchase.ageMs} outcome=${purchase.outcome}${purchase.causeCode?` cause=${purchase.causeCode}`:''}${purchase.lastAttemptDispatched===false?' last-attempt=not-sent':''}${purchase.createRetirement==='none'?'':` create-retirement=${purchase.createRetirement}`}`);
-    for(const event of purchase.timeline)lines.push(`  ${event.at} gapMs=${event.gapMs} ${event.lane}:${event.stage} source=${event.source}`);
-  }
-  if(!report.purchases.length)lines.push('recent purchases: none');
-  for(const row of report.stuck)lines.push(`stuck ${row.purchaseId} stage=${row.stage} ageMs=${row.ageMs} thresholdMs=${row.thresholdMs} outcome=${row.outcome}${row.unresolvedWrites.length?` writes=${row.unresolvedWrites.join(',')}`:''} next=${row.nextExpected}`);
-  for(const row of report.legacyPublications)lines.push(`legacy publication ${row.operationId} status=${row.status} next=${row.nextExpected}`);
+function* recentLines({purchases}) {
+  yield* operatorEntries(purchases,function*(row){
+    yield line`purchase ${row.purchaseId} stage=${row.stage} ageMs=${row.ageMs} outcome=${row.outcome}`+(row.causeCode?line` cause=${row.causeCode}`:'')+(row.lastAttemptDispatched===false?' last-attempt=not-sent':'')+(row.createRetirement==='none'?'':line` create-retirement=${row.createRetirement}`);
+    yield* operatorEntries(row.timeline,function*(event){yield line`  ${event.at} gapMs=${event.gapMs} ${event.lane}:${event.stage} source=${event.source}`;});
+  });
+  if(!purchases.length)yield 'recent purchases: none';
+}
+function* attentionLines(report) {
+  yield* operatorEntries(report.stuck,function*(row){yield line`stuck ${row.purchaseId} stage=${row.stage} ageMs=${row.ageMs} thresholdMs=${row.thresholdMs} outcome=${row.outcome}`+(row.unresolvedWrites.length?` writes=${operatorListText(row.unresolvedWrites,{separator:','})}`:'')+line` next=${row.nextExpected}`;});
+  yield* operatorEntries(report.legacyPublications,function*(row){yield line`legacy publication ${row.operationId} status=${row.status} next=${row.nextExpected}`;});
   const {unconfirmed,journals}=report.seller;
-  lines.push(journals===null?'seller journals: not selected':`seller journals: ${journals.join(', ')||'absent'}`);
-  for(const row of unconfirmed)lines.push(`seller readback source=${row.source} record=${row.recordId} hash=${row.hash??'unknown'} stage=${row.stage} next=${row.nextExpected}`);
-  if(journals?.length&&!unconfirmed.length)lines.push('seller unconfirmed writes: none');
-  for(const row of report.signatureAuthorityUnavailable)lines.push(`signature authority unavailable source=${row.source} record=${row.recordId} next=read the configured node's network information; the record is neither accepted nor called corrupt`);
-  for(const row of report.signatureFormMismatch)lines.push(`signature form mismatch hash=${row.hash} purchases=${row.purchaseIds.join(',')} next=nothing is resent; the record stays at rest and is reported`);
-  return `${lines.join('\n')}\n`;
+  yield journals===null?'seller journals: not selected':`seller journals: ${operatorListText(journals)||'absent'}`;
+  yield* operatorEntries(unconfirmed,function*(row){yield line`seller readback source=${row.source} record=${row.recordId} hash=${row.hash??'unknown'} stage=${row.stage} next=${row.nextExpected}`;});
+  if(journals?.length&&!unconfirmed.length)yield 'seller unconfirmed writes: none';
+  yield* operatorEntries(report.signatureAuthorityUnavailable,function*(row){yield line`signature authority unavailable source=${row.source} record=${row.recordId} next=read the configured node's network information; the record is neither accepted nor called corrupt`;});
+  yield* operatorEntries(report.signatureFormMismatch,function*(row){yield line`signature form mismatch hash=${row.hash}`+` purchases=${operatorListText(row.purchaseIds,{separator:','})} next=nothing is resent; the record stays at rest and is reported`;});
+}
+// The whole text has one line and size limit. What needs attention takes its share first, so many recent purchases
+// cannot push it out. It is still printed after them.
+export function formatOpsHealth(report) {
+  let head=line`${report.healthy?'HEALTHY':'STUCK'} ${report.at}`+'\n';
+  if(report.logTruncated)head+=('server log: older purchase lines were not read')+'\n';
+  if(report.logLinesTooLong>0)head+=(report.logLinesTooLong===1?'server log: 1 line was too long and was left out':`server log: ${report.logLinesTooLong} lines were too long and were left out`)+'\n';
+  if(report.logDamagedPurchaseLines>0)head+=(report.logDamagedPurchaseLines===1?'server log: 1 damaged or incomplete purchase line was left out':`server log: ${report.logDamagedPurchaseLines} damaged or incomplete purchase lines were left out`)+'\n';
+  const attention=operatorLinesText(attentionLines(report),{maxUnits:OPERATOR_UNITS_MAX-head.length});
+  const recent=operatorLinesText(recentLines(report),{maxLines:Math.max(0,OPERATOR_LINES_MAX-(head+attention).split('\n').length+1),maxUnits:Math.max(0,OPERATOR_UNITS_MAX-head.length-attention.length)});
+  return head+recent+attention;
 }

@@ -107,7 +107,8 @@ const OVERTAKEN = /\b(?:again|continue|nothing|prepare)\b/i;
 const KEPT_SENT = { earlier: 'Earlier in this start your wallet sent a signature it already had, and it does not sign or send it again in this start', again: 'Your wallet sent the signature it already had, and it does not sign or send it again in this start', last: 'Your wallet sent the signature it already had once more, and no further start in this browser signs or sends it' };
 function refusedAfterSignature(status, json, sellerTextLine, keptSent) {
   const reason = sellerTextLine(json.message).split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part)).join(' ').replace(/[\s.;]+$/, '');
-  return Object.assign(new Error(`The server refused this step (${json.error})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. End this purchase and prepare a new one.`),
+  const shown = json.error === 'seller_refused' && /^[a-z0-9_]{1,64}$/.test(json.cause ?? '') ? json.cause : json.error;
+  return Object.assign(new Error(`The server refused this step (${shown})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. End this purchase and prepare a new one.`),
     { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
 }
 

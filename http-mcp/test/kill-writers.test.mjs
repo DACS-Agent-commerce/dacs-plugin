@@ -966,6 +966,76 @@ test('a request of the buyer whose client call meets the stop saves the pause on
   }
 });
 
+// Codes this server has a meaning of its own for, a name every object has, a code that is no plain one, and none.
+const OWN_CODES = ['writes_stopped', 'plan_in_progress', 'agreement_context_held', 'session_gone_reapprove', 'writes_suspended'];
+const SELLER_CODES = [...OWN_CODES, 'constructor', 'An odd code!', undefined];
+const SELLER_TEXT = 'TEST seller text';
+const sellerAnswer = (code, details) => ({ error: 'seller_refused', message: details ? 'the seller did not accept this request' : 'the seller refused this request', ...(/^[a-z0-9_]+$/.test(code ?? '!') ? { cause: code } : {}), ...(details ? { details } : {}) });
+
+test("a seller's refusal on a step-by-step route is answered as the seller's with its code as the cause and saves no pause, and this server's own error with the same code answers and pauses as before", async (t) => {
+  let thrown = null;
+  const refuse = async (args) => { throw thrown(args); };
+  const calls = [...CLIENT_CALLS, ['protocol/recheck', 'protocolRecheck', { resume: true }], ['protocol/recheck', 'protocolRecheck', {}], ['report', 'reportWalletResult', { txHash: HASH_A }], ['auto/recheck', 'verifyDeal', {}]];
+  const world = makeMountedPortal(t, { portalAutoAdvance: 'on', purchasesOverride: Object.fromEntries(calls.map(([, method]) => [method, refuse])),
+    routerOptions: { operations: { getByHandoff: (...args) => world.ops.getByHandoff(...args) } } });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  let seeded = 0;
+  const pauses = (id) => world.db.prepare('SELECT cause FROM stop_suspensions WHERE operation_id = ?').all(id).map(({ cause }) => cause);
+  const ask = async (route, body, error, prepare = () => {}) => {
+    const p = world.seed(`seller-code-${seeded++}`, route === 'report' ? { status: 'payment_handoff' } : {});
+    prepare(p);
+    thrown = () => error(p);
+    const { status, body: answer } = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body }, { origin: PUBLIC_ORIGIN });
+    return { status, answer, pauses: pauses(p.id) };
+  };
+  const end = ({ id }, code, more = {}) => world.db.prepare("UPDATE operations SET status = 'agreement_rejected', state = ? WHERE id = ?")
+    .run(JSON.stringify({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code, status: 429, ...more } } }), id);
+
+  for (const [route, , body] of calls) {
+    for (const code of SELLER_CODES) {
+      const label = `${route} ${JSON.stringify(body)} ${code}`;
+      assert.deepEqual(await ask(route, body, () => new OperationError(code, SELLER_TEXT, { status: 403 })), { status: 409, answer: sellerAnswer(code, { status: 403 }), pauses: [] }, `${label}: a session answer`);
+      assert.deepEqual(await ask(route, body, () => new SellerRefusedError(code, SELLER_TEXT, 403)), { status: 409, answer: sellerAnswer(code), pauses: [] }, `${label}: a signed answer`);
+      // A refusal that ended the seller session is saved first and then thrown with its code only.
+      if (code && /^(?:agreement|protocol)\//.test(route)) {
+        assert.deepEqual(await ask(route, body, (p) => { end(p, code); return new OperationError(code, `${code}: ${SELLER_TEXT}`); }), { status: 409, answer: sellerAnswer(code), pauses: [] }, `${label}: a saved end`);
+      }
+    }
+    for (const code of OWN_CODES) {
+      const label = `${route} ${JSON.stringify(body)} ${code}`, running = code === 'plan_in_progress', stopped = code === 'writes_stopped';
+      const own = await ask(route, body, () => Object.assign(new OperationError(code, 'TEST'), running ? { httpStatus: 202 } : {}));
+      // Under a stop the report route keeps the wallet's report and answers the saved purchase.
+      if (stopped && route === 'report') assert.deepEqual([own.status, own.answer.verification, own.pauses], [200, null, [code]], label);
+      else assert.deepEqual(own, { status: running ? 202 : 409, answer: { error: code, message: route === 'agreement/plan' && code === 'agreement_context_held'
+        ? 'The Agreement context is not ready or could not be used; no Agreement was planned or signed.' : 'TEST' }, pauses: stopped ? [code] : [] }, label);
+    }
+  }
+
+  // The client's own end of a session, another error on an ended purchase, and a stop that comes up on one, stay this server's.
+  const plan = (error, prepare) => ask('agreement/plan', { signature: 'sig' }, error, prepare);
+  const expired = 'context_challenge_expired';
+  assert.deepEqual(await plan((p) => { end(p, expired, { local: true }); return new OperationError(expired, 'TEST'); }), { status: 409, answer: { error: expired, message: 'TEST' }, pauses: [] });
+  assert.deepEqual(await plan(() => new OperationError('invalid_state', 'TEST'), (p) => end(p, 'writes_stopped')), { status: 409, answer: { error: 'invalid_state', message: 'TEST' }, pauses: [] });
+  const kill = join(world.dataDir, 'KILL');
+  assert.deepEqual(await plan(() => { writeFileSync(kill, ''); return new OperationError('writes_stopped', 'TEST'); }, (p) => end(p, 'writes_stopped')), { status: 409, answer: { error: 'writes_stopped', message: 'TEST' }, pauses: ['writes_stopped'] });
+  rmSync(kill);
+});
+
+test("a wallet report that the seller refuses is not taken for a report this server cannot record or for a purchase it holds, and this server's own refusals of a report are as before", async (t) => {
+  let thrown = null;
+  const world = makeMountedPortal(t, { purchasesOverride: { async reportWalletResult() { throw thrown; } }, routerOptions: { restartCheck: { isHeld: () => true } } });
+  const server = await listenApp(world.app), p = world.seed('seller-report', { status: 'payment_handoff' });
+  t.after(() => server.close());
+  const report = async (error) => { thrown = error; const { status, body } = await postRaw(server.origin, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: HASH_A }); return [status, body]; };
+  for (const code of ['sdk_purchases_off', 'profile_not_admitted', 'tp1_test', 'purchase_path_held', 'recovery_held']) {
+    assert.deepEqual(await report(new OperationError(code, SELLER_TEXT, { status: 403 })), [409, sellerAnswer(code, { status: 403 })], code);
+    const [status, own] = await report(new OperationError(code, 'TEST', code === 'recovery_held' ? { cause: 'recovery_readback_only' } : undefined));
+    if (/_held$/.test(code)) assert.deepEqual([status, own.verification, own.id], [200, null, p.id], code);
+    else assert.deepEqual([status, own.error, own.details], [503, 'not_configured', { reason: code }], code);
+  }
+});
+
 test('a guarded route under the stop file reads a body of up to 65,536 bytes for its token and saves no pause for a larger one', async (t) => {
   const world = makeMountedPortal(t), server = await listenApp(world.app), p = world.seed('body-size');
   t.after(() => server.close());

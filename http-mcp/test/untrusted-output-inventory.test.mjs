@@ -1,84 +1,285 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import express from 'express';
 import { transaction } from '../src/store/database.mjs';
-import { contentHash } from '@kynesyslabs/dacs';
+import { canonicalize, contentHash } from '@kynesyslabs/dacs';
+import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import * as seller from '../src/mcp/seller-content.mjs';
 import * as saved from '../src/portal/saved-state-view.mjs';
-import { PURCHASED_REPORT_SCRIPT } from '../public/portal/purchased-report.mjs';
+import { renderPurchasedReport, reportFromResult } from '../public/portal/purchased-report.mjs';
+import { freshFetch } from './helpers/hostile-text.mjs';
+import { memoryAnchorJournal } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { fakeDocument } from './helpers/portal-auto-dom.mjs';
 import { modelReport, UNSAFE } from './helpers/model-report.mjs';
 
 // The inventory lists what every route can answer, so it looks behind the purchase hold, which this fixture lifts first; purchase-hold.test.mjs covers the hold itself.
-await import('./helpers/staged-start-world.mjs');
-const { SURFACES, HOSTILE, PENDING_P46B, classify, discoverSurfaces, mirrorSource, worlds, purchaseTools, purchasePath } = await import('./helpers/output-surfaces.mjs');
+const { NONCE, refusal, refused, stagedWorld } = await import('./helpers/staged-start-world.mjs');
+const { SURFACES, HOSTILE, classify, discoverSurfaces, scanInventory, unmatchedRoutes, walkRoutes, worlds, purchaseTools, purchasePath } = await import('./helpers/output-surfaces.mjs');
+const { deliveryWorld, serveDelivery, signedHistory, SIGNED_HASH } = await import('./helpers/create-delivery-world.mjs');
+const { spentProof } = await import('./helpers/spent-proof.mjs');
+const { mountEvidence, retireSpy, seedNeverSigned } = await import('./helpers/create-evidence-world.mjs');
 
-const inventory = 'the inventory lists every retained surface that can carry outside text and fails when a surface is added without a row';
-const server = 'src/mcp/server.mjs', routes = 'src/portal/routes.mjs';
+const server = 'src/mcp/server.mjs', routes = 'src/portal/routes.mjs', create = 'src/portal/agreement-create-routes.mjs';
+const child = Boolean(process.env.OUTPUT_INVENTORY_CHILD);
 
-async function checkMirror(edits, diagnostic) {
-  const mirror = await mirrorSource({ edits });
-  try {
-    const { code, output } = await mirror.runInventory();
-    if (!diagnostic) {
-      assert.equal(code, 0, output);
-      assert.ok(output.includes('ok 1 - ' + inventory), output);
-      return;
-    }
-    assert.equal(code, 1, output);
-    assert.ok(output.split('\n').some(line => line.includes('error:') && line.includes(diagnostic)), output);
-  } finally { await mirror.dispose(); }
+let ran;
+/** Runs every composition once for all the tests below: the routes it mounted, the tools it registered and the answers it gave. */
+function run() {
+  ran ??= (async () => {
+    const observed = new Set(), reached = new Set(), tools = new Set();
+    const mounted = await worlds(async world => {
+      const found = discoverSurfaces(world);
+      await world.drive();
+      if (!child && world.name === 'default') await world.shapes();
+      for (const shape of world.reached) reached.add(shape);
+      for (const name of Object.keys(world.tools ?? {})) tools.add(name);
+      for (const { id, field } of found) {
+        assert.ok(SURFACES.some(row => row.id === id && (!field || row.fields.includes(field) || row.fixed.includes(field))), id + (field ? '#' + field : ''));
+        observed.add(id);
+      }
+    });
+    return { observed, reached, tools, mounted };
+  })();
+  return ran;
 }
+/** What the inventory says first about the source with one edit in it. */
+const edited = (file, find, replace) => scanInventory({ edits: [{ file, find, replace }] }).problems[0];
+
+const { checkMirror } = await import('./helpers/output-mirror.mjs');
 
 test('the inventory lists every retained surface that can carry outside text and fails when a surface is added without a row', async () => {
-  const pending = new Set(PENDING_P46B);
-  const observed = new Set(), reached = new Set();
-  await worlds(async world => {
-    const found = discoverSurfaces(world);
-    await world.drive();
-    if (!process.env.OUTPUT_INVENTORY_CHILD && world.name === 'default') await world.shapes();
-    for (const shape of world.reached) reached.add(shape);
-    for (const { id, field } of found) {
-      const entry = PENDING_P46B.find(row => row.id === id && row.field === field);
-      if (entry) pending.delete(entry);
-      else assert.ok(SURFACES.some(row => row.id === id && (!field || row.fields.includes(field) || row.fixed.includes(field))), id + (field ? '#' + field : ''));
-      observed.add(id);
-    }
-  });
-  for (const entry of pending) assert.equal(entry.composition, 'switch-on', 'stale: ' + entry.id);
+  const { observed } = await run();
   for (const row of SURFACES) if (row.status === 'live') assert.ok(observed.has(row.id), row.id);
-  if (process.env.OUTPUT_INVENTORY_CHILD) return;
-  for (const { id, branches, unreachable } of SURFACES) if (branches) assert.deepEqual(branches.filter(label => !reached.has(id + '#' + label)), unreachable, 'fixtures: ' + id);
+  if (child) return;
   for (const find of ['missing literal', 'const ']) {
-    await assert.rejects(mirrorSource({ edits: [{ file: server, find, replace: '' }] }), { message: 'mirror_edit_not_unique' });
+    await assert.rejects(checkMirror([{ file: server, find, replace: '' }]), { message: 'mirror_edit_not_unique' });
   }
-  await checkMirror([]);
-  for (const [file, find, replace, diagnostic] of [
+  const mutants = [
+    ['public/portal-intent/create-stage.mjs', "kind: 'recovery', answer, code,", "kind: 'recovery', echo: 'extra', answer, code,", 'unclassified: page:recovery-answer#echo'],
     [server, 'error: code, message: rendered', 'error: code, message: rendered, hint: message', 'mcp:failure#hint'],
     [server, '...(cause ? { cause } : {}),', '', 'mcp:failure#cause'],
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
     [routes, '{poll:{pending:polled.pending,afterMs:1000},', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000},', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
-    [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'branch:POST ' + purchasePath + '/view#202-echo'],
-    ['src/portal/start-intent.mjs', '{ delegation: draftOf(p) });', '{ echo: p, delegation: draftOf(p) });', 'portal:POST ' + purchasePath + '/intent/begin#answer.echo'],
-    ['src/portal/stop-state.mjs', 'return router;', "router.route('/portal/api/extra').get((_req, res) => res.json({})).post((_req, res) => res.json({})); return router;", 'route:GET /portal/api/extra'],
-    ['src/ops/purchase-timeline.mjs', 'export const MAX_TIMELINE_LOG_BYTES', 'export function extraOpsExport() { return ""; }\nexport const MAX_TIMELINE_LOG_BYTES', 'ops-export:src/ops/purchase-timeline.mjs#extraOpsExport'],
-    ['src/ops/purchase-timeline.mjs', 'export const MAX_TIMELINE_LOG_BYTES', "export * from './health.mjs';\nexport const MAX_TIMELINE_LOG_BYTES", 'ops-export:src/ops/purchase-timeline.mjs#*'],
-    ['src/ops/purchase-timeline.mjs', 'export const MAX_TIMELINE_LOG_BYTES', "export * as nsExport from './health.mjs';\nexport const MAX_TIMELINE_LOG_BYTES", 'ops-export:src/ops/purchase-timeline.mjs#nsExport'],
-    ['src/ops/purchase-timeline.mjs', 'export const MAX_TIMELINE_LOG_BYTES', 'export const { a: destructuredExport } = { a: 1 };\nexport const MAX_TIMELINE_LOG_BYTES', 'ops-export:src/ops/purchase-timeline.mjs#destructuredExport'],
-    ['src/ops/purchase-timeline.mjs', 'export const MAX_TIMELINE_LOG_BYTES', 'export default function () { return ""; }\nexport const MAX_TIMELINE_LOG_BYTES', 'ops-export:src/ops/purchase-timeline.mjs#default'],
-    ['src/ops/purchase-timeline.mjs', "import { closeSync, fstatSync, openSync, readSync } from 'node:fs';", "import { stderr } from 'node:process';\nimport { closeSync, fstatSync, openSync, readSync } from 'node:fs';", 'output-sink:src/ops/purchase-timeline.mjs#stderr'],
-    ['src/ops/purchase-timeline.mjs', "import { closeSync, fstatSync, openSync, readSync } from 'node:fs';", "import { closeSync, fstatSync, openSync, readSync, writeSync } from 'node:fs';", 'output-sink:src/ops/purchase-timeline.mjs#writeSync'],
-    ['src/portal/stop-state.mjs', "res.set('cache-control', 'no-store').json({ stopped: blocked });", "res.set('cache-control', 'no-store').set('x-extra', '1').json({ stopped: blocked });", 'header:src/portal/stop-state.mjs#set:x-extra'],
-    ['src/portal/stop-state.mjs', "res.set('cache-control', 'no-store').json({ stopped: blocked });", "res.cookie('x-extra', '1').set('cache-control', 'no-store').json({ stopped: blocked });", 'header:src/portal/stop-state.mjs#cookie:x-extra'],
-    ['src/portal/stop-state.mjs', "res.set('cache-control', 'no-store').json({ stopped: blocked });", "res.type('text/plain').set('cache-control', 'no-store').json({ stopped: blocked });", 'header:src/portal/stop-state.mjs#type:content-type'],
-    ['src/app.mjs', "app.use((_req, res) => res.status(404).json({ error: 'not_found' }));", "app.use((req, res) => { res.setHeader(req.headers['x-name'], '1'); res.status(404).json({ error: 'not_found' }); });", 'header:src/app.mjs#setHeader:<dynamic>'],
-  ]) await checkMirror([{ file, find, replace }], diagnostic);
-  await checkMirror([
-    { file: 'src/portal/start-intent.mjs', find: "router.post('/portal/api/purchase/:id/intent/begin',", replace: "router.route('/portal/api/purchase/:id/intent/begin').post(" },
-    { file: 'src/portal/start-intent.mjs', find: '{ delegation: draftOf(p) });', replace: '{ echo: p, delegation: draftOf(p) });' },
-  ], 'portal:POST ' + purchasePath + '/intent/begin#answer.echo');
+    [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
+    [routes, '{ details: savedField(error.details) }', "{ details: { ...savedField(error.details), sellerInstruction: 'outside' } }", 'unclassified: portal:error-body#error.details.sellerInstruction'],
+  ];
+  await checkMirror([]);
+  for (const [file, find, replace, diagnostic] of mutants) await checkMirror([{ file, find, replace }], diagnostic);
+});
+
+test('every mounted route has a row, including routes mounted on a list of paths', async () => {
+  const { mounted } = await run(), rows = new Set(SURFACES.filter(row => row.route).map(({ route }) => route.method + ' ' + route.path));
+  for (const key of mounted) if (!key.startsWith('USE ')) assert.ok(rows.has(key), key);
+  await worlds(async world => {
+    const listed = express.Router().get(['/first', '/second'], (_req, res) => res.end()), found = new Set();
+    world.app.use(['/portal/one', '/portal/two'], listed);
+    walkRoutes(world.app.router, found);
+    const added = [...found].filter(key => !world.here.has(key));
+    assert.deepEqual(added, ['one', 'two'].flatMap(mount => ['first', 'second'].map(path => 'GET /portal/' + mount + '/' + path)));
+    for (const key of added) assert.throws(() => discoverSurfaces({ ...world, here: new Set([key]), mounted: new Set() }), { message: 'route:' + key });
+  }, ['default']);
+});
+
+test('every answer branch has a fixture, including the report and evidence 503 answers', async () => {
+  const { reached } = await run(), result = 'portal:POST ' + purchasePath + '/agreement-create/result';
+  for (const { id, branches, unreachable = [] } of SURFACES) if (branches) assert.deepEqual(branches.filter(label => !reached.has(id + '#' + label)), unreachable, 'fixtures: ' + id);
+  for (const answer of ['portal:error-body#' + '503-not_configured', 'portal:delivery-error#' + '503-not_configured', result + '#' + '503-error,message', result + '#' + '409-count,error']) assert.ok(reached.has(answer), answer);
+  const delegation = 'const { p, plan: reached, result } = await step.call(\'agreementDelegation\', step.given);', answer = 'return advance(step.record, { stage: \'presentation\' }, { ';
+  const step = purchasePath + '/intent/delegation';
+  assert.equal(edited('src/portal/start-intent.mjs', answer, answer + 'echo: p, '), 'portal:POST ' + step + '#answer.echo');
+  assert.equal(edited('src/portal/start-intent.mjs', delegation, "if (step.signature === 'TEST') return res.status(202).json({ echo: step.signature }); " + delegation), 'branch:POST ' + step + '#' + '202-echo');
+});
+
+test('removing the ordinary delegation challenge nonce row fails the inventory', async () => {
+  await checkMirror([{ file: 'test/helpers/output-surfaces.mjs', find: "'intent/delegation': ['challenge.sessionNonce ", replace: "'intent/delegation': ['" }],
+    'unclassified: portal:POST ' + purchasePath + '/intent/delegation#answer.challenge.sessionNonce');
+});
+
+const headers = '  router.use(securityHeaders);\n';
+test('an added static mount and an added pathless middleware each fail the inventory', () => {
+  assert.equal(edited(routes, headers, headers + "  router.use('/portal/extra', express.static(PUBLIC_DIR));\n"), 'asset:/portal/extra');
+  assert.equal(edited(routes, headers, headers + '  router.use((_req, _res, next) => next());\n'), 'middleware:(none)');
+  assert.equal(edited(create, "  router.use(prefix, (error, _req, res, next) => error ? res.status(400).json({ error: 'invalid_request', message: 'invalid_request' }) : next());\n", ''),
+    'stale-middleware:' + create + ' ' + purchasePath + '/agreement-create');
+});
+
+test('every App render branch and both operator formatters have rows', async () => {
+  const { reached, observed } = await run(), views = SURFACES.filter(row => row.kind === 'app');
+  assert.equal(views.length, 5);
+  for (const { id, branches } of views) for (const label of branches) assert.ok(reached.has(id + '#' + label), id + '#' + label);
+  for (const name of ['formatOpsHealth', 'formatTimeline', 'formatTimelineSource']) assert.ok(observed.has('ops:' + name), name);
+  assert.equal(edited('src/ops/health.mjs', 'export function formatOpsHealth', 'export function formatOther() {}\nexport function formatOpsHealth'), 'ops:formatOther');
+});
+
+test("every route path in the source resolves and matches the mounted routes, including a helper's paths, a sub-router's paths under its mount and a router mounted without a path", async () => {
+  const { mounted } = await run(), { problems, routes: found } = scanInventory(), keys = new Set(found.map(({ key }) => key));
+  assert.deepEqual(problems, []);
+  for (const action of ['challenge', 'claim', 'pass', 'resume', 'journal', 'result', 'retire']) assert.ok(keys.has('POST ' + purchasePath + '/agreement-create/' + action), action);
+  for (const key of ['GET /portal/wallet-extension-probe/', 'GET /portal/wallet-extension-probe/nonce/:address', 'POST ' + purchasePath + '/intent/start', 'GET /portal/api/devnet-native-wallet-rpc', 'POST /portal/api/stop-state', 'GET /health']) assert.ok(keys.has(key), key);
+  assert.deepEqual(unmatchedRoutes(mounted), []);
+  assert.deepEqual(unmatchedRoutes(new Set([...mounted, 'GET /portal/extra'])), ['route-not-in-source:GET /portal/extra']);
+  assert.deepEqual(unmatchedRoutes(new Set([...mounted].filter(key => key !== 'GET /health'))), ['route-not-mounted:GET /health']);
+  for (const [path, names] of [["['/portal/extra-a', '/portal/extra-b']", ['a', 'b']], ["['a', 'b'].map((name) => `/portal/extra-${name}`)", ['a', 'b']]]) {
+    const { problems: added } = scanInventory({ edits: [{ file: routes, find: headers, replace: headers + '  router.get(' + path + ', securityHeaders);\n' }] });
+    assert.deepEqual(added, names.map(name => 'route:GET /portal/extra-' + name));
+  }
+});
+
+test('a route path or mounted router the source scan cannot resolve fails the inventory', () => {
+  const raw = '  const raw = express.raw({ type: () => true, limit: BODY_LIMIT, inflate: false });\n', line = (file, part) => file + ':' + (readFileSync(new URL('../' + file, import.meta.url), 'utf8').split(part)[0].split('\n').length);
+  assert.equal(edited(create, raw, raw + '  const tail = process.env.DACS_TAIL; router.post(`${prefix}/${tail}`, raw, (_req, res) => res.end());\n'), 'unresolved-path:' + line(create, raw).replace(/\d+$/, at => Number(at) + 1));
+  assert.equal(edited(create, "  route('challenge'", "  register(route);\n  route('challenge'"), 'unresolved-path:' + line(create, 'router.post(`${prefix}/${action}`'));
+  assert.equal(edited(create, "  route('challenge'", "  const held = { route: route };\n  route('challenge'"), 'unresolved-path:' + line(create, 'router.post(`${prefix}/${action}`'));
+  assert.equal(edited(routes, headers, headers + '  router.use(buildExtra());\n'), 'unresolved-mount:' + line(routes, headers).replace(/\d+$/, at => Number(at) + 1));
+  assert.equal(edited('src/app.mjs', '    app.use(portalRouter);\n', ''), 'stale-use-child:src/app.mjs#portalRouter');
+});
+
+/** The member names of `value` at every level, in order. A list shows the members of its entries. */
+const members = value => !value || typeof value !== 'object' ? '' : Array.isArray(value) ? '[' + [...new Set(value.map(members))].join() + ']'
+  : '{' + Object.keys(value).sort().map(key => key + members(value[key])).join() + '}';
+const vetRef = '{anchor{kind,locator},contentHash}', over = 'challenge{sessionNonce},challengeScope{generatedAt},', bundle = '{bundleVersion,claims[{ref}],presentedAt,presentedBy,sessionNonce}';
+const draft = 'agreement{draft{generatedAt,jobId,parties[{primaryClaim,role,vetRecordRef' + vetRef + '}],terms{price}}},', vets = 'context{vetRefs{buyer' + vetRef + ',seller' + vetRef + '}},';
+const pin = 'listingPin{contentHash,listingId,version},';
+
+test('every reachable staged Start answer lists its exact members, including the unsigned identity in pending, accepted and signed resumes and the held 202 answer; the disabled old-key renewal has no success fixture', async t => {
+  const world = await stagedWorld(t), answers = [];
+  const kept = async (request, status = 200) => { const answer = await request; assert.equal(answer.status, status, answer.text); answers.push(answer.text); return answer.body; };
+  const delegation = '{message,payload{buyer,expiresAt,jobId,kind,' + pin + 'notBefore,profile' + members((await import('../public/portal/tp1-profile.mjs')).tp1WireProfile()) + ',seller,sessionPublicKey,version}}';
+  const begin = '{kind,message,needsProof,scope{agreementHash,buyer,contextScopeHash,expiresAt,jobId,' + pin + 'route,seller}}', delivery = { id: 'TEST-delivery', state: 'issued', feeCeilingOs: '1' };
+  for (const [step, resume, more = {}] of [
+    [null, begin], ['begin', begin], ['draft', ''], ['signed', '{kind}'], ['challenge', '{kind}'],
+    ['bundle', '{' + over + 'identity{bundle' + bundle + '},kind,next}'], ['answer', '{' + over + 'identity{bundle' + bundle + '},kind,next}'],
+    ['planned', '{' + draft + over + vets + 'identity{bundle' + bundle + '},kind}'],
+    ['signatures', '{' + draft + over + vets + 'delivery,identity{bundle' + bundle + '},kind}'], ['signatures', '{' + draft + over + vets + 'delivery{id,state},identity{bundle' + bundle + '},kind}', { delivery }],
+    ['signatures', '{delivery{id,state},kind}', { delivery: { ...delivery, state: 'claimed' } }], ['signatures', '{code,freshPurchase,kind}', { end: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } }],
+  ]) {
+    if (step) world.saveThrough(step);
+    world.delivery = more.delivery ?? null;
+    if (more.end) world.write({ protocol: { bootstrapEnd: more.end } });
+    const answer = await kept(world.start()), name = step + ' ' + answer.start.resume?.kind;
+    assert.deepEqual(Object.keys(answer).sort(), ['delivery', 'expiresAt', 'id', 'paidWriteFeeCeilingOs', 'start', 'status', 'terms', 'termsHash'], name);
+    assert.deepEqual(Object.keys(answer.start).sort(), ['delegation', 'intent', 'listing', 'resume', 'wallet'], name);
+    assert.deepEqual([members(answer.start.intent), members(answer.start.wallet)], ['{expiresAt,id}', '{plannedNonce}'], name);
+    assert.equal(members(answer.start.resume), resume, name);
+    const drafted = !['create-recovery', 'failed'].includes(answer.start.resume?.kind) && resume !== begin;
+    assert.equal(members(answer.start.delegation), drafted ? delegation : '', name);
+    if (answer.start.resume?.identity) {
+      assert.equal(answer.start.resume.challenge.sessionNonce, NONCE, name);
+      assert.equal(answer.start.resume.identity.bundle.sessionNonce, NONCE, name);
+      assert.equal(answer.start.resume.challengeScope.generatedAt, world.protocol().challengeScope.generatedAt, name);
+    }
+  }
+
+  const fresh = await stagedWorld(t), signed = fresh.signed, stage = (action, status) => kept(fresh.stage(action, signed[action]()), status);
+  await kept(fresh.start());
+  assert.equal(members(await stage('begin')), '{delegation' + delegation + '}');
+  const issued = await stage('delegation');
+  assert.equal(members(issued), '{challenge{expiresAt,sessionNonce},challengeScope{generatedAt},identity{bundle' + bundle + ',message}}');
+  assert.equal(issued.challenge.sessionNonce, NONCE);
+  await kept(fresh.start());
+  assert.deepEqual(await kept(fresh.stage('delegation')), issued);
+  fresh.fail('agreementIdentityAccept:entry', refusal('agreement_context_held'));
+  const held = await stage('presentation', 202);
+  assert.deepEqual([members(held), held.error], ['{error,message}', 'context_attempt_pending']);
+  assert.equal(members(await stage('presentation')), '{challengeScope{generatedAt},next}');
+  fresh.fail('agreementPlan:entry', refusal('plan_in_progress'));
+  const running = await stage('context', 202);
+  assert.deepEqual([members(running), running.error], ['{error,message}', 'plan_in_progress']);
+  assert.equal(members(await stage('context')), '{' + draft + 'challengeScope{generatedAt},' + vets + 'identity{bundle' + bundle + '}}');
+  const taken = await stage('sign');
+  assert.deepEqual(Object.keys(taken).sort(), ['delivery', 'expiresAt', 'id', 'status', 'terms', 'termsHash']);
+  assert.equal(members(taken.delivery), '{feeCeilingOs,id,state}');
+  await kept(fresh.start());
+  assert.deepEqual(await kept(fresh.stage('sign')), taken);
+
+  const late = await stagedWorld(t);
+  await late.drive('delegation');
+  late.clock.at += 6 * 60_000;
+  assert.deepEqual(refused(await late.stage('presentation')), [409, 'context_challenge_expired']);
+  assert.equal((await kept(late.start())).start.resume.code, 'context_challenge_expired');
+
+  const other = await stagedWorld(t);
+  assert.deepEqual(refused(await other.start({ address: world.wallet.address })), [409, 'wrong_wallet']);
+  assert.deepEqual(refused(await other.start({ token: 'wrong' })), [404, 'not_found']);
+  other.quiet();
+  await kept(other.start());
+  other.saveThrough('signed');
+  const { sessionDelegation } = other.protocol();
+  other.write({ protocol: { sessionDelegation: { ...sessionDelegation, payload: { ...sessionDelegation.payload, sessionPublicKey: 'ab'.repeat(32) } } } });
+  other.forget();
+  assert.deepEqual(refused(await other.start()), [409, 'session_gone_reapprove']);
+  assert.deepEqual([other.actions(), other.sends], [[], []]);
+  for (const text of answers) assert.doesNotMatch(text, /renew|resign/i);
+});
+
+test('retirement checks the saved request after authorization and uses its complete proof once', async t => {
+  const proven = Symbol('proven');
+  const never = { token: 'purchase', hash: null, history: [] }, planned = 7, chainIdentity = 'c1'.repeat(32), observed = nonce => ({ status: 'observed', nonce });
+  async function retirement(answers) {
+    const world = deliveryWorld({ jobId: '1'.repeat(26) }), spy = answers && retireSpy(answers), sign = t.mock.method(world.wallet, 'signHex');
+    t.after(() => world.close());
+    const seed = await seedNeverSigned(world, { planned, chainIdentity }), { delivery, accounts, purchases, clock, wallet } = world;
+    const memory = memoryAnchorJournal(), journal = { ...memory, entries: () => memory.snapshot(), appendUnderLock: (_lane, key, value) => memory.put(key, value) };
+    const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
+    const post = await serveDelivery(t, world), origin = await mountEvidence(t, { delivery, accounts, journal, recorder, now: clock.now, readRequestProof: spy && (async id => {
+        const answer = await spy(id);
+        return answer === proven ? spentProof(world.db, id) : answer;
+      }),
+      readPurchase: (id, token) => token === seed.token ? { ...purchases.portalOperation(id, token), kind: 'purchase' } : null });
+    const retire = async (body = never, capability = seed.capability) => {
+      const response = await freshFetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
+        headers: capability === null ? {} : { 'x-dacs-create-journal': capability }, body: typeof body === 'string' ? body : canonicalize(body) });
+      return { status: response.status, body: await response.json() };
+    };
+    const states = async () => { assert.equal(sign.mock.callCount(), 0); return [(await post('view', { token: 'purchase' })).body.delivery.retirement, delivery.events(seed.deliveryId).map(event => event.kind)]; };
+    return { db: world.db, wallet, spy, retire, states };
+  }
+  for (const [name, answers, state] of [['a spent request', [proven], 'retired'], ['a greater nonce', [observed(planned + 1)], 'pending-retirement'], ['the planned nonce', [observed(planned)], 'pending-retirement'], ['unavailable', [{ status: 'unavailable' }], 'pending-retirement'],
+    ['no reader', null, 'pending-retirement'], ['a failed read', [new Error('TEST')], 'pending-retirement'], ['a malformed nonce', [observed('9')], 'pending-retirement'], ['no answer', [undefined], 'pending-retirement']]) {
+    const w = await retirement(answers);
+    assert.deepEqual(await w.retire(), { status: 200, body: { retirement: { state } } }, name);
+    if (w.spy) assert.deepEqual(w.spy.calls, ['purchase'], name);
+    assert.deepEqual(await w.states(), [state, state === 'retired' ? ['retirement', 'retirement'] : ['retirement']], name);
+  }
+  const signed = await retirement([observed(planned + 1)]);
+  assert.deepEqual(await signed.retire({ ...never, hash: SIGNED_HASH, history: signedHistory }), { status: 200, body: { retirement: { state: 'pending-retirement' } } });
+  assert.deepEqual([signed.spy.calls, (await signed.states())[0]], [[], 'pending-retirement']);
+
+  const w = await retirement([proven]), replace = w.db.prepare('UPDATE agreement_create_deliveries SET request_bytes = ?');
+  const { request_bytes: saved } = w.db.prepare('SELECT request_bytes FROM agreement_create_deliveries').get(), content = { chainIdentity, nonce: planned };
+  const check = async (request, status, error) => { const answer = await request; assert.deepEqual([answer.status, answer.body.error], [status, error]); };
+  await check(w.retire({ ...never, token: 'wrong' }), 404, 'not_found');
+  for (const capability of [null, 'wrong']) await check(w.retire(never, capability), 404, 'not_found');
+  for (const body of ['{', { ...never, extra: true }, { ...never, history: signedHistory }]) await check(w.retire(body), 400, 'invalid_request');
+  await check(w.retire({ ...never, hash: SIGNED_HASH, history: [{ ...signedHistory[0], seq: 2 }] }), 409, 'history_invalid');
+  for (const request of [{ transaction: { content } }, { network: '', transaction: { content } }, { network: 'testnet', transaction: { content: { nonce: planned } } }]) {
+    replace.run(Buffer.from(JSON.stringify(request)));
+    await check(w.retire(), 409, 'evidence_conflict');
+  }
+  replace.run(saved);
+  const owner = w.db.prepare('UPDATE agreement_create_deliveries SET wallet = ?');
+  owner.run('0x' + 'ab'.repeat(32));
+  await check(w.retire(), 404, 'not_found');
+  owner.run(w.wallet.address);
+  assert.deepEqual([w.spy.calls, await w.states()], [[], [null, []]]);
+  for (let i = 0; i < 2; i++) assert.deepEqual((await w.retire()).body, { retirement: { state: 'retired' } });
+  assert.deepEqual(w.spy.calls, ['purchase']);
+});
+
+test('removed tools and routes have no route and no tool', async () => {
+  const { tools, mounted } = await run(), removed = ['register_agent', 'get_agent_status', 'verify_agent_publication'];
+  const paths = [...['view', 'identity', 'listing', 'handoff', 'report', 'registration', 'register', 'verify'].map(step => 'POST /portal/api/publish/:id/' + step), 'GET /portal/publish/:id', 'POST ' + purchasePath + '/intent/plan'];
+  assert.ok(tools.has('prepare_purchase'));
+  for (const name of removed) assert.ok(!tools.has(name) && !SURFACES.some(row => row.id === 'mcp:' + name), name);
+  for (const key of paths) assert.ok(!mounted.has(key) && !SURFACES.some(row => row.id === 'portal:' + key), key);
+  await worlds(async world => {
+    for (const key of paths) {
+      const [method, path] = key.split(' '), response = await freshFetch(world.origin + path.replace(':id', world.operation.id), { method, ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}) });
+      assert.deepEqual([response.status, await response.json()], [404, { error: 'not_found' }], key);
+    }
+  }, ['intent']);
 });
 
 const marker = '…[truncated]';
@@ -126,7 +327,14 @@ async function reports(world, expanding = false) {
         assert.doesNotMatch(content[0].text, /contentHash:|coordinates:|full seller|DACS_SELLER_REPORT_JSON/);
         if (world.config.showcaseReportView) assert.match(content[0].text, /hash verified.*text truncated/i);
         const document = fakeDocument();
-        vm.runInNewContext(PURCHASED_REPORT_SCRIPT + '\nrenderPurchasedReport(document.body, ...reportFromResult(result))', { document, result: structuredContent, TextEncoder });
+        const previous = globalThis.document;
+        try {
+          globalThis.document = document;
+          renderPurchasedReport(document.body, ...reportFromResult(structuredContent));
+        } finally {
+          if (previous === undefined) delete globalThis.document;
+          else globalThis.document = previous;
+        }
         assert.ok(document.body.text.includes(preview));
         assert.match(document.body.text, /untrusted seller.*truncated/is);
         assert.equal(document.body.querySelector('textarea'), null);

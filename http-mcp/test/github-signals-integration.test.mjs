@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
 import { randomBytes, createHash } from 'node:crypto';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, tool, toolRaw, seedSellerListing, portal, tokenFrom } from './helpers/flows.mjs';
@@ -12,7 +11,7 @@ import { createApp } from '../src/app.mjs';
 import { purchaseCommitment, approvalBinding } from '../src/purchases.mjs';
 import { canonicalize } from '../src/dacs/listing.mjs';
 import { sellerIdentityPanel } from '../public/portal/seller-identity.mjs';
-import { ESC_HELPER, LISTINGS_RENDER } from '../src/mcp/ui.mjs';
+import { renderToolResult, SIGNALS_LISTINGS_RESOURCE_URI } from '../src/mcp/ui.mjs';
 
 const el=(tag,props,...children)=>({tag,props,children});
 const coords=(seller,listingId)=>({seller:seller.claim,listingId,version:1});
@@ -42,7 +41,7 @@ test('on: checked fields and labels survive search schema, text, App, prepare_pu
     const f=setup(h),user=await linkedUser(h);
     const raw=await toolRaw(h,null,'search_agents',{}),row=raw.structuredContent.results.find(r=>r.listingId===f.listingId),signal=row.sellerIdentity.identities.github[0].signals;
     assert.equal(signal.bindingStatus,'bound');assert.equal(signal.accountId,123);assert.equal(signal.stars.total,17);assert.equal(signal.stars.top[0].archived,true);assert.match(raw.content[0].text,/17 stars across 1 public, non-fork/);
-    const node={innerHTML:''};vm.runInNewContext(`${ESC_HELPER}${LISTINGS_RENDER};render(data)`,{document:{getElementById:()=>node},data:raw.structuredContent});assert.match(node.innerHTML,/17 stars/);assert.match(node.innerHTML,/href="https:\/\/github.com\/checked-seller\/work"/);
+    const node={innerHTML:''};renderToolResult({getElementById:()=>node},SIGNALS_LISTINGS_RESOURCE_URI,raw);assert.match(node.innerHTML,/17 stars/);assert.ok(node.innerHTML.includes('work · https://github.com/checked-seller/work: 17 stars'));assert.doesNotMatch(node.innerHTML,/<a\b|href|data-link/);
     const prepared=await tool(h,user,'prepare_purchase',{...coords(f.seller,f.listingId),idempotencyKey:'github-on-review'});
     assert.equal(prepared.sellerIdentity.identities.github[0].signals.stars.total,17);
     const view=await portal(h,`/portal/api/purchase/${prepared.operationId}/view`,{token:tokenFrom(prepared.approvalUrl)});
@@ -51,9 +50,9 @@ test('on: checked fields and labels survive search schema, text, App, prepare_pu
     const {Client,StreamableHTTPClientTransport}=await import('@modelcontextprotocol/client');const client=new Client({name:'github-schemas',version:'1'});
     await client.connect(new StreamableHTTPClientTransport(new URL(h.mcpUrl)));
     try { const tools=Object.fromEntries((await client.listTools()).tools.map(t=>[t.name,t]));
-      for(const name of ['search_agents','get_listing'])assert.equal(tools[name]._meta.ui.resourceUri,'ui://dacs/listings-v5.html');
-      const resources=await client.listResources();assert.ok(resources.resources.some(r=>r.uri==='ui://dacs/listings-v5.html'));
-      assert.match((await client.readResource({uri:'ui://dacs/listings-v5.html'})).contents[0].text,/e\.signals/);
+      for(const name of ['search_agents','get_listing'])assert.equal(tools[name]._meta.ui.resourceUri,'ui://dacs/listings-v6.html');
+      const resources=await client.listResources();assert.ok(resources.resources.some(r=>r.uri==='ui://dacs/listings-v6.html'));
+      assert.match((await client.readResource({uri:'ui://dacs/listings-v6.html'})).contents[0].text,/e\.signals/);
       for(const identity of [tools.search_agents.outputSchema.properties.results.items.properties.sellerIdentity,tools.prepare_purchase.outputSchema.properties.sellerIdentity]) {
         const gh=identity.properties.identities.anyOf.find(v=>v.type==='object').properties.github.items;
         assert.ok(gh.properties.signals);assert.ok(!gh.required.includes('signals'));

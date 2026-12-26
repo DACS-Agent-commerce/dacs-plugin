@@ -2,6 +2,7 @@
 // Starts the DACS ChatGPT plugin server. Configuration comes only from the
 // environment (see .env.example); nothing here reads wallet or credential files.
 import { loadConfig } from '../src/config.mjs';
+import { checkStoreDirectories } from '../src/store/database.mjs';
 import { createApp } from '../src/app.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { createEnabledApp, startupFailure } from '../src/sdk/enabled-bin-startup.mjs';
@@ -24,10 +25,12 @@ let app;
 let close;
 try {
   config = loadConfig(process.env, { recorderNamespace });
+  const warning = checkStoreDirectories(config);
   logger = createLogger({ level: config.logLevel });
   ({ app, close } = config.sdkPurchases === 'on'
     ? await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, createApp, logger })
     : await createApp({ config, logger, recorderNamespace }));
+  if (warning) process.stderr.write(`${warning}\n`);
 } catch (error) {
   const line = startupFailure(error);
   if (line === null) throw error;

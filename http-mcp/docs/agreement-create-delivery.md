@@ -95,14 +95,28 @@ that keep a signed payment's grant, refuse a grant for a closed handout and prov
 cancellation. There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
-`unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
-for an unfinished purchase before buying again. To start without it, this
-pre-release build needs a fresh data directory.
+`unsupported_state_schema_version`. The app reads committed state in place.
+It preserves the database and WAL bytes. SQLite may create or update the shared
+`-shm` index, and the server sets private file permissions before inspection.
+
+Keep the whole data directory, including `wallet-journal.sqlite`. Keep the app
+database and its side files even when `DACS_DATABASE_PATH` points elsewhere.
+Startup names the stored version when it can display it. For a newer or
+unreadable version, the store may hold an open purchase. Use the version
+that made it to check.
+
+For an older store, startup directs you to finish open or uncertain purchases
+with the version that made the store. An expired purchase with a saved
+Agreement or anchor claim still counts as open. A paid protocol purchase
+can still need work after a delivery rejection. With protocol terms, a
+bundle rejection or a completed stage with buyer copy readback counts as
+finished.
 
 First settle every open payment and Agreement CREATE with the old build, because
-the new directory does not know what the wallets already sent. Keep the old
-directory whole, with its database and `wallet-journal.sqlite` together, and copy
-only `participant-enrollment.json` to the new one.
+the new directory does not know what the wallets already sent. Even with no
+open purchases, this version cannot open the older store. Start it with a new
+data directory and a fresh database. Unset or update `DACS_DATABASE_PATH` and
+copy only `participant-enrollment.json` into the new directory.
 
 ## Retirement
 

@@ -31,7 +31,7 @@ test('a server that cannot build its signed relay prepares no purchase, and logs
   };
   for (const [name, [build, code]] of Object.entries(failures)) await t.test(name, async t => {
     const { w, relayLog } = await world(t, build), buyer = await w.linkBuyer(), before = await w.saved();
-    assert.deepEqual(relayLog(), [{ level: 'warn', event: 'signed_relay_unavailable', cause: code }, { level: 'warn', event: 'signed_relay_admission_unavailable' }]);
+    assert.deepEqual(relayLog(), [{ level: 'warn', event: 'signed_relay_unavailable', cause: code }, { level: 'warn', event: 'signed_relay_admission_unavailable', cause: 'signed_relay_input_invalid' }]);
     assert.ok(!w.h.logs.some(line => line.includes(KEY)), 'no address and no key');
     const answer = await prepare(w, buyer);
     assert.deepEqual([answer.isError, answer.content[0].text.includes('not_configured')], [true, true], answer.content[0].text);

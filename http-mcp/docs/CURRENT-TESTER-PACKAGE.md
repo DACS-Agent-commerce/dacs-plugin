@@ -7,116 +7,80 @@ The external security review is on hold. Nothing here is a real plugin transacti
 
 ## Making the artifact
 
-- The tarball is made with `node deploy/scripts/offline-pack-normalized.mjs`
-  (a source-checkout helper; it is not shipped). The helper:
-  - copies only the `files` allowlist, `package.json`, `package-lock.json`, the
-    vendored SDK archive and the existing `node_modules` into a fresh staging
-    directory under the pack directory;
-  - checks that every copied file's bytes are unchanged;
-  - sets modes in that copy only: directories 0755, files 0644, and 0755 for
-    the package bin and files that already had an exec bit. It never changes
-    the source or its `node_modules`;
-  - keeps symlinks only when they are relative and stay inside `node_modules`;
-  - runs `npm pack --offline --ignore-scripts` there with fresh empty npm
-    user/global configs and a fresh cache. Nothing is installed and TLS
-    settings are untouched.
-
-  The tarball is named `dacs-agent-commerce-dacs-chatgpt-plugin-1.0.0.tgz`.
-  npm's JSON report (`pack.json`) and the helper's `receipt.json` sit next to
-  it. The helper then re-reads the actual tar headers. It checks that every
-  file is 0644/0755, that the modes agree with `pack.json`, and that every
-  entry's bytes equal the source.
-- The tarball contains only the isolated source it was packed from. A later
-  fix (for example the F1 repair) is not in it until that source is composed
-  and repacked.
-- A tarball is identified **only** by its SHA-256 and the source digest it was
-  packed from. An older tarball is not this artifact, even if it has the same
-  file name and version.
-- npm records each file's mode from the packing filesystem. The source digest
-  covers bytes only. Packing straight from a private (0600/0700) copy gave an
-  earlier artifact with 1038 owner-only files. The normalized staging copy
-  removes that dependence on the packer's file modes.
+- The tarball is made with `npm pack --offline --ignore-scripts` in `http-mcp/`.
+  It is named `dacs-agent-commerce-dacs-chatgpt-plugin-1.0.0.tgz`. With
+  `--json`, npm prints a report of its integrity and file list; save that as
+  `pack.json` next to the tarball to check it later.
+- The tarball contains only the source it was packed from. A later fix is not in
+  it until that source is packed again.
+- A tarball is identified **only** by its SHA-256 and the source it was packed
+  from. An older tarball is not this artifact, even if it has the same file name
+  and version.
+- npm records each file's mode from the packing filesystem. Pack from a checkout
+  whose files others can read (0644 or 0755), or the installing user may not be
+  able to read them. No check in this repository covers the modes.
 - The package ships `bin/`, `src/`, `public/`, `skills/`, `docs/`,
   `plugin.json`, `mcp.json`, `../.env.example` (placeholders only),
-  `../README.md` and `package.json`. It also bundles the DACS SDK `@kynesyslabs/dacs`
-  0.1.0-alpha.0 (the exact contents of
-  `vendor/kynesyslabs-dacs-0.1.0-alpha.0.tgz`, Standard pin
-  `662be1d4899a2cadf327fe2d5523e93a80334e5f`) and the SDK's hoisted
-  dependencies. It does **not** ship `deploy/`, `test/`, `scripts/`, `vendor/`,
-  `wallet-build/`, `.env`, databases, keys, seeds or reports.
+  `../README.md` and `package.json`. It bundles no dependency: the SDK packages
+  are installed at the exact versions `package.json` names. It does **not** ship
+  `test/`, `scripts/`, `wallet-build/`, `.env`, databases, keys, seeds or
+  reports.
 
 ## Checking the artifact (`test/current-package-smoke.test.mjs`)
 
-Run from a source checkout (source only; the harness is not in the package):
+Set `DACS_TEST_CHROME` to the Chrome executable for the installed wallet case.
+Run the test from a source checkout.
 
 ```sh
-DACS_CURRENT_PACKAGE_TGZ=/path/to/dacs-agent-commerce-dacs-chatgpt-plugin-1.0.0.tgz \
-DACS_TEST_CHROME=/path/to/chrome \
 node --test --test-concurrency=1 test/current-package-smoke.test.mjs
 ```
 
-`pack.json` must sit next to the tarball. If `DACS_CURRENT_PACKAGE_TGZ` is not
-set, every test skips. The mode control always checks the altered 0600 entry.
-It also reads the earlier unnormalized artifact from
-`DACS_ORIGINAL_PACKAGE_TGZ` when that is set, and skips that comparison
-otherwise; if the path is set but absent, it fails. If
-`DACS_TEST_CHROME` is unset, the test uses `/usr/bin/chromium-browser` and
-never launches any other browser. The test checks:
+The test packs the checkout itself. To check a tarball you already have, set
+`DACS_CURRENT_PACKAGE_TGZ` to its path, with `pack.json` next to it. The test
+checks:
 
 1. **Receipt:** npm's integrity, shasum, entry count and file list match the
    exact tarball bytes.
-2. **Source binding:** every non-dependency entry has the same bytes as the
-   checkout. The entry set equals what the `files` allowlist selects. The
-   current entry points ship (both bins, `src/app.mjs`, the portal broker on
-   server and browser, the built-in wallet). Nothing private ships. The wallet
-   runtime graph is closed.
-3. **File modes:** every entry must be 0644 or 0755, both in `pack.json` and
-   in the actual tar headers, and the two must agree. A control proves the
-   check bites: one entry altered to 0600 is reported, and, when
-   `DACS_ORIGINAL_PACKAGE_TGZ` is set, the earlier
-   unnormalized artifact (sha256 `26262e8d…ff30`) shows exactly 1038
-   findings.
-4. **Embedded SDK:** the bundled SDK is exactly the pinned vendor archive. The
-   other bundled dependencies equal the locked copies.
-5. **Staged tester project:** the tarball is extracted to
+2. **Source binding:** every entry has the same bytes as the checkout. The entry
+   set equals what the `files` allowlist selects. The current entry points ship
+   (both bins, the offline launcher, `src/app.mjs`, the portal and the built-in
+   wallet). Nothing private ships. The wallet runtime graph is closed.
+3. **SDK packages:** none ships inside the package. The shipped manifest names one
+   exact version of each, the lock file has its sha512, and the installed copy
+   has that version.
+4. **Staged tester project:** the tarball is extracted to
    `<project>/node_modules/@dacs-agent-commerce/dacs-chatgpt-plugin`. The other
-   production dependencies are **copied** from the checkout's existing
+   production dependencies are **linked** from the checkout's existing
    `node_modules`, and each one is checked against `package-lock.json`. No dev
-   dependency is copied, and there is no non-bundled SDK. The project is staged
+   dependency is linked. The programs run with `--preserve-symlinks`, so a
+   module the project lacks is not found in the checkout. The project is staged
    under a directory with no `node_modules` above it, because Node would
    otherwise load modules a tester's machine does not have.
-6. **Normal server from the installed bin:** the same lifecycle as
-   `deploy/scripts/runtime-smoke.mjs` (health, readiness, restart,
-   backup/restore, SIGTERM exit 0). It runs inline because that helper sets
-   HOME for its children. Every child here gets only PATH, TMPDIR and the
-   documented server settings.
-7. **Documented tester startup:** the installed
+5. **Normal server from the installed bin:** health, readiness, restart, a start
+   on a copy of the stopped server's data folder, and exit 0 on SIGTERM each
+   time. Every child gets only PATH, TMPDIR and the documented server settings.
+6. **Documented tester startup:** the installed
    `bin/dacs-chatgpt-offline-test.mjs --json` starts. It serves the packaged
-   wallet/broker assets byte-for-byte, and a canary file proves it serves the
-   installed copy rather than the source. It exposes the 14 MCP tools and the
+   wallet assets byte-for-byte, and a canary file proves it serves the installed
+   copy rather than the source. It exposes the 11 MCP tools and the
    `simulated-loopback` profile. On SIGTERM it exits 0 and closes all four
    services.
-8. **Installed import graph:** in-process, every module that installed code
-   imports resolves inside the tester project.
-9. **Built-in wallet + Agreement broker:** the source test harness is pointed
-   at the installed `src/`, `public/`, `bin/` and bundled SDK. Real Chrome
-   creates a built-in wallet, links it and then makes a trusted approval. The
-   installed app anchors one unchanged Agreement on the simulated fixture
-   chain, while payment stays `held`.
+7. **Installed import graph:** every module that installed code imports resolves
+   inside the tester project.
+8. **Installed wallet in Chrome** creates and links a wallet on the installed
+   pages and opens a prepared purchase. Start returns HTTP 409 with
+   `purchase_path_held`. The simulated chain records zero writes.
 
 ### What this does not prove
 
-- **Not a clean-machine install.** The staging copy and the test project both
-  use dependencies copied from the checkout. No `npm install` ran: that needs
-  a registry or a populated npm cache, and this check uses neither. The copied
-  dependencies stand in for one. A real `npm install <tarball> --ignore-scripts
-  --omit=dev` on a fresh machine is still unproven.
+- **Not a clean-machine install.** The test project uses dependencies linked from
+  the checkout. No `npm install` runs here. `test/overnight-package.test.mjs`
+  installs the tarball from the registry and the pinned SDK archives.
 - Linux x64 and the recorded Node runtime only.
 - Everything is simulated on loopback. This is not testnet, settlement,
   Listing/Vet/revocation, finality, ChatGPT or security evidence.
-- `deploy/scripts/validate-package.mjs` and `deploy/scripts/stage-runtime.mjs`
-  start `npm pack --dry-run` without `--offline`, using the caller's npm
-  config. They were not run for this artifact.
+- The browser case ends at the held Start. It covers neither Agreement
+  signing nor payment approval.
 
 ## Local install by a tester (separate from ChatGPT)
 

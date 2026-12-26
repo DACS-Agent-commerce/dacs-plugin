@@ -22,11 +22,10 @@ for (const flags of [{}, { showcasePublicationView: true }, { showcasePublicatio
 
 test('no browser test drives a retired publication tool or signing page', () => {
   const retired = new RegExp(`${removed.join('|')}|/portal/(?:api/)?publish`);
-  for (const directory of ['../test/browser/', '../deploy/test/']) {
-    for (const name of readdirSync(new URL(directory, import.meta.url)).filter(file => file.endsWith('.browser.test.mjs'))) {
-      assert.doesNotMatch(readFileSync(new URL(`${directory}${name}`, import.meta.url), 'utf8'), retired, `${directory}${name}`);
-    }
-  }
+  // The whole carried test tree, not only its browser/ folder: a browser test may sit anywhere below test/.
+  const files = readdirSync(new URL('./', import.meta.url), { recursive: true }).filter(file => file.endsWith('.browser.test.mjs'));
+  assert.ok(files.some(file => file.startsWith('browser/')) && files.some(file => !file.includes('/')), 'the scan reaches test/ and test/browser/');
+  for (const name of files) assert.doesNotMatch(readFileSync(new URL(name, import.meta.url), 'utf8'), retired, name);
 });
 
 test('v2 routes historical publication cancellation only to the owner recovery service', async t => {
