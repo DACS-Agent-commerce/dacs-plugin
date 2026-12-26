@@ -94,3 +94,9 @@ test('one unavailable lane read keeps the payment held and the next cancel repor
     });
   });
 });
+
+test('one unavailable coordinate read keeps the payment held and the next cancel reports its lease', async t => {
+  await heldWithLease(t, ({ coordinates }) => {
+    t.mock.method(coordinates, 'get', unreadable, { times: 1 });
+  });
+});
