@@ -213,15 +213,20 @@ const READ_SPACING = 20;
  * reads the journal itself each time.
  */
 export function createJournalHealth({ journalOf, db, now = Date.now, onWarningChange }) {
-  let value = null, nextRead = 0;
+  let value = null, internal = null, nextRead = 0;
   return () => {
     const started = performance.now();
     if (value === null || started >= nextRead) {
-      const wasWarning = value?.warning ?? false;
-      value = journalHealth(journalOf(), db, now);
+      const wasWarning = internal?.warning ?? false;
+      const wasError = internal?.error;
+      internal = journalHealth(journalOf(), db, now);
+      const publicWarning = internal.error !== undefined || internal.percent >= JOURNAL_WARN_PERCENT;
+      value = { ...internal, status: publicWarning ? 'warning' : 'ok', warning: publicWarning };
       const ended = performance.now();
       nextRead = ended + Math.max(JOURNAL_HEALTH_MAX_AGE_MS, READ_SPACING * (ended - started));
-      if (value.warning !== wasWarning) onWarningChange?.(value);
+      if (internal.warning !== wasWarning || internal.error !== wasError) {
+        try { onWarningChange?.(internal); } catch {}
+      }
     }
     return value;
   };

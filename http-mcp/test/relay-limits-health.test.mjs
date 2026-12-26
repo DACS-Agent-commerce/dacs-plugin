@@ -139,4 +139,56 @@ test('the health route keeps only the cached journal status, warning and percent
   broken = true;
   ahead += 10 * 60_000;
   assert.deepEqual(await health(), { status: 'warning', warning: true, percent: null });
+  ahead += 10 * 60_000;
+  assert.deepEqual(await health(), { status: 'warning', warning: true, percent: null });
+  const events = h.logs.map(line => JSON.parse(line)).filter(entry => entry.event === 'wallet_journal_warning');
+  assert.equal(events.length, 2);
+  assert.deepEqual(
+    [events[0].status, events[0].warning, events[0].percent, events[0].error, events[0].warnAtPercent, events[0].maxRecords, events[0].history.rows, events[0].reserved.historyRows],
+    ['warning', true, 100, undefined, 80, 1, 1, 0],
+  );
+  assert.deepEqual(Object.keys(events[0].native).sort(), ['bytes', 'freeBytes', 'freeRows', 'percent', 'rows']);
+  assert.deepEqual(Object.keys(events[0].reserved).sort(), ['historyBytes', 'historyRows', 'nativeBytes', 'nativeRows']);
+  assert.deepEqual(
+    [events[1].status, events[1].warning, events[1].percent, events[1].error, events[1].warnAtPercent, events[1].history, events[1].native, events[1].reserved],
+    ['warning', true, null, 'unreadable', 80, undefined, undefined, undefined],
+  );
+});
+
+test('the cached reader reports an initial warning, reason changes, and isolates callback failures', t => {
+  const { world, journal, state } = counted(t), changes = [];
+  state.rows = 80;
+  const health = createJournalHealth({ journalOf: () => journal, db: world.db, onWarningChange: value => changes.push(value) });
+  const read = () => { state.at += JOURNAL_HEALTH_MAX_AGE_MS; return health(); };
+  const initial = read();
+  assert.deepEqual([initial.warning, changes.length], [true, 1]);
+  state.broken = true;
+  const unreadable = read();
+  assert.deepEqual([unreadable.warning, unreadable.error, changes.length], [true, 'unreadable', 2]);
+  read();
+  assert.equal(changes.length, 2);
+  state.broken = false;
+  const fullAgain = read();
+  assert.deepEqual([fullAgain.warning, fullAgain.error, changes.length], [true, undefined, 3]);
+  const throwing = createJournalHealth({ journalOf: () => journal, db: world.db, onWarningChange() { throw new Error('sink failed'); } });
+  const seen = throwing();
+  assert.deepEqual([seen.status, seen.warning, seen.percent], ['warning', true, 80]);
+  state.rows = 0;
+  assert.equal(throwing().percent, 80);
+});
+
+test('the cached reader bases public warning on percent and sends reserved room to the callback', t => {
+  const { world, journal, state } = counted(t), changes = [];
+  const health = createJournalHealth({ journalOf: () => journal, db: world.db, now: world.clock.now, onWarningChange: value => changes.push(value) });
+  const read = () => { state.at += JOURNAL_HEALTH_MAX_AGE_MS; return health(); };
+  world.db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES ('acct-relay', 'wallet', 'acct-relay', ?)").run(new Date(world.clock.now()).toISOString());
+  saveRow(world, 'open', { status: 'approved' });
+  state.rows = 80 - ROWS_PER_TX;
+  const withReserve = read();
+  assert.deepEqual([withReserve.status, withReserve.warning, withReserve.percent], ['ok', false, 74]);
+  assert.equal(changes.length, 1);
+  assert.deepEqual([changes[0].status, changes[0].warning, changes[0].percent, changes[0].reserved.historyRows], ['warning', true, 74, ROWS_PER_TX]);
+  const rounded = { usage: () => ({ maxRecords: 1000, maxTotalBytes: 1e9, rows: Array.from({ length: 799 }, () => ({ bytes: 1, history: true })) }) };
+  const roundedHealth = createJournalHealth({ journalOf: () => rounded, db: world.db, now: world.clock.now })();
+  assert.deepEqual([roundedHealth.status, roundedHealth.warning, roundedHealth.percent], ['warning', true, 80]);
 });

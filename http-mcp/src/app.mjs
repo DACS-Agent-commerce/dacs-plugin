@@ -336,7 +336,10 @@ async function assembleApp(options, cleanup) {
   const publicHost = new URL(config.publicOrigin).hostname;
   const local = ['localhost', '127.0.0.1', '[::1]'];
   const allowedHosts = config.allowInsecureLocal ? [publicHost, ...local] : [publicHost];
-  const readJournalHealth = createJournalHealth({ journalOf: () => clientJournal, db, now });
+  const readJournalHealth = createJournalHealth({ journalOf: () => clientJournal, db, now,
+    onWarningChange({ status, warning, percent = null, error, warnAtPercent, maxRecords, maxTotalBytes, history, native, reserved }) {
+      logger.warn('wallet_journal_warning', { status, warning, percent, error, warnAtPercent, maxRecords, maxTotalBytes, history, native, reserved });
+    } });
   function walletJournalHealth() {
     const { status, warning, percent = null } = readJournalHealth();
     return { status, warning, percent };
