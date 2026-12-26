@@ -41,7 +41,7 @@ const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.m
       if (statusLabel) return endingTexts(purchaseId);
       // The text that this very answer was given about one Start, and every fixed text of its state.
       const out = ownStartTexts(source);
-      if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId), ...keptTexts(purchaseId, code, source));
+      if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId, view), ...keptTexts(purchaseId, code, source));
       if (view) out.push(...startOwnTexts({ code, view, source }));
       // The two holds of a continued purchase, each only with its own code.
       const held = view?.outcomeClass !== 'unknown' ? null : code === 'unavailable' ? APPROVAL_TIME_HELD_TEXT : code === 'approval_write_spent' ? APPROVAL_ASKED_HELD_TEXT : null;
@@ -198,7 +198,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   let factory, display, coldStatus, closing;
   const checkClosed = () => { if (disconnect.signal.aborted) throw new OperationError('purchase_composition_closed', 'purchase_composition_closed'); };
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
-  const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
+  const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = Number(process.exitCode) || 1; }); };
   const heldStep = id => factory?.heldStep(id) ?? null;
   /** The code of `refusal` alone, as an error of its own, because calls that build the factory together share one refusal. */
   const codeOnly = refusal => Object.assign(Error(refusal.code), { code: refusal.code });
@@ -216,7 +216,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     if (closing) return closing;
     closing = factory?.close() ?? display?.close() ?? Promise.resolve();
     if (factory) closeBehind(display);
-    closing.catch(error => { noteRefusal('close', error); process.exitCode = 1; });
+    closing.catch(error => { noteRefusal('close', error); process.exitCode = Number(process.exitCode) || 1; });
     return closing;
   };
   const runPurchase = async (call, asked) => {

@@ -7,7 +7,7 @@ for (const [phase, kind] of [['Start', 'session-begin'], ['Pay', 'approval-proof
     const world = await createPayWorld(t, phase === 'Start' ? { deadlineSecAfterCommit: 5 } : {});
     const anchored = phase === 'Pay' ? await world.startAnchored() : null;
     // Keep the delegation and the purchase open while just the Agreement runs out.
-    const deadline = world.clock.now() + 5000;
+    const deadline = world.clock.now() + 120_000;
     if (anchored) world.on('readers.operation', run => {
       const current = structuredClone(run());
       current.state.protocol.agreement.artifact.terms.deadline = deadline;

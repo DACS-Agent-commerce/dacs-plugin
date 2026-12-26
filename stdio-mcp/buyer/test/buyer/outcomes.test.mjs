@@ -44,7 +44,8 @@ test('every client answer class, an absent class and an unknown class map to the
     ['not-sent', 'not-started', 'explicit-new', false], ['definite', 'refused', 'none', true], ['failed-bootstrap', 'refused', 'explicit-new', true],
     [undefined, 'unknown', 'resume', null], ['settled', 'unknown', 'resume', null], ['toString', 'unknown', 'resume', null], [7, 'unknown', 'resume', null],
   ]) {
-    assert.deepEqual(outcome({ answerClass, code: 'a_code' }), { class: cls, code: cls === 'refused' ? 'buyer_operation_refused' : 'a_code', retry, transportInvoked }, String(answerClass));
+    // An unknown answerClass still carries a seller mark, so it maps to buyer_operation_refused rather than trusting its code.
+    assert.deepEqual(outcome({ answerClass, code: 'a_code' }), { class: cls, code: cls === 'refused' || ['settled', 'toString', 7].includes(answerClass) ? 'buyer_operation_refused' : 'a_code', retry, transportInvoked }, String(answerClass));
     assert.ok(OUTCOME_CLASSES.includes(cls));
   }
   assert.deepEqual([...OUTCOME_CLASSES], ['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
@@ -254,10 +255,16 @@ test('the view of every ending names a kept amount once, also when its text name
 
 test('an error raised on this computer after a step began its work is never a refusal, whatever its class', () => {
   const plain = code => Object.assign(Error(code), { code }), caller = code => ({ code }), unknown = code => ({ answerClass: 'settled', code }), left = events(...START, 'protocol_seller_session_begin_signed');
-  for (const raise of [local, plain, caller, unknown]) for (const historyMark of [3, 4]) {
+  for (const raise of [local, plain, caller]) for (const historyMark of [3, 4]) {
     const seen = code => { const { outcome: found, next } = saved({ history: left }).view({ clientResult: raise(code), historyMark }); return { ...found, next }; };
     assert.deepEqual(seen('writes_stopped'), { class: 'held', code: 'writes_stopped', retry: 'none', transportInvoked: null, next: 'none' });
     assert.deepEqual(seen('approval_local_changed'), { class: 'unknown', code: 'approval_local_changed', retry: 'none', transportInvoked: null, next: 'none' });
+  }
+  // An unknown answerClass carries a seller mark, so its code is never read as our own stop or local fault.
+  for (const historyMark of [3, 4]) {
+    const seen = code => { const { outcome: found, next } = saved({ history: left }).view({ clientResult: unknown(code), historyMark }); return { ...found, next }; };
+    assert.deepEqual(seen('writes_stopped'), { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: null, next: 'none' });
+    assert.deepEqual(seen('approval_local_changed'), { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: null, next: 'none' });
   }
   for (const nothing of [null, 'writes_stopped', 7]) assert.notEqual(saved({ history: left }).view({ clientResult: nothing, historyMark: 3 }).outcome.class, 'refused');
   // With nothing after the first request in the history, a stop is a refusal.

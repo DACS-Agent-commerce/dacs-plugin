@@ -38,7 +38,10 @@ const ACTS = ['page.prepare', 'wallet.request', 'adapter.walletFor', 'service.ap
 const actsOf = world => Object.fromEntries(ACTS.map(name => [name, world.count(name)])), NO_ACTS = Object.fromEntries(ACTS.map(name => [name, 0]));
 const paidPages = world => world.pages.map(({ kind }) => kind).filter(kind => kind.startsWith('pay'));
 /** The view of a held purchase: that of the status tool with the hold's own code and text. */
-const heldView = async (world, id, code, message) => ({ ...plain(await world.buyer.status(id)), outcome: { class: 'unknown', code, retry: 'none', transportInvoked: null }, next: 'none', message });
+const heldView = async (world, id, code, message) => {
+  const view = plain(await world.buyer.status(id));
+  return { ...view, labels: { ...view.labels, status: 'Open the approval link to review the exact terms before you approve the payment.' }, outcome: { class: 'unknown', code, retry: 'none', transportInvoked: null }, next: 'none', message };
+};
 
 test('in the process that made the purchase dacs_buy with its ID asks once and pays once', async t => {
   const world = await createPayWorld(t), { id } = await world.startAnchored(), { calls, buy, resume, status } = await serve(t, world), start = world.effects(), before = await standing(world, id);

@@ -59,7 +59,7 @@ const allowed = {
     names: [], preloads: ['./keystore-lock-worker.mjs']},
   // It loads the readers once more beside a client in which one or two functions are recorded, missing or malformed.
   'test/buyer/wallet-journal.test.mjs': {replaces: 'the client package, for the recovery readers only',
-    names: ['?client=', '@kynesyslabs/dacs-client'], preloads: []},
+    names: ['./fixtures/*.mjs?*', '?client=', '@kynesyslabs/dacs-client'], preloads: []},
   // It wraps the keystore entry as the step wallet alone calls it. The real entry runs.
   'test/helpers/keystore-entry-hook.mjs': {replaces: 'nothing: it notes what the step wallet asks of the client\'s keystore entry',
     names: ['*?entry', '/src/step-wallet.mjs', '?entry', '@kynesyslabs/dacs-client/node-wallet', 'module'], preloads: []},

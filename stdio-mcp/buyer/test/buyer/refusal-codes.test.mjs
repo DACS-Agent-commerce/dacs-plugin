@@ -427,7 +427,8 @@ test('each error that a purchase tool meets leaves one line on stderr with its c
   assert.equal((await working('dacs_buy', COORDS)).isError, false);
   assert.deepEqual([lines, out], [[], []]);
   // Every internal code that is written as words is printed as it is.
-  const words = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')).hidden.flatMap(({ codes }) => codes).filter(code => !code.includes('-'));
+  const { hidden, results } = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'));
+  const words = [...hidden, ...results.filter(({ route }) => route.startsWith('Pay outcome'))].flatMap(({ codes }) => codes).filter(code => !code.includes('-'));
   for (const code of [...words, ...Object.keys(OUTWARD_REFUSALS)]) noteRefusal('dacs_buy', { code });
   assert.deepEqual(lines, [...words, ...Object.keys(OUTWARD_REFUSALS)].map(code => `dacs-buyer dacs_buy: ${code}\n`));
   // A line that cannot be written changes no answer.
@@ -766,7 +767,7 @@ test('whole-call sentences never leave after Start,after Approval 1, or on a sel
   for (const [err, expected] of [
     [Object.assign(new SellerRefusedError('purchase_budget_reconciliation_required', 'seller', 409), { step: 'older-ledger' }), 'buyer_operation_refused'],
     [Object.assign(new SellerUnavailableError('seller', 'status-4xx', { answerClass: 'definite' }), { code: 'purchase_budget_reconciliation_required', step: 'older-ledger' }), 'buyer_operation_refused'],
-    [Object.assign(new OperationError('purchase_budget_reconciliation_required', 'seller', { status: 409 }), { step: 'older-ledger' }), 'purchase_budget_reconciliation_required'],
+    [Object.assign(new OperationError('purchase_budget_reconciliation_required', 'seller', { status: 409 }), { step: 'older-ledger' }), 'buyer_operation_refused'],
   ]) {
     behavior = () => { throw err; };
     expectResult(await call('dacs_buy', COORDS), { code: 'buyer_operation_refused' }, true);

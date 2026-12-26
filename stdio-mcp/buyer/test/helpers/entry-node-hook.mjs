@@ -25,7 +25,7 @@ const reads = {
   getLastBlockNumber: () => accepted(BLOCK.height),
   getAddressNonce: () => accepted(0),
   getNetworkParameters: () => accepted({networkFee: 1, rpcFee: 0, additionalFee: 0}),
-  getNetworkInfo: () => accepted({chainId: 1, forks: {osDenomination: {activated: true}, signatureDomain: {activated: false}}}),
+  getNetworkInfo: () => accepted({chainId: 1, nodeVersion: {version: '0.9.8'}, forks: {osDenomination: {activated: true}, signatureDomain: {activated: false}}}),
   getStorageProgram: ({storageAddress}) => accepted(Object.hasOwn(scenario.programs, storageAddress) ? scenario.programs[storageAddress] : null),
   getParticipantEnrollmentProof({version, ...request}) {
     const {participantClaim, nonce} = request, {seller: sellerClaim, participants, listingPin} = scenario;

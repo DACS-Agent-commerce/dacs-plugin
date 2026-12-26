@@ -254,7 +254,8 @@ const MAX_LIFETIME = 300_000, POLL_MS = 25, BODY_TIMEOUT = 10_000, MAX_CHARS = 8
 const CANCELLED = 'approval_cancelled';
 const hashToken = token => createHash('sha256').update(token).digest();
 
-function cardPage(c, token) {
+function cardPage(c, token, deadline) {
+  const timing = paidCards.get(c)?.kind === 'payment' ? `<p>Sign before ${new Date(deadline).toISOString()}. Later approvals cannot be used.</p>` : '';
   const table = pairs => pairs.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join(''), rows = table(c.rows);
   const seller = c.untrusted?.length ? `
 <h2>Text from the seller (not checked, shown for reference only)</h2><table>${table(c.untrusted.map(([k, v]) => [k, v.slice(0, MAX_PART)]))}</table>` : '';
@@ -264,7 +265,7 @@ td{padding:6px 4px;border-bottom:1px solid #8884;vertical-align:top;overflow-wra
 button{font-size:18px;padding:12px 20px;margin:8px 8px 0 0;border-radius:8px;border:0;cursor:pointer}
 .ok{background:#1a7f37;color:#fff}.no{background:#cf222e;color:#fff}</style></head>
 <body><h1>Demos wallet approval</h1><p><b>${esc(c.headline)}</b></p><table>${rows}
-<tr><td>digest</td><td><code>${esc(c.digest.slice(0, 16))}</code></td></tr></table>${seller}
+<tr><td>digest</td><td><code>${esc(c.digest.slice(0, 16))}</code></td></tr></table>${timing}${seller}
 <form method="post" action="/a/${token}/approve" style="display:inline"><button class="ok" type="submit">Approve</button></form>
 <form method="post" action="/a/${token}/deny" style="display:inline"><button class="no" type="submit">Deny</button></form>
 <p>Approve only if this is exactly what you asked for. If you did not ask for it, press Deny.</p></body></html>`;
@@ -323,7 +324,7 @@ function serve(active, req, res) {
   }
   const [, token, action] = match;
   if (req.method === 'GET' && !action) {
-    try { return send(res, 200, cardPage(entry.card, token)); }
+    try { return send(res, 200, cardPage(entry.card, token, entry.deadline)); }
     catch { return send(res, 400, 'Bad request'); }
   }
   if (req.method !== 'POST' || !action || action === 'ack') return send(res, 405, 'Method not allowed');
@@ -369,7 +370,7 @@ export function createPageApproval({now = Date.now} = {}) {
     }
     const before = failure();
     if (before) throw Error(before);
-    const entry = {card, failure};
+    const entry = {card, failure, deadline};
     holds.add(entry);
     try {
       listener ??= listen();

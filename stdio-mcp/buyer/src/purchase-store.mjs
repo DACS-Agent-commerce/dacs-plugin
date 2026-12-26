@@ -298,7 +298,7 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   const ofListing = `SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
     AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
   const purchasesOf = ({listingId, version, seller}) => db.prepare(ofListing).all(accountId, listingId, version, seller);
-  const ofOpenStarts = "SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND status = 'agreement_pending' AND expires_at > ? ORDER BY rowid";
+  const ofOpenStarts = "SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND status IN ('agreement_pending', 'awaiting_approval') AND expires_at > ? ORDER BY rowid";
   const openStarts = () => db.prepare(ofOpenStarts).all(accountId, new Date(now()).toISOString());
   return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, readers: Object.freeze({
     operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),

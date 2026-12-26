@@ -22,20 +22,14 @@ test('the delegated payment stops at expiry and the client keeps its margin befo
 
   world.events.length = 0;
   world.clock.now = () => end - 1000;
-  let challengeCode;
-  world.on('service.issueApprovalChallenge', async run => {
-    try { return await run(); } catch (error) { challengeCode = error.code; throw error; }
-  });
+  await assert.rejects(world.service.issueApprovalChallenge({ operationId: id, token: world.readers.token(id), address: operation.terms.buyer.wallet }),
+    { code: 'seller_delegation_expiring' });
+  world.events.length = 0;
   const near = await resume(world, id);
-  // Pay ends the recorded order after the yes. The client's margin warning is outside the fixed Pay reasons.
-  assert.equal(challengeCode, 'seller_delegation_expiring');
-  assert.deepEqual([near.code, near.value?.status, near.value?.outcome, near.value?.next], [null, 'order_recorded_never_paid', {
-    code: 'order_recorded_never_paid', class: 'readback-only', cause: 'buyer_operation_refused', retry: 'none', transportInvoked: null,
-  }, 'none']);
-  assert.deepEqual(world.names(run, gate, 'page.prepare', move, 'service.issueApprovalChallenge', ...steps), [...checked, 'page.prepare', move, 'service.issueApprovalChallenge']);
-  const journal = JSON.parse(files[0]), [after, ledger] = saved(world);
-  journal.entries[id].payment = 'failed';
-  journal.revision++;
-  assert.equal(world.count('service.cancel'), 1);
-  assert.deepEqual([JSON.parse(after), ledger, world.effects()], [journal, files[1], { ...effects, pages: effects.pages + 1 }]);
+  assert.deepEqual([near.code, near.value?.outcome.code, near.value?.outcome.cause, near.value?.outcome.class, near.value?.next], [null, 'order_recorded_never_paid', 'approval_expired', 'readback-only', 'none']);
+  assert.deepEqual(world.names(run, gate, 'page.prepare', move, 'service.issueApprovalChallenge', ...steps), checked);
+  const [journal, ledger] = saved(world);
+  assert.notEqual(journal, files[0]);
+  assert.deepEqual([world.count('service.cancel'), world.readers.operation(id).status, (await world.saved(id)).entry.payment], [1, 'cancelled', 'failed']);
+  assert.deepEqual([ledger, world.effects()], [files[1], effects]);
 });

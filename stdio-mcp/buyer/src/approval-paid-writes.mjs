@@ -7,6 +7,7 @@ import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
 import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
 import {endClaim, keptRequest, markIssued, MAX_CREATE_DATA_BYTES, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
 import {requireRoom} from './journal.mjs';
+import {readForWrite} from './purchase-gates.mjs';
 
 const BAD_MATERIAL = 'approval_material_invalid';
 const BAD_RECORD = 'approval_intent_invalid';
@@ -75,7 +76,7 @@ function plainTransaction({content}, names, address) {
  *   And the wallet's whole journal, read with its lane held, is the one from before the claim, with no transfer claimed. Otherwise it refuses
  *   approval_write_unclaimed or approval_write_unproven and the claim stays. The next claim needs a refresh first.
  * - checkClaimed(step, open, phase) throws unless the step claimed its write, its state fits the phase and nothing was saved since.
- * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write.
+ * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write, with claimTried when a saved payment cannot be taken over.
  * Every refusal throws a coded error and grants nothing.
  */
 export function createPaidWrites({
@@ -205,8 +206,8 @@ export function createPaidWrites({
     demand(!paid.claimTried, ISSUED);
     return paid;
   }
-  /** The payments whose claim was tried on this connection, also when it was refused or taken back. */
-  const triedClaims = new Set();
+  /** Keep each payment attempt on this connection unless a stop is proven to precede issue. */
+  const triedClaims = new Map();
   /**
    * Whether the stored payment was approved in an earlier step, of this process or of one before it, and has no claim. A claim is saved before
    * the wallet is asked, as `issued`, and is taken back only with proof, so nothing was signed for it. One that was tried on this connection
@@ -242,14 +243,33 @@ export function createPaidWrites({
       // Its result, a stop, an unknown result and a renewal must all still find room once it may be out.
       requireRoom(document, purchaseId);
     });
-    const saved = await journal.read();
+    const saved = await readForWrite(journal, true);
     demand(saved.revision === revision && saved.active === purchaseId && saved.entries[purchaseId].payment === 'issued', CONFLICT);
     return {revision};
   }
   async function claim(owner, input) {
-    // This comes before every check, so a claim that was refused at once counts as tried too.
-    const {purchaseId: tried, paid: own} = currentStep() ?? {};
-    if (own?.stage === 'payment') triedClaims.add(tried);
+    const step = currentStep(), paid = step?.paid;
+    if (paid?.stage !== 'payment') return attempt(owner, input);
+    const {purchaseId} = step, first = !triedClaims.has(purchaseId), marker = {issuing: false};
+    triedClaims.set(purchaseId, marker);
+    try { return await attempt(owner, input, marker); } catch (error) {
+      // Only this attempt can give up its place, and only for a later step with a fresh preview.
+      if (first && error?.code === 'writes_stopped' && !marker.issuing && step.owner === owner && journal.isLive(owner)) {
+        try {
+          const {revision, entries, active} = await readForWrite(journal, true);
+          readBack(owner, {step, selector: {purchaseId, approval: 2, kind: 'payment'}}, paid.kept, 'approved', revision);
+          if (active === null && entries[purchaseId]?.payment === 'approved' && triedClaims.get(purchaseId) === marker
+            && currentStep() === step && step.paid === paid && paid.savedRevision === null && paid.claimRevision === null
+            && !paid.isWithdrawn && !paid.passed.length) {
+            paid.claimTried = true;
+            triedClaims.delete(purchaseId);
+          }
+        } catch { /* Without matching saved records the attempt stands. */ }
+      }
+      throw error;
+    }
+  }
+  async function attempt(owner, input, marker) {
     const scope = open(owner, input), {step, stage, slot, selector} = scope, {purchaseId, kind} = selector;
     unclaimed(scope);
     // The move comes before every check of this claim, because it can take seconds and changes the revision.
@@ -259,9 +279,10 @@ export function createPaidWrites({
     const paid = unclaimed(scope);
     demand(!paid.isWithdrawn, SPENT);
     paid.recorded = recorded;
-    // A claim is tried once. After a refused or uncertain one the write is only read back in this step, or on this connection.
+    // The step tries this claim once.
     paid.claimTried = true;
     const {revision: before} = journal.liveView();
+    if (journal.liveView().withheldOrders?.length) await readForWrite(journal, kind === 'payment');
     await checkNetwork(step);
     // An order record is saved as `issued` only by startSending. Until then the journal says that no request of it has started.
     const writeState = kind === 'payment' ? 'issued' : 'claimed';
@@ -272,6 +293,7 @@ export function createPaidWrites({
       // A refresh can fail after its save. This step then never checked the stored preview to the end.
       demand(now.slots[slot].requestHash === paid.kept.requestHash, SPENT);
       paid.check(now);
+      if (kind === 'payment') marker.issuing = true;
       return issued;
     };
     const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue) : commit(owner, issue, purchaseId));
@@ -325,7 +347,8 @@ export function createPaidWrites({
     const {approved} = stored(owner, selector.purchaseId, selector.approval);
     // Each process has its own connection, and reading back authorizes nothing, so the saved connection is not compared.
     requireMatch(BAD_RECORD, () => { checkWrite(selector, {content, material, originalRequest}, approved, content.content.networkBinding.connectionId); return true; });
-    return Object.freeze({operationId, content, originalRequest, writeState});
+    const claimTried = selector.kind === 'payment' && writeState === 'approved' && triedClaims.has(selector.purchaseId);
+    return Object.freeze({operationId, content, originalRequest, writeState, ...(claimTried && {claimTried})});
   }
   return {record, refresh, claim, startSending, withdraw, checkClaimed, read};
 }

@@ -51,7 +51,7 @@ for (const check of [1, 2]) {
         assert.deepEqual(row, { terms: operation.terms, fee: parts('payment').networkFeeOs, storage: BigInt(parts('anchor').storageFeeOs),
           key: id, options: { owner, termsHash: operation.termsHash }, live: true });
       }
-      assert.equal(world.count('journal.withLock'), 1);
+      assert.equal(world.count('journal.withLock'), decision === 'accept' || check === 1 ? 1 : 2);
       if (decision === 'accept') {
         assert.equal(checks.length, 2);
         assert.equal(world.argsOf('guard.recordApproval2')[0][0], owner);
@@ -59,7 +59,11 @@ for (const check of [1, 2]) {
         assert.equal(world.node.broadcasts, 1);
       } else {
         assert.equal(checks.length, check);
-        assert.equal(result.code ?? result.value.outcome.code, decision === 'refuse' ? 'purchase_budget_cap_exceeded' : 'purchase_reservation_invalid');
+        const expected = decision === 'refuse' ? 'purchase_budget_cap_exceeded' : 'purchase_reservation_invalid';
+        if (check === 2) {
+          assert.equal(result.value.outcome.code, 'order_recorded_never_paid');
+          assert.equal(result.value.outcome.cause, expected);
+        } else assert.equal(result.code ?? result.value.outcome.code, expected);
         noPayment(world, before, check - 1);
       }
     });
@@ -104,9 +108,9 @@ for (const stage of ['anchor', 'payment', 'claim']) {
     assert.equal(result.code, 'purchase_wallet_blocked');
     assert.deepEqual(result.details, { blockingPurchaseId: otherId, stage: stage === 'anchor' ? 'anchor' : 'payment', paying: true });
     const description = stage === 'anchor'
-      ? `purchase ${otherId}. Its order record may or may not have been sent, so no new purchase can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, the wallet is free again. If it was never sent, restart this server and try again: the wallet is free if the saved records prove that.`
-      : `an unfinished payment for purchase ${otherId}. That payment may or may not have been sent, so no new payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows that it was paid, restart this server to free the wallet. If it was never sent, this version cannot free the wallet.`;
-    assert.equal(result.message, `This wallet is blocked by ${description} You can buy with another wallet. Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent.`);
+      ? `purchase ${otherId}. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart. If it was never sent, restart this server and try again: the wallet is free if the saved records prove that.`
+      : `an unfinished payment for purchase ${otherId}. That payment may or may not have been sent, so no new purchase or payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows that it was paid, restart this server to free the wallet. If it was never sent, this version cannot free the wallet.`;
+    assert.equal(result.message, `This wallet is blocked by ${description} You can buy with another wallet. No payment was signed or sent for this purchase. The fee for starting it was already spent.`);
     assert.equal(world.count('guard.claimPreparedWrite'), stage === 'claim' ? 1 : 0);
     assert.equal(world.count('service.nativePaymentLane'), 0);
     assert.equal(world.count('service.cancel'), 0);
@@ -149,11 +153,14 @@ for (const cut of ['terms', 'rollover', 'budget', 'challenge', 'challenge text',
     });
     const first = await world.pay(anchored);
     assert.ok(interrupted);
-    if (cut === 'terms' || cut === 'challenge text') assert.equal(first.code ?? first.value.outcome.code, 'approval_prompt_mismatch');
+    if (cut === 'terms' || cut === 'challenge text') {
+      assert.equal(first.value.outcome.code, 'order_recorded_never_paid');
+      assert.equal(first.value.outcome.cause, 'approval_prompt_mismatch');
+    }
     world.on(handler, null);
     const repeat = await world.pay(anchored);
     assert.deepEqual(world.pages.map(page => page.kind), ['pay-approval']);
-    assert.equal(repeat.value.outcome.code, 'approval_write_spent');
+    assert.equal(repeat.value.outcome.code, 'order_recorded_never_paid');
     assert.equal((await world.saved(anchored.id)).approval2, null);
     assert.deepEqual(calls(world, 'service.approve', 'guard.claimPreparedWrite', 'wallet.request', 'adapter.walletFor'), []);
     assert.deepEqual([world.effects().signatures, world.node.broadcasts], [0, 0]);

@@ -50,7 +50,7 @@ describe('payment stop markers and state directory checks', () => {
       const res = await world.pay(anchored);
       assert.equal(triggered, true, 'reached payment page entry');
       assert.equal(res.code, null, res.message);
-      assert.ok(['writes_stopped', 'buyer_operation_refused'].includes(res.value.outcome.cause), JSON.stringify(res.value.outcome));
+      assert.deepEqual([res.value.outcome.class, res.value.outcome.code, res.value.outcome.reason], ['held', 'writes_stopped', 'kill'], JSON.stringify(res.value.outcome));
       assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);
       assert.equal(world.pages.filter(p => p.kind === 'payment').length, 0);
       const saved = await world.saved(anchored.id);
@@ -72,7 +72,7 @@ describe('payment stop markers and state directory checks', () => {
       const res = await world.pay(anchored);
       assert.equal(triggered, true, 'reached open payment page');
       assert.equal(res.code, null, res.message);
-      assert.ok(['writes_stopped', 'buyer_operation_refused'].includes(res.value.outcome.cause), JSON.stringify(res.value.outcome));
+      assert.deepEqual([res.value.outcome.class, res.value.outcome.code, res.value.outcome.reason], ['held', 'writes_stopped', 'kill'], JSON.stringify(res.value.outcome));
       assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);
       const saved = await world.saved(anchored.id);
       assert.equal(saved.entry.payment, 'approved');
@@ -450,7 +450,7 @@ describe('payment identity pin checks through a real server process', () => {
     });
     const res = await world.pay(anchored);
     assert.equal(triggered, true);
-    assert.ok(['writes_stopped', 'buyer_operation_refused'].includes(res.value?.outcome?.cause), JSON.stringify(res.value?.outcome));
+    assert.deepEqual([res.value?.outcome?.class, res.value?.outcome?.code, res.value?.outcome?.reason], ['held', 'writes_stopped', 'kill'], JSON.stringify(res.value?.outcome));
     world.clear(MARKERS.STOP);
     await later(100);
     assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);

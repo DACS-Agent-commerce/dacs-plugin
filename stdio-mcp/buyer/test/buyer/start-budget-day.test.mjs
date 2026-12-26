@@ -329,13 +329,13 @@ test('a fixed Start sentence leaves unwrapped only in its own view state', async
       'the order is recorded': ['cancelled', 'agreement-anchored', 'refused', 'seller_unavailable', 'none'],
       'the purchase goes on': ['agreement_pending', 'agreement-signing', 'refused', 'seller_unavailable', 'none'],
       'the outcome is unknown': ['cancelled', 'agreement-signing', 'unknown', 'seller_unavailable', 'none'],
-      'an ending with a text of its own': ['cancelled', 'agreement-signing', 'refused', 'cancelled_unpaid', 'none'],
+      'an ending with a text of its own': ['cancelled', 'agreement-signing', 'readback-only', 'cancelled_unpaid', 'none'],
     }],
     // The time of the purchase itself ran out.
     [UNSENT_ENDED, ['expired', 'agreement-signing', 'refused', 'approval_expired', 'none'], {
       'the order is recorded': ['expired', 'agreement-anchored', 'refused', 'approval_expired', 'none'],
       'the outcome is unknown': ['expired', 'agreement-signing', 'unknown', 'approval_expired', 'none'],
-      'an ending with a text of its own': ['expired', 'agreement-signing', 'refused', 'expired_unpaid', 'none'],
+      'an ending with a text of its own': ['expired', 'agreement-signing', 'readback-only', 'expired_unpaid', 'none'],
     }],
   ]) for (const text of [sentence, `${sentence} ${KEPT}`]) {
     assert.equal(await messageOf(text, own), text);

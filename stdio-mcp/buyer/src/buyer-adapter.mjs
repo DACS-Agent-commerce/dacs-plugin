@@ -8,7 +8,7 @@ import { operationIsOver } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, isClientAnswer, KEPT, limitRefusal, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
+import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, isClientAnswer, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
@@ -186,7 +186,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     // Whatever is not one of the client's own answers, also a plain error of the approval guard, does not prove that nothing left when
     // the history shows more, also after the mark.
     const isLocal = clientResult !== undefined && !isClientAnswer(clientResult);
-    const retained = history?.findLast(entry => typeof entry?.data?.code === 'string')?.data.code;
+    const retained = history?.findLast(entry => typeof entry?.data?.code === 'string' && !isSellerAnswer(entry.data))?.data.code;
     const isRenewed = () => {
       try {
         const { open, expiresAt, sessionPublicKey } = guard.reapproval(purchaseId);
@@ -684,7 +684,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
     const withLedger = shown => isKept(purchaseId) ? withKept(shown) : shown;
     if (!ending) return view.outcome.class === 'progress' && view.status === 'awaiting_approval' ? view : withLedger(view);
     if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...withLedger(view), diagnostics: ending });
-    const outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
+    const outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: isLocal ? null : true });
     const endedView = Object.freeze({ ...withLedger({ ...view, message: unsentText(code, isLocal) }), outcome, next: 'none', diagnostics: ending });
     if (isLocal) LOCAL_START_REFUSALS.add(endedView);
     return endedView;
@@ -781,9 +781,24 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
 
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. Resolves the exact Listing that was checked and its price. */
   async function requirePurchasable(request) {
-    let isHeld = false;
-    const noting = { async verify(asked) { try { return await verifier.verify(asked); } catch (error) { isHeld = error?.code === 'profile_not_admitted'; throw error; } } };
-    const projection = await projectBuyerListing(await getListing({ ...request }), { request, verifier: noting, activation: STDIO_PURCHASE_ACTIVATION, mode });
+    let isHeld = false, isDuplicate = false;
+    const noting = {
+      async verify(asked) {
+        try {
+          const verdict = await verifier.verify(asked);
+          isDuplicate = verdict?.disposition === 'directory-row-invalid' && Array.isArray(verdict.checks)
+            && verdict.checks.some(check => check?.name === 'directory-row-contract' && check.ok === false
+              && typeof check.detail === 'string' && check.detail.startsWith('directory_row_ambiguous:'));
+          return verdict;
+        } catch (error) { isHeld = error?.code === 'profile_not_admitted'; throw error; }
+      },
+    };
+    const projection = await projectBuyerListing(await getListing({ ...request }), { request, verifier: noting, activation: STDIO_PURCHASE_ACTIVATION, mode })
+      .catch(error => {
+        if (error?.code !== 'listing_mismatch') throw error;
+        const marked = beforeApproval(error);
+        throw isDuplicate ? markDuplicateListing(marked) : marked;
+      });
     if (isHeld) refuse('profile_not_admitted');
     if (projection.purchasable !== true) refuse('listing_not_transactable', 'the listing is not available for purchase');
     return { listing: { ...request, contentHash: projection.contentHash }, price: projection.price };
@@ -845,8 +860,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     let view = mapPurchaseView(readers.operation(purchaseId), { clientResult: error });
     // The order was recorded in this call. Name the refused payment step alongside the saved outcome.
     if (paying.has(purchaseId) && ['purchase_payee_not_allowed', 'purchase_wallet_blocked'].includes(view.outcome.code)) {
-      const { code, message, blockingPurchaseId } = toolRefusal(error);
-      if (code === view.outcome.code && message) view = Object.freeze({ ...view, message, ...(blockingPurchaseId && { blockingPurchaseId }) });
+      const { message, blockingPurchaseId } = toolRefusal(error);
+      if (message) view = Object.freeze({ ...view, message, ...(blockingPurchaseId && { blockingPurchaseId }) });
     }
     return isKept(purchaseId) ? withKept(view) : view;
   }

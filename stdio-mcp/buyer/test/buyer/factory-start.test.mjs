@@ -271,7 +271,7 @@ async function createFactoryWorld(t, {
     if (message === 'getAddressNonce') return reply(url, accepted(node.nonce));
     if (message === 'getAddressInfo') return reply(url, accepted({ balance: String(10n ** 20n) }));
     if (message === 'getNetworkParameters') return reply(url, accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }));
-    if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
+    if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
     if (message === 'getStorageProgram') {
       const offer = offers.find(({ locator }) => locator === data?.storageAddress);
       return reply(url, accepted(offer ? { storageAddress: offer.locator, owner: SELLER.address, data: offer.listing } : null));

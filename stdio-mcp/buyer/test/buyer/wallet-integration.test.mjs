@@ -2315,7 +2315,9 @@ test('a ledger that lacks only the day move of another purchase refuses every ne
   });
 
   await t.test('its own repair', async t => {
-    await putBack(t, 45n * dem, [A]);
+    const newer = await putBack(t, 45n * dem, [A]);
+    await refuses(w, () => move(w), withheld);
+    fs.writeFileSync(w.buyerFile, newer);
     await move(w);
     assert.equal(charged(w), total);
     await w.wallet.journal.withLock(() => w.wallet.lane.coverage({purchaseId: A, stage: 'payment'}));

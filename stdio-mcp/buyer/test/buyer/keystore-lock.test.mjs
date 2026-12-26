@@ -24,7 +24,7 @@ async function startNode(t) {
   const seen = [], sent = new Map(), held = new Map();
   const ok = response => ({result: 200, response, require_reply: false, extra: ''});
   const reads = {
-    getNetworkInfo: () => ok({forks: {osDenomination: {activated: true}}}),
+    getNetworkInfo: () => ok({nodeVersion: {version: '0.9.8'}, forks: {osDenomination: {activated: true}}}),
     getNetworkParameters: () => ok({networkFee: 1, rpcFee: 1, additionalFee: 0}),
     getLastBlockNumber: () => ok(100),
     getAddressNonce: () => ok(3),

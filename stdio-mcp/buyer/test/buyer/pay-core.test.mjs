@@ -14,6 +14,12 @@ const { OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await
 const payPages = world => world.pages.filter(p => p.kind === 'pay-approval' || p.kind === 'payment');
 const rowOf = (card, label) => card.rows.find(([k]) => k === label)?.[1];
 const coded = code => new OperationError(code, code);
+function fixQuestionTime(world) {
+  const now = world.clock.now, start = now();
+  world.clock.now = () => start;
+  world.on('page.prepare', run => { world.clock.now = now; return run(); });
+  return start;
+}
 
 let sharedTpl = null, midnightTpl = null;
 const getTpl = t => sharedTpl ??= createAnchoredTemplate(t);
@@ -37,7 +43,7 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
     const anchored = await world.startAnchored();
     const limitOs = paymentFeeCeilingOs(anchored.operation, PAID_WRITE_FEE_CEILING_OS);
     const beforeBroadcasts = world.node.broadcasts, beforeSigs = world.rig.counts().signatures;
-    const res = await world.pay(anchored);
+    const start = fixQuestionTime(world), res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.status, 'settled_verified');
     assert.equal(world.node.broadcasts, beforeBroadcasts + 1);
@@ -55,7 +61,8 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
     assert.ok(rowOf(qPage.card, 'Fee limit for this write').includes(String(BigInt(limitOs) / DEM)));
     const delegationExp = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
     const expectedCap = Math.min(anchored.deadlineAt, delegationExp);
-    assert.equal(qPage.expiresAt, expectedCap);
+    assert.equal(qPage.expiresAt, Math.min(expectedCap, start + 300_000) - 60_000);
+    assert.equal(rowOf(qPage.card, 'Signing deadline'), `Sign before ${new Date(qPage.expiresAt).toISOString()}. Later approvals cannot be used.`);
     const saved = await world.saved(anchored.id);
     assert.equal(JSON.parse(saved.approval2.binding).expiresAt, expectedCap);
     const [[approveArg]] = world.argsOf('service.approve');
@@ -67,10 +74,10 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
   await t.test('requested deadline past delegation expiry is capped at delegation expiry', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     const delegationExp = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
-    const res = await world.pay({ ...anchored, deadlineAt: delegationExp + 600_000 });
+    const start = fixQuestionTime(world), res = await world.pay({ ...anchored, deadlineAt: delegationExp + 600_000 });
     assert.equal(res.code, null, res.message);
     const qPage = world.pages.find(p => p.kind === 'pay-approval');
-    assert.equal(qPage.expiresAt, delegationExp);
+    assert.equal(qPage.expiresAt, Math.min(delegationExp, start + 300_000) - 60_000);
     assert.equal(JSON.parse((await world.saved(anchored.id)).approval2.binding).expiresAt, delegationExp);
   });
 
@@ -689,15 +696,16 @@ test('Agreement terms.deadline: no wallet call after deadline in Pay (pre-Pay an
   await t.test('crosses Agreement deadline directly before Pay wallet send', async t => {
     const tpl = await getTpl(t);
     const { world, anchored } = await openFromTemplate(t, tpl);
-    withShortDeadline(world, anchored.id, 5_000);
+    withShortDeadline(world, anchored.id, 65_000);
     const beforeBcasts = world.node.broadcasts;
     world.on('guard.claimPreparedWrite', async (run, owner, input) => {
       const out = await run();
-      if (input.kind === 'payment') world.advance(6_000);
+      if (input.kind === 'payment') world.advance(66_000);
       return out;
     });
     const res = await world.pay(anchored);
     assert.notEqual(res.value?.status, 'settled_verified');
+    assert.equal(world.count('guard.claimPreparedWrite'), 1);
     assert.equal(world.node.broadcasts, beforeBcasts, 'zero payment broadcasts when Agreement deadline passes directly before wallet.request');
   });
 });

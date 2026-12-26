@@ -30,6 +30,9 @@ let paidTpl = null;
 
 before(async t => {
   let dropPayment = true;
+  // The factory clock and approval guard both read performance.now during a wallet pass.
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, 'now', () => now() / 10);
   const seed = await createFactoryWorld(t, {
     async onNode(event, world) {
       if (event === 'broadcastTx' && dropPayment && world.node.broadcasts === 2) world.node.isLost = true;
@@ -38,10 +41,12 @@ before(async t => {
       if (dropPayment && name === 'getTransactionStatus' && world.node.broadcasts >= 2) throw new TypeError('fetch failed');
     },
   });
-  const { purchaseId, status, outcome } = await (await seed.factory.get()).adapter.buy(seed.request);
+  const { adapter, readers } = await seed.factory.get();
+  const { purchaseId, status, outcome } = await adapter.buy(seed.request);
+  const recent = readers.history(purchaseId).slice(-4).map(({ seq, type, data }) => ({ seq, type, stage: data?.stage, reason: data?.reason }));
   await Promise.allSettled(seed.visits);
   await seed.factory.close();
-  assert.ok(['payment_handoff', 'broadcast_reported', 'payment_uncertain'].includes(status), `unexpected status: ${status} (${outcome.code}, ${outcome.cause}), pages ${seed.links.length}, broadcasts ${seed.node.broadcasts}`);
+  assert.ok(['payment_handoff', 'broadcast_reported', 'payment_uncertain'].includes(status), `unexpected status: ${status} (${outcome.code}, ${outcome.cause}), pages ${seed.links.length}, broadcasts ${seed.node.broadcasts}, history ${JSON.stringify(recent)}`);
   dropPayment = false;
   seed.node.isLost = false;
   const snap = seed.saved(), dir = join(templateRoot, 'paid');

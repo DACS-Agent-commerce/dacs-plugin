@@ -49,7 +49,7 @@ function createScriptedNode() {
     getLastBlockNumber: () => accepted(node.height),
     getAddressNonce: () => accepted(node.nonce),
     getNetworkParameters: () => accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }),
-    getNetworkInfo: () => accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
+    getNetworkInfo: () => accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
     searchStoragePrograms: () => accepted([]),
   };
   function answer(call) {

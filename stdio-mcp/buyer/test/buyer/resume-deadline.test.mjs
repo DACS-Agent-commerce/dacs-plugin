@@ -13,7 +13,7 @@ test('the delegation caps the guard and wallet while the client can still issue 
   const { id, operation } = await world.startAnchored(), end = operation.state.protocol.sessionDelegation.payload.expiresAt;
   world.events.length = 0;
   const effects = world.effects();
-  world.clock.now = () => end - 360_000;
+  world.clock.now = () => end - 420_000;
   world.on('readers.operation', read => ({ ...read(), expiresAt: new Date(end + 60_000).toISOString() }));
   const owners = [], trace = [];
   world.on('journal.withLock', (lock, callback) => lock(async owner => {
@@ -33,7 +33,7 @@ test('the delegation caps the guard and wallet while the client can still issue 
   const answer = await resume(world, id);
   assert.deepEqual(world.names(run, gate, 'page.prepare', move, ...steps), [...checked, 'page.prepare', move, ...steps], answer.code ?? answer.value?.outcome.code);
   assert.equal(new Set(owners).size, owners.length);
-  assert.deepEqual(trace, ['unlock', [run, 1, true], 'unlock', ...[move, steps[0], ...steps.slice(2)].map(label => [label, 2, true]), 'unlock']);
+  assert.deepEqual(trace, ['unlock', [run, 1, true], 'unlock', ...[move, steps[0], ...steps.slice(2)].map(label => [label, 2, true]), 'unlock', 'unlock']);
   for (const name of ['guard.beginStep', 'adapter.walletFor']) assert.equal(world.argsOf(name)[0][1].deadlineAt, end, name);
   assert.deepEqual(world.effects(), { ...effects, pages: effects.pages + 1 });
 });

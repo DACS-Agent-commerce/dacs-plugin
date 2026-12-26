@@ -1,8 +1,7 @@
 // The checks that decide whether a purchase may start or go on. They sign, send and write nothing, and open no page, key or wallet.
 import { CREATE_STORAGE_RESERVE_OS, isOfflineWalletAgreement, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
-import { isUnsentOnly } from './approval-records.mjs';
-import { archivableStages, purchaseRoom, withheldOrder } from './journal.mjs';
+import { archivableStages, purchaseRoom, sentNothing, withheldOrder } from './journal.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 import { markRefusalProof } from './seller-output.mjs';
@@ -60,8 +59,8 @@ export function purchaseInput(args, flag) {
 /** What a person reads when an earlier paid write of purchase `id` blocks the wallet. `paying` is true in a payment step. */
 export function walletBlockedText(id, stage, paying) {
   const [blocked, freed, unsent] = stage === 'payment'
-    ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet.`, 'that it was paid, restart this server to free the wallet.', 'this version cannot free the wallet.']
-    : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet.`, 'what happened to it, the wallet is free again.',
+    ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new purchase or payment can start from this wallet.`, 'that it was paid, restart this server to free the wallet.', 'this version cannot free the wallet.']
+    : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet.`, 'what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart.',
       'restart this server and try again: the wallet is free if the saved records prove that.'];
   return `This wallet is blocked by ${blocked} Check it with dacs_purchase_status and that purchase ID. If the network shows ${freed} `
     + `If it was never sent, ${unsent} You can buy with another wallet. `
@@ -105,6 +104,13 @@ function blockingWrite(snapshot, except) {
   }
   return null;
 }
+/** Read the journal and check the sealed proof of each withheld order that has left it. */
+export async function readForWrite(journal, paying) {
+  const snapshot = await journal.read();
+  const id = snapshot.withheldOrders?.length ? journal.archivedBlock(snapshot)?.id : null;
+  if (id) refuse('purchase_wallet_blocked', walletBlockedText(id, 'anchor', paying), { blockingPurchaseId: id, stage: 'anchor', paying });
+  return snapshot;
+}
 function requireFreeWallet(snapshot, paying, except) {
   const blocking = blockingWrite(snapshot, except);
   if (blocking) refuse('purchase_wallet_blocked', walletBlockedText(blocking.id, blocking.stage, paying), { blockingPurchaseId: blocking.id, stage: blocking.stage, paying });
@@ -130,7 +136,7 @@ function unusedPurchaseId({ active, entries = {}, approvals = {}, useIntents = {
 export function approvalRecordHasRoom(snapshot, isDayOver = () => false) {
   const id = unusedPurchaseId(snapshot);
   const movable = new Set(Object.keys(snapshot.approvals ?? {}).filter(each => archivableStages(snapshot, each, id) !== null
-    && (!isUnsentOnly(snapshot, each) || isDayOver(each))));
+    && (!sentNothing(snapshot, each) || isDayOver(each))));
   if (!movable.size) return purchaseRoom(snapshot, id).room;
   const drop = map => Object.fromEntries(Object.entries(map).filter(([each]) => !movable.has(each)));
   return purchaseRoom({
@@ -155,14 +161,14 @@ export function createPurchaseGates({ service, journal, assertPayeeAllowed, lane
   return Object.freeze({
     /** Before a new purchase: the wallet has no unsettled paid write and the journal has room. Takes the wallet lock for one read. */
     beforeNew: () => journal.withLock(async () => {
-      const snapshot = await journal.read();
+      const snapshot = await readForWrite(journal, false);
       requireFreeWallet(snapshot, false);
       let released;
       const isDayOver = id => { try { return (released ??= lane.releasedStages())(id, true) !== null; } catch { return false; } };
       if (!approvalRecordHasRoom(snapshot, isDayOver)) throw markRefusalProof(new OperationError('approval_record_full', 'approval_record_full'), 'before-approval');
     }),
     /** The same wallet check in a step of `purchaseId`, which alone is left out. The caller holds the lock. `paying` picks the text. */
-    async freeFor(purchaseId, { paying } = {}) { requireFreeWallet(await journal.read(), paying === true, purchaseId); },
+    async freeFor(purchaseId, { paying } = {}) { requireFreeWallet(await readForWrite(journal, paying === true), paying === true, purchaseId); },
     /** Throws purchase_charge_cap when the storage reserve and both network fees together pass the ceiling for one purchase. */
     async cost() {
       const total = BigInt(CREATE_STORAGE_RESERVE_OS) + 2n * await readPaymentNetworkFeeOs(service);

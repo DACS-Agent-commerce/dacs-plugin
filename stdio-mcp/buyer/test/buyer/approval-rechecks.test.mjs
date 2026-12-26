@@ -89,7 +89,8 @@ row('a renewal is saved only with the end that its page showed, and a selection 
   await w.journal.withLock(async owner => {
     const purchase = makePurchase();
     await w.prepare(owner, purchase);
-    const { approvedSelection: _unused, ...renewed } = await w.renewal(purchase);
+    const renewed = { ...await w.renewal(purchase) };
+    delete renewed.approvedSelection;
     const approveOnPage = async () => {
       const link = await page.prepareReapproval({ ...renewed, stopped: () => false });
       link.activate();

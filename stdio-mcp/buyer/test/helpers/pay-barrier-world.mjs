@@ -183,7 +183,7 @@ function createScriptedNode(clock, advance, blocksFile, { onNode, onRead } = {})
     getLastBlockNumber: () => accepted(node.height),
     getAddressNonce: () => accepted(node.nonce),
     getNetworkParameters: () => accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }),
-    getNetworkInfo: () => accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
+    getNetworkInfo: () => accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
     searchStoragePrograms: ({ query }) => accepted(
       blocks.filter(isStorage).map(programOf).filter(({ programName }) => programName === query).map(({ storageAddress, programName }) => ({ storageAddress, programName })),
     ),
@@ -314,13 +314,13 @@ export async function createPayBarrierWorld(t, {
   alive.unref?.();
   t.after(() => clearInterval(alive));
 
-  const realGuards = createGuards({ stateDir, keystorePath });
+  let realGuards = null;
   const guards = Object.freeze({
-    stopCheck: () => realGuards.stopCheck(),
-    effectsStopped: () => realGuards.effectsStopped(),
-    effectsStoppedReason: () => realGuards.effectsStoppedReason(),
+    stopCheck: () => realGuards ? realGuards.stopCheck() : true,
+    effectsStopped: () => realGuards ? realGuards.effectsStopped() : true,
+    effectsStoppedReason: () => realGuards ? realGuards.effectsStoppedReason() : 'kill',
   });
-  const baseStopped = () => realGuards.effectsStopped();
+  const baseStopped = () => realGuards ? realGuards.effectsStopped() : true;
   const stopped = wrapStopped ? wrapStopped(baseStopped, () => world) : baseStopped;
 
   const events = [];
@@ -380,6 +380,7 @@ export async function createPayBarrierWorld(t, {
     if (!existsSync(keystorePath)) {
       writeKeystore(keystorePath, encryptMnemonic(phrase, PASSPHRASE, { N: 2 ** 14, address }));
     }
+    realGuards ??= createGuards({ stateDir, keystorePath });
     enrolled = { claim: SELLER.claim, revoked: false, evidence: 'fixture-enrollment', profile: binding.profile, modules: TESTNET_PROFILE_TP1.tuple };
     purchaseStub = Object.freeze({ terms: { protocol: { jobId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' }, buyer: { wallet: address } } });
   } finally {

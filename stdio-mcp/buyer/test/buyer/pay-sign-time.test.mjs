@@ -10,7 +10,7 @@ const kinds = world => world.pages.map(({ kind }) => kind);
 /** Give the driver the saved purchase with one of its times changed. */
 const change = (world, edit) => world.on('readers.operation', run => { const copy = structuredClone(run()); edit(copy.state.protocol); return copy; });
 
-/** The client itself starts no payment in the last five minutes of the session that it saved, so a page of such a session can only be too late. */
+/** The client itself starts no payment in the last six minutes of the session that it saved, so a page of such a session can only be too late. */
 const AS_SAVED = 'the session as it was saved';
 /** Which saved time ends first, and when. */
 const FIRST = {
@@ -23,20 +23,32 @@ const FIRST = {
 /** Pay, with the page of the payment approved `left` before the first of those times, or at once. */
 async function payWith(t, first, left = null) {
   let end = null;
-  const answer = (page, world) => { if (page.kind === 'payment' && left !== null) world.advance(end - left - world.clock.now()); return 'approve'; };
+  const answer = (page, world) => {
+    if (page.kind === 'pay-approval' && first === "the seller's session") end = FIRST[first](world);
+    if (page.kind === 'payment' && left !== null) world.advance(end - left - world.clock.now());
+    return 'approve';
+  };
   const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), { answer }), start = world.effects();
   world.anchoredAt = anchored.operation;
-  end = FIRST[first](world);
+  if (first !== "the seller's session") end = FIRST[first](world);
   return { world, anchored, id: anchored.id, sent: () => { const now = world.effects(); return [world.count('guard.claimPreparedWrite'), now.signatures - start.signatures, now.broadcasts - start.broadcasts]; } };
 }
 
 for (const first of Object.keys(FIRST)) {
+  if (first === AS_SAVED) {
+    test(`the first payment question ends before opening when ${first} is in its last six minutes`, async t => {
+      const { world, anchored, id, sent } = await payWith(t, first, 10 * SECOND), { code, value } = await world.pay(anchored);
+      assert.deepEqual([code, value.outcome.code, value.outcome.cause, sent(), kinds(world)], [null, 'order_recorded_never_paid', 'approval_expired', [0, 0, 0], []]);
+      assert.deepEqual([(await world.saved(id)).approval2, (await world.saved(id)).entry.payment], [null, 'failed']);
+    });
+    continue;
+  }
   test(`a payment page that is approved ten seconds before the end of ${first} claims and signs nothing and ends the purchase`, async t => {
     const { world, anchored, id, sent } = await payWith(t, first, 10 * SECOND), { code, value } = await world.pay(anchored);
     assert.deepEqual([code, value.outcome.code, value.outcome.cause, sent(), kinds(world)], [null, 'order_recorded_never_paid', 'approval_expired', [0, 0, 0], ['pay-approval', 'payment']]);
     assert.deepEqual([(await world.saved(id)).approval2.closed, (await world.saved(id)).entry.payment], [true, 'failed']);
   });
-  if (first !== AS_SAVED) test(`a payment page that is approved in time before the end of ${first} pays once, and that time stops nothing after the signature`, async t => {
+  test(`a payment page that is approved in time before the end of ${first} pays once, and that time stops nothing after the signature`, async t => {
     const { world, anchored, sent } = await payWith(t, first, 75 * SECOND);
     world.on('wallet.request', async (run, request) => { const done = await run(); if (request.method === 'sendTransaction') world.advance(25 * SECOND); return done; });
     const { code, value } = await world.pay(anchored);
@@ -49,7 +61,7 @@ test('a purchase without one of these saved times signs nothing for its payment'
     const { world, anchored, sent } = await payWith(t, 'the approval');
     change(world, drop);
     const { value } = await world.pay(anchored);
-    assert.deepEqual([value.outcome.cause, sent(), kinds(world), world.count('service.approve')], ['approval_expired', [0, 0, 0], ['pay-approval'], 0]);
+    assert.deepEqual([value.outcome.cause, sent(), kinds(world), world.count('service.approve')], ['approval_expired', [0, 0, 0], [], 0]);
   }
 });
 

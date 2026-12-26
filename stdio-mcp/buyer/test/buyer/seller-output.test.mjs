@@ -250,11 +250,11 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal('verified' in buyWithVerified, false);
   assert.equal('approvalUrl' in buyWithVerified, false);
 
-  // No unproven claim (F20): all 27 fixed texts (purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
+  // Check each fixed sentence with and without local proof (purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 27);
+  assert.equal(fixedEntries.length, 28);
   const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   const beforeApprovalCodes = new Set(['approval_record_full', 'payment_clock_unavailable', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
@@ -537,6 +537,8 @@ const INPUTS = { dacs_search: {}, dacs_get_listing: COORDS, dacs_buy: COORDS, da
 const words = text => text.split(' ');
 const inventory = JSON.parse(readFileSync(new URL('./fixtures/refusal-codes.json', import.meta.url), 'utf8'));
 const resultCodes = start => inventory.results.find(({ route }) => route.startsWith(start)).codes;
+const payOnly = resultCodes('Pay outcome');
+const localOnly = resultCodes('Local purchase outcome');
 const computedCodes = file => inventory.computed.find(entry => entry.file === `buyer/src/${file}`).values;
 
 /** The registered tools of a real server. `show(tool, value)` resolves what the tool answers when its source gives `value`. */
@@ -586,8 +588,8 @@ const APPROVAL_STATES = [words('none open approved'), ['given', true, HOSTILE]],
 const VIEW_RULES = {
   purchaseId: [[PID], ['pur_short', PID + 'x', HOSTILE]],
   'outcome.class': [OUTCOME_CLASSES, ['sold', 'Result', HOSTILE]],
-  'outcome.code': [[...Object.keys(OUTWARD_REFUSALS), ...resultCodes('dacs_buy').filter(code => !code.startsWith('stop_check_') && !['plugin_held', 'paid_approval_stale'].includes(code))], ['session_gone_reapprove', 'seller_unlisted', HOSTILE]],
-  'outcome.cause': [words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined'), ['seller_moved', 'approval_declined ', HOSTILE]],
+  'outcome.code': [[...Object.keys(OUTWARD_REFUSALS), ...payOnly, ...localOnly, ...resultCodes('dacs_buy').filter(code => !code.startsWith('stop_check_') && code !== 'plugin_held')], ['session_gone_reapprove', 'seller_unlisted', HOSTILE]],
+  'outcome.cause': [[...payOnly, ...words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined')], ['seller_moved', 'approval_declined ', HOSTILE]],
   'outcome.reason': [['kill', 'plugin_held'], ['paused', HOSTILE]],
   'outcome.retry': [['none', 'resume', 'explicit-new'], ['later', HOSTILE]],
   'outcome.transportInvoked': FLAG,
@@ -630,7 +632,8 @@ const RULES = {
 const BESIDE = { directoryStatus: { directoryCause: 'directory_http_status' } };
 /** The wallet's own codes for a keystore. They count only beside a `transportInvoked` that names no seller. */
 const WALLET_CODES = words('invalid_mnemonic keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
-const beside = (path, value) => path === 'outcome.code' && WALLET_CODES.includes(value) ? { 'outcome.transportInvoked': null } : BESIDE[path];
+const PAY_LOCAL_CODES = [...new Set([...payOnly, 'paid_approval_stale', ...localOnly])];
+const beside = (path, value) => path === 'outcome.code' && (WALLET_CODES.includes(value) || PAY_LOCAL_CODES.includes(value)) ? { 'outcome.transportInvoked': null } : BESIDE[path];
 
 test('every exact path that a tool may show raw has its closed values, and any other value there arrives in an envelope', async t => {
   const show = await registeredTools(t);
@@ -643,7 +646,7 @@ test('every exact path that a tool may show raw has its closed values, and any o
       if (path !== 'listing.*') assert.equal(readAt(await show(tool, answerWith({ [path]: null })), path), null, `${tool} ${path} null`);
     }
   }
-  for (const value of WALLET_CODES) for (const more of [{}, { 'outcome.transportInvoked': true }])
+  for (const value of [...WALLET_CODES, ...PAY_LOCAL_CODES]) for (const more of [{}, { 'outcome.transportInvoked': true }])
     assert.deepEqual(decodeEnvelope(readAt(await show('dacs_buy', answerWith({ ...more, 'outcome.code': value })), 'outcome.code')), value, value);
   // A status belongs only to an HTTP answer of the Directory.
   for (const more of [{}, { directoryCause: 'directory_timeout' }]) assert.equal(decodeEnvelope((await show('dacs_get_listing', { ...more, directoryStatus: 503 })).directoryStatus), 503);
@@ -693,6 +696,14 @@ test('each result code of the inventory is raw only in a field of its own, and a
     assert.deepEqual(toToolError('dacs_get_listing', Object.assign(Error(HOSTILE), { code })).structuredContent, { code: 'buyer_operation_refused' }, code);
   }
   assert.equal(lines.length, hidden.length);
+  for (const code of payOnly) {
+    assert.deepEqual(rawAt(code), ['outcome.code', 'outcome.cause'], code);
+    for (const tool of ['dacs_get_listing', 'dacs_buy']) assert.deepEqual(toToolError(tool, Object.assign(Error(HOSTILE), { code })).structuredContent, { code: 'buyer_operation_refused' }, code);
+  }
+  for (const code of localOnly) {
+    assert.deepEqual(rawAt(code), ['outcome.code'], code);
+    for (const tool of ['dacs_get_listing', 'dacs_buy']) assert.deepEqual(toToolError(tool, Object.assign(Error(HOSTILE), { code })).structuredContent, { code: 'buyer_operation_refused' }, code);
+  }
   // The codes of a wallet that did not open are raw in the view of a purchase only, and not when a call throws them.
   const wallet = resultCodes('dacs_buy').filter(code => code.startsWith('keystore_') || code === 'invalid_mnemonic');
   assert.deepEqual(wallet, [...WALLET_CODES].sort());
