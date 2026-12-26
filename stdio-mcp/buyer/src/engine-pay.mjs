@@ -309,6 +309,7 @@ export function createPayDriver({
           if (isKept) demand(isApprovalKept(savedState(owner, purchaseId), clock.now()), 'approval_write_spent');
           else {
             const card = payQuestionCard(op, limitOs);
+            guard.startPaymentClock(owner, purchaseId);
             asked.add(purchaseId);
             const runPage = () => page.showDecisionPage({ card, expiresAt: capped });
             let answer, pageError;
@@ -341,6 +342,7 @@ export function createPayDriver({
           const { limitOs, isStopped } = state, record = journal.approvalView(owner).approvals[purchaseId][2], approved = JSON.parse(record.binding);
           // Until the signature this time holds, and after it only the time of the whole step.
           const signBy = signUntil(record, readers.operation(purchaseId));
+          guard.limitPaymentTime(owner, purchaseId, signBy);
           const { challenge, address } = approved, challengeMessage = purchaseApprovalChallengeText(challenge), capped = Math.min(state.capped, approved.expiresAt);
           /** Sign the proof and give it to the client, which then hands out the payment. After an earlier step signed it, only the handoff is left. */
           const handOver = async () => {
@@ -388,7 +390,8 @@ export function createPayDriver({
                 }
                 // A preview that needs no page differs from this one only in its height.
                 const { buyer, network, domain } = current.terms;
-                demand(details.from === buyer.wallet && details.network === network && details.networkBinding?.chainIdentity === domain.chainIdentity, 'wallet_lane_mismatch');
+                if (details.from !== buyer.wallet || details.network !== network || details.networkBinding?.chainIdentity !== domain.chainIdentity)
+                  return boundDecisionRefused(owner, purchaseId, operationId, 'wallet_lane_mismatch', markHistory);
                 const card = yes ? renewedApprovalCard(yes.card, cardOf(preview.content)) : cardOf(preview.content);
                 const answer = await page.showDecisionPage({ card, expiresAt: capped });
                 demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
@@ -458,7 +461,10 @@ export function createPayDriver({
             // The wallet pass is over here, so nothing of this request can reach the key any more.
             const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {}), refusal = codeOf(refused);
             isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
-            if (isOpen && refusal !== 'paid_approval_mismatch') return boundDecisionRefused(owner, purchaseId, operationId, refusal, markHistory);
+            if (isOpen && refusal !== 'paid_approval_mismatch') {
+              const unavailable = !failure && refused?.code === 'unavailable' && guard.lastRefusal(purchaseId)?.code === 'unavailable';
+              return boundDecisionRefused(owner, purchaseId, operationId, unavailable ? 'unavailable' : refusal, markHistory);
+            }
           }
           if (preSendView) return { paymentClaimed: claimDone, view: preSendView };
           return { paymentClaimed: true, view: await reportAndRecheck({ owner, purchaseId, operationId, token, sendAnswer, sendError, deadlineAt: capped, isStopped, markHistory }) };
