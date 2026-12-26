@@ -45,7 +45,9 @@ export function stoppedDelivery(operation, readHistory) {
 export const PURCHASE_SERVICE_MEMBERS = Object.freeze(['prepare', 'status', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
   'nativePaymentLaneRead', 'reportWalletResult', 'verifyDeal', 'verifyDealPassive', 'cancel', 'retireUnsentAgreementPlan', 'portalOperation', 'portalEvidence',
   'agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept',
-  'agreementPlan', 'planRunning', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'actionsAdmitted']);
+  'agreementPlan', 'planRunning', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'actionsAdmitted',
+  // Both find the purchase by its account and ID and take no handoff value.
+  'settleRetainedAgreement', 'settleRetainedPayment']);
 
 const MAX_PURCHASES = 10_000, MISSING = 'purchase_store_missing_reconciliation_required';
 const HOST_TABLES = `
