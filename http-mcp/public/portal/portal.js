@@ -905,7 +905,7 @@ async function purchaseFlow(id) {
     const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
     explicitRecheck = false;
     // The click's pause stays saved until its check finishes. Keep the next click available if a poll fails.
-    const pendingView = resume && writesSuspended ? view => ({ ...view, writesSuspended: true }) : view => view;
+    const pendingView = resume && writesSuspended ? view => ({ ...view, writesSuspended: true, resumePending: true }) : view => view;
     let shown = '';
     const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
@@ -1284,7 +1284,7 @@ async function purchaseFlow(id) {
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(...compact(
-      view.writesSuspended === true ? el('p', {}, view.poll?.pending
+      view.writesSuspended === true ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
         ? 'Checking this payment is in progress. No payment is sent again.'
         : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,
       recheckAction(),
