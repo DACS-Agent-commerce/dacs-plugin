@@ -13,7 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
 
-const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run', 'pty-prompt', 'terminal-live', 'signal-run', 'pty-signal'].includes(process.argv[2]);
+const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run', 'pty-prompt', 'terminal-live', 'signal-run', 'pty-signal', 'hold-lock'].includes(process.argv[2]);
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
 const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
@@ -378,6 +378,14 @@ async function ptySignal({dir, keystorePath, id, at, sig = 'SIGINT'}) {
   process.stdout.write(JSON.stringify({code, signal, stdout, stderr, shown, lockedAtQuestion, lockedAfter: existsSync(lockPath)}) + '\n', () => process.exit(0));
 }
 
+if (process.argv[2] === 'hold-lock') {
+  const {createPurchaseJournal} = await import('../../src/journal.mjs');
+  await createPurchaseJournal({keystorePath: process.argv[3]}).withLock(async () => {
+    console.log('held');
+    process.stdin.resume();
+    await once(process.stdin, 'end');
+  });
+}
 if (process.argv[2] === 'terminal') await atTerminal(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'pty-exec') await ptyExec(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'kill-run') await killRun(JSON.parse(process.argv[3]));
@@ -461,10 +469,9 @@ async function lostRelease(t, stage, {states = [['p1', 'signed']], lose = true} 
   return {w, id};
 }
 /** Another process takes the wallet lock of `w`. Answers the function that ends that process, and with it the lock. */
-async function lockElsewhere(w) {
-  const script = `const {createPurchaseJournal} = await import(process.argv[1]);
-    await createPurchaseJournal({keystorePath: process.argv[2]}).withLock(async () => { console.log('held'); for await (const _ of process.stdin); });`;
-  const other = spawn(process.execPath, ['--input-type=module', '-e', script, new URL('../../src/journal.mjs', import.meta.url).href, w.keystorePath], {stdio: ['pipe', 'pipe', 'inherit'], timeout: 60_000}), ended = once(other, 'close');
+async function lockElsewhere(t, w) {
+  const other = spawn(process.execPath, [self, 'hold-lock', w.keystorePath], {stdio: ['pipe', 'pipe', 'inherit'], timeout: 60_000}), ended = once(other, 'close');
+  t.after(async () => { if (!other.stdin.writableEnded) other.stdin.end(); await ended; });
   await Promise.race([once(other.stdout, 'data'), ended.then(() => assert.fail('the other process has no lock'))]);
   return async () => { other.stdin.end(); assert.deepEqual(await ended, [0, null]); };
 }
@@ -964,9 +971,10 @@ test('no tool and no other module can start the command', async () => {
   assert.deepEqual([naming('resolveMismatch'), naming('resolutionPortsOf'), naming('resolve-purchase')], [['reservation-lane.mjs', 'resolve-purchase.mjs'], ['resolve-purchase.mjs', 'runtime.mjs'], []]);
   const own = source('resolve-purchase.mjs');
   assert.equal(own.split('.resolveMismatch(').length, 2);
+  // The command uses isLimitRefusal to identify a stop at the daily limit check.
   // Nothing here can sign, send, open a wallet session, read stdin or read a keystore passphrase.
   assert.deepEqual([...own.matchAll(/from '([^']+)'/g)].map(match => match[1]).sort(), [
-    '../dist/amount.js', '../dist/spend.js', './approval-terminal.mjs', './cold-status.mjs', './fee-ceilings.mjs',
+    '../dist/amount.js', '../dist/spend.js', './approval-terminal.mjs', './cold-status.mjs', './daily-limit.mjs', './fee-ceilings.mjs',
     './outcomes.mjs', './purchase-id.mjs', './purchase-store.mjs', './reservation-lane.mjs', './runtime.mjs',
     '@kynesyslabs/dacs-client/wallet/effect-history', 'node:fs', 'node:tty', 'node:url', 'node:util',
   ]);
@@ -1156,7 +1164,7 @@ test('a purchase that is unknown, not held or held for another reason gets no op
   for (const name of ['priceOs', 'networkFeeOs', 'storageFeeOs']) noCall(await command(w, id, {ports: view(shown => { mine(shown.settlementIntents).retained[name] = '7'; })}), `another retained ${name}`, {says: UNCLEAR});
   // Another process has the wallet while the records are read, and then while they are read again.
   let release;
-  const taken = async () => { release = await lockElsewhere(w); };
+  const taken = async () => { release = await lockElsewhere(t, w); };
   const locked = await command(w, id, {open: taken});
   noCall(locked, 'a wallet that is in use', {says: `${UNCLEAR} (journal_locked)`});
   assert.ok(existsSync(`${w.keystoreRealPath}.purchase-lock`));
