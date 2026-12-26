@@ -257,7 +257,9 @@ row('an approval whose expiresAt is missing, NaN, a string, negative or unsafe r
     await sign();
   }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE}), deadlineAt: LATE}));
   await everyKind(w, async ({purchase, sign, kind}) => {
-    w.now = purchase.approval1.expiresAt - (approvalOf(kind) === 2 ? 1000 : 0);
+    const margin = approvalOf(kind) === 2 ? 1000 : 0;
+    w.now = purchase.approval1.expiresAt - margin;
+    w.elapsed = MINUTE - margin;
     await refuses(w, 'approval_expired', sign);
   }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE}), deadlineAt: LATE}));
 });
