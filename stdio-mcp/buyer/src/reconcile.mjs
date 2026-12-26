@@ -12,7 +12,7 @@ import {closeOpenApprovals, closeSlots, endClaim, operationIsOver} from './appro
 import {withheldOrder} from './journal.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {HOST_STOPS, PAYMENT_OUT, paymentIssued, stoppedDelivery} from './purchase-store.mjs';
-import {UNSENT} from './reservation-lane.mjs';
+import {noneGivenOut, UNSENT} from './reservation-lane.mjs';
 
 /** How often one run decides about a stage while newer client events or journal writes keep overtaking it. */
 export const SETTLEMENT_RETRY_LIMIT = 3;
@@ -41,6 +41,17 @@ const own = purchaseId => row => row.purchaseId === purchaseId;
 
 /** The dispatch records of one stage. A record of an unknown kind counts for both. */
 const ofStage = (records, stage) => records.filter(({kind}) => kind !== OTHER_KIND[stage]);
+/** The lane check precedes the delivery check. Require the client's separate record of non-issuance for this Agreement. */
+function keptAnchorPlan({type, data}, stage, records, operation, history) {
+  if (stage !== 'anchor' || type !== 'protocol_wallet_anchor_release_refused' || ofStage(records, stage).length !== 0
+    || !hasExactly(data, ['code', 'planId']) || typeof data.planId !== 'string' || !/^[0-9a-f]{64}$/.test(data.planId)
+    || data.code !== 'agreement_lane_held') return false;
+  const {walletAnchor, planned} = operation.state?.protocol ?? {};
+  const dropped = history.findLast(event => event.type === INTENT_DROPPED)?.data;
+  return walletAnchor === null && noneGivenOut(history)
+    && ['handoff-not-issued', 'paid-write-permit-required', 'paid-write-callback-required'].includes(dropped?.reason)
+    && dropped.logicalAddress === planned?.anchorAddress && dropped.agreementHash === planned?.plan?.agreementHash;
+}
 /** Whether a stage's records may mean that its bytes were sent. Each signed artifact is judged alone: two of them may share a pass ID. */
 const mayBeSent = (records, stage) => Object.values(Object.groupBy(ofStage(records, stage), ({artifactHash}) => artifactHash))
   .some(group => classifyDispatchHistory(group).status !== 'never-transmitted');
@@ -170,8 +181,9 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
       const proven = effect?.stage === stage && Array.isArray(records) && effect.read?.records === records && retained(binding)
         && operation?.id === binding.operationId && operation.status === 'cancelled'
         && (stage !== 'payment' || !paymentTraced(operation, history))
-        // Dropping an intent after the cancel changes nothing about it. Any other later event does.
-        && history.every(({seq}, index) => seq === index + 1) && history.findLast(({type}) => type !== INTENT_DROPPED)?.type === 'cancelled'
+        // A dropped intent and a proven unissued anchor with a held lane may follow cancellation.
+        && history.every(({seq}, index) => seq === index + 1)
+        && history.findLast(event => event.type !== INTENT_DROPPED && !keptAnchorPlan(event, stage, records, operation, history))?.type === 'cancelled'
         // A write the journal calls issued or done was sent, also when the wallet's history does not show it.
         && !['issued', 'done'].includes(writeState(view, purchaseId, stage))
         && onlySigned(records, stage)
