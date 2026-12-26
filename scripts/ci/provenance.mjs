@@ -223,7 +223,16 @@ export async function main(args = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+/** True when this file is the script being run. An entry path that does not resolve, such as the `-` of a script on stdin, is an import. */
+function isEntryPoint() {
+  try {
+    return Boolean(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
   try {
     await main();
   } catch (error) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { checkRepository, inspectSnapshot, regenerate, totalsLine, trackedEntries, worktreeEntries } from '../../scripts/ci/provenance.mjs';
 import { makeTempRoot } from '../lib/gate-fixtures.mjs';
@@ -198,4 +198,18 @@ test('CLI resolves its own repository when launched from a separate directory', 
   assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
   assert.match(child.stdout, /index: tracked=3, rows=2, errors=0/);
   assert.match(child.stdout, /worktree: tracked=3, rows=2, errors=0/);
+});
+
+test('an import from a script on stdin runs no check and still gives the exports', () => {
+  const script = pathToFileURL(join(root, 'scripts', 'ci', 'provenance.mjs')).href;
+  const input = `import { totalsLine } from ${JSON.stringify(script)};\nprocess.stdout.write(totalsLine([]));\n`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-'], { cwd: makeTempRoot('dacs-provenance-stdin-'), encoding: 'utf8', input });
+  assert.deepEqual([child.status, child.stdout, child.stderr], [0, totalsLine([]), '']);
+});
+
+test('CLI runs when it is started through a symlink', () => {
+  const link = join(makeTempRoot('dacs-provenance-link-'), 'provenance.mjs');
+  symlinkSync(join(root, 'scripts', 'ci', 'provenance.mjs'), link);
+  const child = spawnSync(process.execPath, [link, '--unknown'], { encoding: 'utf8' });
+  assert.deepEqual([child.status, child.stdout, child.stderr], [1, '', 'usage: node scripts/ci/provenance.mjs [--write]\n']);
 });
