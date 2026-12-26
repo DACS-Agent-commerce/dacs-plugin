@@ -132,6 +132,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
     if (purchaseId !== undefined) return journal.withLock(async owner => {
       const {entries, reservations}=journal.liveView();
       await requireSavedPurchase(store,owner,entries,purchaseId,{priceOs,feeOs,payee});
+      if (stopCheck()) throw refusal(FUNDED_HOLD);
       const recorded=new Set(ledger.keyedAll().filter(r=>r.purchaseId===purchaseId).map(r=>r.stage));
       // A saved intent whose debit is gone gives no credit and is never debited again here.
       if (reservations.some(r=>r.purchaseId===purchaseId && ['open','linked'].includes(r.state) && !recorded.has(r.stage)))

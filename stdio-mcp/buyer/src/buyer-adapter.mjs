@@ -891,11 +891,14 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   }
   /** Cancel a purchase without a usable approval. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
   async function endPurchase(operationId, code, expiryText) {
-    let isSettled = true;
-    try { await service.cancel({ accountId, operationId }); } catch (error) { isSettled = error?.code === 'invalid_state'; }
-    const operation = readers.operation(operationId), { status } = operation;
-    if (['settled_verified', 'payment_failed', 'payment_mismatch'].includes(status)) return mapPurchaseView(operation);
-    return unansweredView(operation, code, isSettled && PURCHASE_FINISHED_STATUSES.includes(status) ? 'explicit-new' : 'none', expiryText) ?? mapPurchaseView(operation, { clientResult: new OperationError(code, code) });
+    return journal.withLock(async () => {
+      resuming.requireRunning();
+      let isSettled = true;
+      try { await service.cancel({ accountId, operationId }); } catch (error) { isSettled = error?.code === 'invalid_state'; }
+      const operation = readers.operation(operationId), { status } = operation;
+      if (['settled_verified', 'payment_failed', 'payment_mismatch'].includes(status)) return mapPurchaseView(operation);
+      return unansweredView(operation, code, isSettled && PURCHASE_FINISHED_STATUSES.includes(status) ? 'explicit-new' : 'none', expiryText) ?? mapPurchaseView(operation, { clientResult: new OperationError(code, code) });
+    });
   }
   /** Whether the journal has the first approval of a purchase as open. It takes no lock. */
   const isFirstOpen = async purchaseId => (await journal.read()).approvals?.[purchaseId]?.[1]?.closed === false;

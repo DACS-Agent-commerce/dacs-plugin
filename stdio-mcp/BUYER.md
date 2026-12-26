@@ -192,15 +192,18 @@ To continue one purchase, give `dacs_buy` its `purchaseId` alone, with no other 
 Nothing else continues one: not a repeated call for its Listing, not
 `dacs_purchase_status`, and not a start of the server. The saved records decide what the
 call does. The server that started the purchase asks for the payment of a recorded order
-if it has not asked yet, once, and pays it only after your approval. A payment that may
-be out is only read back. A Start that did not finish is not taken up again; once its 30
+if it has not asked yet, once, and pays it only after your approval. If the step stops
+before claiming the payment, the same server can continue with the saved approval
+while it is valid. It checks the payment preview again. If it cannot use the approval,
+it can end the purchase on saved proof. A payment that may be out is only read back.
+A Start that did not finish is not taken up again; once its 30
 minutes are over, the call ends it if the records prove that nothing was sent. A purchase
 that never got its first approval is not ended by its `purchaseId`: once its 30 minutes
 are over, an order for the same Listing ends it, and nothing is reserved for it. A purchase
 that has ended or is paid gets no new payment. After a restart, a recorded order that is
-not paid is held. A held purchase is not continued before the time that its message names.
-This version does not end it after that time either, so it stays held and its amount
-stays reserved. No tool cancels a purchase on request. Buying is still switched off
+not paid stays held. The restarted server cannot prove the age of an earlier approval.
+The passage of time alone releases no amount. No tool cancels a purchase on request.
+Buying is still switched off
 (`STDIO_PURCHASE_ACTIVATION` is `held`), and so is continuing a purchase.
 
 While a Start has not finished and its order record was never given out for sending, the

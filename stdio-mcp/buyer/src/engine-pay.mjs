@@ -125,7 +125,7 @@ export const APPROVAL_TIME_HELD_TEXT = "This purchase is held because the progra
   + 'This version cannot end the purchase yet.';
 /** What a person reads when this process has asked for the payment, the answer can't be used any more, and the purchase could not be ended. */
 export const APPROVAL_ASKED_HELD_TEXT = 'This purchase is held. You were already asked to approve its payment, and that question is never asked again. This call paid nothing. '
-  + 'This version cannot end the purchase yet.';
+  + 'This call could not confirm that the purchase ended.';
 
 /** When an approval begins and ends by its saved times, as `[from, until]`. Both are NaN when one of them is missing, in another form or out of order. */
 function approvalSpan(record, operation) {
@@ -415,7 +415,11 @@ export function createPayDriver({
               try { permit = await wallet.authorizePaidWrite(preview.prepared, preview.content); } catch (authErr) {
                 if (authErr?.code !== 'paid_approval_stale') throw authErr;
               }
-            } catch (error) { return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory); }
+            } catch (error) {
+              // Let the next step recheck a saved preview after a temporary refusal before the first claim.
+              if (!claimDone && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
+              return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory);
+            }
           } };
 
           let sendAnswer, sendError, claimDone, preSendView, failure, unclaimed = null;
