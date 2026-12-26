@@ -60,8 +60,10 @@ separate server for the buyer tools. Funded purchases stay closed.
   source before a purchase. The node address and its replies cannot supply it.
   `directory_origin`, `chain_rpc_url` and `trusted_node_public_key` start empty.
 - A purchase requires `DEMOS_MCP_ENABLE_WRITES=1` and an explicit
-  `DEMOS_DAILY_CAP_DEM`. The plugin supplies 10 DEM by default. An unset
-  purchase limit allows no purchase. The lower amount limit applies, with at
+  `DEMOS_DAILY_CAP_DEM`. The plugin supplies 10 DEM by default. An unset or
+  invalid amount lets the server start and keeps status available. Once buying
+  opens, a new purchase then returns `purchase_limit_invalid`. A payment already
+  handed out can still be checked and settled. The lower amount limit applies, with at
   most 4,000 DEM and 40 purchases per UTC day. Set `DEMOS_RECIPIENT_ALLOWLIST`
   to restrict payees and restart after changing it.
 - Restarting never continues a purchase automatically. When buying opens,
