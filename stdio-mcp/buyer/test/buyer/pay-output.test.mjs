@@ -358,14 +358,9 @@ test('hostile seller text and seller refusal codes never appear raw in payment t
       assertNoSecretsOrControls(final);
       assert.ok(!final.content[0].text.includes(FAKE_PID));
       assert.ok(!final.content[0].text.includes(HOSTILE));
-      if (sellerCode === 'purchase_wallet_blocked') {
-        assert.equal(final.isError, true);
-        assert.deepEqual(shown, { code: 'buyer_operation_refused' });
-      } else {
-        assert.equal(final.isError, false);
-        assert.deepEqual([shown.outcome.class, shown.outcome.code, shown.outcome.retry, shown.next], ['readback-only', 'order_recorded_never_paid', 'none', 'none']);
-        assert.equal(shown.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`);
-      }
+      assert.equal(final.isError, false);
+      assert.deepEqual([shown.outcome.class, shown.outcome.code, shown.outcome.retry, shown.next], ['readback-only', 'order_recorded_never_paid', 'none', 'none']);
+      assert.equal(shown.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`);
       const call = await connectTools(t, makeServer(world, { ...world.buyer, buy: async () => pending }));
       const res = await call('dacs_buy', world.requestOf(LISTING_ID));
       assert.equal(res.isError, false);

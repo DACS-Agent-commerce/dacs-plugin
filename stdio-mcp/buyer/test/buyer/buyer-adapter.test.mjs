@@ -217,7 +217,8 @@ test('a cancel refused because time ran out still ends the purchase', async t =>
   // Without a finished purchase there is nothing new to start.
   assert.deepEqual([noAccess.first.code, noAccess.first.status, noAccess.first.retry, noAccess.last], ['approval_declined', 'agreement_pending', 'none', 'protocol_seller_session_begin_requested']);
   assert.deepEqual([noAccess.again.code, noAccess.again.class], ['purchase_in_progress', 'progress']);
-  assert.deepEqual([moved.first.code, moved.first.status, moved.first.retry, moved.again.retry], ['approval_declined', 'broadcast_reported', 'none', 'none']);
+  assert.deepEqual([moved.first.class, moved.first.code, moved.first.status, moved.first.retry, moved.again.retry], ['unknown', 'broadcast_reported', 'broadcast_reported', 'none', 'none']);
+  assert.equal(String(moved.first.message).includes('Nothing was paid'), false);
   // A payment result cannot come from a purchase that was never approved, so it is shown as it is saved.
   assert.deepEqual([settled.first.class, settled.first.code, settled.first.retry], ['readback-only', 'payment_failed', 'none']);
 });

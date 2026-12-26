@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { CEILING_OS, createAnchoredTemplate, DEM, openFromTemplate, PRICE_OS } from '../helpers/pay-world.mjs';
+import { CEILING_OS, createAnchoredTemplate, DEM, openFromTemplate, PRICE_OS, settle } from '../helpers/pay-world.mjs';
 
 const { OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await import('@kynesyslabs/dacs-client');
 const { PAYMENT_FEES_ROSE_TEXT } = await import('../../src/page.mjs');
@@ -315,7 +315,7 @@ test('33w-28: refusal after recorded Approval 2 keeps Approval 2 open and makes 
       const closesBefore = world.count('guard.closeBinding');
       const res = await world.pay(anchored);
       assert.equal(res.code, null, res.message);
-      assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
+      assert.deepEqual([res.value.outcome.retry, res.value.next], name === 'walletFor' ? ['resume', 'resume'] : ['none', 'none']);
       assert.equal(world.count('guard.closeBinding'), closesBefore);
       assert.equal(world.count('service.cancel'), 0);
       assert.equal(world.count('reconciliation.run'), 0);
@@ -323,6 +323,17 @@ test('33w-28: refusal after recorded Approval 2 keeps Approval 2 open and makes 
       assert.equal(saved.approval2.closed, false);
       assert.equal(saved.entry.payment, 'approved');
       assert.deepEqual(saved.held, ['anchor', 'payment']);
+      if (name === 'walletFor') {
+        const before = world.effects();
+        world.on('adapter.walletFor');
+        const resumed = await settle(world.payDriver.resume({ purchaseId: anchored.id }));
+        assert.equal(resumed.code, null, resumed.message);
+        assert.equal(resumed.value.status, 'settled_verified');
+        assert.equal(world.pages.filter(p => p.kind === 'pay-approval').length, 1);
+        assert.equal(world.count('service.approve'), 1);
+        assert.equal(world.count('guard.claimPreparedWrite'), 1);
+        assert.deepEqual([world.effects().signatures - before.signatures, world.effects().broadcasts - before.broadcasts], [1, 1]);
+      }
     });
   }
 });
