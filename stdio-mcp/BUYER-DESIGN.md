@@ -80,8 +80,9 @@ to read an existing store without creating one.
   requests, including those under another step with the same address or nonce.
   Only proof that no request started lets it mark the claim `unsent`, end the
   purchase, retire the plan and close the approval. A closed `unsent` order
-  frees the wallet only while the wallet history still shows that no request
-  started. Both reserved amounts stay charged. An uncertain request keeps the
+  frees the wallet. If the wallet history shows at a later start that its
+  confirmation was answered or its broadcast started, that purchase stays
+  held. Both reserved amounts stay charged. An uncertain request keeps the
   wallet held.
 
 ## Trust boundaries
