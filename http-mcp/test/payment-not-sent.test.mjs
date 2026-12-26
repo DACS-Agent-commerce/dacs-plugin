@@ -39,7 +39,10 @@ test('a payment the wallet stopped before any signed step is answered as not sen
 });
 
 test('a payment handed off without signed admission is never answered as not sent, also after a restart that has signed admission', async (t) => {
-  const { w, admitted, restart } = await switched(t, false), order = await w.handedOut('first');
+  // Without the relay no purchase can start, so this one starts with it, and its payment is handed off without.
+  const { w, admitted, restart } = await switched(t, true), purchase = await w.agreed('first');
+  await restart(false);
+  const order = await w.payable(purchase);
   const report = await w.report(order, 'user_rejected');
   assert.deepEqual([admitted(), shown(report), await read(w, order)], [false, 'absent', 'absent']);
   assert.equal(w.events(order, 'wallet_error').length, 1);
