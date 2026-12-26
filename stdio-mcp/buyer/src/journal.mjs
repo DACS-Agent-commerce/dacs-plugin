@@ -76,6 +76,10 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   approvals: {optional: true, approvalSection: true},
   useIntents: {optional: true, approvalSection: true},
   approvalArchive: {kind: 'hash', optional: true},
+  withheldOrders: {optional: true, list: {fields: {
+    purchaseId: {kind: 'reservation'}, originalRequestHash: {kind: 'hash'}, artifactHash: {kind: 'hash'}, closedRevision: {kind: 'revision'},
+    contested: {kind: 'flag'},
+  }}},
   reservations: {optional: true, list: {fields: {
     ...stageFields, purchaseId: text, intentId: text, state: {kind: 'intentState'},
     parts: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
@@ -209,6 +213,13 @@ function hasOpenAmount(document, id) {
     || moves.some(row => row.state === 'open' && keys.includes(row.key))
     || settlementIntents.some(row => row.purchaseId === id && row.state === 'open')
     || !Array.isArray(resolutionAudit) || resolutionAudit.some(row => row.purchaseId === id && row.state === 'pending');
+}
+/** A withheld confirmation belongs only to the exact closed order record and approval saved with it. */
+export function withheldOrder({withheldOrders = [], approvals, store, walletJournalId}, id, slot) {
+  const first = approvals?.[id]?.[1];
+  if (!store?.identity || !walletJournalId || !first?.closed || !slot?.closed || slot.writeState !== 'issued') return null;
+  return withheldOrders.find(row => row.purchaseId === id && row.originalRequestHash === slot.originalRequestHash
+    && row.closedRevision === first.closedRevision) ?? null;
 }
 /** Whether the journal shows an amount that is reserved for purchase `id` and not released. */
 export const isReserved = ({reservations = [], settlementIntents = []}, id) => reservations.some(({purchaseId, stage, state}) => purchaseId === id && ['open', 'linked'].includes(state)
@@ -379,6 +390,7 @@ function keepRoom(next, {id, others, round}) {
 export function laneView(document) {
   const {revision, store, walletJournalId, entries, reservations = [], moves = [], settlementIntents = []} = document;
   const view = {revision, ...(store && {store}), ...(walletJournalId && {walletJournalId}), entries, reservations, moves, settlementIntents, resolutionAudit: []};
+  if (document.withheldOrders) view.withheldOrders = document.withheldOrders;
   if (Object.hasOwn(document, 'resolutionAudit')) {
     try { view.resolutionAudit = document.resolutionAudit ?? null; } catch { view.resolutionAudit = null; }
   }

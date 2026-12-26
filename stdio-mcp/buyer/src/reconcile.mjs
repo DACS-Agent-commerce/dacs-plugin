@@ -5,10 +5,11 @@
 // charged and the payment `issued`. Nothing here signs, sends, resends or asks a seller, and no lapse of time decides anything. `release`
 // ends a purchase whose order record is saved as claimed and not as issued: its first request never started, and from then on none can.
 import {isDeepStrictEqual} from 'node:util';
-import {fixedPriceAgreementLogicalAddress} from '@kynesyslabs/dacs';
-import {agreementRequestHash} from '@kynesyslabs/dacs-client';
+import {fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
+import {agreementRequestHash, readAnchorReservedWriteId} from '@kynesyslabs/dacs-client';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {closeOpenApprovals, closeSlots, endClaim, operationIsOver} from './approval-records.mjs';
+import {withheldOrder} from './journal.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {HOST_STOPS, PAYMENT_OUT, paymentIssued, stoppedDelivery} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
@@ -53,6 +54,10 @@ const onlySigned = (records, stage) => ofStage(records, stage).every(({state}) =
 const neverRequested = (rows, isDecided) => rows.every(({state, passId}) => ['signed', 'signed-held', 'confirm-withheld'].includes(state)
   || (state === 'confirm-unknown' && isDecided)
   || (state === 'confirm-started' && (isDecided || rows.some(row => row.passId === passId && row.state === 'confirm-withheld'))));
+function matchesWithheld(rows, artifactHash) {
+  return rows.length === 3 && neverRequested(rows, false) && rows.some(row => row.state === 'confirm-started')
+    && rows.some(row => row.state === 'signed' && sha256Hex(Buffer.from(row.bytes, 'base64')) === artifactHash);
+}
 /** The address and the nonce of each signed order record in `rows`, or null for bytes that nobody can read. */
 const ordersIn = rows => rows.filter(({state}) => state === 'signed').map(({bytes}) => {
   try {
@@ -78,6 +83,13 @@ function mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records) 
   const slot = anchorSlot(journal, owner, purchaseId);
   // A slot without a state counts as issued, as it does for the journal.
   return !!slot && slot.writeState !== 'approved';
+}
+// A cancellation or a failed transfer can follow the handoff. The purchase store keeps the earlier events.
+function paymentTraced(operation, history) {
+  const protocol = operation.state?.protocol;
+  return protocol?.nativePaymentLaneIssued === true || !!protocol?.payment?.txHash || !!protocol?.settlement?.txHash
+    || history.some(({type, data}) => ['protocol_native_wallet_guard_issued', 'broadcast_reported', 'reported_hash_replaced', 'payment_uncertain'].includes(type)
+      || (type === 'payment_handoff' && operation.status === 'payment_failed') || (['payment_failed', 'cancelled'].includes(type) && data?.txHash));
 }
 const ANCHOR_SLOT = '1:anchor-create';
 /** The saved order record of a purchase, or of a finished one in the archive. A missing or damaged archive may hold any state of it. */
@@ -157,6 +169,7 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
       const operation = readers.operation(purchaseId), history = readers.history(purchaseId), stage = binding?.stage;
       const proven = effect?.stage === stage && Array.isArray(records) && effect.read?.records === records && retained(binding)
         && operation?.id === binding.operationId && operation.status === 'cancelled'
+        && (stage !== 'payment' || !paymentTraced(operation, history))
         // Dropping an intent after the cancel changes nothing about it. Any other later event does.
         && history.every(({seq}, index) => seq === index + 1) && history.findLast(({type}) => type !== INTENT_DROPPED)?.type === 'cancelled'
         // A write the journal calls issued or done was sent, also when the wallet's history does not show it.
@@ -224,7 +237,7 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  * - heldStep(purchaseId) returns the step that holds this purchase, or null. It changes nothing.
  * - release(owner, purchaseId) resolves true once a claimed order record that was never sent can never be sent, its purchase has ended and
  *   its wallet is free. It saves that order record as `unsent`, ends the purchase, lets the client give up its plan and closes Approval 1 last.
- *   A repeat goes on after the last saved step, and a full run repeats it. Both amounts stay charged. Without proof it resolves false and
+ *   A repeat continues from the last saved step. Both amounts stay on their original day. Without proof it resolves false and
  *   changes nothing. It needs `service` and `accountId`, the client's purchases of this wallet, and `walletRecords`, the reader of all
  *   dispatch records of the wallet. A claim from before this process is released only if they show no started request. `stopped()` is asked
  *   before the first save, and any answer but false leaves the order record as it is.
@@ -291,22 +304,71 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     return Object.entries(artifacts).every(([hash, rows]) => neverRequested(rows, isDecided)
       || (!named.has(hash) && (!mayBeOrder(rows, address, nonce) || isClosedUnsent(owner, rows))));
   }
+  // The client saves confirm-withheld only when its final check refused before transport. Require the exact signed
+  // order and the matching pass. A started request on its own or an unknown answer is inconclusive.
+  async function withheld(owner, purchaseId, create, finish = false) {
+    const view = journal.liveView(), slot = anchorSlot(journal, owner, purchaseId);
+    if (!view.walletJournalId || !view.store?.identity || !walletRecords || view.entries[purchaseId] || slot?.writeState !== 'issued'
+      || journal.approvalView(owner).approvals[purchaseId]?.[2] || bindingOf(view, purchaseId, 'payment')) return false;
+    return withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({laneOwner, readChecked}) => {
+      if (!laneOwner) return false;
+      const records = await readChecked(), all = await walletRecords(), operation = readers.operation(purchaseId);
+      const history = readers.history(purchaseId), claims = history.filter(row => row.type === 'protocol_wallet_anchor_claimed');
+      const protocol = operation?.state?.protocol, binding = bindingOf(view, purchaseId, 'anchor'), {nonce, from} = create.transaction.content;
+      if (operation?.id !== purchaseId || protocol?.walletAnchorClaimed !== true || protocol.agreement || protocol.walletAnchorReceipt
+        || binding?.operationId !== purchaseId || readAnchorReservedWriteId(operation) !== binding.reservedWriteId
+        || !history.every(({seq}, i) => seq === i + 1) || paymentTraced(operation, history) || claims.length !== 1
+        || claims[0].data?.requestHash !== agreementRequestHash(create) || claims[0].data.nonce !== nonce
+        || create.logicalAddress !== fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId)) return false;
+      const groups = Object.values(Object.groupBy(ofStage(all, 'anchor'), row => row.artifactHash))
+        .filter(rows => mayBeOrder(rows, create.logicalAddress, nonce))
+        .filter(rows => !view.withheldOrders?.some(proof => proof.purchaseId !== purchaseId && proof.contested === false
+          && proof.artifactHash === rows[0].artifactHash && matchesWithheld(rows, proof.artifactHash)
+          && withheldOrder({...view, ...journal.approvalView(owner)}, proof.purchaseId, anchorSlot(journal, owner, proof.purchaseId)) === proof));
+      if (groups.length !== 1 || !neverRequested(groups[0], false)) return false;
+      const rows = groups[0], signed = rows.find(row => row.state === 'signed'), started = rows.find(row => row.state === 'confirm-started');
+      if (!signed || !started || rows.length !== 3 || signed.kind !== 'create' || signed.artifactHash !== sha256Hex(Buffer.from(signed.bytes, 'base64'))
+        || records.some(row => row.artifactHash !== signed.artifactHash)) return false;
+      const {content} = JSON.parse(Buffer.from(signed.bytes, 'base64').toString('utf8'));
+      if (content.from !== from || content.nonce !== nonce || content.data[1].metadata.logicalAddress !== create.logicalAddress
+        || content.to !== create.transaction.content.to || !isDeepStrictEqual(content.data[1].data, create.transaction.content.data[1].data)) return false;
+      if (finish) {
+        if (!operationIsOver(operation) || stopped?.() !== false || !isDeepStrictEqual(records, await readChecked())) return false;
+        await journal.updateUnderOwner(owner, doc => {
+          if (doc.revision !== view.revision) throw refusal(STALE);
+          const closedRevision = doc.revision + 1;
+          (doc.withheldOrders ??= []).push({purchaseId, originalRequestHash: slot.originalRequestHash, artifactHash: signed.artifactHash, closedRevision, contested: false});
+          Object.assign(doc, closeSlots({approvals: doc.approvals, useIntents: doc.useIntents}, {purchaseId, approval: 1, closedRevision}));
+        });
+      }
+      return true;
+    });
+  }
   async function release(owner, purchaseId) {
-    const saved = () => unsentClaim(journal, owner, purchaseId), operation = readers.operation(purchaseId), request = {accountId, operationId: operation?.id};
+    const saved = () => journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT], operation = readers.operation(purchaseId), request = {accountId, operationId: operation?.id};
     const save = change => journal.updateApprovals(owner, change, undefined, purchaseId);
-    if (!saved() || saved().closed) return saved()?.writeState === 'unsent';
-    if (!service || !operation || operation.state?.protocol?.agreement || !agrees(purchaseId)) return false;
+    const issued = saved()?.writeState === 'issued';
+    if (!issued && !['claimed', 'unsent'].includes(saved()?.writeState)) return false;
+    if (saved().closed) return saved().writeState === 'unsent';
+    if (!service || operation?.id !== purchaseId || operation.state?.protocol?.agreement || operation.state?.protocol?.walletAnchorReceipt
+      || !agrees(purchaseId)) return false;
     // `unsent` was saved on this proof, and no request can start after it. A claim proves the same only in the process that made it.
     const isClaimed = saved().writeState === 'claimed', isDecided = !isClaimed || (completed && !claimedEarlier.has(purchaseId));
-    const {nonce} = JSON.parse(saved().originalRequest).params[0].transaction.content;
-    if (!await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({readChecked}) => isUnrequested(owner, operation, await readChecked(), isDecided, nonce))) return false;
-    if (stopped?.() !== false) return false;
+    const create = JSON.parse(saved().originalRequest).params[0], {nonce} = create.transaction.content;
+    const proven = issued ? await withheld(owner, purchaseId, create)
+      : await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({readChecked}) =>
+        isUnrequested(owner, operation, await readChecked(), isDecided, nonce));
+    if (!proven || stopped?.() !== false) return false;
     // The save reads the journal again. From here on no signed bytes of this order record can be sent, whatever stops next.
     if (isClaimed) await save(section => endClaim(section, {purchaseId, slot: ANCHOR_SLOT, writeState: 'unsent'}));
     // When the time is over, the client saves the expiry and then refuses the cancel. Its own refusal below decides.
     if (!operationIsOver(readers.operation(purchaseId))) await service.cancel(request).catch(error => { if (error?.code !== 'invalid_state') throw error; });
-    ending = {...request, requestHash: agreementRequestHash(JSON.parse(saved().originalRequest).params[0])};
+    ending = {...request, requestHash: agreementRequestHash(create)};
     try { await service.retireUnsentAgreementPlan(request); } finally { ending = null; }
+    const current = readers.operation(purchaseId);
+    if (!['expired', 'cancelled', 'agreement_rejected'].includes(current?.status) || current.id !== purchaseId
+      || current.state?.protocol?.agreement || current.state?.protocol?.walletAnchorReceipt || stopped?.() !== false) return false;
+    if (issued) return withheld(owner, purchaseId, create, true);
     await closeApproval(owner, {purchaseId, approval: 1});
     return true;
   }
@@ -329,20 +391,35 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   /** Decides about one stage with its wallet history open. Answers the step that keeps it open, or null. Unless `matched` it only looks. */
   async function decide(owner, purchaseId, stage, matched, readChecked) {
     const records = await readChecked(), view = journal.liveView(), historySeq = settlementEvidence.currentHistorySeq();
+    if (stage === 'anchor' && view.withheldOrders) {
+      const proof = withheldOrder({...view, ...journal.approvalView(owner)}, purchaseId, anchorSlot(journal, owner, purchaseId));
+      if (proof) {
+        if (!matched || proof.contested !== false) return ANCHOR_OPEN;
+        const rows = (await walletRecords()).filter(row => row.artifactHash === proof.artifactHash), current = readers.operation(purchaseId);
+        if (operationIsOver(current) && !current.state?.protocol?.agreement && !current.state?.protocol?.walletAnchorReceipt
+          && matchesWithheld(rows, proof.artifactHash)
+          && await isUnrequested(owner, current, records, false)) return null;
+        await journal.updateUnderOwner(owner, doc => {
+          if (doc.revision !== view.revision) throw refusal(STALE);
+          doc.withheldOrders.find(row => isDeepStrictEqual(row, proof)).contested = true;
+        });
+        return ANCHOR_OPEN;
+      }
+    }
     const claim = stage === 'anchor' && unsentClaim(journal, owner, purchaseId), operation = readers.operation(purchaseId);
-    // Its amount stays charged, so nothing is settled here. It holds the wallet until `release` has closed it. The next write may use its nonce.
+    // Closing a claim frees the wallet and keeps both amounts on their original day.
     if (claim) return claim.closed && claim.writeState === 'unsent' && await isUnrequested(owner, operation, records, true) ? null : ANCHOR_OPEN;
     const binding = bindingOf(view, purchaseId, stage), record = ledger.keyedAll().find(row => own(purchaseId)(row) && row.stage === stage);
     const issued = writeState(view, purchaseId, stage) === 'issued';
-    const sent = issued || mayBeSent(records, stage) || (stage === 'payment' && paymentIssued(operation, readers.history(purchaseId)))
+    const history = stage === 'payment' && readers.history(purchaseId);
+    const sent = issued || mayBeSent(records, stage) || (history && (paymentIssued(operation, history) || paymentTraced(operation, history)))
       || mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records);
     const step = !sent ? null : stage === 'payment' ? PAYMENT_OPEN : ANCHOR_OPEN;
     // Only its own repeat finishes the release of an unsent Start, whether or not the ledger released the stage. Its open rows are left alone here.
     const unsent = view.settlementIntents.some(row => own(purchaseId)(row) && row.stage === stage && row.state === 'open' && row.settlementId.startsWith(UNSENT));
-    // Nothing can prove yet what became of an anchor that may have been sent.
     if (!matched || unsent || !record || binding?.operationId !== operation.id || step === ANCHOR_OPEN || (!sent && operation.status !== 'cancelled')) return step;
     let answer = null, outcome;
-    if (sent) try { answer = await paymentReads.read(() => readers.passiveVerification(purchaseId, stage), owner); } catch { /* A read that failed is a missing answer. */ }
+    if (sent && stage === 'payment') try { answer = await paymentReads.read(() => readers.passiveVerification(purchaseId, stage), owner); } catch { /* A read that failed is a missing answer. */ }
     const latest = await readChecked();
     if (!journal.isLive(owner)) throw refusal(OWNER_REQUIRED);
     if (!isDeepStrictEqual(latest, records)) return EXHAUSTED;
