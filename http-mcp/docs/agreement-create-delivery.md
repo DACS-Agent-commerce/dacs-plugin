@@ -65,6 +65,8 @@ An issued request also has no claim time or journal capability. A fetched reques
 has one grant for its saved bytes. The grant's signing time, lease and confirmed
 hashes must agree with the admissions in order. A record that cannot establish
 the outcome permits no release, new signature or send. Check it again by readback.
+A fetched request without a grant is held the same way. Only a saved retirement with
+its whole proof ends it.
 The host supplies mounting and the admission, binding and stop inputs.
 
 ## Journal and results
