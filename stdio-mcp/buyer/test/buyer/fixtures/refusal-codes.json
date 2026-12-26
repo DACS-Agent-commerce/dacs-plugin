@@ -455,6 +455,7 @@
     "accepted_rails",
     "additional_fee",
     "charged_os",
+    "commitment_recheck_refused",
     "content_type_invalid",
     "dacs_buy",
     "dacs_get_listing",
