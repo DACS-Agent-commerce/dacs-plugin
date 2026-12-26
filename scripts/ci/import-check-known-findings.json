@@ -1963,6 +1963,22 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/runtime.mjs",
       "kind": "computed-member-read",
+      "detail": "snapshot.entries?.[id]",
+      "count": 1,
+      "reason": "saved journal entry of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-read",
+      "detail": "snapshot.useIntents?.[id]",
+      "count": 1,
+      "reason": "saved slots of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "computed-member-read",
       "detail": "v[p]",
       "count": 1,
       "reason": "walks a settings value by its own names to refuse any function in it"
