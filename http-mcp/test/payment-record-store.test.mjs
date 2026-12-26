@@ -114,6 +114,8 @@ test('direct cancellation checks the signing time, admissions and consecutive pa
     assert.equal(db.prepare('SELECT status FROM operations').get().status, 'payment_handoff');
     db.exec('ROLLBACK TO original; RELEASE original');
   }
+  refused(() => db.prepare(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at)
+    SELECT ?,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at FROM signed_relay_grants`).run(sha256Hex(key)));
   refused(() => db.exec('UPDATE signed_relay_grants SET signed_at=1'));
   for (const phase of ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx']) refused(() => admission(phase));
   refused(() => db.exec('DELETE FROM operation_events WHERE seq=1'));
@@ -124,8 +126,40 @@ test('direct cancellation checks the signing time, admissions and consecutive pa
   db.prepare("INSERT INTO operation_events VALUES (?,3,?,'payment_close_checked','{}')").run(id, at);
   refused(() => {});
   admission('bind');
+  refused(() => db.exec("UPDATE operation_events SET type='payment_signed_copy_saved' WHERE seq=1"));
+  refused(() => db.prepare("INSERT INTO purchase_wallet_reports VALUES (?,1,?,?,NULL,NULL,?)").run(id, key, key, at));
+  refused(() => {
+    for (let i = 1; i <= 16; i++) db.prepare("INSERT INTO signed_relay_auth VALUES (?,?,?,'bind',1)").run(sha256Hex(String(i)), key, key);
+  });
+  for (const field of ['auth_hash', 'request_hash']) refused(() => db.exec(`UPDATE signed_relay_auth SET ${field}='x'`));
   refused(() => admission('broadcast'));
   refused(() => db.exec('UPDATE signed_relay_auth SET admitted_at=2'));
+  cancel();
+});
+
+function failedPayment(db) {
+  savedPayment(db);
+  db.prepare(`UPDATE signed_relay_grants SET lane_stage='signed',first_signed_phase='bind',signed_at=1,
+    lease_hash=?,confirmed_hash=?,confirmed_canonical_hash=?`).run(key, key, key);
+  db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=?').run(key, JSON.stringify({ txHash: key, txStatus: 'failed' }));
+}
+
+test('direct cancellation of a failed payment checks the admission order and accepts a retained lease after cleanup', t => {
+  const db = openDatabase(file(t));
+  t.after(() => db.close());
+  failedPayment(db);
+  const cancel = () => db.exec("UPDATE operations SET status='cancelled'");
+  for (const tail of [['confirmTx', 'signature'], ['signature', 'confirmTx', 'broadcast', 'confirmTx'],
+    ['signature', 'confirmTx', 'broadcastTx'], ['signature', 'confirmTx', 'broadcast', 'broadcastTx', 'broadcastTx']]) {
+    db.exec('SAVEPOINT original');
+    ['bind', ...tail].forEach((phase, i) => db.prepare('INSERT INTO signed_relay_auth VALUES (?,?,?,?,1)').run(sha256Hex(String(i)), key, key, phase));
+    assert.throws(cancel, /native_payment_cancel_unproven/, tail.join(' '));
+    db.exec('ROLLBACK TO original; RELEASE original');
+  }
+  db.exec('SAVEPOINT original');
+  db.prepare('UPDATE signed_relay_grants SET expires_at=?').run(Date.now() + 60000);
+  assert.throws(cancel, /native_payment_cancel_unproven/);
+  db.exec('ROLLBACK TO original; RELEASE original');
   cancel();
 });
 
