@@ -456,10 +456,10 @@ const answers = () => shared ??= (async () => {
   const fixture = await createScenarioFixture();
   try { const given = await resultOf(fixture, scenario, { role: 'answers', purchaseLimits: MANY }); return { ...given.views, again: await resultOf(fixture, scenario, { role: 'statusAgain', id: given.id }) }; } finally { await fixture.dispose(); }
 })();
-const shows = ({ class: cls, code, retry, transportInvoked, message }) => ({ class: cls, code, retry, transportInvoked, message }), UNKNOWN = { class: 'unknown', code: 'payee_unknown', retry: 'none', transportInvoked: true, message: null };
+const shows = ({ class: cls, code, retry, transportInvoked, message }) => ({ class: cls, code, retry, transportInvoked, message }), UNKNOWN = { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: true, message: null };
 
 test("a first request's authenticated refusal is reported as refused when no earlier request was made", async () => {
-  assert.deepEqual(shows((await answers()).first), { class: 'refused', code: 'payee_unknown', retry: 'none', transportInvoked: true, message: null });
+  assert.deepEqual(shows((await answers()).first), { class: 'refused', code: 'buyer_operation_refused', retry: 'none', transportInvoked: true, message: null });
 });
 test('status on that purchase is not refused, releases nothing and shows unknown without a retry', async () => {
   assert.deepEqual(shows((await answers()).status), { class: 'unknown', code: 'purchase_in_progress', retry: 'none', transportInvoked: null, message: null });

@@ -345,23 +345,37 @@ test('payment refusals, endings and node failures emit the exact code, text, ret
 
 test('hostile seller text and seller refusal codes never appear raw in payment tool answers', async t => {
   await t.test('seller refusal code and hostile prose at service.approve', async t => {
-    for (const [sellerCode, expectCodeRaw] of [
-      ['purchase_wallet_blocked', true],
-      ['approval_declined', true],
-      ['seller_fake_refusal', false],
-    ]) {
+    for (const sellerCode of ['purchase_wallet_blocked', 'approval_declined', 'seller_fake_refusal']) {
       const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-      world.on('service.approve', () => { throw new SellerRefusedError(sellerCode, HOSTILE, 409); });
+      let pending;
+      world.on('service.approve', () => {
+        const error = new SellerRefusedError(sellerCode, HOSTILE, 409);
+        pending = world.payDriverPorts.mapPurchaseView(world.readers.operation(anchored.id), { clientResult: error });
+        throw error;
+      });
       const tools = await servePay(t, world, anchored);
-      const res = await tools.pay();
+      const final = await tools.pay(), shown = assertBothFormsEqual(final);
+      assertNoSecretsOrControls(final);
+      assert.ok(!final.content[0].text.includes(FAKE_PID));
+      assert.ok(!final.content[0].text.includes(HOSTILE));
+      if (sellerCode === 'purchase_wallet_blocked') {
+        assert.equal(final.isError, true);
+        assert.deepEqual(shown, { code: 'buyer_operation_refused' });
+      } else {
+        assert.equal(final.isError, false);
+        assert.deepEqual([shown.outcome.class, shown.outcome.code, shown.outcome.retry, shown.next], ['readback-only', 'order_recorded_never_paid', 'none', 'none']);
+        assert.equal(shown.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`);
+      }
+      const call = await connectTools(t, makeServer(world, { ...world.buyer, buy: async () => pending }));
+      const res = await call('dacs_buy', world.requestOf(LISTING_ID));
       assert.equal(res.isError, false);
       const view = assertBothFormsEqual(res);
       assertNoSecretsOrControls(res);
       assert.equal(view.outcome.class, 'unknown');
       assert.equal(view.outcome.retry, 'none');
       assert.equal(view.next, 'none');
-      if (expectCodeRaw) assert.equal(view.outcome.code, sellerCode);
-      else assert.equal(decodeEnvelope(view.outcome.code), sellerCode);
+      assert.equal(view.outcome.code, 'buyer_operation_refused');
+      assert.equal(view.outcome.transportInvoked, true);
       assert.equal(view.message, null);
       assert.ok(!res.content[0].text.includes(FAKE_PID));
       assert.ok(!res.content[0].text.includes(HOSTILE));

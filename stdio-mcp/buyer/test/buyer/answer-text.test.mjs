@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import {writeFileSync} from 'node:fs';
 import test from 'node:test';
 import {markRefusalProof, OUTWARD_REFUSALS, projectSellerOutput, SELLER_DATA_BEGIN} from '../../src/seller-output.mjs';
-import {withKept} from '../../src/outcomes.mjs';
-import {connectTools} from '../helpers/tool-client.mjs';
+import {connectTools, expectResult} from '../helpers/tool-client.mjs';
 import {runStart, KEPT} from '../helpers/start-checks.mjs';
 import {LISTING_ID, SELLER} from '../helpers/start-world.mjs';
+const {withKept} = await import('../../src/outcomes.mjs');
+const {purchaseId, storeWorld} = await import('./store-fixture.mjs');
+const {createColdStatus} = await import('../../src/cold-status.mjs');
 const {PURCHASE_STATUS_HELP} = await import('@kynesyslabs/dacs-client');
 const {createBuyerServer} = await import('../../src/server.mjs');
 
@@ -95,4 +98,19 @@ test('a local approval decline keeps its proof when the reserved amount is added
   assert.ok((await show({...kept})).message.text.startsWith(SELLER_DATA_BEGIN));
   assert.equal((await show(markRefusalProof({...view, message}, 'before-signing'))).message, message);
   assert.equal((await show(kept)).message, message);
+});
+
+test('purchase status asks to retry while the saved records are in use', async t => {
+  const w = await storeWorld(t), store = await w.open();
+  writeFileSync(w.keystorePath, JSON.stringify({version: 1, address: '0x' + 'a'.repeat(64)}));
+  const fail = async () => assert.fail('unexpected call');
+  const status = createColdStatus({keystorePath: w.keystorePath}, () => null);
+  const call = await connectTools(t, createBuyerServer({buyer: {buy: fail, resume: fail, status},
+    directoryClient: {search: fail}, getListing: fail, projectListing: fail}));
+  const read = () => call('dacs_purchase_status', {purchaseId: purchaseId('busy')});
+  store.db.exec('PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE');
+  try {
+    expectResult(await read(), {code: 'purchase_store_busy', message: 'The purchase records are in use. Try again.'}, true);
+  } finally { store.db.exec('ROLLBACK'); }
+  expectResult(await read(), {code: 'purchase_not_found'}, true);
 });

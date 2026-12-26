@@ -239,11 +239,14 @@ function checkInventory({ buyerSources, sdkSources, serverSources, fixture, outw
     if (stale.length) throw new Error(`stale ${name} entries ${stale.join(' ')}`);
   }
 
-  // A code that a module makes of another error's code: its file gives it as one side of a choice and names the other code too.
+  // A code that a module makes of another error's code: check the choice and its source together.
   for (const { code, file, from } of fixture.mapped) {
     if (!outwardSet.has(code)) throw new Error(`mapped entry not in OUTWARD_REFUSALS: ${code}`);
     const text = stripComments(new Map(buyerSources).get(file) ?? '');
-    if (!text.includes(`? '${code}'`) && !text.includes(`: '${code}'`) || !text.includes(`'${from}'`)) throw new Error(`stale mapped entry ${code}`);
+    const choice = ['purchase_limit_missing', 'purchase_limit_damaged'].includes(code)
+      ? text.includes(`if (code !== '${from}') return code;`) && text.includes("return limitCode === 'purchase_limit_missing' || limitCode === 'purchase_limit_damaged' ? limitCode : code;")
+      : text.includes(`'${from}'`) && (text.includes(`? '${code}'`) || text.includes(`: '${code}'`));
+    if (!choice) throw new Error(`stale mapped entry ${code}`);
     producerCodes.add(code);
   }
 
@@ -369,6 +372,10 @@ test('every refusal code the engine can return is shown to the buyer or hidden o
     assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture: { ...fixture, mapped: fixture.mapped.filter(entry => entry.code !== code) }, outward: without(code) }), new RegExp(`unclassified literals .*\\b${code}\\b`));
   }
   assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture, outward: without('purchase_held_unmatched') }), /purchase_held_unmatched/);
+  for (const code of ['purchase_limit_missing', 'purchase_limit_damaged']) {
+    const changed = buyerSources.map(([rel, text]) => rel === 'buyer/src/outcomes.mjs' ? [rel, text.replace(`limitCode === '${code}'`, 'false')] : [rel, text]);
+    assert.throws(() => checkInventory({ buyerSources: changed, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), /stale mapped entry purchase_limit_missing/);
+  }
   // A mapped code whose choice is gone fails.
   const withoutChoice = buyerSources.map(([rel, text]) => rel === 'buyer/src/outcomes.mjs' ? [rel, text.replace("? 'purchase_ledger_outdated'", '? code')] : [rel, text]);
   assert.throws(() => checkInventory({ buyerSources: withoutChoice, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), /stale mapped entry purchase_ledger_outdated/);
@@ -448,7 +455,7 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   // without the explicit local proof mark, only STEP_SAFE codes carry their fixed sentence;
   // whole-call sentences leave ONLY when our own code explicitly marks the error.
   // Raw purchase_ledger_outdated is rejected unless raised as purchase_budget_reconciliation_required + step: 'older-ledger'.
-  const STEP_SAFE_CODES = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  const STEP_SAFE_CODES = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   for (const [code, text] of Object.entries(OUTWARD_REFUSALS)) {
     const isRawOutdated = code === 'purchase_ledger_outdated';
     const expectedUnmarked = isRawOutdated ? { code: 'buyer_operation_refused' }
@@ -756,16 +763,16 @@ test('whole-call sentences never leave after Start,after Approval 1, or on a sel
     }
   }
   // Seller returning purchase_budget_reconciliation_required with step: 'older-ledger' also never becomes purchase_ledger_outdated.
-  for (const err of [
-    Object.assign(new SellerRefusedError('purchase_budget_reconciliation_required', 'seller', 409), { step: 'older-ledger' }),
-    Object.assign(new SellerUnavailableError('seller', 'status-4xx', { answerClass: 'definite' }), { code: 'purchase_budget_reconciliation_required', step: 'older-ledger' }),
-    Object.assign(new OperationError('purchase_budget_reconciliation_required', 'seller', { status: 409 }), { step: 'older-ledger' }),
+  for (const [err, expected] of [
+    [Object.assign(new SellerRefusedError('purchase_budget_reconciliation_required', 'seller', 409), { step: 'older-ledger' }), 'buyer_operation_refused'],
+    [Object.assign(new SellerUnavailableError('seller', 'status-4xx', { answerClass: 'definite' }), { code: 'purchase_budget_reconciliation_required', step: 'older-ledger' }), 'buyer_operation_refused'],
+    [Object.assign(new OperationError('purchase_budget_reconciliation_required', 'seller', { status: 409 }), { step: 'older-ledger' }), 'purchase_budget_reconciliation_required'],
   ]) {
     behavior = () => { throw err; };
     expectResult(await call('dacs_buy', COORDS), { code: 'buyer_operation_refused' }, true);
     assert.deepEqual(toolRefusal(err), { code: 'buyer_operation_refused' });
     assert.deepEqual(toToolError('dacs_buy', err).structuredContent, { code: 'buyer_operation_refused' });
-    assert.equal(outcomeOf(err, {}).code, 'purchase_budget_reconciliation_required');
+    assert.equal(outcomeOf(err, {}).code, expected);
   }
 
   // P2-1: Raw purchase_ledger_outdated (without purchase_budget_reconciliation_required + step: 'older-ledger') is rejected everywhere.

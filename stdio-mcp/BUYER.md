@@ -374,7 +374,7 @@ Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the c
 If a server is ended by force during a send, or `npm run resolve:purchase` stops, it can leave `<keystore>.purchase-lock`, `spend-ledger.json.lock`, or `<keystore>.purchase-budget/spend-ledger.json.lock` behind. The next start does not remove any of them:
 
 1. Stop both servers. Confirm that no server process runs; `<keystore>.purchase-lock` holds the old `pid` as a hint. Check on the chain whether the last payment went out.
-2. Look at every record and keep it: `<keystore>.purchases.json`, `<keystore>.purchase-initialized`, `<keystore>.purchase-approvals.json`, `<keystore>.purchases.sqlite` (with `-wal` and `-shm` after a hard stop), `<keystore>.wallet-journal.sqlite`, `<keystore>.purchase-budget`, and the state directory. Never delete one to regain room.
+2. Look at every record and keep it: `<keystore>.purchases.json`, `<keystore>.purchase-initialized`, `<keystore>.purchase-approvals.json`, `<keystore>.purchases.sqlite` (with `-wal` and `-shm` after a hard stop), `<keystore>.wallet-journal.sqlite`, `<keystore>.purchase-budget`, and the state directory. Never delete one to regain room. To move a wallet, move its whole folder.
 3. Release a lock in the client's journal with that journal's `releaseAbandonedLock`.
 4. Remove only the lock files you confirmed as abandoned, then start the purchase server again.
 5. Compare the purchase with its saved records before you try it again. Recovery only reads back what happened. It never sends a signed or sent write again.
@@ -429,6 +429,8 @@ In this version only `dacs_purchase_status` opens the purchase store, read-only.
 Every buyer tool projects its answer once into matching `content` text and `structuredContent`. Only reviewed local codes, identifiers and status booleans stay raw; every seller-controlled field is wrapped as `{ label, text, truncated }`, with escaped JSON between `<DACS_SELLER_DATA_JSON>` and `</DACS_SELLER_DATA_JSON>` and a 4,096-code-point bound per field (except `delivery.report`, which allows up to 106,496 code points). Unknown members of search and Listing results (and of nested objects in purchase views) are wrapped under `extra`, while unknown top-level members of `dacs_buy` and `dacs_purchase_status` views are dropped. A long Listing description is already cut to 2,000 characters in `dacs_search` and `dacs_get_listing` before wrapping (so the envelope's `truncated` flag does not report that cut), while the local approval page shows it whole.
 
 If a tool answer cannot be projected safely within the whole-result bound, the tool returns only `{ code: "seller_output_refused" }` with `isError: true`. Stored purchase records are unchanged, and `dacs_purchase_status` can read them again. Internal or unlisted errors return `{ code: "buyer_operation_refused" }` and write one short line with the tool name and code to stderr. The code `purchase_budget_locked_reconcile_before_retry` in that line means that a spend lock file (see Locks) is taken, or that it could not be created, for example because the disk is full or the folder is not writable.
+
+A seller’s refusal appears as `buyer_operation_refused`.
 
 Outward refusal codes use the member `code` and fall into five groups by what you can do:
 

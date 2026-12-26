@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
 import { wireEntryShutdown } from './entry-events.mjs';
-import { blockedWalletDetails, isSellerAnswer, markRefusalProof, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { blockedWalletDetails, isSellerAnswer, markRefusalProof, noteRefusal, ownData, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** How `main` closes the purchase parts of a server. A server without purchases has no entry. */
@@ -24,7 +24,6 @@ const buyInput = z.object({
 
 const PURCHASE_TOOLS = new Set(['dacs_buy', 'dacs_purchase_status']), NO_MODE_REFUSAL = Object.freeze({});
 const noModeResult = () => ({ content: [{ type: 'text', text: '{"code":"wallet_mode_required"}' }], structuredContent: { code: 'wallet_mode_required' }, isError: true });
-const ownData = (obj, key) => { const d = obj && typeof obj === 'object' ? Object.getOwnPropertyDescriptor(obj, key) : null; return d && 'value' in d ? d.value : undefined; };
 function purchaseEnvelope(value) {
   try {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Reflect.ownKeys(value).length !== 2) return null;
@@ -54,10 +53,11 @@ const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.m
         if (view && p) out.push(`${text} ${KEPT}`);
       }
       if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
-      // Saved labels may stand alone. A live payment message also names its cause and whether the order ended.
+      // A live fee-change message names its cause and whether the purchase ended.
+      const ended = view?.ending || view?.status === 'cancelled' || view?.status === 'expired';
       if (view && source.outcome) return out.filter(text => {
-        if (text === FEE_CHANGED_TEXT) return view.cause === 'paid_approval_stale' && Boolean(view.ending);
-        if (text === FEE_CHANGED_OPEN_TEXT || text === `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && !view.ending;
+        if (text === FEE_CHANGED_TEXT || text === `${FEE_CHANGED_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && Boolean(ended);
+        if (text === FEE_CHANGED_OPEN_TEXT || text === `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && !ended;
         return true;
       });
       return out;

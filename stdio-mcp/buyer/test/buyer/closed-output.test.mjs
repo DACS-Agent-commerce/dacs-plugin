@@ -4,6 +4,7 @@ import { OperationError } from '@kynesyslabs/dacs-client';
 import { createPurchaseViewMapper } from '../../src/buyer-adapter.mjs';
 import { FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT, outcomeOf } from '../../src/outcomes.mjs';
 import { PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
+import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
 import { sellerData, toToolResult, validDirectoryDiagnostic } from '../../src/seller-output.mjs';
 import { createBuyerServer } from '../../src/server.mjs';
@@ -25,17 +26,32 @@ test('payment messages and status labels have separate approved texts', async t 
   }
 });
 
+test('a blocked wallet names a reservation only for the payment step', async t => {
+  const blockingPurchaseId = 'pur_' + 'b'.repeat(16);
+  const outcome = { class: 'refused', code: 'purchase_wallet_blocked', retry: 'none', transportInvoked: false };
+  let view;
+  const call = await connect(t, async () => view);
+  for (const name of views) for (const stage of ['anchor', 'payment']) for (const paying of [false, true]) {
+    const text = walletBlockedText(blockingPurchaseId, stage, paying);
+    if (paying) assert.ok(text.endsWith('No payment was signed or sent for this purchase. The fee for starting it was already spent.'));
+    for (const message of [text, `${text} ${KEPT}`]) {
+      view = { purchaseId, outcome, blockingPurchaseId, message };
+      expectResult(await call(name, { purchaseId }), { ...view, message: paying || message === text ? message : sellerData(message) });
+    }
+  }
+});
+
 test('each live fee-change message matches the cause and the recorded ending', async t => {
   let view;
   const call = await connect(t, async () => view);
-  for (const name of views) for (const ended of [true, false]) {
-    const status = ended ? 'order_recorded_never_paid' : 'awaiting_approval';
+  for (const name of views) for (const status of ['order_recorded_never_paid', 'cancelled', 'expired', 'awaiting_approval']) {
+    const ended = status !== 'awaiting_approval';
     const own = ended ? FEE_CHANGED_TEXT : FEE_CHANGED_OPEN_TEXT;
     for (const cause of ['paid_approval_stale', 'purchase_charge_cap', 'network']) {
       const outcome = { class: ended ? 'readback-only' : 'unknown', code: status, cause, retry: 'none', transportInvoked: null };
-      for (const message of [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, own + '!']) {
+      for (const message of [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, `${FEE_CHANGED_TEXT} ${KEPT}`, `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`, own + '!']) {
         view = { purchaseId, stage: 'seller-committed', status, outcome, message };
-        const raw = cause === 'paid_approval_stale' && message === own;
+        const raw = cause === 'paid_approval_stale' && (message === own || message === `${own} ${KEPT}`);
         expectResult(await call(name, { purchaseId }), { ...view, message: raw ? message : sellerData(message) });
       }
     }
@@ -99,6 +115,7 @@ test('a Directory diagnosis has exactly its own code, cause and conditional HTTP
   let reads = 0;
   for (const bad of [Object.assign(Object.create(tuple), { a: 1, b: 2 }),
     { ...tuple, get code() { reads++; return tuple.code; } }, { ...tuple, [Symbol('extra')]: true },
+    { ...tuple, causeCode: 'directory_http_status', status: 503, extra: true },
     { ...tuple, status: 503 }, { ...tuple, causeCode: 'directory_http_status' }, { ...tuple, causeCode: 'directory_http_status', status: 600 }]) {
     assert.equal(validDirectoryDiagnostic(bad), false);
     expectResult(toToolResult('dacs_search', bad, { isError: true }), { code: 'buyer_operation_refused' }, true);

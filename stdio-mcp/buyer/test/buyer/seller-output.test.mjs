@@ -254,8 +254,8 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 25);
-  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  assert.equal(fixedEntries.length, 26);
+  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   const beforeApprovalCodes = new Set(['approval_record_full', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
@@ -576,6 +576,7 @@ const DIRECTORY_CAUSES = words('required invalid mismatch').map(name => 'directo
 const localHelp = {
   awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.',
   approved: 'You approved the payment. Check the saved purchase status before taking any further action.',
+  payment_handoff: 'The payment was handed to your wallet once. Check the saved purchase status. Do not pay again.',
   broadcast_reported: 'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.',
   payment_uncertain: 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.',
 };

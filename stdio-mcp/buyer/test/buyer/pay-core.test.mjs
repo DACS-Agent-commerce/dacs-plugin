@@ -105,29 +105,31 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
 });
 
 test('4/5 wired Pay: first Pay refusal preserves Start, earlier same-frame dispatch, and broadcast mark', async t => {
-  await t.test('row 1: first Pay challenge recheck definite error maps unknown and offers no continuation and preserves Start', async t => {
+  await t.test('row 1: the challenge refusal is unknown until cancellation confirms the unpaid order', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     const startHistory = world.readers.history(anchored.id);
     assert.ok(startHistory.some(e => e.type === 'protocol_agreement' && e.data?.outcome === 'anchored'));
     assert.ok(startHistory.some(e => e.type === 'protocol_commitment' && e.data?.outcome === 'verified'));
-    let payVerifyCalls = 0;
+    let payVerifyCalls = 0, pending;
     const seenFresh = [];
     world.verifierState.override = async req => {
       payVerifyCalls++;
       seenFresh.push(req.fresh);
       if (payVerifyCalls === 2) {
-        throw Object.assign(new OperationError('peer_operation_mismatch', 'peer_operation_mismatch'), { answerClass: 'definite' });
+        const error = Object.assign(new OperationError('peer_operation_mismatch', 'peer_operation_mismatch'), { answerClass: 'definite' });
+        pending = world.payDriverPorts.mapPurchaseView(world.readers.operation(anchored.id), { clientResult: error });
+        throw error;
       }
       return undefined;
     };
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.equal(res.value.outcome.class, 'unknown');
-    assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
-    assert.equal(res.value.outcome.code, 'peer_operation_mismatch');
+    assert.deepEqual([pending.outcome.class, pending.outcome.code, pending.outcome.retry, pending.next], ['unknown', 'buyer_operation_refused', 'none', 'none']);
+    assert.deepEqual([res.value.outcome.class, res.value.outcome.code, res.value.outcome.retry, res.value.next], ['readback-only', 'order_recorded_never_paid', 'none', 'none']);
+    assert.equal(world.readers.operation(anchored.id).status, 'cancelled');
     assert.deepEqual(seenFresh, [true, undefined]);
     assert.equal(world.count('guard.recordApproval2'), 0);
-    assert.equal(world.count('service.cancel'), 0);
+    assert.equal(world.count('service.cancel'), 1);
     assert.equal(world.node.broadcasts, 0);
     assert.deepEqual((await world.saved(anchored.id)).held, ['anchor', 'payment']);
   });
@@ -149,7 +151,7 @@ test('4/5 wired Pay: first Pay refusal preserves Start, earlier same-frame dispa
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.outcome.class, 'unknown');
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
-    assert.equal(res.value.outcome.code, 'peer_operation_mismatch');
+    assert.equal(res.value.outcome.code, 'buyer_operation_refused');
     assert.deepEqual(seenFresh, [true, undefined, true]);
     assert.equal(world.count('service.cancel'), 0);
     assert.equal(world.node.broadcasts, 0);
@@ -168,7 +170,7 @@ test('4/5 wired Pay: first Pay refusal preserves Start, earlier same-frame dispa
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.outcome.class, 'unknown');
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
-    assert.equal(res.value.outcome.code, 'peer_operation_mismatch');
+    assert.equal(res.value.outcome.code, 'buyer_operation_refused');
     assert.equal(world.node.broadcasts, 1, 'one payment broadcast; no resend');
   });
 });

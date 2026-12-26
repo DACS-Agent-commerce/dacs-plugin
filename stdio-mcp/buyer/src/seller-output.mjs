@@ -54,7 +54,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
 });
 
 // The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
-const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_wallet_blocked');
+const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_store_busy purchase_wallet_blocked');
 // The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
 const BEFORE_APPROVAL = words('approval_record_full purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
 const PROOFS = new WeakMap(), PROOF_LEVELS = new Set(['before-approval', 'before-signing']);
@@ -133,7 +133,10 @@ const projectObj = (input, fixed, fn) => {
   if (hasExtra) out.extra = sellerData(extra);
   return out;
 };
-const ownData = (obj, key) => isPlain(obj) ? Object.getOwnPropertyDescriptor(obj, key)?.value : undefined;
+export function ownData(obj, key) {
+  const descriptor = isPlain(obj) && Object.getOwnPropertyDescriptor(obj, key);
+  return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+}
 
 /** Copy exactly the members checked for this Directory answer. */
 function directoryDiagnostic(value) {
