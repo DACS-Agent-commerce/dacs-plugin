@@ -71,7 +71,12 @@ function copyPrivate(from, to) {
 }
 const savedFiles = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-saved-')));
 after(() => rmSync(savedFiles, { recursive: true, force: true }));
-const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => ({ code: error?.code ?? error?.name, message: error?.message, error }));
+const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => {
+  // Keep the original error for checks and give the diagnostic a stable label for its purchase.
+  const id = error?.details?.blockingPurchaseId;
+  const message = error?.code === 'purchase_wallet_blocked' && id ? error.message.replaceAll(id, '<blocking purchase>') : error?.message;
+  return { code: error?.code ?? error?.name, message, error };
+});
 
 /** Derive a deterministic buyer keystore through the client's own wallet loader (never preloading demosdk). */
 async function createBuyerKeystore(dir, fetchImpl, clock, keystorePath) {
