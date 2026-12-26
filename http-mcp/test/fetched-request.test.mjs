@@ -382,8 +382,20 @@ test('two servers end one purchase once, and a server that dies between the proo
   });
 });
 
+// The installed Start router issues a capability. Pair it with the grant of that claim.
+async function fetchedWithGrant(w) {
+  const claim = await fetched(w);
+  const { capabilityHash } = w.opened.world.relayAccess.admit({ presented: claim.relayAccess.capability, wallet: w.buyer.address, phase: 'bind' });
+  assert.equal(w.db.prepare(`INSERT INTO signed_relay_grants
+    (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at)
+    SELECT c.capability_hash,d.operation_id,d.account_id,d.wallet,'create',d.request_hash,'claim',d.claim_expires_at
+    FROM agreement_create_deliveries d JOIN relay_capabilities c USING (operation_id)
+    WHERE c.capability_hash=? AND d.operation_id=?`).run(capabilityHash, w.purchase.id).changes, 1);
+  return claim;
+}
+
 test('a retirement without any one part of the proof stays pending and leaves the purchase open', async t => {
-  const w = await installedStart(t), claim = await fetched(w), { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
+  const w = await installedStart(t), claim = await fetchedWithGrant(w), { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
   const whole = { nonce: { planned: content.nonce, transaction: { hash: 'a'.repeat(64), blockNumber: 3 } }, absence: { storageAddress: content.to, blockNumber: 4 } };
   const parts = {
     'no proof': () => null,
@@ -406,7 +418,7 @@ test('a retirement without any one part of the proof stays pending and leaves th
 });
 
 test('a record of the request that lands after the end leads to no payment', async t => {
-  const w = await installedStart(t), claim = await fetched(w), { id } = w.purchase, { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
+  const w = await installedStart(t), claim = await fetchedWithGrant(w), { id } = w.purchase, { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
   const proof = { nonce: { planned: content.nonce, transaction: { hash: 'a'.repeat(64), blockNumber: 1 } }, absence: { storageAddress: content.to, blockNumber: 2 } };
   assert.deepEqual(w.delivery.retire({ operationId: id, hash: null, history: [], lane: 'TEST', proof }), { state: 'retired' });
   await w.sendCreate(claim.request);
