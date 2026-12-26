@@ -57,6 +57,9 @@ export class MockChain implements ChainReader {
     this.calls.push('networkInfo');
     return { rpcUrl: this.rpcUrl, lastBlock: 1000, nodeVersion: 'mock@0', osDenominationActive: true, params: { networkFee: 1, rpcFee: 1, additionalFee: 0 } };
   }
+  async osDenominationActive(): Promise<boolean> {
+    return true;
+  }
   async addressInfo(address: string): Promise<AddressInfo> {
     const b = this.balances.get(address);
     return { address, exists: b !== undefined, balanceOs: b ?? 0n, nonce: 3 };

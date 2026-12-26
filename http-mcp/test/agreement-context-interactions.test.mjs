@@ -15,7 +15,9 @@ import { startAgreementChain, linkPackagedWallet } from './helpers/offline-agree
 import { startDemoContextSeller, providerSlot, TEST_AUTHORITY } from './helpers/agreement-context-integration.mjs';
 import { startRestartableContextHarness } from './helpers/agreement-context-interactions.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { createOfflineAgreementBrokerClient } from '../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './helpers/create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './helpers/create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 import { vetNotPerformedRef } from '../src/dacs/purchase-protocol.mjs';
 import { AGREEMENT_CONTEXT_SOURCE } from '../src/dacs/agreement-context-consumer.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';

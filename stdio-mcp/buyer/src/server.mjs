@@ -169,7 +169,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     return createServer({ directoryClient, getListing }, noModeHandler(), noModeHandler());
   }
   const { terminal = createApprovalTerminal(), runtimeDeps, clock = Date.now } = options;
-  const { createPurchaseRuntime, createPurchaseFactory, createDisplayListingVerifier, createPayeeAllowlist } = await import('./runtime.mjs');
+  const { createPurchaseRuntime, createPurchaseFactory, createDisplayListingVerifier, createPayeeAllowlist, isPaidContinuation } = await import('./runtime.mjs');
   const runtime = await createPurchaseRuntime(env, runtimeDeps);
   const { directory, verifier } = await verifiedInputs(runtime, clock);
   const { purchaseConfig, fetchImpl } = runtime, { getListing } = verifier, disconnect = new AbortController();
@@ -205,7 +205,9 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     assertPurchaseRuntime();
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
     assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
-    try { assertDailyLimit(purchaseConfig, () => new Date(clock())); } catch (refusal) { return startedOr(refusal, asked); }
+    try { assertDailyLimit(purchaseConfig, () => new Date(clock())); } catch (refusal) {
+      if (!(await isPaidContinuation(purchaseConfig, asked))) return startedOr(refusal, asked);
+    }
     try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
     if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
@@ -214,7 +216,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     const isJustOpened = !factory.built();
     let adapter;
     // The factory checks the limit again before it opens anything, and the limit may have changed since the check above.
-    try { ({ adapter } = await factory.get()); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
+    try { ({ adapter } = await factory.get(asked)); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
     return call(adapter, isJustOpened);
   };
   const buyer = Object.freeze({ buy: coords => runPurchase((a, isJustOpened) => a.buy(coords, { isJustOpened }), coords), resume: input => runPurchase((a, isJustOpened) => a.resume(input, { isJustOpened }), input),

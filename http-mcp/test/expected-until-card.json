@@ -56,14 +56,6 @@
     "reason": "The deploy package validation script is absent."
   },
   {
-    "file": "test/portal-delivery-evidence-label.test.mjs",
-    "test": "\"Delivered\" claims only the verified report, and delivery evidence is shown separately for every server state",
-    "expect": "ENOENT: no such file or directory, open 'src/dacs/dem-delivery-consumer.mjs'",
-    "card": "P53c2",
-    "issue": "DACS-Agent-commerce/dacs-plugin#325",
-    "reason": "The delivery consumer module is absent."
-  },
-  {
     "file": "test/agreement-create-delivery.test.mjs",
     "test": "a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged",
     "expect": "dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.2",

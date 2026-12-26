@@ -25,7 +25,9 @@ import { gatedWallet, signedMessages, CountingDemos } from './helpers/start-inte
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
 import { createDevnetAgreementWalletTransport } from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { createOfflineAgreementBrokerClient } from '../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './helpers/create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './helpers/create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 
 const base = { DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:8787', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64) };
 const PAIR = /^DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off$/;

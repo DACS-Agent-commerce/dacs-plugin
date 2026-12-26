@@ -444,6 +444,8 @@ export async function durableWrite(path, bytes) {
 
 // In-process callers of one lock path wait in this queue; another process is refused by O_EXCL.
 const queues = new Map();
+/** A path stays queued until the last local holder has finished releasing its lock. */
+export function hasWalletLock() { return queues.size !== 0; }
 // The lock paths the current async chain holds, so a nested update or withLock refuses instead of waiting on itself.
 const heldLocks = new AsyncLocalStorage();
 const holding = lockPath => heldLocks.getStore()?.get(lockPath)?.held === true;

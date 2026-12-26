@@ -55,9 +55,9 @@ test('a second record for the same purchase that differs in any value is refused
   assert.equal(w.openConnections(), 0);
 });
 
-test('a record with a missing, extra, renamed or malformed field is refused by its name before the database opens', async () => {
-  const w = watched(), relay = record().relayCapabilities[0];
-  const cases = [
+function invalidRecords() {
+  const relay = record().relayCapabilities[0];
+  return [
     ...Object.keys(record()).map((key) => [key, without(key)]),
     ...Object.keys(record()).map((key) => [key, { ...without(key), [`${key}2`]: record()[key] }]),
     ['extra', record({ extra: 1 })],
@@ -67,11 +67,17 @@ test('a record with a missing, extra, renamed or malformed field is refused by i
     ['request', record({ request: '' })], ['request', record({ request: 'é'.repeat(32_769) })], ['request', record({ request: 7 })],
     ['kind', record({ kind: '' })], ['agreementHash', record({ agreementHash: '' })],
     ['approvalRevision', record({ approvalRevision: 'c3'.repeat(32) })], ['journalCapability', record({ journalCapability: 'J'.repeat(42) })],
+    ['journalCapability', record({ journalCapability: '!'.repeat(43) })],
     ['relayCapabilities', record({ relayCapabilities: [] })], ['relayCapabilities', record({ relayCapabilities: [relay, relay] })],
     ['relayCapabilities', record({ relayCapabilities: [{ ...relay, more: 1 }] })], ['relayCapabilities', record({ relayCapabilities: [{ capability: relay.capability }] })],
     ['relayCapabilities', record({ relayCapabilities: [{ ...relay, capability: 'short' }] })], ['relayCapabilities', record({ relayCapabilities: relay })],
+    ['relayCapabilities', record({ relayCapabilities: [{ ...relay, expiresAt: '' }] })],
     ['confirmation', record({ confirmation: {} })],
   ];
+}
+
+test('a record with a missing, extra, renamed or malformed field is refused by its name before the database opens', async () => {
+  const w = watched(), cases = invalidRecords();
   for (const [field, bad] of cases) await assert.rejects(w.store.commit(bad), (error) => error instanceof TypeError && error.message.includes(field), field);
   for (const bad of [null, undefined, [], 'text']) await assert.rejects(w.store.commit(bad), TypeError);
   assert.equal(w.idb.opens, 0);
@@ -114,6 +120,19 @@ test('a blocked open is refused and a connection that opens afterwards is closed
   assert.equal(late.closed, true);
 });
 
+test('reading a saved request checks every descriptor field', async () => {
+  const w = watched();
+  await w.store.commit(record());
+  const rows = w.idb.data.get(CREATE_DESCRIPTOR_DB_NAME).stores.get('descriptors').rows;
+  const key = [...rows.keys()][0];
+  for (const [field, damaged] of [...invalidRecords(), ['record', null], ['record', []]]) {
+    rows.set(key, damaged);
+    await assert.rejects(w.store.read('pur_1'), { code: 'descriptor_unreadable' }, field);
+  }
+  rows.set(key, record());
+  assert.deepEqual(await w.store.read('pur_1'), record());
+});
+
 test('a saved record that is not whole is refused on read, on repeat and on removal, never returned', async () => {
   const w = watched();
   await w.store.commit(record());
@@ -140,5 +159,21 @@ test('a record is removed only for its own Agreement hash with a nonempty anchor
   await assert.rejects(w.store.remove('pur_2', { agreement: { hash, anchorReceipt } }), { code: 'descriptor_proof' });
   await w.store.remove('pur_1', { agreement: { hash, anchorReceipt } });
   assert.equal(await w.store.read('pur_1'), null);
+  assert.equal(w.openConnections(), 0);
+});
+
+test('a retired delivery lets the browser remove its descriptor and a pending or unknown retirement does not', async () => {
+  const w = watched();
+  await w.store.commit(record());
+  for (const proof of [undefined, {}, { retirement: 'pending-retirement' }, { retirement: 'retired', extra: 1 }, { retirement: null }, { retirement: 'other' }]) {
+    await assert.rejects(w.store.remove('pur_1', proof), (error) => error instanceof TypeError && error.code === 'descriptor_proof');
+    assert.deepEqual(await w.store.read('pur_1'), record());
+  }
+  await w.store.remove('pur_1', { retirement: 'retired' });
+  assert.equal(w.idb.transactions.at(-1).durability, 'strict');
+  assert.equal(await w.store.read('pur_1'), null);
+  // Idempotent when already absent.
+  await w.store.remove('pur_1', { retirement: 'retired' });
+  await w.store.remove('pur_never_existed', { retirement: 'retired' });
   assert.equal(w.openConnections(), 0);
 });

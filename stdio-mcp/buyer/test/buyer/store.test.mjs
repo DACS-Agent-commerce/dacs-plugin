@@ -44,7 +44,7 @@ function exportedNames(url) {
 const READ = 'read', JOURNAL_LOCK = 'wallet lock', LEDGER_LOCK = 'ledger lock', IN_LOCK = 'its caller holds the ledger lock';
 const CONTRACTS = {
   'journal.mjs': {JOURNAL_RECORD_SCHEMA: READ, PURCHASE_JOURNAL_MAX_BYTES: READ, archivableStages: READ, checkPurchaseRecord: READ, createPurchaseJournal: JOURNAL_LOCK,
-    durableWrite: 'its caller holds the lock of that file', isReserved: READ, laneView: READ, purchaseRoom: READ, readWalletJournalIdentity: READ,
+    durableWrite: 'its caller holds the lock of that file', hasWalletLock: READ, isReserved: READ, laneView: READ, purchaseRoom: READ, readWalletJournalIdentity: READ,
     recordWalletJournalIdentity: JOURNAL_LOCK, requireRoom: READ, validateJournal: READ},
   journal: {open: JOURNAL_LOCK, read: READ, update: JOURNAL_LOCK, withLock: JOURNAL_LOCK, updateUnderOwner: JOURNAL_LOCK, isLive: READ, isLockLost: READ, isInOwnerCallback: READ,
     liveView: READ, releaseIssuedPayment: JOURNAL_LOCK, withdrawPaymentClaim: JOURNAL_LOCK, approvalView: READ, updateApprovals: JOURNAL_LOCK, archiveApprovals: JOURNAL_LOCK, archivedApproval: READ},
@@ -53,7 +53,7 @@ const CONTRACTS = {
     openPurchaseStore: JOURNAL_LOCK, openSavedPurchases: READ, createAuthorityJobLookup: READ, paymentIssued: READ, readPaymentNetworkFeeOs: READ, stoppedDelivery: READ},
   savedPurchases: {savePurchase: JOURNAL_LOCK, getPurchase: READ, listPurchases: READ, saveCharge: JOURNAL_LOCK, getCharge: READ},
   'spend.js': {STAGE_PARTS: READ, SpendCapError: READ, SpendLedger: LEDGER_LOCK, reservationKey: READ},
-  ledger: {constructor: READ, capOs: READ, configuredCapOs: READ, userLimitOs: READ, setUserLimit: LEDGER_LOCK, requiredLimit: READ, savedLimit: READ, budgetDirs: READ, parseList: READ, badList: READ, day: READ, read: READ,
+  ledger: {constructor: READ, requireConfigCap: READ, capOs: READ, configuredCapOs: READ, userLimitOs: READ, setUserLimit: LEDGER_LOCK, requiredLimit: READ, savedLimit: READ, budgetDirs: READ, parseList: READ, badList: READ, day: READ, read: READ,
     write: IN_LOCK, withLock: LEDGER_LOCK, withDebitLock: LEDGER_LOCK, checkDebitLock: LEDGER_LOCK, saveAgain: LEDGER_LOCK, registerBudget: IN_LOCK, spentToday: READ, remainingToday: READ, check: READ, checkCap: READ, checkCombined: READ, stillWithinLimits: READ, covered: READ, checkPurchase: READ,
     checkReservations: READ, debit: IN_LOCK, reserve: LEDGER_LOCK, reserveLocked: IN_LOCK, release: LEDGER_LOCK, keyed: READ, keyedAll: READ,
     requireStepDay: READ, reserveKeyed: LEDGER_LOCK, settle: LEDGER_LOCK, rollover: LEDGER_LOCK, egressSnapshot: READ, stillCovers: READ},

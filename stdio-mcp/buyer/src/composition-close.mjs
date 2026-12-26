@@ -2,12 +2,41 @@
 // something new, then what still runs, and the records last. Nothing here signs, sends or decides what became of a write.
 import {setTimeout as sleep} from 'node:timers/promises';
 import {types} from 'node:util';
+import {hasWalletLock} from './journal.mjs';
+import {noteRefusal} from './seller-output.mjs';
 
 /** The longest `close()` waits for the passes that are running. */
-export const PURCHASE_CLOSE_DRAIN_MS = 10_000;
+export const PURCHASE_CLOSE_DRAIN_MS = 17_000;
 /** The longest it waits for one part, or for the step sessions together. The journals and the store have no limit. */
 export const PURCHASE_CLOSE_PART_MS = 5_000;
 const EXIT_MS = 1_000, wait = (ms, signal) => sleep(ms, undefined, {signal});
+/** Check once a second. A wallet lock gets one drain interval from the report, including the first second.
+ * Neither timer keeps the program running. A factory in the middle of closing still finishes in its own time. */
+export function scheduleStuckExit(isStuck, exit, closing = () => false) {
+  function startDeadline(ms) {
+    return setTimeout(() => {
+      deadline = null;
+      clearTimeout(timer);
+      check();
+    }, ms).unref();
+  }
+  function check() {
+    if (!isStuck()) return clearTimeout(deadline);
+    if (closing()) {
+      // The factory can report at any time up to the next check.
+      clearTimeout(deadline);
+      deadline = startDeadline(EXIT_MS + PURCHASE_CLOSE_DRAIN_MS);
+    } else if (!deadline || !hasWalletLock()) {
+      clearTimeout(deadline);
+      exit(Number(process.exitCode) || 1);
+      return;
+    }
+    timer = setTimeout(check, EXIT_MS).unref();
+  }
+  let timer = setTimeout(check, EXIT_MS).unref();
+  let deadline = startDeadline(PURCHASE_CLOSE_DRAIN_MS);
+}
+
 const FIRST = ['guard', 'page'], TRANSPORT = 'transportOwner', JOURNALS = ['durableJournal', 'purchaseJournal'], LAST = [...JOURNALS, 'store'];
 const FIXED = [...FIRST, TRANSPORT, ...LAST];
 /** How `trackPageApprovals` registers a page handle on the closer it is given. */
@@ -18,10 +47,11 @@ const invalid = field => refusal('purchase_composition_invalid', {field});
 
 /**
  * Creates the closer of one composition. A malformed input throws purchase_composition_invalid with `details.field`, and once the close has
- * begun `own`, `trackStep` and `enterPass` throw purchase_composition_closed. `exit(code)` is required from the caller so a library never ends
- * a process that is not its own. `delay(ms, signal)` times the wait for the passes and `partDelay(ms, signal)` the close of a part or a step;
- * one over its limit fails with purchase_close_timeout. A pass or a close that is still stuck a second after `close()` ends, and keeps the
- * program running, ends with it through `exit(code)` with a non-zero exit code. The lock it holds then stays, as after a stop.
+ * begun `own`, `trackStep` and `enterPass` throw purchase_composition_closed. Supply `exit(code)` for a standalone close. A factory that
+ * handles exit itself supplies `onStuck(failure, done)` to receive the close error and a promise for the remaining work, even on unwind.
+ * `delay(ms, signal)` times the wait for the passes and `partDelay(ms, signal)` the close of a part or a step;
+ * one over its limit fails with purchase_close_timeout. A stuck pass or close that keeps the program running ends it through `exit(code)`
+ * with a non-zero code after a second, allowing up to PURCHASE_CLOSE_DRAIN_MS from the report for a wallet lock.
  * - own(name, closeFn) registers a part under a new name, trackStep(handle) an open step session until the returned `release()`, and
  *   enterPass() a running pass until the returned `leave()`. trackRenewal(operationId) returns the `release()` that revokes and lets go of the
  *   renewals of this operation that are approved by now. A link that cannot be revoked stays, and the close tries it again and reports it.
@@ -31,8 +61,8 @@ const invalid = field => refusal('purchase_composition_invalid', {field});
  *   purchase_close_incomplete, `details.failed` and the cause.
  * - unwind(error) is for a construction that failed. It closes everything newest first, never arms `exit`, and rejects with that same error.
  */
-export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
-  for (const [field, value] of Object.entries({delay, partDelay, exit})) if (typeof value !== 'function') throw invalid(field);
+export function createCloser({delay = wait, partDelay = wait, exit, onStuck} = {}) {
+  for (const [field, value] of Object.entries({delay, partDelay, ...(onStuck === undefined ? {exit} : {onStuck})})) if (typeof value !== 'function') throw invalid(field);
   // `renewed` has the operation of each approved renewal that is still in `links`.
   const parts = new Map(), steps = new Map(), passes = new Set(), links = new Set(), renewed = new WeakMap(), stuck = new Set(), failures = [];
   let ending = null, lastPassLeft;
@@ -61,6 +91,8 @@ export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
   async function drain() {
     if (!passes.size) return;
     const timer = new AbortController(), left = new Promise(resolve => { lastPassLeft = resolve; });
+    stuck.add(left);
+    left.then(() => stuck.delete(left));
     try {
       await attempt('drain', () => Promise.race([left, delay(PURCHASE_CLOSE_DRAIN_MS, timer.signal).then(() => {
         if (passes.size) throw refusal('purchase_close_timeout');
@@ -82,10 +114,18 @@ export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
     for (const handle of links) try { revoke(handle); } catch (error) { failures.push({name: 'approval', error}); }
     links.clear();
     settle(run().then(() => {
-      // This timer keeps nothing running. It fires only while something else does.
-      if (allowExit) setTimeout(() => { if (stuck.size || passes.size) exit(Number(process.exitCode) || 1); }, EXIT_MS).unref();
+      if (!failures.length) return;
       const errors = failures.map(({error}) => error), failed = failures.map(({name}) => name);
-      if (errors.length) throw refusal('purchase_close_incomplete', {failed}, errors.length > 1 ? new AggregateError(errors) : errors[0]);
+      const failure = refusal('purchase_close_incomplete', {failed}, errors.length > 1 ? new AggregateError(errors) : errors[0]);
+      if (onStuck) {
+        if (stuck.size) onStuck(failure, Promise.allSettled(stuck));
+        // Each pending close accounts for one timeout. Report other unwind failures before a retry.
+        if (!allowExit && failures.length > stuck.size) {
+          noteRefusal('close', failure);
+          process.exitCode = 1;
+        }
+      } else if (allowExit) scheduleStuckExit(() => stuck.size, exit);
+      throw failure;
     }));
     return ending;
   }

@@ -26,7 +26,7 @@ export const ASSETS = Object.freeze([
     embedded-wallet-bridge payment-notes purchased-report seller-identity seller-name seller-session-delegation seller-session-limits
     seller-text showcase-progress tp1-identity-record tp1-profile`),
   ...['index.html', 'embedded-wallet.css', 'runtime-manifest.json', ...chunks, ...modules(`approval bounded-http canonical-value demos-runtime
-    dom effect-boundary effect-records effect-transport inner-signer main outcome-classes rpc-auth-clock sdk-provider session-boundary
+    dispatch-history dom effect-boundary effect-records effect-transport inner-signer main outcome-classes rpc-auth-clock sdk-provider session-boundary
     stop-state stores tp1-pin tx-signature ui vault wallet-fence`)].map(path => 'embedded-wallet/' + path)]
     .map(path => asset('portal/' + path, mount + path, 'always', hooks.includes(path) ? 'intent-hook' : 'none')),
   ...modules('create-stage effect-context gate intent signature-journal start-flow start')
@@ -39,7 +39,7 @@ export const ASSETS = Object.freeze([
 const disabled = [page, mount + 'portal.js', mount + 'portal.css',
   ...modules(`approved-payment payment-notes showcase-progress seller-name seller-identity seller-session-delegation purchased-report
     seller-text seller-session-limits tp1-profile tp1-identity-record agreement-create-limits embedded-wallet-bridge`).map(p => mount + p),
-  ...['embedded-wallet.css', ...modules(`ui stores dom approval vault sdk-provider session-boundary wallet-fence effect-records effect-boundary
+  ...['embedded-wallet.css', ...modules(`ui stores dom approval vault sdk-provider session-boundary wallet-fence effect-records dispatch-history effect-boundary
     effect-transport canonical-value inner-signer outcome-classes bounded-http tp1-pin tx-signature rpc-auth-clock stop-state demos-runtime`),
   ...chunks].map(p => wallet + p)];
 const standalone = [wallet + 'index.html', wallet + 'main.mjs', manifestUrl];

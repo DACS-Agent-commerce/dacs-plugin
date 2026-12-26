@@ -31,7 +31,15 @@ const EXPECTED_MESSAGES = {
   'pending-retirement': 'The request to create this Agreement is awaiting retirement. Nothing was signed or sent now.',
   retired: 'The request to create this Agreement has been retired. Nothing was signed or sent now.',
 };
-const LITERAL_ANSWER = { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false };
+const SIGNED_HELD_TEXT = 'The signed request to create this Agreement has no recorded broadcast. Nothing was signed or sent now.';
+const DESCRIPTOR_UNREADABLE_ANSWER = { kind: 'recovery', answer: 'readback_only', code: 'descriptor_unreadable', scope: null, recheck: false };
+const SAMPLE_SCOPE = { agreementHash: 'b2'.repeat(32), approvalRevision: `start:${'c3'.repeat(32)}` };
+const SAMPLE_DESCRIPTOR = {
+  operationId: 'pur_recovery1', deliveryId: 'del_1', requestHash: 'd4'.repeat(32), request: '{"kind":"create"}',
+  kind: 'agreement-create', agreementHash: SAMPLE_SCOPE.agreementHash, approvalRevision: SAMPLE_SCOPE.approvalRevision,
+  journalCapability: 'J'.repeat(43), relayCapabilities: [{ capability: 'R'.repeat(43), expiresAt: '2026-12-24T12:00:00.000Z' }], confirmation: null,
+};
+const SAMPLE_SIGNED_ANSWER = { kind: 'recovery', answer: 'signed-held', code: null, scope: SAMPLE_SCOPE, recheck: false };
 
 // Minimal DOM supporting approval.mjs dialog creation, ARIA attributes, Escape, Close and trusted clicks.
 class DialogNode {
@@ -160,7 +168,7 @@ test('purchase path hold stands during recovery tests and utf8Length counts UTF-
   assert.equal(utf8Length('😀'), 4);
 });
 
-test('recovery start with claimed delivery opens one read-only dialog, returns frozen answer, and sends nothing', async (t) => {
+test('recovery start with claimed delivery reads descriptor and signed history, opens one read-only dialog, returns frozen answer, and sends nothing', async (t) => {
   const dom = installDialogDom(t);
   const { session, address } = await openRealSession(t);
   const endMs = BASE_NOW + 300_000;
@@ -181,7 +189,11 @@ test('recovery start with claimed delivery opens one read-only dialog, returns f
   });
 
   const descriptorCalls = [];
-  const descriptors = { commit: () => { descriptorCalls.push('commit'); }, read: () => { descriptorCalls.push('read'); }, remove: () => { descriptorCalls.push('remove'); } };
+  const descriptors = {
+    commit: () => { descriptorCalls.push('commit'); },
+    read: async (id) => { descriptorCalls.push(`read:${id}`); return structuredClone(SAMPLE_DESCRIPTOR); },
+    remove: () => { descriptorCalls.push('remove'); },
+  };
   const apiCalls = [];
   const httpCalls = [];
   const journalCalls = [];
@@ -190,6 +202,15 @@ test('recovery start with claimed delivery opens one read-only dialog, returns f
     request: () => { sessionCalls.push('request'); },
     setRelayAccess: () => { sessionCalls.push('setRelayAccess'); },
     bindCreateJournal: () => { sessionCalls.push('bindCreateJournal'); },
+    readCreateHistory: async (id) => {
+      sessionCalls.push(`readCreateHistory:${id}`);
+      return {
+        lane: JSON.stringify(['create', id]),
+        identity: { operationId: id, pinVersion: 'pin-v1', approvalRevision: SAMPLE_SCOPE.approvalRevision },
+        hash: 'a1'.repeat(32),
+        records: [{ seq: 1, kind: 'signed', passId: 'pass-1' }],
+      };
+    },
   };
   const stage5 = createStage5({
     descriptors,
@@ -208,12 +229,12 @@ test('recovery start with claimed delivery opens one read-only dialog, returns f
     api: () => { apiCalls.push('api'); }, origin: 'https://127.0.0.1:8443', view: {}, start, recovery: true,
   }).then((res) => { settled = true; return res; });
 
-  await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 5 && dom.dialogs().length === 0; i += 1) await new Promise((r) => setImmediate(r));
   assert.equal(settled, false, 'stage5 promise must stay pending until Close');
   assert.equal(dom.dialogs().length, 1);
   assert.equal(observedEnvelopes.length, 1);
   assert.ok(Object.isFrozen(observedEnvelopes[0]));
-  assert.deepEqual(observedEnvelopes[0], { wallet: address, expiresAt: endMs, answer: LITERAL_ANSWER });
+  assert.deepEqual(observedEnvelopes[0], { wallet: address, expiresAt: endMs, answer: SAMPLE_SIGNED_ANSWER });
   assert.equal(typeof observedEnvelopes[0].expiresAt, 'number');
 
   // Inspect read-only dialog structure and absence of approval labels/notes/buttons.
@@ -224,8 +245,8 @@ test('recovery start with claimed delivery opens one read-only dialog, returns f
   assert.equal(btns[0].textContent, 'Close');
   const fullText = dialog.textContent;
   assert.match(fullText, /^Information/);
-  assert.ok(fullText.includes(READBACK_ONLY_TEXT));
-  assert.ok(fullText.includes('Code: not_read'));
+  assert.ok(fullText.includes(SIGNED_HELD_TEXT));
+  assert.ok(fullText.includes(`Agreement: ${SAMPLE_SCOPE.agreementHash} (${SAMPLE_SCOPE.approvalRevision})`));
   for (const forbidden of ['Approve', 'Reject', 'Wallet action', 'Exact content', 'Approving allows']) {
     assert.equal(fullText.includes(forbidden), false, `read-only dialog must not contain "${forbidden}"`);
   }
@@ -238,11 +259,12 @@ test('recovery start with claimed delivery opens one read-only dialog, returns f
   btns[0].dispatch('click', { isTrusted: true });
   const result = await pending;
   assert.strictEqual(result, observedEnvelopes[0].answer);
-  assert.deepEqual(result, LITERAL_ANSWER);
+  assert.deepEqual(result, SAMPLE_SIGNED_ANSWER);
   assert.ok(Object.isFrozen(result));
   assert.deepEqual(start, startSnapshot, 'start and delivery must remain unchanged');
   assert.equal(gate.active, false);
-  assert.deepEqual([descriptorCalls, apiCalls, httpCalls, journalCalls, sessionCalls], [[], [], [], [], []]);
+  assert.deepEqual([descriptorCalls, apiCalls, httpCalls, journalCalls, sessionCalls],
+    [['read:pur_recovery1'], [], [], [], ['readCreateHistory:pur_recovery1']]);
 });
 
 test('recovery start without claimed delivery or with bad wire expiry is refused before any dialog and preserves prior start', async (t) => {
@@ -291,43 +313,57 @@ test('read-only dialog is refused for another wallet, a locked wallet, and an ex
   const wireIso = new Date(endMs).toISOString();
   let clockMs = BASE_NOW;
   const dialogs = [];
-  const gate = createIntentGate({
-    approve: async (req) => { dialogs.push(req); req.onShown?.(); return true; },
-    checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD,
-    now: () => clockMs,
-  });
-  gate.attach(s1.session);
+  const newGate = () => {
+    const made = createIntentGate({
+      approve: async (req) => { dialogs.push(req); req.onShown?.(); return true; },
+      checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD,
+      now: () => clockMs,
+    });
+    made.attach(s1.session);
+    return made;
+  };
+  // `gate` has an approved Start; `idle` has none, as the page's gate when a recovery begins.
+  const gate = newGate(), idle = newGate();
   await openApprovedStart(gate, s1.address, clockMs);
-  assert.equal(gate.active, true);
+  assert.deepEqual([gate.active, idle.active], [true, false]);
   dialogs.length = 0;
 
   const stage5 = createStage5({ descriptors: {}, makeJournal: () => {}, boundedJson: () => {}, session: {}, now: () => clockMs });
   const start = { intent: { id: 'rec_1', expiresAt: wireIso }, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } };
+  const recover = (over) => stage5({ id: 'pur_1', token: 'tok', address: s1.address, api: () => {}, origin: 'https://127.0.0.1:8443', start, recovery: true, ...over });
+  const superseded = { ...DESCRIPTOR_UNREADABLE_ANSWER, code: 'start_superseded' };
 
-  // Another wallet (direct on gate + through stage5).
-  await assert.rejects(gate.openReadbackOnly({ wallet: s2.address, expiresAt: endMs, answer: LITERAL_ANSWER }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
-  await assert.rejects(stage5({ id: 'pur_1', token: 'tok', address: s2.address, gate, api: () => {}, origin: 'https://127.0.0.1:8443', start, recovery: true }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
+  // Another wallet: the gate refuses and keeps its Start, and the stage passes the refusal on.
+  await assert.rejects(gate.openReadbackOnly({ wallet: s2.address, expiresAt: endMs, answer: DESCRIPTOR_UNREADABLE_ANSWER }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
+  await assert.rejects(recover({ gate: idle, address: s2.address }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
+  assert.deepEqual(await recover({ gate, address: s2.address }), superseded);
   assert.equal(dialogs.length, 0);
   assert.equal(gate.active, true);
 
   // Expiry boundary: at exact endMs refuses with field 'expiry' and preserves earlier start (if still live).
   clockMs = endMs;
-  await assert.rejects(gate.openReadbackOnly({ wallet: s1.address, expiresAt: endMs, answer: LITERAL_ANSWER }), (e) => e instanceof IntentMismatch && e.field === 'expiry');
-  await assert.rejects(stage5({ id: 'pur_1', token: 'tok', address: s1.address, gate, api: () => {}, origin: 'https://127.0.0.1:8443', start, recovery: true }), (e) => e instanceof IntentMismatch && e.field === 'expiry');
+  await assert.rejects(gate.openReadbackOnly({ wallet: s1.address, expiresAt: endMs, answer: DESCRIPTOR_UNREADABLE_ANSWER }), (e) => e instanceof IntentMismatch && e.field === 'expiry');
+  await assert.rejects(recover({ gate: idle }), (e) => e instanceof IntentMismatch && e.field === 'expiry');
+  assert.deepEqual(await recover({ gate }), superseded);
   assert.equal(dialogs.length, 0);
   assert.equal(gate.active, true);
 
-  // Positive control at endMs - 1 opens the dialog and clears prior start.
+  // Positive control at endMs - 1: the stage opens the dialog without a Start and none with one; the gate's own dialog clears its prior Start.
   clockMs = endMs - 1;
-  await stage5({ id: 'pur_1', token: 'tok', address: s1.address, gate, api: () => {}, origin: 'https://127.0.0.1:8443', start, recovery: true });
+  assert.deepEqual(await recover({ gate }), superseded);
+  assert.equal(dialogs.length, 0);
+  assert.equal(gate.active, true);
+  assert.deepEqual(await recover({ gate: idle }), DESCRIPTOR_UNREADABLE_ANSWER);
   assert.equal(dialogs.length, 1);
+  await gate.openReadbackOnly({ wallet: s1.address, expiresAt: endMs, answer: DESCRIPTOR_UNREADABLE_ANSWER });
+  assert.equal(dialogs.length, 2);
   assert.equal(gate.active, false);
 
   // Locked wallet refuses with field 'wallet'.
   s1.session.lock();
-  await assert.rejects(gate.openReadbackOnly({ wallet: s1.address, expiresAt: endMs, answer: LITERAL_ANSWER }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
-  await assert.rejects(stage5({ id: 'pur_1', token: 'tok', address: s1.address, gate, api: () => {}, origin: 'https://127.0.0.1:8443', start, recovery: true }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
-  assert.equal(dialogs.length, 1);
+  await assert.rejects(gate.openReadbackOnly({ wallet: s1.address, expiresAt: endMs, answer: DESCRIPTOR_UNREADABLE_ANSWER }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
+  await assert.rejects(recover({ gate }), (e) => e instanceof IntentMismatch && e.field === 'wallet');
+  assert.equal(dialogs.length, 2);
   assert.equal(dom.dialogs().length, 0);
 });
 
@@ -357,35 +393,51 @@ test('recovery information that could not be shown is refused and keeps the earl
   const controller = createApprovalController(dom.host, { timeoutMs: 30_000 });
   t.after(() => controller.cancel());
   let approve = async () => true;
-  const gate = createIntentGate({ approve: (request) => approve(request), checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => BASE_NOW });
-  gate.attach(session);
+  const newGate = () => {
+    const made = createIntentGate({ approve: (request) => approve(request), checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => BASE_NOW });
+    made.attach(session);
+    return made;
+  };
+  // `gate` has an approved Start; `idle` has none, as the page's gate when a recovery begins.
+  const gate = newGate(), idle = newGate();
   await openApprovedStart(gate, address, BASE_NOW);
   const stage5 = createStage5({ boundedJson: () => {}, now: () => BASE_NOW });
-  const show = () => stage5({ id: 'pur_1', token: 'tok', address, gate, api: () => {}, origin: 'https://127.0.0.1:8443',
-    start: { intent: { id: 'rec_1', expiresAt }, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } }, recovery: true });
+  const recover = (over) => stage5({ id: 'pur_1', token: 'tok', address, api: () => {}, origin: 'https://127.0.0.1:8443',
+    start: { intent: { id: 'rec_1', expiresAt }, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } }, recovery: true, ...over });
+  const show = () => gate.openReadbackOnly({ wallet: address, expiresAt: Date.parse(expiresAt), answer: DESCRIPTOR_UNREADABLE_ANSWER });
   const notShown = (error) => error instanceof IntentMismatch && error.field === 'dialog' && error.message.startsWith('Nothing was signed now: ');
 
   // Another wallet dialog is open, then the page no longer passes requests on to the dialog.
   approve = controller.approve;
   const other = controller.approve({ method: 'sign', params: ['hello'] });
   await assert.rejects(show(), notShown);
+  await assert.rejects(recover({ gate: idle }), notShown);
   assert.equal(dom.dialogs().length, 1);
   assert.equal(gate.active, true);
   controller.cancel();
   assert.equal(await other, false);
   approve = async () => false;
   await assert.rejects(show(), notShown);
+  await assert.rejects(recover({ gate: idle }), notShown);
   assert.equal(gate.active, true);
 
-  // Once it can be shown, it is, and only then the earlier Start ends.
+  // A recovery asks for no dialog while the earlier Start is active. Once the gate can show one, it does, and only then the earlier Start ends.
   approve = controller.approve;
+  assert.deepEqual(await recover({ gate }), { ...DESCRIPTOR_UNREADABLE_ANSWER, code: 'start_superseded' });
+  assert.equal(dom.dialogs().length, 0);
+  assert.equal(gate.active, true);
   const shown = show();
-  await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 5 && dom.dialogs().length === 0; i += 1) await new Promise((r) => setImmediate(r));
   assert.equal(dom.dialogs().length, 1);
   assert.ok(dom.dialogs()[0].textContent.includes(READBACK_ONLY_TEXT));
   assert.equal(gate.active, false);
   dom.buttons(dom.dialogs()[0])[0].dispatch('click', { isTrusted: true });
-  assert.deepEqual(await shown, LITERAL_ANSWER);
+  await shown;
+  const recovered = recover({ gate });
+  for (let i = 0; i < 5 && dom.dialogs().length === 0; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(dom.dialogs().length, 1);
+  dom.buttons(dom.dialogs()[0])[0].dispatch('click', { isTrusted: true });
+  assert.deepEqual(await recovered, DESCRIPTOR_UNREADABLE_ANSWER);
 });
 
 test('malformed hand-off envelopes, bad stage5 arguments, forward refusal, and all five recovery messages', async (t) => {
@@ -430,17 +482,17 @@ test('malformed hand-off envelopes, bad stage5 arguments, forward refusal, and a
   const badEnvelopes = [
     null,
     {},
-    { wallet: address, expiresAt: wireIso, answer: LITERAL_ANSWER },
-    { wallet: address, expiresAt: Number.NaN, answer: LITERAL_ANSWER },
-    { wallet: address, expiresAt: Number.POSITIVE_INFINITY, answer: LITERAL_ANSWER },
-    { wallet: '', expiresAt: endMs, answer: LITERAL_ANSWER },
-    { wallet: address, expiresAt: endMs, answer: LITERAL_ANSWER, extra: true },
-    { wallet: address, expiresAt: endMs, answer: { ...LITERAL_ANSWER, kind: 'other' } },
-    { wallet: address, expiresAt: endMs, answer: { ...LITERAL_ANSWER, answer: 'unknown-state' } },
-    { wallet: address, expiresAt: endMs, answer: { ...LITERAL_ANSWER, code: 42 } },
-    { wallet: address, expiresAt: endMs, answer: { ...LITERAL_ANSWER, scope: [] } },
-    { wallet: address, expiresAt: endMs, answer: { ...LITERAL_ANSWER, recheck: 'no' } },
-    { wallet: address, expiresAt: endMs, answer: { ...LITERAL_ANSWER, extra: 1 } },
+    { wallet: address, expiresAt: wireIso, answer: DESCRIPTOR_UNREADABLE_ANSWER },
+    { wallet: address, expiresAt: Number.NaN, answer: DESCRIPTOR_UNREADABLE_ANSWER },
+    { wallet: address, expiresAt: Number.POSITIVE_INFINITY, answer: DESCRIPTOR_UNREADABLE_ANSWER },
+    { wallet: '', expiresAt: endMs, answer: DESCRIPTOR_UNREADABLE_ANSWER },
+    { wallet: address, expiresAt: endMs, answer: DESCRIPTOR_UNREADABLE_ANSWER, extra: true },
+    { wallet: address, expiresAt: endMs, answer: { ...DESCRIPTOR_UNREADABLE_ANSWER, kind: 'other' } },
+    { wallet: address, expiresAt: endMs, answer: { ...DESCRIPTOR_UNREADABLE_ANSWER, answer: 'unknown-state' } },
+    { wallet: address, expiresAt: endMs, answer: { ...DESCRIPTOR_UNREADABLE_ANSWER, code: 42 } },
+    { wallet: address, expiresAt: endMs, answer: { ...DESCRIPTOR_UNREADABLE_ANSWER, scope: [] } },
+    { wallet: address, expiresAt: endMs, answer: { ...DESCRIPTOR_UNREADABLE_ANSWER, recheck: 'no' } },
+    { wallet: address, expiresAt: endMs, answer: { ...DESCRIPTOR_UNREADABLE_ANSWER, extra: 1 } },
   ];
   for (const env of badEnvelopes) {
     await assert.rejects(gate.openReadbackOnly(env), { name: 'TypeError', message: 'openReadbackOnly needs { wallet, expiresAt, answer }' });
@@ -461,6 +513,18 @@ test('malformed hand-off envelopes, bad stage5 arguments, forward refusal, and a
     dom.buttons(d)[0].dispatch('click', { isTrusted: true });
     await p;
   }
+});
+
+test('describeRecovery includes the Agreement scope line when scope is present and omits it when null', () => {
+  const scope = { agreementHash: 'b'.repeat(64), approvalRevision: `start:${'c'.repeat(64)}` };
+  const scopeLine = `Agreement: ${scope.agreementHash} (${scope.approvalRevision})`;
+  for (const [name, expectedText] of Object.entries(EXPECTED_MESSAGES)) {
+    assert.equal(describeRecovery({ kind: 'recovery', answer: name, code: null, scope, recheck: false }), `${expectedText}\n${scopeLine}`, name);
+    assert.equal(describeRecovery({ kind: 'recovery', answer: name, code: 'history_malformed', scope, recheck: false }), `${expectedText}\nCode: history_malformed\n${scopeLine}`, name);
+    assert.equal(describeRecovery({ kind: 'recovery', answer: name, code: null, scope: null, recheck: false }), expectedText, name);
+  }
+  const retiredText = describeRecovery({ kind: 'recovery', answer: 'retired', code: null, scope, recheck: false });
+  assert.doesNotMatch(retiredText, /\bfree\b|unlock|sign again|new signature/i);
 });
 
 test('information-only dialog handles Close, Escape, timeout, concurrent prompt, and preserves normal approval', async (t) => {

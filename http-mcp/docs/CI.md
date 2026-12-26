@@ -123,8 +123,7 @@ files retain TAP output, including assertion diagnostics and stacks, in
 uploaded in the same artifact even if tests fail. GitHub's step summary lists
 totals, new failures, stale baseline entries and known failures that now pass.
 Some existing package tests skip when their required artifacts are absent; the
-results record those skips. The Chrome cases in non-browser files (the one
-in `dacs-current-broker-interactions`, the one in `durable-wallet-journal`,
+results record those skips. The Chrome cases in non-browser files (the one in `durable-wallet-journal`,
 and `current-package-smoke`'s, which skips without a package tarball) run the
 Chromium build that the locked
 `playwright-core` pins (1.56.1: build 1194, Chromium 141.0.7390.37): the container
@@ -316,7 +315,7 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 225 entries: 181 carry-over entries, the
+`test/known-failures.json` holds 220 entries: 176 carry-over entries, the
 seller-disposition payment-path case and 43 other `main-defect` entries.
 
 - The seller-disposition case was recorded in the source repository as
@@ -431,7 +430,6 @@ package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 - `test/switch-registry-mutants.test.mjs` — missing mutation anchor refuses the CLI before mirror setup or test execution — P46 — DACS-Agent-commerce/dacs-plugin#324
 - `test/switch-registry-mutants.test.mjs` — repeated mutation anchor refuses the CLI before mirror setup or test execution — P46 — DACS-Agent-commerce/dacs-plugin#324
 - `test/switch-registry-mutants.test.mjs` — a behavior-preserving mutation survives without an anchor freshness false kill — P46 — DACS-Agent-commerce/dacs-plugin#324
-- `test/portal-delivery-evidence-label.test.mjs` — "Delivered" claims only the verified report, and delivery evidence is shown separately for every server state — P53c2 — DACS-Agent-commerce/dacs-plugin#325
 - `test/agreement-create-delivery.test.mjs` — a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — P41d — DACS-Agent-commerce/dacs-plugin#434

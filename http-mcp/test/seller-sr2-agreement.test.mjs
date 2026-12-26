@@ -15,7 +15,9 @@ import { memoryAnchorJournal } from './helpers/dacs-storage-anchor-wallet-fixtur
 import { linkedUser, tool, tokenFrom } from './helpers/flows.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { createOfflineAgreementBrokerClient } from '../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './helpers/create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './helpers/create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 import { createSellerSr2AgreementAnchor, sellerSr2CommitmentConfig, SELLER_SR2_COMMITMENT_MARKER } from '../src/dacs/seller-sr2-agreement-consumer.mjs';
 
 installLoopbackOnlyGuard();

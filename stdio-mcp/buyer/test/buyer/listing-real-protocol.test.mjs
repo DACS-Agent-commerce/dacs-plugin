@@ -94,6 +94,11 @@ const allowed = {
       '@kynesyslabs/dacs-client', 'src/index.mjs'], preloads: []},
   'test/helpers/purchase-tools-run.mjs': {replaces: 'nothing itself: it starts the purchase tools child with the activation hook',
     names: [], preloads: ['./activation-hook.mjs']},
+  // It wraps the transport owner to note or fail its close. The client's own checks get the real owner.
+  'test/helpers/owner-close-hook.mjs': {replaces: 'the transport owner by a wrapper around it, in four modules that the purchase runtime imports',
+    names: ['*?ownerHook=dacs-client', '*?ownerHook=enrollment', '*?ownerHook=node-wallet', '*?ownerHook=step-wallet',
+      './enrollment-source.mjs', './step-wallet.mjs', '/buyer/src/runtime.mjs', '?ownerHook=', '@kynesyslabs/dacs-client',
+      '@kynesyslabs/dacs-client/node-wallet', 'dacs-client', 'enrollment', 'module', 'node-wallet', 'step-wallet'], preloads: []},
   // It keeps the real payment driver that buyer-adapter.mjs builds without changing arguments, results or errors.
   'test/helpers/pay-driver-hook.mjs': {replaces: 'nothing: it notes the payment driver and ports that buyer-adapter.mjs builds',
     names: ['../../src/buyer-adapter.mjs', '../fixtures/pay-driver.mjs', './engine-pay.mjs'], preloads: []},

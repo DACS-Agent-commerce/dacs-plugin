@@ -7,6 +7,7 @@ import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'no
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {setImmediate as turn, setTimeout as sleep} from 'node:timers/promises';
 import {canonicalize} from '@kynesyslabs/dacs-client';
 import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -57,7 +58,7 @@ function pageDouble(change = {}) {
 const soon = () => Date.now() + 60_000;
 
 test('close cancels pending approvals synchronously, drains steps for the pass window and closes the journals and SQLite last', async t => {
-  assert.equal(PURCHASE_CLOSE_DRAIN_MS, 10_000);
+  assert.equal(PURCHASE_CLOSE_DRAIN_MS, 17_000);
   const dir = mkdtempSync(join(tmpdir(), 'composition-close-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const path = join(dir, 'wallet.sqlite'), journal = openDurableWalletJournal({path, mode: 'create'}), rawPage = createPageApproval();
@@ -258,55 +259,14 @@ test('a part or a step that does not finish closing is reported after its limit,
   } finally { process.exitCode = prior; }
 });
 
-/**
- * The end of a program with a real keystore, wallet lock, wallet journal and store. An open connection keeps it running until it is ended.
- * `quiet` has none, so that only the closer's own timer keeps it from ending too early.
- */
-const PROGRAM = `
-  import {existsSync, writeSync} from 'node:fs';
-  import {once} from 'node:events';
-  import {connect, createServer} from 'node:net';
-  import {setTimeout as sleep} from 'node:timers/promises';
-  const [, dir, stuck, ...modules] = process.argv, keystorePath = dir + '/keystore', lock = keystorePath + '.purchase-lock', order = [];
-  const [{createCloser}, {createPurchaseJournal}, {openStore}, {openDurableWalletJournal}] = await Promise.all(modules.map(each => import(each)));
-  const journal = createPurchaseJournal({keystorePath});
-  await journal.open();
-  const store = await openStore(journal, keystorePath), wallet = openDurableWalletJournal({path: dir + '/wallet.sqlite', mode: 'create'});
-  const server = createServer(() => {});
-  if (stuck !== 'quiet' && stuck !== 'clean') {
-    const accepted = once(server, 'connection');
-    await once(server.listen(0, '127.0.0.1'), 'listening');
-    connect(server.address().port, '127.0.0.1');
-    await accepted;
-  }
-  // Only the wait for the passes is shortened. The limit of a part and the end of the program are the ones that ship.
-  const closer = createCloser({delay: (ms, signal) => sleep(ms / 50, undefined, {signal}), exit: code => process.exit(code)}), noop = () => {};
-  const pages = {part: () => new Promise(resolve => server.close(resolve)), quiet: () => new Promise(() => {}), step: noop, clean: noop};
-  const closes = {guard: noop, page: pages[stuck], transportOwner: noop, listingSource: noop,
-    durableJournal: () => wallet.close(), purchaseJournal: noop, store: () => store.close()};
-  for (const [name, close] of Object.entries(closes)) closer.own(name, () => { order.push(name); return close(); });
-  if (stuck === 'step') await new Promise(entered => {
-    // A send without an answer, under the wallet lock and the lane of the wallet journal.
-    const work = journal.withLock(() => wallet.withWalletLock('lane', () => { entered(); return new Promise(() => {}); }));
-    closer.enterPass();
-    closer.trackStep({close() { order.push('step'); return work; }});
-  });
-  const isWalletClosed = () => { try { wallet.inspectLocks(); return false; } catch (error) { return error.code === 'journal-closed'; } };
-  const started = performance.now();
-  let report;
-  process.on('exit', () => writeSync(1, JSON.stringify({...report, order, isStoreOpen: store.db.isOpen, isWalletClosed: isWalletClosed(), isLocked: existsSync(lock),
-    took: performance.now() - started})));
-  closer.close().then(() => { report = {code: null, closedAfter: performance.now() - started}; }, ({code, details, cause}) => {
-    report = {code, failed: details.failed, causes: (cause.errors ?? [cause]).map(error => error.code), closedAfter: performance.now() - started};
-  });`;
 /** Runs that program until it ends. One that does not end by itself is killed, and the signal says so. */
 async function programEnd(t, stuck) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'program-end-')));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   writeFileSync(join(dir, 'keystore'), '{}');
-  const modules = [...['../../src/composition-close.mjs', '../../src/journal.mjs', './store-fixture.mjs'].map(name => new URL(name, import.meta.url).href),
-    import.meta.resolve('@kynesyslabs/dacs-client/wallet/durable-journal')];
-  const child = spawn(process.execPath, ['--input-type=module', '--eval', PROGRAM, dir, stuck, ...modules], {stdio: ['ignore', 'pipe', 'inherit'], timeout: 20_000, killSignal: 'SIGKILL'});
+  const script = fileURLToPath(new URL('./composition-close-child.mjs', import.meta.url));
+  const child = spawn(process.execPath, [script, dir, stuck], {stdio: ['ignore', 'pipe', 'inherit'], timeout: 20_000, killSignal: 'SIGKILL'});
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
   let out = '';
   child.stdout.setEncoding('utf8').on('data', text => { out += text; });
   const expectedExit = stuck === 'quiet' || stuck === 'clean' ? 0 : 1;
@@ -320,8 +280,9 @@ test('a program whose part or step never ends still closes its records and ends 
     assert.ok(closedAfter >= PURCHASE_CLOSE_PART_MS - 50 && closedAfter < PURCHASE_CLOSE_PART_MS + 3_000, `closed after ${closedAfter} ms`);
     assert.ok(took < closedAfter + 4_000, `ended after ${took} ms`);
   }
-  // What is stuck gets its whole second to save a result.
-  for (const {closedAfter, took} of [part, step]) assert.ok(took >= closedAfter + 900, `ended ${took - closedAfter} ms after the close`);
+  // A part gets a second. A step with a wallet lock gets exactly one drain interval on the child's clock.
+  assert.ok(part.took >= part.closedAfter + 900, `ended ${part.took - part.closedAfter} ms after the close`);
+  assert.equal(step.lockWait, PURCHASE_CLOSE_DRAIN_MS);
   assert.ok(quiet.took < quiet.closedAfter + 500, `quiet ended after ${quiet.took} ms`);
   assert.ok(clean.took < clean.closedAfter + 500, `clean ended after ${clean.took} ms`);
   assert.deepEqual([clean.code, clean.order, clean.isStoreOpen, clean.isWalletClosed, clean.isLocked],

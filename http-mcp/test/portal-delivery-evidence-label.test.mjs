@@ -28,8 +28,8 @@ const purchase=(delivery)=>({jobId:'01ARZ3NDEKTSV4RRFFQ69G5FAV',stage:delivery?.
 
 test('"Delivered" claims only the verified report, and delivery evidence is shown separately for every server state',()=>{
   assert.doesNotMatch(LAYER_TEXT.service['test-report-delivered-and-verified'],/evidence/);
-  // Every evidencePublication value the buyer's delivery readback can report (src/dacs/dem-delivery-consumer.mjs).
-  const consumer=readFileSync(new URL('../src/dacs/dem-delivery-consumer.mjs',import.meta.url),'utf8');
+  // Every evidencePublication value the buyer's delivery readback can report (in the installed client package).
+  const consumer=readFileSync(new URL('./dacs/dem-delivery-consumer.mjs',import.meta.resolve('@kynesyslabs/dacs-client')),'utf8');
   for(const value of ['native-read-back','pending-readback','held-evidence-rejected','deferred-to-explicit-sdk-finaliser']){
     assert.ok(consumer.includes(`'${value}'`),value);
     assert.notEqual(deliveryEvidenceText({evidencePublication:value}),'Unknown',value);

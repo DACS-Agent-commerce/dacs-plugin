@@ -13,7 +13,9 @@ import { gatedWallet, signedMessages, CountingDemos } from './helpers/start-inte
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
 import { createDevnetAgreementWalletTransport } from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { createOfflineAgreementBrokerClient } from '../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './helpers/create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './helpers/create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 import { operatorAuthLine } from '../public/portal-intent/intent.mjs';
 
 let counter = 0;

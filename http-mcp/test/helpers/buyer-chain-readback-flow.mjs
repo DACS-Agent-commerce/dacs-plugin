@@ -8,7 +8,9 @@ import { createEphemeralPackagedSeller } from './native-settlement-consumer-sell
 import { linkPackagedWallet } from './offline-agreement-fixture.mjs';
 import { tool, toolRaw, tokenFrom } from './flows.mjs';
 import { post } from './public-sr2-projection-flow.mjs';
-import { createOfflineAgreementBrokerClient } from '../../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 import { createSellerTransportClientAuth } from '../../src/dacs/seller-transport-auth.mjs';
 
 export const NEW_FIELDS = /chainReadback|publicSignedCreates|answerProjectionOnly|chainSignedCreate/;

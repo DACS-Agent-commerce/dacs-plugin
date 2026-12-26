@@ -9,7 +9,7 @@
 // an active Start the gate passes every request to the normal dialog, so
 // sign-in, linking and payment approvals are unchanged. Wallet extensions and
 // other signers never reach this module: portal.js keeps their per-step flow.
-import { createStage5 } from './create-stage.mjs';
+import { createEffectLane, createStage5 } from './create-stage.mjs';
 import { createIntentGate } from './gate.mjs';
 import { IntentMismatch, intentProfile } from './intent.mjs';
 import { createSignatureJournal } from './signature-journal.mjs';
@@ -72,6 +72,11 @@ export async function openEmbeddedWallet(root, { onPublicState, onProviderReady,
         const binding = session.bindCreateJournal(next.fenceJournal(adapter, EmbeddedWalletError), purchaseId);
         try { adapter.useLane(binding.lane); } catch (error) { binding.unbind(); throw error; }
         return binding;
+      },
+      async readCreateHistory(operationId) {
+        const answer = await session.request({ method: 'readEffectHistory', params: [{ lane: createEffectLane(operationId) }] });
+        if (answer?.success !== true) throw Object.assign(new Error('The wallet did not return this history.'), { code: answer?.error?.code });
+        return answer.data;
       },
     });
     gate?.finish();
