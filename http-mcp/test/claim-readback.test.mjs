@@ -10,6 +10,8 @@ import { createFetchedRequestCheck } from '../src/sdk/fetched-request.mjs';
 import { createRecoveryReaders, createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
 import { endAgreement, endRetired, releaseUnsentAgreement, shownPurchase, walletHolder } from '../src/sdk/unsent-agreement.mjs';
 import { createSignedLaneReader, hasPayGrant } from '../src/wallet/signed-relay-admission.mjs';
+import { outcomeUnknownText, walletReleaseText, purchaseEndedText } from '../src/sdk/purchase-refusals.mjs';
+import { openInstalledPurchases } from './helpers/installed-purchases.mjs';
 import { deliveryWorld } from './helpers/create-delivery-world.mjs';
 import { NETWORK_INFO, signedTransfer } from './helpers/spent-request.mjs';
 
@@ -176,4 +178,48 @@ test('a recorded order continues through client readback without retiring the cl
   assert.equal(walletHolder(w.buyer), null);
   assert.equal(w.releases.length, 0);
   assert.equal(w.delivery.forOperation(operationId), null);
+});
+
+test('the installed client reads the same plan and holds its wallet on a retired claim', async t => {
+  let delivery;
+  const w = await openInstalledPurchases(t, { walletAgreement: { readAgreementDelivery: input => delivery.releaseRecord(input) } });
+  const { purchase, buyer, page, clock, opened: { db, journal, ops, service, signedLane, world } } = w;
+  const { id, accountId, terms } = purchase.read(), owned = { accountId, operationId: id };
+  db.prepare('UPDATE operations SET terms_hash=? WHERE id=?').run(contentHash(terms), id);
+  createRecoveryRows({ db, now: clock.now }).create({ ...owned, wallet: buyer.address,
+    accounts: { ...world.accounts, walletLinkGeneration: () => 'linked' }, currentBindingDigest: () => sha256Hex('binding') });
+  page.answers.push({ success: false, error: { code: 'outcome_unknown' } });
+  let checks = 0;
+  delivery = createAgreementCreateDelivery({ db, starts: world.starts, signedLane, now: clock.now, gates: { ...world.gates,
+    endRetired: data => endRetired({ ...data, ops, signedLane, now: clock.now }),
+    readRequestProof(operationId) {
+      const { request } = delivery.unsignedRequest(operationId);
+      assert.equal(agreementRequestHash(request), purchase.history(claimed)[0].requestHash);
+      checks++;
+      const { nonce, to } = request.transaction.content;
+      return { nonce: { planned: nonce, transaction: { hash: sha256Hex('included'), blockNumber: 8 } },
+        absence: { storageAddress: to, blockNumber: 9 } };
+    },
+  } });
+  await purchase.submit();
+  assert.equal(purchase.history(claimed).length, 1);
+  assert.equal(delivery.releaseRecord(owned).complete, false);
+  await delivery.askClient({ operationId: id, journal, ask: purchase.recheck, readBack: purchase.read });
+  assert.equal(checks, 1);
+  assert.equal(delivery.releaseRecord(owned).delivery.state, 'retired');
+  await assert.rejects(service.retireUnsentAgreementPlan(owned), { code: 'agreement_delivery_unproven' });
+  assert.equal((await journal.get('sr2/adapter/' + purchase.history(claimed)[0].planId)).stage, 'handoff-issued');
+  assert.deepEqual(page.sent, []);
+});
+
+test('the page and chat explain the reserved wallet and both network outcomes', () => {
+  for (const text of [outcomeUnknownText(operationId, false), outcomeUnknownText(operationId),
+    walletReleaseText({ state: 'record-unreadable', purchaseId: operationId }), purchaseEndedText({ state: 'record-unreadable' })]) {
+    assert.match(text, /whether a wallet received this order request/i);
+    assert.match(text, /reserved for this purchase/);
+    assert.match(text, /another transaction from this wallet.*same account number/);
+    assert.match(text, /order is found on the network/);
+    assert.match(text, /check again later/i);
+    assert.doesNotMatch(text, /nothing was sent|no transaction was signed|nothing was paid/i);
+  }
 });
