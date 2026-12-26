@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { sha256Hex } from '@kynesyslabs/dacs';
 
 const { openDatabase } = await import('../src/store/database.mjs');
+const { createRecoveryReaders } = await import('../src/sdk/purchase-recovery.mjs');
+const { createSignedLaneReader, hasPayGrant } = await import('../src/wallet/signed-relay-admission.mjs');
 const { AUTH_RETENTION_MS, relayRecord } = await import('../src/wallet/relay-record.mjs');
 const { admissionOver, closeParts, otherBuyer, payGrant } = await import('./helpers/payment-close-world.mjs');
 
@@ -43,7 +45,10 @@ for (const limit of [false, true]) test(`a failed payment keeps its whole proof 
   admit(id, 'bind', old);
   admit(id, 'signature', old);
   admit(id, 'confirmTx', limit ? old : at - AUTH_RETENTION_MS);
+  const { readRestartProof } = createRecoveryReaders({ db, accounts, signedLane: createSignedLaneReader({ db, now }),
+    hasPayGrant, releaseRecord: () => ({ complete: true, delivery: { state: 'claimed' } }) });
   const cancellable = () => {
+    assert.equal(readRestartProof(id).paymentHandedOut, true);
     assert.equal(relayRecord(db, id, 'pay').lane, 'signed');
     db.exec('SAVEPOINT original');
     assert.equal(db.prepare("UPDATE operations SET status='cancelled' WHERE id=?").run(id).changes, 1);
