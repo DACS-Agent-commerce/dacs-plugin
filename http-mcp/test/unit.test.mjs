@@ -152,7 +152,7 @@ test('rate limiter answers 429 with retry-after past the limit', () => {
 test('logger drops sensitive fields', () => {
   const lines = [];
   const log = createLogger({ level: 'debug', sink: (l) => lines.push(l) });
-  log.info('x', { access_token: 'secret', authorization: 'Bearer y', signature: 'z', path: '/mcp' });
+  log.info('http', { access_token: 'secret', authorization: 'Bearer y', signature: 'z', path: '/mcp' });
   const parsed = JSON.parse(lines[0]);
   assert.equal(parsed.path, '/mcp');
   assert.equal(parsed.access_token, undefined);

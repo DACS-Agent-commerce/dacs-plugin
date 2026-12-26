@@ -175,7 +175,7 @@ for (const entry of ['directory', 'state.sqlite', 'state.sqlite-wal', 'state.sql
     mockFs(t, 'lstatSync', stat);
     const message = entry === 'directory'
       ? `The database directory belongs to another user. ${separate}`
-      : 'The state database or a side file belongs to another user. Start as its owner with file mode 0600.';
+      : 'The state database or a side file belongs to another user. Start as its owner. Existing files are set to mode 0600.';
     if (entry === 'directory') {
       assert.throws(() => checkStoreDirectories({ dataDir: dir, databasePath: path }), {
         code: 'state_database_permissions',
@@ -255,6 +255,18 @@ test('a writable directory for DACS_DATABASE_PATH gets guidance for a dedicated 
   assert.deepEqual(contents(dir), []);
   assert.deepEqual(contents(other), []);
   assert.equal(mode(other), 0o775);
+});
+
+test('startup reports each distinct shared directory once', async t => {
+  const dir = folder(t), other = folder(t);
+  fs.chmodSync(dir, 0o755);
+  fs.chmodSync(other, 0o755);
+  const { status, listening, stderr } = await start(t, dir, join(other, 'state.sqlite'));
+  assert.equal(status, 0, stderr);
+  assert.equal(listening, true);
+  const lines = stderr.trimEnd().split('\n').filter(line => !/"event":"(listening|shutdown)"/.test(line));
+  assert.deepEqual(lines, [warning, `The DACS_DATABASE_PATH directory allows group or other access. ${separate}`]);
+  assert.deepEqual([mode(dir), mode(other)], [0o755, 0o755]);
 });
 
 test('a shared directory for DACS_DATABASE_PATH gets one warning after startup', async t => {

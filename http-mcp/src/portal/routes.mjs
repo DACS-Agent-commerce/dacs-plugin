@@ -22,6 +22,7 @@ import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.m
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
 import { savedEvidenceView, savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
+import { displayText } from '../util/display-text.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
 import { createStopStateRouter } from './stop-state.mjs';
@@ -37,7 +38,7 @@ import { createPaymentNotSent } from '../sdk/payment-not-sent.mjs';
 import { NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
-import { isSellerRefusal } from './start-disposition.mjs';
+import { isSellerRefusal, sessionError } from './start-disposition.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -194,6 +195,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.get(['/portal/authorize/:uid', '/portal/link', '/portal/purchase/:id', '/portal/identity/:id'], page);
 
   const json = express.json({ limit: '64kb' });
+  const savedError = (error, id, token) => sessionError(error, () => id && !stopGuard?.stoppedNow() ? operations?.getByHandoff(id, token) : null);
   // The purchase a page action names, for its timeline record. Without a passive purchase reader (SDK purchases
   // off) the read refuses not_configured: nothing is recorded, and the route's own call gives the answer.
   const actionPurchase = (req) => {
@@ -230,7 +232,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         }
       }
       res.json(result);
-    } catch (error) {
+    } catch (caught) {
+      const error = savedError(caught, req.params.id, req.body?.token);
       // A click whose client call met the stop saves the pause, like a Start. A seller's refusal with such a code, just answered or saved, is no stop of this server.
       if (req.clicked && SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
       const status = errorStatus(error);
@@ -282,7 +285,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const result = await work();
       inspect();
       return result;
-    } catch (error) {
+    } catch (caught) {
+      const error = savedError(caught, operationId, tok);
       if (!SDK_STOP_CODES.has(error?.code)) inspect();
       else if (isSellerRefusal(error)) inspect(error.code);
       else stopGuard?.commitObservation({ operationId, route, cause: error.code });
@@ -326,11 +330,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const { details, requested, resourceScopes, clientName, selfDeclared } = await interaction(req, res);
       return {
         prompt: details.prompt.name,
-        clientName,
+        clientName: displayText(clientName),
         ...(selfDeclared ? { clientNote: 'Unverified local app: it registered itself and chose this name. Continue only if you started this sign-in from that app.' } : {}),
         redirectOrigin: new URL(details.params.redirect_uri).origin,
         resource: config.mcpUrl,
-        scopes: requested.map((s) => ({ scope: s, description: SCOPE_DESCRIPTIONS[s] ?? (s === 'openid' ? 'Confirm your account identity' : s === 'offline_access' ? 'Stay linked without signing in again' : s) })),
+        scopes: requested.map((s) => ({ scope: displayText(s), description: SCOPE_DESCRIPTIONS[s] ?? (s === 'openid' ? 'Confirm your account identity' : s === 'offline_access' ? 'Stay linked without signing in again' : displayText(s)) })),
         resourceScopes,
       };
     }));
@@ -647,7 +651,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // the report: 503 not_configured, details.reason the refusal's own code. The server's purchase hold answers 409
   // purchase_path_held.
   const reportNotTaken = (error) => {
-    if (!REPORT_NOT_RECORDED.test(error?.code ?? '')) throw error;
+    if (isSellerRefusal(error) || !REPORT_NOT_RECORDED.test(error?.code ?? '')) throw error;
     throw new OperationError('not_configured', 'the wallet report is not recorded on this server', { reason: error.code });
   };
   // The text of a payment that a check did not prove. A result without an outcome has none.
@@ -686,6 +690,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         const work = () => purchases.reportWalletResult({ operationId: req.params.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode });
         result = await reportAnswer(req, () => (operation && stopGuard ? observeSdkSuspension(operation.id, req.body?.token, 'report', work) : work())).catch(reportNotTaken);
       } catch (error) {
+        if (isSellerRefusal(error)) throw error;
         // A report is kept for every purchase whose payment can be read back after a restart, also with a changed node.
         const restartHeld = ['recovery_held', 'purchase_path_held'].includes(error?.code) && restartCheck?.isHeld(req.params.id);
         if ((operation && stopGuard && SDK_STOP_CODES.has(error?.code)) || restartHeld) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);

@@ -10,6 +10,9 @@
 // reads both line kinds, so a timeline is available at info and at debug.
 // Logging never affects a purchase: errors here are swallowed by callers.
 export const PURCHASE_STEP_FLUSH_MS = 15000;
+/** The members of a step. Any other member a caller passes is dropped before the step is logged or buffered. */
+export const PURCHASE_STEP_FIELDS = Object.freeze(['purchaseId', 'jobId', 'timestampMs', 'step', 'phase', 'durationMs', 'action', 'artifactKind',
+  'stage', 'status', 'fromStage', 'fromStatus', 'count', 'lastTimestampMs']);
 
 export function createPurchaseStepLog({ logger, flushMs = PURCHASE_STEP_FLUSH_MS, maxSteps = 100, limit = 256, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   // purchaseId -> { jobId, steps, timer }
@@ -21,8 +24,10 @@ export function createPurchaseStepLog({ logger, flushMs = PURCHASE_STEP_FLUSH_MS
     clearTimer(entry.timer);
     if (entry.steps.length) logger?.info('purchase_timeline', { purchaseId, jobId: entry.jobId, steps: entry.steps });
   }
-  function record(fields) {
-    const { purchaseId, jobId = null, ...step } = fields ?? {};
+  function record(input) {
+    const fields = {};
+    for (const key of PURCHASE_STEP_FIELDS) if (input && Object.hasOwn(input, key)) fields[key] = input[key];
+    const { purchaseId, jobId = null, ...step } = fields;
     if (typeof purchaseId !== 'string') return;
     logger?.debug('purchase_step', fields);
     let entry = buffers.get(purchaseId);

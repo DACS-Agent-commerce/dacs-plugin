@@ -88,6 +88,15 @@ test('protocol settlement includes completion and readback of the buyer copy', t
   }
 });
 
+test('an expired purchase needs a readable protocol record when present', t => {
+  for (const [protocol, message] of [['bad', INSTRUCTION], [1, INSTRUCTION], [[], INSTRUCTION], [null, INSTRUCTION], [{}, versionMessage(3)]]) {
+    const { path, db, add } = store(t);
+    add('expired', { state: JSON.stringify({ protocol }) });
+    db.close();
+    refused(path, message);
+  }
+});
+
 test('unknown and unreadable purchase states in earlier versions receive the same instructions', t => {
   for (const [status, details] of [[null], ['unknown'], ['CANCELLED'], ['expired', { state: '{' }], ['settled_verified', { terms: 'null' }],
     ['expired', { state: '{"protocol":{"walletAnchorClaimed":true}}' }], ['expired', { state: '{"protocol":{"agreement":{}}}' }]]) {
@@ -386,10 +395,11 @@ for (const purchases of ['off', 'on']) {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     add('payment_handoff');
     db.exec("BEGIN IMMEDIATE; UPDATE operations SET status = 'cancelled'");
+    const keep = 'unsupported state schema version 3. Keep the whole data directory and the files at DACS_DATABASE_PATH.';
     const next = 'Start with a new data directory and unset or update DACS_DATABASE_PATH.';
-    startRefused(path, purchases, `${reason(3)} ${FINISH} ${next}`);
+    startRefused(path, purchases, `${keep} ${FINISH} ${next}`);
     assert.equal(db.isTransaction, true);
     db.exec('COMMIT');
-    startRefused(path, purchases, `${reason(3)} ${next}`);
+    startRefused(path, purchases, `${keep} ${next}`);
   });
 }

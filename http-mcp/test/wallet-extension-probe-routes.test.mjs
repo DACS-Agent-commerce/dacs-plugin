@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { loadConfig } from '../src/config.mjs';
+import { SWITCHES, loadConfig } from '../src/config.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkAccount, CookieJar, completeAuthorizationInBrowser, TestOAuthProvider } from './helpers/oauth.mjs';
 import { auth } from '@modelcontextprotocol/client';
 import { startHarness } from './helpers/harness.mjs';
 import { startTestIssuer } from './fixtures/test-issuer.mjs';
-import { contractView, runtimeNames } from './helpers/env-contract-view.mjs';
+import { switchView } from './helpers/env-contract-view.mjs';
 
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
 const hash = (v) => createHash('sha256').update(v).digest('hex');
@@ -64,18 +64,18 @@ const legacy = {
   // A hash is reported in its bare form, and a full record of reports leaves it to be given again.
   // A click that meets a changed purchase draws it again once, and a wallet that was busy before it was asked to sign is named as the reason.
   // A fetched Agreement request hides the sign button and shows its server state and how to move on.
-  'portal.js': '2464eb54cd64c70d029d3ac0b11733946a9f5b1953fbb6885d5f38beedf02c17',
+  // The page's load error and each text of the showcase ledger are drawn as one plain line.
+  'portal.js': 'e4e67b1fddb81a36b936bcf788e6046bd463f76a3b0c4fdf992fdef37cdcdd4c',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
-test('probe switch requires exactly 1, stays off by default, and its contract entry matches config', () => {
+test('probe switch requires exactly 1, stays off by default, and its switch file entry matches config', () => {
   assert.equal(loadConfig(base).walletExtensionProbe, false);
   for (const value of ['0', '', 'true', 'yes', '01']) assert.equal(loadConfig({ ...base, DACS_WALLET_EXTENSION_PROBE: value }).walletExtensionProbe, false);
   assert.equal(loadConfig({ ...base, DACS_WALLET_EXTENSION_PROBE: '1' }).walletExtensionProbe, true);
-  const contract = contractView();
-  assert.deepEqual(contract.variables.DACS_WALLET_EXTENSION_PROBE, { kind: 'flag', default: '0', note: 'Owner-run portal discovery and sign-only probes; never enables extension purchases', operator: true });
-  assert.deepEqual(Object.keys(contract.variables).sort(), runtimeNames());
-  assert.match(readFileSync(new URL('../deploy/dacs-chatgpt.env.example', import.meta.url), 'utf8'), /^DACS_WALLET_EXTENSION_PROBE=0$/m);
+  const view = switchView();
+  assert.deepEqual(view.DACS_WALLET_EXTENSION_PROBE, { kind: 'flag', default: '0', note: 'Owner-run portal discovery and sign-only probes; never enables extension purchases', operator: true });
+  assert.deepEqual(Object.keys(view).sort(), SWITCHES.map((s) => s.env).sort());
 });
 
 test('switch off hides every probe page/asset and retired publication route while retained portal bytes and purchase hold stay pinned', async () => {

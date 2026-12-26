@@ -277,11 +277,11 @@ class PurchaseStateSchemaError extends Error {
 class UnsupportedStateSchemaVersionError extends Error {
   constructor(version, openPurchase) {
     const label = typeof version === 'string' && /^[0-9]{1,10}$/.test(version) ? version : '(unreadable)';
-    const reason = `unsupported state schema version ${label}. Keep the whole data directory`;
     const override = process.env.DACS_DATABASE_PATH;
+    const keep = override ? ' and the files at DACS_DATABASE_PATH' : '';
+    const reason = `unsupported state schema version ${label}. Keep the whole data directory${keep}`;
     if (openPurchase === null) {
-      const extra = override ? ' and the files at DACS_DATABASE_PATH' : '';
-      super(`${reason}${extra}. It may hold an open purchase. Use the version that made this store.`);
+      super(`${reason}. It may hold an open purchase. Use the version that made this store.`);
     } else {
       const finish = openPurchase ? ' Finish open purchases with the version that made this store.' : '';
       const extra = override ? ' and unset or update DACS_DATABASE_PATH' : '';
@@ -365,6 +365,7 @@ function hasOpenPurchase(db) {
       const terms = JSON.parse(rawTerms), state = JSON.parse(rawState);
       if (!isRecord(terms) || !isRecord(state)) return true;
       if (FINISHED.has(status)) continue;
+      if (state.protocol !== undefined && !isRecord(state.protocol)) return true;
       if (status === 'expired' && !state.protocol?.agreement && !state.protocol?.walletAnchorClaimed) continue;
       if (status === 'settled_verified') {
         if (terms.protocol === undefined && state.protocol === undefined) continue;
@@ -459,7 +460,9 @@ const storePath = path => existsSync(path) ? realpathSync(path) : path;
 export function checkStoreDirectories({ dataDir, databasePath }) {
   const warning = checkDirectory(dataDir, 'DACS_DATA_DIR');
   if (databasePath === IN_MEMORY) return warning;
-  const other = checkDirectory(dirname(storePath(databasePath)));
+  const dir = dirname(storePath(databasePath));
+  const other = checkDirectory(dir);
+  if (warning && other && storePath(dataDir) !== storePath(dir)) return `${warning}\n${other}`;
   return warning ?? other;
 }
 
@@ -478,7 +481,7 @@ function prepareFile(path) {
     const info = lstatSync(name, { throwIfNoEntry: false });
     if (info && !info.isFile()) throw permissionsError('The state database and its side files must be regular files.');
     if (POSIX && info && info.uid !== process.geteuid()) {
-      throw permissionsError('The state database or a side file belongs to another user. Start as its owner with file mode 0600.');
+      throw permissionsError('The state database or a side file belongs to another user. Start as its owner. Existing files are set to mode 0600.');
     }
     return { name, info };
   });

@@ -40,7 +40,7 @@ import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
 import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
-import { contextUnknown, isSellerRefusal, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
+import { contextUnknown, isSellerRefusal, sessionError, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
 
 export const START_INTENT_TTL_MS = 10 * 60 * 1000;
 /** A signed presentation request answers within this time, before the wallet page's own ten seconds end. */
@@ -301,7 +301,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         },
         async call(name, more = {}) {
           let result;
-          try { result = await clientStep(record, token, name, more); } catch (error) {
+          try { result = await clientStep(record, token, name, more); } catch (caught) {
+            const error = sessionError(caught, () => stopGuard?.stoppedNow() ? null : authenticated(id, token));
             // The client's own stop saves the pause, also when the stop is gone by now or a newer Start replaced this one.
             if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();
