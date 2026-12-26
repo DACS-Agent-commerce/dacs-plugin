@@ -34,7 +34,6 @@ const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of t
 const AGREEMENT_BIND_MESSAGES = {
   relay_busy: "This server's connection to the network was in use. Nothing was signed or paid in this step. Check the purchase page again.",
   journal_capacity: 'This server has no room to record this step. Nothing was signed or paid in this step. Check the purchase page again.',
-  signed_relay_payment_window_ended: 'The time for this Agreement request is over. Nothing was signed or paid in this step. Check the purchase page again.',
 };
 const NOT_STARTED = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
 // A lane whose signing started and whose signed bytes were not saved: never sent, and never signed again.
@@ -46,7 +45,9 @@ function refusalMessage(code, kinds, lane) {
   if (code === 'agreement_too_large') return MESSAGES.agreement_too_large;
   if (kinds.includes('signing-started') && !kinds.includes('signed')) return USED_UP[/^\["create"/.test(lane) ? 'create' : 'pay'];
   if (code === 'eb_persist_failed' && kinds.length === 0) return NOT_STARTED;
-  if (BIND_REFUSAL.has(code) && /^\["create"/.test(lane)) return AGREEMENT_BIND_MESSAGES[code];
+  if (BIND_REFUSAL.has(code) && /^\["create"/.test(lane)) {
+    return Object.hasOwn(AGREEMENT_BIND_MESSAGES, code) ? AGREEMENT_BIND_MESSAGES[code] : 'The wallet refused this request. Nothing was sent.';
+  }
   return MESSAGES[code] ?? 'The wallet refused this request. Nothing was sent.';
 }
 /** Whether a value is an object and not an array or null. */
@@ -97,7 +98,7 @@ export function boundaryAnswer(result, { lane, hash, nonce, kinds, suspended } =
   // Only the direct signature reply and this pass's sole opening record establish this refusal.
   if (code === 'relay_busy' && result.fromRelay === true && result.atSignature === true && result.leaseGranted === false
     && result.leaseId === undefined && fields.hash === undefined && kinds?.length === 1 && kinds[0] === 'signing-started') {
-    return { code, message: MESSAGES.relay_busy, state: 'withheld', data };
+    return { code, message: /^\["create"/.test(lane) ? AGREEMENT_BIND_MESSAGES.relay_busy : MESSAGES.relay_busy, state: 'withheld', data };
   }
   // Only the lane's saved records can show that nothing left the wallet. Records that cannot be read, a hash without
   // a clear outcome and a code that is not known all leave the state unknown.
