@@ -536,7 +536,10 @@ export function createPayDriver({
     try {
       return await journal.withLock(async owner => {
         const saved = savedState(owner, purchaseId), isHeld = isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
-        if (isHeld) return show();
+        if (isHeld) {
+          const view = show(), { outcome } = view;
+          return outcome.class === 'held' && outcome.code === 'writes_stopped' && !outcome.cause ? withCause(view, outcome.code) : view;
+        }
         if ((isSellerAnswer(error) || !NEVER_AGAIN.includes(error?.code)) && isApprovalKept(saved, clock.now(), guard)) {
           const view = show();
           return view.outcome.class === 'unknown' && !isSellerAnswer(error) && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) ? sayPaymentRetry(view) : view;
