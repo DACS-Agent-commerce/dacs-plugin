@@ -1,7 +1,7 @@
 // A payment that stopped before signing: what closes it, what keeps it held, and what the store refuses whoever asks.
 import './helpers/lift-purchase-hold.mjs';
 import { holdNext, transport } from './helpers/signed-transport-calls.mjs';
-import test, { beforeEach } from 'node:test';
+import test, { after, beforeEach } from 'node:test';
 import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -38,17 +38,28 @@ const dropGuards = ({ db }) => {
 };
 
 // One bound payment behind the relay, with a copy of its store per changed fact: `open` before the close, `closed` after it.
+// The bind-only cases use fresh databases from the same two immutable snapshots.
+const cleanups = [], snapshots = { after: fn => cleanups.push(fn) };
+after(() => { for (const close of cleanups) close(); });
+let bindCopies;
 async function eligible(t, { signature = false } = {}) {
-  const r = await relayPayment(t), unsigned = copies(t, r.s.w.db, { now: r.s.clock.now });
-  const before = unsigned();
+  if (!signature && bindCopies) return bindCopies();
+  const r = await relayPayment(t), owner = signature ? t : snapshots, { clock } = r.s;
+  const unsigned = copies(owner, r.s.w.db, { now: clock.now });
   assert.equal((await r.p.steps.bind()).status, 200);
   if (signature) {
     const { capability_hash: key } = r.parts().grant(r.id);
     r.parts().run("INSERT INTO signed_relay_auth VALUES (?,?,?,'signature',?)", HASH, key, OTHER_HASH, r.s.clock.now());
   }
-  const input = await r.input(), open = copies(t, r.s.w.db, { now: r.s.clock.now });
+  const input = await r.input(), open = copies(owner, r.s.w.db, { now: clock.now });
   const closed = () => { const copy = open(); assert.equal(copy.closePayment(input), 'closed'); return copy; };
-  return { ...r, input, before, open, closed };
+  if (signature) return { ...r, input, before: unsigned(), open, closed };
+  const at = clock.now();
+  bindCopies = () => {
+    clock.at = at;
+    return { s: { clock }, input: { ...input }, before: unsigned(), open, closed };
+  };
+  return bindCopies();
 }
 
 test('W1 one truthful reader', async t => {
@@ -189,10 +200,11 @@ test('a close between the admission of a signature request and its lease refuses
   const { s, p, id, parts, closes } = await secondTab(t), bound = await p.steps.bind(), before = transport.calls.length;
   const phases = () => parts().all('SELECT phase FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid', parts().grant(id).capability_hash).map(({ phase }) => phase);
   const held = holdNext(), asked = p.steps.signature(bound.body.binding, p.transfer);
-  await held.reached;
-  assert.deepEqual([phases(), parts().grant(id).lease_hash], [['bind', 'signature'], null], 'the request is admitted and has no lease yet');
-  await closes();
-  held.open();
+  try {
+    await Promise.race([held.reached, asked.then(() => assert.fail('the signature request ended before reaching the transport'))]);
+    assert.deepEqual([phases(), parts().grant(id).lease_hash], [['bind', 'signature'], null], 'the request is admitted and has no lease yet');
+    await closes();
+  } finally { held.open(); }
   assert.deepEqual(await asked, denied, 'the page gets no signature answer');
   assert.deepEqual([parts().grant(id).lease_hash, parts().grant(id).expires_at, transport.calls.slice(before)], [null, 0, ['signature']]);
   assert.equal(s.node.broadcasts.length, 1, 'the CREATE alone was sent');
