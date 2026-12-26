@@ -1208,7 +1208,7 @@ test('the buyer runner calls the real verifier once and starts nothing after any
   const running = [];
   const REFUSED = 'fail (buyer-verify-refused)';
   const UNAVAILABLE = 'unverifiable (buyer-verify-unavailable)';
-  const OWNER_LINES = 'approval record: the owner lines are not the two approved ones';
+  const OWNER_LINES = 'approval record: the owner lines are not the approved ones';
   /** Runs the row with the committed verifier, whose two expected hashes are the fixture's, and asserts the outcome, the verifier's one line and that no later child started. */
   const refuses = (title, described, line, { edit = (record) => record, change = () => {}, ...project } = {}) => running.push(t.test(title, async () => {
     const fixture = makeBuyerProject(project);

@@ -118,7 +118,7 @@ const scenarios = {
     const record = writeJsonFile({ schemaVersion: 2, revision: PRIVATE_VALUE, ownerLines: [PRIVATE_VALUE, PRIVATE_VALUE], packages: [{ name: PRIVATE_VALUE, locator: PRIVATE_VALUE }], [PRIVATE_VALUE]: 1 });
     const run = (...flags) => spawnSync(process.execPath, [BUYER_VERIFIER, '--approval-record', record, '--repo', REPO_ROOT, ...flags], { encoding: 'utf8' });
     for (const [flags, line] of [
-      [['--candidate-dir', path.dirname(record)], 'approval record: the owner lines are not the two approved ones'], [['--candidate-dir', record], '--candidate-dir is not an existing folder'],
+      [['--candidate-dir', path.dirname(record)], 'approval record: the owner lines are not the approved ones'], [['--candidate-dir', record], '--candidate-dir is not an existing folder'],
       [['--candidate-dir', PRIVATE_VALUE], '--candidate-dir is not an absolute path'], [[`--${PRIVATE_VALUE}`, 'x'], 'the arguments are not --approval-record, --repo and --candidate-dir, each once with a value'],
     ]) {
       const result = run(...flags);

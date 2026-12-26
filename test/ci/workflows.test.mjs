@@ -939,10 +939,10 @@ test('the buyer jobs check the record structure and compare approved packages wi
     ];
     const checkout = makeBuyerCheckout();
     for (const [label, ownerLines] of lines) {
-      await bothJobsStop(checkout, { ...approvalRecord(checkout), ownerLines }, 2, ['approval record: the owner lines are not the two approved ones'], label);
+      await bothJobsStop(checkout, { ...approvalRecord(checkout), ownerLines }, 2, ['approval record: the owner lines are not the approved ones'], label);
     }
     for (const run of await Promise.all(BUYER_JOBS.map((job) => runBuyerJob(job, checkout, { ...approvalRecord(checkout), ownerLines: [first, second] })))) {
-      assertStopped(run, 2, ['approval record: the owner lines are not the two approved ones'], 'plain text instead of hashes');
+      assertStopped(run, 2, ['approval record: the owner lines are not the approved ones'], 'plain text instead of hashes');
       const output = run.steps.map(({ stdout, stderr }) => `${stdout}${stderr}`).join('');
       for (const line of FIXTURE_OWNER_LINES) assert.equal(output.includes(line), false, 'the verifier prints neither owner line');
     }
@@ -951,9 +951,9 @@ test('the buyer jobs check the record structure and compare approved packages wi
   subtest('the committed verifier holds only the hashes of the approved owner lines, and a fixture record does not pass it', async () => {
     const checkout = makeBuyerCheckout();
     cpSync(path.join(REPO_ROOT, VERIFIER), path.join(checkout, VERIFIER));
-    assertStopped(await runBuyerJob('buyer', checkout, approvalRecord(checkout)), 2, ['approval record: the owner lines are not the two approved ones']);
+    assertStopped(await runBuyerJob('buyer', checkout, approvalRecord(checkout)), 2, ['approval record: the owner lines are not the approved ones']);
     const source = readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8');
-    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 2);
+    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 3);
     assert.doesNotMatch(source, /\| ?(?:Question|Answer):/);
   });
 
@@ -1556,7 +1556,7 @@ function registerBuyerArchiveTests() {
     }
   });
   test('the committed approved owner entry covers only the three pinned archives, refuses any changed version, digest or fourth package before fetch, and leaves demosdk on its own lock rule', async () => {
-    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19'];
+    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19', '88e134e90a7ac64bb2c68e68156c01e01fbb590ea812b20c67f2193b34a18fdb'];
     const makeCommittedCheckout = (plant) => {
       const dir = makeBuyerCheckout(plant);
       cpSync(path.join(REPO_ROOT, VERIFIER), path.join(dir, VERIFIER));

@@ -24,7 +24,7 @@ const CALLERS = { '22.23.3': ['buyer', 'runner'], '20.19.0': ['buyer-floor'] };
 const WORKFLOW_OF = { buyer: 'buyer-archives.yml', 'buyer-floor': 'buyer-archives.yml' };
 const VERIFY_STEP = 'Verify the SDK archives';
 const BUYER_ROW = { suite: 'Buyer execution suite', directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer:expected', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
-const OWNER_LINES = 'approval record: the owner lines are not the two approved ones';
+const OWNER_LINES = 'approval record: the owner lines are not the approved ones';
 
 const isRegularFile = (file) => lstatSync(file, { throwIfNoEntry: false })?.isFile() === true;
 
