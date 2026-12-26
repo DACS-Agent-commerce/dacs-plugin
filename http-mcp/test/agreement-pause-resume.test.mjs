@@ -36,8 +36,9 @@ test('a matching unfetched request stays usable byte for byte after a pause, a r
 
   if (pending) {
     assert.equal(w.purchase.read().state.protocol.sellerSuspension ?? null, null);
-    const started = await w.post('intent/start', { address: w.buyer.address, buyerClick: true });
-    assert.deepEqual([started.http, started.start?.resume?.kind], [200, 'signed']);
+    // The page's own Start, with every step up to the one that asks for the order record.
+    const started = await w.clickStart();
+    assert.deepEqual([started.status, started.delivery?.state, w.signAnswers.at(-1).status], ['agreement_pending', 'issued', 200]);
     const claim = await w.fetchRequest();
     assert.deepEqual([claim.http, claim.delivery?.state, claim.delivery?.requestHash], [200, 'claimed', beforeHash]);
     assert.equal(Buffer.from(claim.request, 'base64').equals(beforeBytes), true, 'exact saved request bytes are offered again');

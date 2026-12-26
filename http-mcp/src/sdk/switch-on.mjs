@@ -1457,7 +1457,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
     readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs,
-    endWithdrawn: id => delivery.endWithdrawn(id), isAsking: id => delivery.isAsking(id) });
+    endWithdrawn: id => delivery.endWithdrawn(id), isAsking: id => delivery.isAsking(id), awaitsFetch: id => delivery.awaitsFetch(id) });
   const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now,
     readRestartProof: id => recoveryReaders.readRestartProof(id),
     // Built below. Without it every purchase action is refused before this cancel (admitBuyer).
