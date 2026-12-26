@@ -35,7 +35,7 @@ import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
 import { createPaymentNotSent } from '../sdk/payment-not-sent.mjs';
-import { NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
+import { NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNKNOWN_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { isSellerRefusal, sessionError } from './start-disposition.mjs';
@@ -574,7 +574,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (!createDelivery || state?.protocol?.agreement) return '';
     try {
       const saved = createDelivery?.releaseRecord?.({ accountId, operationId }), pathHeld = purchasePathHeld();
-      if (saved?.complete !== true) return 'It is not known whether your wallet signed or sent this request. Do not approve it again.';
+      if (saved?.complete !== true) return WITHDRAWN_UNKNOWN_TEXT;
       if (saved.delivery?.state === 'issued') return withdrawnUnfetchedText({ pathHeld, held });
       const onlyBound = createDelivery?.onlyBound?.(operationId);
       return [createDelivery?.signedCreate?.(operationId)?.mayBeSigned && !onlyBound && WITHDRAWN_SIGNED_CREATE_TEXT,

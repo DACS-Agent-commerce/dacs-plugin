@@ -104,6 +104,8 @@ export const deliveryOpenText = (id, { place = 'on this page', held = false, sto
 
 /** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
+/** The text when the saved record cannot tell what a withdrawn purchase's wallet did. It names no way to free the wallet, because none works without that record. */
+export const WITHDRAWN_UNKNOWN_TEXT = 'It is not known whether your wallet signed or sent this request. Do not approve it again. If it was sent, the order record may still be written and cost its storage and network fees. This purchase cannot go on, and its wallet stays locked. Check it again later.';
 /**
  * The text when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. `recordMayCome`: its order
  * record can still be found by a check. `provable`: a check can still prove the request spent.
