@@ -70,10 +70,11 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
       : grant.confirmed_canonical_hash === null), 'admissions_broken');
     return;
   }
-  // Earlier stores swept expired CREATE binds. A bind without a lease can only be retired on the chain's proof.
-  if (kind === 'create' && !rows.length && !leased && !confirmed && grant.confirmed_canonical_hash === null
-    && aged) return;
-  need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at, 'admissions_broken');
+  // An expired unleased CREATE may retain only a suffix of its binds and signature.
+  // This is still a signed lane. Retirement requires independent proof that the request is spent.
+  const suffix = kind === 'create' && aged && !leased && !confirmed && grant.confirmed_canonical_hash === null;
+  need(rows.length <= AUTH_LIMIT && (suffix || (rows.length > 0 && rows[0].phase === 'bind'
+    && rows[0].admitted_at === grant.signed_at)), 'admissions_broken');
   let previous = grant.signed_at;
   for (const row of rows) {
     need(exact(row, AUTH) && hash(row.auth_hash) && hash(row.request_hash) && Number.isSafeInteger(row.admitted_at)

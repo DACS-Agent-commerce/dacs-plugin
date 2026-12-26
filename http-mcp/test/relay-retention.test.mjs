@@ -38,3 +38,33 @@ for (const relink of [false, true]) test(`cancellation after a leased CREATE is 
   assert.deepEqual(outside(w), before);
   assert.equal(lane(), 'signed');
 });
+
+test('a reopened CREATE keeps signing activity with the remaining admissions of an expired grant', async t => {
+  const w = await startToDeliveryWorld(t), { id } = await fetchedOrder(w, 'order'), { db } = w.h.app;
+  const at = Date.now(), old = at - AUTH_RETENTION_MS - 100;
+  const key = db.prepare("SELECT capability_hash FROM signed_relay_grants WHERE kind='create' AND operation_id=?").get(id).capability_hash;
+  db.prepare("UPDATE signed_relay_grants SET signed_at=?, first_signed_phase='bind', lane_stage='signed', expires_at=? WHERE capability_hash=?").run(old, old + 50, key);
+  for (const [i, phase] of ['bind', 'bind', 'signature'].entries()) {
+    db.prepare('INSERT INTO signed_relay_auth VALUES (?,?,?,?,?)').run(String(i).repeat(64), key, key, phase, old + i);
+  }
+  db.prepare('DELETE FROM signed_relay_auth WHERE admitted_at=?').run(old);
+  const { openDatabase } = await import('../src/store/database.mjs');
+  const saved = openDatabase(w.h.config.databasePath);
+  t.after(() => saved.close());
+  const read = (clock = at) => relayRecord(saved, id, 'create', { at: clock }).lane;
+  const change = (sql, expected) => {
+    saved.exec('SAVEPOINT original');
+    saved.exec(sql);
+    assert.equal(read(), expected, sql);
+    saved.exec('ROLLBACK TO original; RELEASE original');
+  };
+  assert.equal(read(old + AUTH_RETENTION_MS), 'unknown');
+  assert.equal(read(), 'signed');
+  change("DELETE FROM signed_relay_auth WHERE phase='signature'", 'signed');
+  change("DELETE FROM signed_relay_auth WHERE phase='bind'", 'signed');
+  change('DELETE FROM signed_relay_auth', 'signed');
+  change("UPDATE signed_relay_auth SET phase='confirmTx' WHERE phase='signature'", 'unknown');
+  change("UPDATE signed_relay_auth SET request_hash='other'", 'unknown');
+  change('UPDATE signed_relay_grants SET lease_hash=capability_hash', 'unknown');
+  change(`UPDATE signed_relay_grants SET expires_at=${at + 1}`, 'unknown');
+});
