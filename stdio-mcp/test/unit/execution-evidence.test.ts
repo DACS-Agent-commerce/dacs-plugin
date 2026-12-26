@@ -43,6 +43,7 @@ function chainReading(status: unknown, tx: () => Promise<unknown>, expectedHash 
   const calls = { status: 0, tx: 0, send: 0 };
   const c = new DemosChain('http://127.0.0.1:1', new SecretGuard());
   (c as any).demos = {
+    getNetworkInfo: async () => ({ forks: { osDenomination: { activated: true } } }),
     nodeCall: async (method: string, args: unknown) => {
       assert.deepEqual(args, { hash: expectedHash });
       if (method === 'getTxByHash') { calls.tx++; return tx(); }

@@ -253,6 +253,27 @@ test("the page refuses an Agreement CREATE that leaves no room for the payment b
   assert.deepEqual(signed, []);
 });
 
+test('a CREATE with the checked Agreement hash and another Agreement’s bytes is refused before signing', async () => {
+  const { plan: other } = await vector(0);
+  const { intent, context, bundle, draft, plan } = await vector();
+  assert.notEqual(other.agreementHash, plan.agreementHash);
+  const signed = [];
+  const gate = createIntentGate({ approve: async () => true, now: () => now, tp1IdentityRecord: record });
+  gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: intent.wallet }), request: async asked => { signed.push(asked); } });
+  await gate.open(intent);
+  await gate.noteIdentity(bundle, { challengeNonce: bundle.sessionNonce });
+  gate.noteChallengeGeneratedAt(context.challengeGeneratedAt);
+  await gate.checkVetRefs(context.vetRefs, draft);
+  await gate.noteAgreement(draft);
+  gate.expectAgreementCreate();
+  const block = { ...debit, networkFeeDem: '1', transactionFeeOs: '4000000000', totalOs: '5000000000', totalDem: '5' };
+  const content = tp1CreateContent(intent, other, { artifactKind: 'Agreement', debit: block });
+  content.contentHash = plan.agreementHash;
+  assert.equal(await gate.approve({ method: 'sendTransaction', address: intent.wallet, content }), false);
+  assert.equal(gate.lastRefusal.field, 'agreement');
+  assert.deepEqual(signed, []);
+});
+
 test("a CREATE with missing, malformed or inconsistent fee fields is refused", async () => {
   const { check, intent } = await vector();
   const scope = room(intent);

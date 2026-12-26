@@ -316,7 +316,7 @@ export function createServer(deps: Deps): McpServer {
             : writeBlockerNow
               ? `disabled: ${writeBlockerNow}`
               : 'enabled (every write needs an out-of-band human confirmation code)',
-          daily_cap_dem: osToDem(config.dailyCapOs),
+          daily_cap_dem: config.dailyCapOs === null ? 'invalid: DEMOS_DAILY_CAP_DEM is not a valid amount; spending is refused' : osToDem(config.dailyCapOs),
           daily_cap_remaining_dem: remaining,
           recipient_allowlist: config.recipientAllowlist ? config.recipientAllowlist.length + ' address(es)' : 'off',
           confirmation_channels: config.confirmChannels,

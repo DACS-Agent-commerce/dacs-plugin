@@ -46,7 +46,7 @@ const waitForReach = (reached, clicking, page) => Promise.race([
 ]);
 const FORWARD_KEYS = ['address', 'api', 'gate', 'id', 'origin', 'start', 'token', 'view'];
 const RECOVERY_KEYS = ['address', 'api', 'gate', 'id', 'origin', 'recovery', 'start', 'token', 'view'];
-const RECOVERY_ANSWER = { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false };
+const RECOVERY_ANSWER = { kind: 'recovery', answer: 'readback_only', code: 'descriptor_missing', scope: null, recheck: false };
 const anotherJob = (p) => ({ jobId: p.input.view.terms.protocol.jobId.replace(/.$/, (last) => (last === '0' ? '1' : '0')) });
 
 // Gives a seeded purchase the pinned chainIdentity that a real prepared purchase stores in terms.domain, and re-issues
@@ -263,7 +263,7 @@ test('a null final view waits for the stage before finishing the gate once, a re
     assert.equal(w.runResults[0], w.observedStage.calls[0].result);
     assert.equal(Object.isFrozen(w.runResults[0]), true);
     assert.deepEqual(w.runResults[0], RECOVERY_ANSWER);
-    assert.equal(w.page.log(), '');
+    assert.match(w.page.log(), /This can take up to about 40 seconds\./);
     assert.deepEqual(w.page.nodes(), beforeNodes);
     assert.equal(d.signEvents.length, 0);
   });

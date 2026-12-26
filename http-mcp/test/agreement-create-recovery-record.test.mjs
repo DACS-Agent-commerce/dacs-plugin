@@ -1,5 +1,5 @@
 // Recovery dialog with a full Agreement claim record saved in the real descriptor store: opening and closing the
-// read-only dialog touches nothing in the store, makes no network or wallet calls, and leaves the whole record intact.
+// read-only dialog follows one descriptor and one history read and leaves the whole record intact.
 // Runs with the purchase path hold standing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,8 +24,6 @@ globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wall
 globalThis.location ??= new URL(globalThis.document.baseURI);
 const { Demos, validateMnemonic } = await import('../public/portal/embedded-wallet/demos-runtime.mjs');
 
-const READBACK_ONLY_TEXT = "The state of this purchase's Agreement creation has not been verified. Nothing was signed or sent now.";
-const LITERAL_ANSWER = { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false };
 
 class DialogNode {
   constructor(tag) {
@@ -139,6 +137,8 @@ test('opening and closing the recovery dialog keeps a full saved claim record un
     relayCapabilities: [{ capability: 'R'.repeat(43), expiresAt: wireIso }],
     confirmation: null,
   };
+  const scope = { agreementHash: savedRecord.agreementHash, approvalRevision: savedRecord.approvalRevision };
+  const expectedAnswer = { kind: 'recovery', answer: 'signed-held', code: null, scope, recheck: false };
   const expectedSnapshot = structuredClone(savedRecord);
 
   const descriptorIdb = createFakeIndexedDb();
@@ -179,6 +179,11 @@ test('opening and closing the recovery dialog keeps a full saved claim record un
     makeJournal: () => { journalCalls.push('make'); },
     boundedJson: () => { httpCalls.push('boundedJson'); },
     session: {
+      readCreateHistory(id) {
+        sessionCalls.push(['readCreateHistory', id]);
+        return { lane: JSON.stringify(['create', id]), identity: { operationId: id }, hash: 'ab'.repeat(32),
+          records: [{ seq: 1, kind: 'signed', passId: 'first' }] };
+      },
       request: () => { sessionCalls.push('request'); },
       setRelayAccess: () => { sessionCalls.push('setRelayAccess'); },
       bindCreateJournal: () => { sessionCalls.push('bindCreateJournal'); },
@@ -207,29 +212,30 @@ test('opening and closing the recovery dialog keeps a full saved claim record un
     recovery: true,
   }).then((res) => { settled = true; return res; });
 
-  await new Promise((r) => setImmediate(r));
+  for (let turn = 0; turn < 10 && !settled && !dom.dialogs().length; turn += 1) await new Promise((r) => setImmediate(r));
   assert.equal(settled, false);
   assert.equal(dom.dialogs().length, 1);
   assert.equal(observedEnvelopes.length, 1);
   assert.ok(Object.isFrozen(observedEnvelopes[0]));
-  assert.deepEqual(observedEnvelopes[0], { wallet: address, expiresAt: endMs, answer: LITERAL_ANSWER });
+  assert.deepEqual(observedEnvelopes[0], { wallet: address, expiresAt: endMs, answer: expectedAnswer });
 
   const dialog = dom.dialogs()[0];
   const buttons = dom.buttons(dialog);
   assert.deepEqual(buttons.map((b) => b.textContent), ['Close']);
-  assert.ok(dialog.textContent.includes(READBACK_ONLY_TEXT));
-  assert.ok(dialog.textContent.includes('Code: not_read'));
+  assert.ok(dialog.textContent.includes('The signed request to create this Agreement has no recorded broadcast. Nothing was signed or sent now.'));
+  assert.ok(dialog.textContent.includes(`Agreement: ${scope.agreementHash} (${scope.approvalRevision})`));
 
   buttons[0].dispatch('click', { isTrusted: true });
   const result = await pending;
   assert.strictEqual(result, observedEnvelopes[0].answer);
-  assert.deepEqual(result, LITERAL_ANSWER);
+  assert.deepEqual(result, expectedAnswer);
   assert.ok(Object.isFrozen(result));
   assert.deepEqual(start, startSnapshot);
   assert.equal(gate.active, false);
-  assert.deepEqual([descriptorCalls, apiCalls, httpCalls, journalCalls, sessionCalls], [[], [], [], [], []]);
-  assert.equal(descriptorIdb.transactions.length, transactionsBefore, 'the recovery stage opens no store transaction');
+  assert.deepEqual([descriptorCalls, apiCalls, httpCalls, journalCalls, sessionCalls], [['read'], [], [], [], [['readCreateHistory', savedRecord.operationId]]]);
+  assert.equal(descriptorIdb.transactions.length, transactionsBefore + 1, 'one descriptor read');
 
+  assert.equal(descriptorIdb.transactions.at(-1).mode, 'readonly');
   // Outside the measured stage, compare the entire saved record in the real store.
   const after = await realStore.read(savedRecord.operationId);
   assert.deepEqual(after, expectedSnapshot);

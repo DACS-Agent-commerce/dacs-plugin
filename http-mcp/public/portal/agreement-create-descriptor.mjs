@@ -1,5 +1,5 @@
-// Keeps, per purchase, the claimed Agreement request with its journal and relay capabilities. Nothing removes it yet: `remove` is
-// for the step that reads the anchored Agreement back. The record stays in this browser's own database; URLs and logs never hold any part of it.
+// Keeps, per purchase, the claimed Agreement request with its journal and relay capabilities. `remove` deletes the record only
+// on proof of its anchored Agreement or of a terminal retirement. The record stays in this browser's own database; URLs and logs never hold any part of it.
 import { utf8Length } from './embedded-wallet/canonical-value.mjs';
 
 export const CREATE_DESCRIPTOR_DB_NAME = 'dacs-create-descriptors-v1';
@@ -36,7 +36,7 @@ const openDatabase = (indexedDB) => new Promise((resolve, reject) => {
   request.onblocked = () => fail(new Error('opening the create descriptors was blocked'));
 });
 
-/** `commit` saves one checked record per purchase, `read` gives it back or null, `remove` needs the anchored Agreement's hash and receipt. */
+/** `commit` saves one checked record per purchase, `read` gives it back or null, `remove` needs proof of its anchored Agreement or terminal retirement. */
 export function createDescriptorStore({ indexedDB }) {
   // One connection and one transaction per call. `work` gets the store and the saved record; only `complete` resolves.
   async function transact(operationId, mode, work) {
@@ -69,11 +69,16 @@ export function createDescriptorStore({ indexedDB }) {
       });
     },
     read: (operationId) => transact(operationId, 'readonly', (_store, saved) => saved),
-    // Checks the proof's shape and its hash. The caller first reads back the anchored Agreement.
+    // Checks the proof's shape and its hash or terminal retirement state. The caller first verifies the Agreement or retirement reply.
     async remove(operationId, proof) {
-      const { hash, anchorReceipt } = plain(proof?.agreement) ? proof.agreement : {};
+      const retired = plain(proof) && Object.keys(proof).length === 1 && Object.hasOwn(proof, 'retirement') && proof.retirement === 'retired';
+      const { hash, anchorReceipt } = !retired && plain(proof) && Object.keys(proof).length === 1 && plain(proof.agreement) ? proof.agreement : {};
+      if (!retired && (!text(hash) || !plain(anchorReceipt) || Object.keys(anchorReceipt).length === 0)) {
+        throw Object.assign(new TypeError('the create descriptor stays without proof of its anchored Agreement or retirement'), { code: 'descriptor_proof' });
+      }
       await transact(operationId, 'readwrite', (store, saved) => {
-        if (saved === null || hash !== saved.agreementHash || !plain(anchorReceipt) || Object.keys(anchorReceipt).length === 0) throw refuse('descriptor_proof', 'the create descriptor stays without proof of its anchored Agreement');
+        if (retired) { if (saved !== null) store.delete(operationId); return; }
+        if (saved === null || hash !== saved.agreementHash) throw refuse('descriptor_proof', 'the create descriptor stays without proof of its anchored Agreement');
         store.delete(operationId);
       });
     },

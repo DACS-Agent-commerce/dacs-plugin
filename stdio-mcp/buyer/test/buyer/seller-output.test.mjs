@@ -607,7 +607,7 @@ const RULES = {
 /** What a path needs beside it for its rule to apply. */
 const BESIDE = { directoryStatus: { directoryCause: 'directory_http_status' } };
 /** The wallet's own codes for a keystore. They count only beside a `transportInvoked` that names no seller. */
-const WALLET_CODES = words('keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
+const WALLET_CODES = words('invalid_mnemonic keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
 const beside = (path, value) => path === 'outcome.code' && WALLET_CODES.includes(value) ? { 'outcome.transportInvoked': null } : BESIDE[path];
 
 test('every exact path that a tool may show raw has its closed values, and any other value there arrives in an envelope', async t => {
@@ -672,8 +672,8 @@ test('each result code of the inventory is raw only in a field of its own, and a
   }
   assert.equal(lines.length, hidden.length);
   // The codes of a wallet that did not open are raw in the view of a purchase only, and not when a call throws them.
-  const wallet = resultCodes('dacs_buy').filter(code => code.startsWith('keystore_'));
-  assert.equal(wallet.length, 3);
+  const wallet = resultCodes('dacs_buy').filter(code => code.startsWith('keystore_') || code === 'invalid_mnemonic');
+  assert.deepEqual(wallet, [...WALLET_CODES].sort());
   for (const code of wallet) {
     assert.deepEqual(rawAt(code), ['outcome.code'], code);
     for (const tool of ['dacs_get_listing', 'dacs_buy']) assert.deepEqual(toToolError(tool, Object.assign(Error(HOSTILE), { code })).structuredContent, { code: 'buyer_operation_refused' }, code);

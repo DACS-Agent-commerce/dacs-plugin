@@ -71,7 +71,7 @@ const STATUS_KEYS = words('agreement_pending agreement_rejected awaiting_approva
 const OUTCOME_CODES = new Set([...ENDINGS, ...STATUS_KEYS, ...words('not_found approval_write_spent unavailable seller_delegation_expired buyer_operation_refused operation_suspended seller_stopped explicit_resume_required seller_unavailable seller_tls_unusable')]);
 // The wallet's own codes for a keystore that does not open. A seller can answer the same word, so they count only in an outcome that has
 // `transportInvoked` and does not say there that a seller was reached.
-const WALLET_CODES = words('keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
+const WALLET_CODES = words('invalid_mnemonic keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
 const isOwnCode = ({ code, transportInvoked }) => hasOutward(code) || OUTCOME_CODES.has(code) || (WALLET_CODES.has(code) && [false, null].includes(transportInvoked));
 const OUTCOME_CAUSES = words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined');
 const POST_CREATE_STAGES = words('agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed');

@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { DACS_SELLER_DISCOVERY_FORMAT, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { OS_PER_DEM } from '../dist/amount.js';
 import { loadConfig, normalizeAddress, readPassphrase } from '../dist/config.js';
 import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from './admission.mjs';
+import { PURCHASE_CLOSE_DRAIN_MS, PURCHASE_CLOSE_PART_MS, scheduleStuckExit } from './composition-close.mjs';
 import { createDirectoryClient, exactListingPin, parseDirectoryOrigin } from './directory.mjs';
 import { PAYEE } from './payee.mjs';
 import { requirePurchaseRuntime } from './runtime-floor.mjs';
@@ -123,7 +125,7 @@ export async function createPurchaseRuntime(e = process.env, {
   const purchaseConfig = mergePurchaseConfig(purchaseConfigOf({
     stateDir: config.stateDir, keystorePath: config.keystorePath, keystorePassphrase: config.keystorePassphrase, keystorePassphraseFile: config.keystorePassphraseFile, walletMode: 'keystore',
     network: config.network, directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
-    ...(env(e.DEMOS_DAILY_CAP_DEM) !== undefined && { dailyCapOs: config.dailyCapOs }),
+    ...(env(e.DEMOS_DAILY_CAP_DEM) !== undefined && config.dailyCapOs !== null && { dailyCapOs: config.dailyCapOs }),
     recipientAllowlist: config.recipientAllowlist, writesEnabled: config.writesEnabled,
   }), overrides);
   return Object.freeze({config, directoryOrigin: origin, directory, admission, rpcUrl, fetchImpl, purchaseConfig});
@@ -156,9 +158,9 @@ export function paymentReadsFrom({ sourceCapability, passiveChain, chain, isClos
 }
 
 /** How long the node may be read for all open payments of one opening or one repeat together. */
-export const PAYMENT_READS_MS = 50_000;
+export const PAYMENT_READS_MS = 42_000;
 /** How long a seller may take to answer about a payment. Both limits together stay under a minute, and this one alone under the time of a close. */
-export const PAYMENT_SELLER_ANSWER_MS = 7_000;
+export const PAYMENT_SELLER_ANSWER_MS = 16_000;
 
 /** `fetchImpl` for a connection to the node or the Directory. A request that a payment read makes ends with that read, also while its answer is still coming. */
 export const endsWithPaymentRead = fetchImpl => async (input, init, ...rest) => {
@@ -187,6 +189,61 @@ export function createPaymentReads(closeSignal, limitMs = PAYMENT_READS_MS) {
       try { return await paymentReadScope.run(AbortSignal.any([closeSignal, over.signal]), work); } finally { clearTimeout(timer); over.abort(); }
     },
   });
+}
+
+/**
+ * True only when `dailyCapOs` is a non-negative bigint and the saved record that `asked` names or repeats (never a new purchase)
+ * shows a payment that was handed out. Unreadable or absent records return false. Opens no lock and writes nothing.
+ */
+export async function isPaidContinuation(config, asked) {
+  if (!asked || asked.newPurchase === true || asked.new_purchase === true) return false;
+  if (typeof config?.dailyCapOs !== 'bigint' || config.dailyCapOs < 0n) return false;
+  const { keystorePath } = config;
+  if (typeof keystorePath !== 'string' || !keystorePath) return false;
+  const { purchaseId = null, ...listing } = asked;
+  let saved;
+  try {
+    const [{ createPurchaseJournal }, { readKeystoreAddress }, { firstPurchaseKey, isPurchaseId }, { openSavedPurchases, PAYMENT_OUT }] = await Promise.all([
+      import('./journal.mjs'), import('./keystore-address.mjs'), import('./purchase-id.mjs'), import('./purchase-store.mjs')]);
+    if (purchaseId !== null && !isPurchaseId(purchaseId)) return false;
+    const keystoreRealPath = realpathSync(keystorePath);
+    const journal = createPurchaseJournal({ keystorePath });
+    saved = await openSavedPurchases({ journal, keystoreRealPath });
+    if (!saved) return false;
+    // The keystore is opened for its public address only once there are saved purchases to look in.
+    const accountId = `local:${readKeystoreAddress(keystorePath)}`;
+    const id = saved.idOf(accountId, purchaseId, purchaseId === null ? firstPurchaseKey(listing) : null);
+    if (!id) return false;
+    const operation = saved.operation(accountId, id), history = saved.history(id);
+    if (!operation || !Array.isArray(history) || !history.length) return false;
+    const snapshot = await journal.read();
+    const entry = snapshot.entries?.[id] ?? null, slots = snapshot.useIntents?.[id] ?? {};
+    return PAYMENT_OUT.includes(operation.status) || operation.status === 'settled_verified'
+      || operation.state?.protocol?.nativePaymentLaneIssued === true
+      || ['issued', 'done'].includes(entry?.payment)
+      || Boolean(slots['2:payment'] && slots['2:payment'].writeState !== 'approved')
+      || history.some(e => e?.type === 'payment_handoff');
+  } catch { return false; } finally { saved?.close(); }
+}
+
+const waitPart = (ms, signal) => sleep(ms, undefined, { signal });
+/** Wait for `work` up to `ms`. If it fails or takes longer, throw purchase_close_incomplete with the part's name; if it finishes later, run `onLate(value)` immediately. */
+async function withinPartLimit(name, work, partDelay = waitPart, onLate, ms = PURCHASE_CLOSE_PART_MS) {
+  const timer = new AbortController(), task = Promise.resolve(work);
+  let timedOut = false;
+  task.then(value => { if (timedOut) onLate?.(value); }, () => {});
+  try {
+    await Promise.race([task, partDelay(ms, timer.signal).then(() => {
+      timedOut = true;
+      throw refusal('purchase_close_timeout');
+    })]);
+  } catch (cause) { throw refusal('purchase_close_incomplete', { failed: [name] }, cause); } finally { timer.abort(); }
+}
+
+let closingFactories = 0;
+/** Let each factory finish closing before ending the program. */
+function exitIfStuck(isStuck, exit = code => process.exit(code)) {
+  scheduleStuckExit(isStuck, exit, () => closingFactories !== 0);
 }
 
 function manageEnrollments(source) {
@@ -241,7 +298,7 @@ function createListingPort(config, seams, display) {
   const fetchImpl = seams.fetchImpl === undefined ? globalThis.fetch : seams.fetchImpl, directoryFetchImpl = seams.directoryFetchImpl === undefined ? fetchImpl : seams.directoryFetchImpl;
   const chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl, clock = seams.clock === undefined ? { now: Date.now } : seams.clock;
   const snap = Object.freeze({ chainRpcUrl: config.chainRpcUrl, chainIdentity: config.expectedChainIdentity, network: config.network, directoryOrigin: config.directoryOrigin });
-  let pending = null, owner = null, closed = false, closePromise = null, currentAtt = null, simulated = false;
+  let pending = null, owner = null, closed = false, closePromise = null, ended = null, isOver = false, setupFault = null, currentAtt = null, simulated = false;
   const readFetch = endsWithPaymentRead(fetchImpl), observedFetch = async (...request) => { const answer = await readFetch(...request); if (answer.headers.has('x-dacs-simulation')) simulated = true; return answer; };
   async function readScopedParticipants(peer) {
     const att = currentAtt, scope = authorityScope.getStore();
@@ -305,8 +362,13 @@ function createListingPort(config, seams, display) {
         return verdict;
       } });
       if (closed) throw closedNow();
+      setupFault = null;
       return Object.freeze({ owner: createdOwner, binding, reader: readAuthority, verifier, endpoint, isSimulated: () => simulated });
-    } catch (error) { owner = null; await Promise.resolve(createdOwner.close()).catch(() => {}); throw error; }
+    } catch (error) {
+      owner = null;
+      try { await createdOwner.close(); } catch (cause) { setupFault = { cause }; }
+      throw error;
+    }
   }
   // A refused setting stays refused, because the settings are read once at the start. Any other failure may pass, so the next request tries again.
   const withRestartNote = error => {
@@ -319,10 +381,22 @@ function createListingPort(config, seams, display) {
   const port = Object.freeze({
     ready: () => (closed ? Promise.reject(closedNow()) : (pending ??= init().catch(error => { pending = null; throw withRestartNote(error); }))),
     close: () => closePromise ??= (closed = true, currentAtt && (currentAtt.open = false, currentAtt = null),
-      (async () => { if (pending) await pending.catch(() => {}); const target = owner; owner = null; if (target) await target.close(); })()),
+      (async () => {
+        let ownerEnd = null;
+        const closeOwner = () => ownerEnd ??= (async () => { const target = owner; owner = null; await target?.close(); })();
+        ended = (async () => { await pending?.catch(() => {}); if (setupFault) throw setupFault.cause; await closeOwner(); })();
+        ended.catch(() => {}).then(() => { isOver = true; });
+        try { await withinPartLimit('listingPort', ended, seams.partDelay); } catch (error) {
+          // The connection does not wait for a setup that hangs.
+          closeOwner().catch(() => {});
+          if (display) exitIfStuck(() => !isOver, seams.exit);
+          throw error;
+        }
+      })()),
   });
   if (display) return port;
-  portInternals.set(port, { portSources, runDisplay: work => displayScope.run(true, work),
+  // `ended()` is the whole close without a limit. It exists once `close()` was called.
+  portInternals.set(port, { portSources, ended: () => ended, isStuck: () => !isOver, runDisplay: work => displayScope.run(true, work),
     attach(att) { currentAtt = att; }, detach(att) { if (currentAtt === att) { att.open = false; currentAtt = null; } } });
   listingPorts.set(config, port);
   return port;
@@ -389,10 +463,16 @@ function withFactoryStop(page, stopped) {
  */
 export function createPurchaseFactory(config, seams = {}) {
   let published = null, pending = null, closed = false, closePromise = null, activeCloser = null, activeAbort = null, activePort = null, clearForwarding = null;
+  // A later opening can run while a part of an earlier one still closes.
+  const unfinished = new Set();
+  function noteUnfinished(failure, done) {
+    unfinished.add(failure);
+    done.then(() => unfinished.delete(failure));
+  }
   // The stop check of the current attempt, from the moment it exists until that attempt is unwound.
   let attemptStopped = null;
   const factoryStopped = () => closed || isStopped(attemptStopped);
-  async function construct() {
+  async function construct(asked) {
     requireFactoryRuntime(seams?.nodeVersion);
     requireAll({ config: isObject(config), seams: isObject(seams) });
     const fnKey = findFn(config);
@@ -404,7 +484,8 @@ export function createPurchaseFactory(config, seams = {}) {
       disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), recordsOnly: [undefined, true].includes(seams.recordsOnly), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
-    if (!seams.recordsOnly || typeof config.dailyCapOs !== 'bigint') assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
+    const paid = (!seams.recordsOnly || typeof config.dailyCapOs !== 'bigint') && await isPaidContinuation(config, asked);
+    if ((!seams.recordsOnly || typeof config.dailyCapOs !== 'bigint') && !paid) assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
     const assertPayeeAllowed = createPayeeAllowlist(config.recipientAllowlist);
     requireAll({ stateDir: isText(config.stateDir) && isAbsolute(config.stateDir), keystorePath: isText(config.keystorePath) && isAbsolute(config.keystorePath),
       walletMode: config.walletMode === 'keystore', directoryOrigin: isOriginUrl(config.directoryOrigin),
@@ -415,7 +496,7 @@ export function createPurchaseFactory(config, seams = {}) {
     if (config.writesEnabled !== true) throw refusal('purchase_configuration_refused', Object.freeze({ field: 'writesEnabled' }));
     if (!isFn(seams.stepFeeCeilings)) throw invalid('stepFeeCeilings');
     if ((await import('./guards.mjs')).createGuards({ stateDir: config.stateDir, keystorePath: config.keystorePath }).stopCheck()) throw refusal('writes_stopped');
-    if (!seams.recordsOnly) passphraseOf(config);
+    if (!seams.recordsOnly && !paid) passphraseOf(config);
     const capOs = config.dailyCapOs < DAILY_CAP_CEILING_OS ? config.dailyCapOs : DAILY_CAP_CEILING_OS, buyerMandateCapOs = capOs.toString();
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
@@ -427,7 +508,8 @@ export function createPurchaseFactory(config, seams = {}) {
       import('./enrollment-source.mjs'), import('./authority-sources.mjs'), import('./approval-records.mjs'),
       import('@kynesyslabs/dacs-client'), import('@kynesyslabs/dacs-client/node-wallet'), import('@kynesyslabs/dacs-client/substrate/demos'), import('@kynesyslabs/dacs-client/listing/read-only')]);
     if (closed) throw closedNow();
-    const closer = createCloser({ exit: seams.exit ?? (code => process.exit(code)) }), attemptAbort = new AbortController(), closeSignal = attemptAbort.signal;
+    // Only `close()` of the factory ends the program, once its own promise has settled.
+    const closer = createCloser({ onStuck: noteUnfinished, ...(seams.partDelay && { partDelay: seams.partDelay }) }), attemptAbort = new AbortController(), closeSignal = attemptAbort.signal;
     activeCloser = closer; activeAbort = attemptAbort;
     let unwinding = false, boundReaders = null, boundSavedPurchases = null, walletJournal = null, attachment = null, port = null, reconciliation = null;
     clearForwarding = () => { boundReaders = null; boundSavedPurchases = null; if (port && attachment) portInternals.get(port).detach(attachment); };
@@ -457,7 +539,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const guards = Object.freeze({
         stopCheck: () => walletGuards.stopCheck() || clientGone(),
         effectsStoppedReason: () => walletGuards.effectsStoppedReason() ?? (clientGone() ? 'client_disconnected' : null),
-        effectsStopped: () => walletGuards.effectsStopped() || clientGone(),
+        effectsStopped: () => clientGone() || walletGuards.effectsStopped(),
       });
       walletJournal = journal;
       const { db, store, savedPurchases, coordinates } = await journal.withLock(async lockOwner => {
@@ -469,9 +551,9 @@ export function createPurchaseFactory(config, seams = {}) {
         const { id } = readWalletJournalIdentity(journal, lockOwner), opened = await openWalletJournal({ path: `${keystoreRealPath}.wallet-journal.sqlite`, journalIdentity: id, recordIdentity: nextId => recordWalletJournalIdentity(journal, lockOwner, nextId) });
         await ownResource(closer, 'durableJournal', () => opened.close()); return opened;
       });
-      port = listingPortFor(config, { clock, fetchImpl, directoryFetchImpl, chainFetchImpl }); activePort = port;
+      port = listingPortFor(config, { clock, fetchImpl, directoryFetchImpl, chainFetchImpl, ...(seams.partDelay && { partDelay: seams.partDelay }) }); activePort = port;
       const { owner, binding, verifier, isSimulated } = await port.ready();
-      closer.own('transportOwner', () => (unwinding ? undefined : port.close()));
+      closer.own('transportOwner', () => { if (unwinding) return undefined; port.close().catch(() => {}); return portInternals.get(port).ended(); });
       const jobLookup = createAuthorityJobLookup({ db, accountId, ownClaim }), enrollments = manageEnrollments(openStdioEnrollmentSource({ owner, trustedNode: config.trustedNode, clock }));
       await ownResource(closer, 'enrollments', enrollments.close);
       const readOnlyVerifier = createReadOnlyListingVerifier({ directoryOrigin: config.directoryOrigin, rpcUrl: endpoint, network: config.network, pinnedIdentity: config.expectedChainIdentity, directoryFetchImpl: endsWithPaymentRead(directoryFetchImpl), chainFetchImpl: endsWithPaymentRead(chainFetchImpl), now: () => clock.now() });
@@ -483,7 +565,11 @@ export function createPurchaseFactory(config, seams = {}) {
         .finally(() => { if (closeSignal.aborted) throw closedNow(); });
       const sdkAdmission = Object.freeze({ binding, currentLocal: owner.currentLocal }), authority = await nodeWallet.admitTp1Authority(sdkAdmission), feeCeilingOs = dacsClient.PAID_WRITE_FEE_CEILING_OS;
       if (!isText(feeCeilingOs) || !/^[1-9][0-9]*$/.test(feeCeilingOs) || BigInt(feeCeilingOs) !== OWNER_FEE_LIMIT_OS) throw invalid('feeCeilingOs');
-      const stopped = () => closer.closing() || guards.effectsStopped() || journal.isLockLost(), sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
+      const stopped = () => {
+        if (closer.closing()) return true;
+        const g = guards.effectsStopped();
+        return g !== false ? g || true : journal.isLockLost();
+      }, sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
       attemptStopped = stopped;
       const { nativeTransport } = await dacsClient.createKeylessSignedRelayTransport(sourceOptions);
       await ownResource(closer, 'nativeTransport', () => nativeTransport?.close?.());
@@ -560,18 +646,33 @@ export function createPurchaseFactory(config, seams = {}) {
     } catch (error) { attemptStopped = null; unwinding = true; clearForwarding(); attemptAbort.abort(); await closer.unwind(error); }
   }
   return Object.freeze({
-    get: () => (closed ? Promise.reject(closedNow()) : published ? Promise.resolve(published) : (pending ??= construct().finally(() => { if (!published) pending = null; }))),
+    get: asked => (closed ? Promise.reject(closedNow()) : published ? Promise.resolve(published) : (pending ??= construct(asked).finally(() => { if (!published) pending = null; }))),
     close() {
       if (closePromise) return closePromise;
       closed = true; published = null; const inflight = pending, closerToEnd = activeCloser;
       pending = null; clearForwarding?.(); activeAbort?.abort();
       return closePromise = (async () => {
-        let err;
+        let err, isOpening = inflight !== null;
+        closingFactories++;
         if (closerToEnd) try { await closerToEnd.close(); } catch (e) { err = e; }
-        if (inflight) await inflight.catch(() => {});
+        if (inflight) {
+          const opening = inflight.catch(() => {}).then(() => { isOpening = false; });
+          // The opening can hold the wallet lock while it asks a seller, as a repeat does, so it has the time of a repeat.
+          try {
+            await withinPartLimit('factory', opening, seams.partDelay, () => {
+              const p = activePort; activePort = null;
+              if (p) Promise.resolve().then(() => p.close()).catch(() => {});
+              if (activeCloser && !activeCloser.closing()) Promise.resolve().then(() => activeCloser.close()).catch(() => {});
+            }, PURCHASE_CLOSE_DRAIN_MS);
+          } catch (e) { err ??= e; }
+        }
         const portToEnd = activePort; activePort = null;
         if (portToEnd) try { await portToEnd.close(); } catch (e) { err ??= e; }
-        if (err) throw err;
+        closingFactories--;
+        err ??= unfinished.values().next().value;
+        if (!err) return;
+        exitIfStuck(() => isOpening || unfinished.size || portInternals.get(portToEnd)?.isStuck(), seams.exit);
+        throw err;
       })();
     },
     built: () => published !== null && !closed,

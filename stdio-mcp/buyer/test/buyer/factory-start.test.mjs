@@ -1139,6 +1139,52 @@ test('with both sources set the setting is used, right or wrong, as the other se
   for (const { text } of [right, wrong]) for (const secret of [PASSPHRASE, 'TEST-another-password']) assert.ok(!text.includes(secret));
 });
 
+test('a wrong password after the first approval ends the purchase with no signature or send, frees both amounts and lets the right password buy within the daily count', async t => {
+  const WRONG = 'TEST-another-password';
+  for (const [name, goOn] of Object.entries({
+    'in the same program': w => w.factory,
+    'in a program started anew': async w => { await w.factory.close(); return w.anotherFactory(); },
+  })) await t.test(name, async t => {
+    let file;
+    const w = await createFactoryWorld(t, { password: folders => { putFile(file = named.fileOf(folders), WRONG); return named.settings(file); } });
+    const output = watchOutput(t), call = await toolsOf(t, w), beside = readdirSync(w.dir).sort(), limit = w.budgetLedger().remainingToday();
+    const answer = await call('dacs_buy', w.request), view = answer.structuredContent;
+    await Promise.allSettled(w.visits);
+    assertEndedUnopened(w, { code: null, value: view }, 'keystore_unlock_failed');
+    assert.deepEqual([w.links.length, leftWallet(w), w.seller.requests], [1, [0, 0, 0, 0], []], 'one approval, and nothing was signed, sent or asked');
+    assert.equal(w.budgetLedger().remainingToday(), limit, 'the full daily amount is available again');
+    assert.deepEqual(readdirSync(w.dir).sort(), beside, 'no lock file and no other new file beside the keystore');
+    assert.equal(view.message, 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.');
+    const shown = inspect(answer, { depth: Infinity }) + output.stdout + output.stderr;
+    for (const hidden of [PASSPHRASE, WRONG]) assert.ok(!shown.includes(hidden), 'the password is nowhere');
+    for (const path of [w.dir, file, w.keystorePath]) assert.ok(!shown.includes(path), 'no path is shown');
+
+    putFile(file, PASSPHRASE);
+    const bought = await settle((await (await goOn(w)).get()).adapter.buy({ ...w.request, newPurchase: true }));
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([bought.code, bought.value?.status, w.sigs.transactions, w.node.broadcasts], [null, 'settled_verified', 2, 2], inspect(bought));
+    assert.notEqual(bought.value.purchaseId, view.purchaseId);
+    assert.ok(w.budgetLedger().remainingToday() < limit, 'the daily amount includes the purchase that was made');
+    assert.equal(existsSync(`${w.keystorePath}.purchase-lock`), false);
+  });
+});
+
+test('a purchase ended by a wrong password keeps the only place in the daily count', async t => {
+  let file;
+  const w = await createFactoryWorld(t, { password: folders => { putFile(file = named.fileOf(folders), 'TEST-another-password'); return named.settings(file); } });
+  const limits = join(w.stateDir, 'limits.json'), amount = w.budgetLedger().remainingToday();
+  writeFileSync(limits, JSON.stringify({ ...JSON.parse(readFileSync(limits, 'utf8')), dailyPurchases: 1 }) + '\n');
+  const call = await toolsOf(t, w), first = await call('dacs_buy', w.request);
+  await Promise.allSettled(w.visits);
+  assertEndedUnopened(w, { code: null, value: first.structuredContent }, 'keystore_unlock_failed');
+  assert.equal(w.budgetLedger().remainingToday(), amount);
+  putFile(file, PASSPHRASE);
+  const code = 'purchase_budget_cap_exceeded';
+  expectResult(await call('dacs_buy', { ...w.request, new_purchase: true }), { code, message: OUTWARD_REFUSALS[code] }, true);
+  assert.deepEqual([w.links.length, leftWallet(w), w.seller.requests], [1, [0, 0, 0, 0], []]);
+  assert.equal(w.budgetLedger().remainingToday(), amount);
+});
+
 test('a password that cannot be read refuses before any approval and before anything is reserved, and nothing shows the password or its file', async t => {
   const ends = [];
   t.after(() => ends.forEach(end => closeSync(end)));

@@ -12,7 +12,9 @@ import { createEphemeralPackagedSeller } from './helpers/native-settlement-consu
 import { linkPackagedWallet } from './helpers/offline-agreement-fixture.mjs';
 import { tool, tokenFrom } from './helpers/flows.mjs';
 import { post } from './helpers/public-sr2-projection-flow.mjs';
-import { createOfflineAgreementBrokerClient } from '../public/portal/offline-agreement-broker.mjs';
+import { signedClaim } from './helpers/create-delivery-world.mjs';
+import { signedCreateRecord, issueCreate } from './helpers/create-evidence-world.mjs';
+const createOfflineAgreementBrokerClient = ({ id, token, api }) => ({ id, token, api, signedClaim, signedCreateRecord, issueCreate });
 import { createSellerTransportClientAuth } from '../src/dacs/seller-transport-auth.mjs';
 
 test('actual app/MCP returns the independently read genuine purchased report from seller SDK delivery-ready',{timeout:150000},async t=>{

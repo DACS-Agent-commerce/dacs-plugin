@@ -109,7 +109,8 @@ export const PAGE_ENDED = `The page ended without an answer. The order record wa
 export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
 /** How a Start that sent nothing ended, by the code of the refusal on this computer that ended it, and for every other reason. */
 export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
-  approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.' });
+  approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.',
+  keystore_unlock_failed: 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.' });
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
 export const keptTexts = (id, code) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_OPEN_TEXT, fixedRefusalText(code, null)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];

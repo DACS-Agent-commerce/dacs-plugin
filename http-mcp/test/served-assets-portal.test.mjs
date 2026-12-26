@@ -10,6 +10,7 @@ import { gzipSync } from 'node:zlib';
 import * as checker from '../scripts/check-embedded-wallet-package.mjs';
 import { ASSETS, assetsFor, effectiveTransform, expectedBytes, importsOf, qualifyServedGraph, walkGraph } from '../scripts/served-graph.mjs';
 import { runContainerCheck } from '../scripts/check-embedded-wallet-container.mjs';
+import { applyIntentHooks } from '../src/portal/intent-hooks.mjs';
 import { ACTIVE_NETWORK, INACTIVE_NETWORK, fakeExtension, fakeWindow, signedTransaction } from './helpers/wallet-extension-probe-dom.mjs';
 import { createExtensionProbeAdapter } from '../public/wallet-extension-probe/adapter.mjs';
 import { MESSAGE_VECTORS, PROBE_NONCE, nativeVector } from '../public/wallet-extension-probe/vectors.mjs';
@@ -123,6 +124,24 @@ test('the purchase page reaches the portal script, stylesheet, wallet and runtim
   }
 });
 
+test('the enabled purchase page loads dispatch history from the Agreement creation stage', async t => {
+  const stage = descriptor('public/portal-intent/create-stage.mjs');
+  // Select the browser imports before the graph reader scans both arms of each conditional.
+  const browser = source(stage.packedPath).toString().replace(
+    /inBrowser \? (import\([^)]+\)) : import\('\.\.\/portal\/embedded-wallet\/[^']+'\)/g, '$1');
+  const changes = new Map([[stage.packedPath, Buffer.from(browser)]]);
+  const hooks = applyIntentHooks(join(checker.PACKAGE_ROOT, portal));
+  const descriptors = assetsFor('enabled').map(d => {
+    if (d.transform !== 'intent-hook') return d;
+    // The frozen fixture already contains the hooked bytes.
+    changes.set(d.packedPath, hooks.get(d.packedPath.slice(portal.length)).body);
+    return { ...d, transform: 'none' };
+  });
+  assert.deepEqual(await qualifyServedGraph({ ...fixture(t, changes), configuration: 'enabled', descriptors }), []);
+  assert.ok(importsOf(browser, stage.servedUrl, 'js').some(edge =>
+    edge.kind === 'dynamic' && edge.servedUrl === mount + 'embedded-wallet/dispatch-history.mjs'));
+});
+
 test('each disabled response equals its frozen file, including the complete runtime graph', async t => {
   const options = fixture(t);
   for (const d of disabled) for (const missing of [true, false]) {
@@ -150,7 +169,7 @@ test('declared edges and independent outside inventory account for the complete 
   assert.equal(chunks.length, 15);
   for (const name of ['portal.js', 'portal.css', 'embedded-wallet-bridge.mjs', 'seller-session-limits.mjs', 'tp1-profile.mjs',
     'tp1-identity-record.mjs', 'agreement-create-descriptor.mjs', 'agreement-create-journal.mjs',
-    ...['session-boundary', 'effect-boundary', 'rpc-auth-clock', 'tp1-pin', 'canonical-value', 'dom', 'ui'].map(n => 'embedded-wallet/' + n + '.mjs'),
+    ...['session-boundary', 'effect-boundary', 'rpc-auth-clock', 'tp1-pin', 'canonical-value', 'dispatch-history', 'dom', 'ui'].map(n => 'embedded-wallet/' + n + '.mjs'),
     'embedded-wallet/embedded-wallet.css', ...chunks.map(f => 'embedded-wallet/' + f.path)]) {
     const d = descriptor(portal + name);
     assert.ok(disabled.includes(d), name);

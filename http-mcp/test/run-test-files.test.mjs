@@ -534,7 +534,9 @@ test('a multi-line failure is excused only by its whole message, as in the payme
 
 test('the committed baseline cannot excuse missing or changed seller reference artifacts', () => {
   const known = readKnown(join(root, 'test/known-failures.json'));
-  for (const file of ['test/agreement-context-integration.test.mjs', 'test/agreement-context-interactions.test.mjs', 'test/dacs-current-broker-interactions.test.mjs']) {
+  for (const file of ['test/agreement-context-integration.test.mjs', 'test/agreement-context-interactions.test.mjs',
+    'test/agreement-context-integration.browser.test.mjs', 'test/agreement-context-interactions.browser.test.mjs']) {
+    assert.ok(existsSync(join(root, file)), file);
     assert.equal([...known.values()].some((entry) => entry.file === file && entry.class !== 'carry-over'), false, file);
     for (const error of ["ENOENT: no such file or directory, scandir '/missing/seller'", 'unchanged seller reference digest', 'seller reference file count']) {
       const name = 'seller reference interop';
@@ -1174,7 +1176,7 @@ test('readExpected refuses an absolute path anywhere in expect and names the cau
   const scoped = "'@kynesyslabs/dacs@0.1.0-alpha.0' is not in this registry";
   assert.equal(read(scoped).size, 1, 'scoped package with its version');
   assert.equal(read('x'.repeat(16) + ' deploy/a.json').size, 1, 'exactly 30 characters');
-  assert.equal(readExpected(join(root, 'test/expected-until-card.json')).size, 37, 'the shipped list');
+  assert.equal(readExpected(join(root, 'test/expected-until-card.json')).size, 36, 'the shipped list');
   const refused = [
     ['absolute path in the middle', "ENOENT: no such file or directory, open '/work/http-mcp' then 'deploy/env-contract.json'"],
     ['absolute path after the cause', `${expectedCause} in /work/http-mcp`],

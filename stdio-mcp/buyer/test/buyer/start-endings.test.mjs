@@ -347,14 +347,26 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
   const unopened = (code, more = () => {}) => runStart(t, { before(world) { world.on('adapter.walletFor', () => { more(world); return closedWallet(code)(); }); } });
   const isStuck = world => world.on('service.cancel', () => { throw coded('store_busy'); }), isUnfreed = world => world.on('lane.releaseUnsentStart', () => { throw coded('store_busy'); });
   const ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+  const WRONG_PASSWORD = 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.';
   await each(t, {
     async 'a wallet that does not open, by each of its codes'() {
-      for (const code of ['keystore_unlock_failed', 'keystore_unreadable', 'keystore_address_mismatch']) await assertOwn((await unopened(code)).view, code, ENDED);
-      await assertOwn((await unopened(CLOSED, isUnfreed)).view, CLOSED, `${ENDED} ${KEPT}`);
+      for (const [code, text] of [[CLOSED, WRONG_PASSWORD], ['keystore_unreadable', ENDED], ['keystore_address_mismatch', ENDED]]) await assertOwn((await unopened(code)).view, code, text);
+      await assertOwn((await unopened(CLOSED, isUnfreed)).view, CLOSED, `${WRONG_PASSWORD} ${KEPT}`);
       const stuck = await unopened(CLOSED, isStuck);
       await assertOwn(stuck.view, CLOSED, unclaimedText(stuck.operation.expiresAt));
       const code = 'keystore_passphrase_unavailable';
       await assertOwn((await unopened(code, world => world.stop('kill'))).view, code, `${OUTWARD_REFUSALS[code]} ${KEPT}`, { anyState: true });
+    },
+    async 'an invalid mnemonic gives the general ending and keeps the keystore contents private'() {
+      const code = 'invalid_mnemonic', detail = 'private-keystore-fixture';
+      const run = await runStart(t, { before(world) { world.on('adapter.walletFor', () => { throw new OperationError(code, detail); }); } });
+      assertOnlyApproved(run);
+      assertUnsent(run, code, { attempted: false });
+      await assertOwn(run.view, code, ENDED);
+      const result = await shown(run.view);
+      assert.equal(result.outcome.transportInvoked, false);
+      assert.ok(!JSON.stringify(result).includes(detail));
+      assert.ok(!JSON.stringify(result).includes(SELLER_DATA_BEGIN));
     },
     async 'a page for the order record that is declined, runs out or closes'() {
       const unsent = 'It was not sent to the network. Nothing was paid.';

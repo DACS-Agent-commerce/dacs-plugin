@@ -1,6 +1,6 @@
 // A new purchase page and a new wallet session after a cut at the Agreement CREATE signature or at its result report:
 // reload alone is passive, a repeated forward Start only reads the purchase without claiming, signing or sending again,
-// and a recovery Start opens the read-only dialog with zero reads.
+// and a recovery Start reads the saved history and checks the purchase once.
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,7 +25,9 @@ const snapshot = (d) => ({
 async function assertReloadReadbackOnly(t, d, p, w1, baseFetch, record, tag) {
   globalThis.fetch = baseFetch;
   const before = snapshot(d);
-  const w2 = await openServedPage(t, d, { module: await freshStartModule(tag) });
+  const calls = [];
+  const w2 = await openServedPage(t, d, { module: await freshStartModule(tag),
+    onSession: (session) => ({ ...session, request: (args, options) => { calls.push(args); return session.request(args, options); } }) });
   assert.notStrictEqual(w2.session, w1.session, 'reload opens a new wallet session');
   assert.deepEqual(snapshot(d), before, 'reloading the page alone makes no request');
 
@@ -40,11 +42,15 @@ async function assertReloadReadbackOnly(t, d, p, w1, baseFetch, record, tag) {
   const beforeRecovery = snapshot(d), dialogsBeforeRecovery = w2.dialogs.length;
   const answers = signedAnswers(p, { id: record.deliveryId, state: 'claimed' });
   answers.start.start = { ...answers.start.start, delegation: null, resume: { kind: 'create-recovery', delivery: { id: record.deliveryId, state: 'claimed' } } };
+  calls.length = 0;
   const recovery = await w2.click(p, { answers });
-  assert.deepEqual(recovery, { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
+  assert.deepEqual(calls, [{ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['create', p.id]) }] }]);
+  assert.deepEqual(recovery, { kind: 'recovery', answer: 'broadcast-unknown', code: null,
+    scope: { agreementHash: record.agreementHash, approvalRevision: record.approvalRevision }, recheck: true });
   assert.ok(Object.isFrozen(recovery));
   assert.deepEqual(w2.dialogs.slice(dialogsBeforeRecovery).map(({ method, informationOnly }) => [method, informationOnly]), [['showRecoveryReadback', true]]);
-  assert.deepEqual(snapshot(d), beforeRecovery, 'a recovery handoff makes zero reads or writes');
+  assert.deepEqual(snapshot(d), { ...beforeRecovery, purchases: beforeRecovery.purchases + 1 });
+  assert.deepEqual(d.purchaseRequests.slice(beforeRecovery.purchases).map(({ path }) => step(path)), ['view']);
   assert.deepEqual(await saved(d, p.id), record);
 }
 

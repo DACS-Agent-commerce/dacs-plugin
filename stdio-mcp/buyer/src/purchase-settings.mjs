@@ -148,7 +148,7 @@ function parseStandaloneSettings(snap, {requirePassphrase}) {
     ...(config.keystorePassphraseFile !== undefined && {keystorePassphraseFile: config.keystorePassphraseFile}),
     directoryOrigin, ...(chainRpcUrl !== undefined && {chainRpcUrl}), network: config.network, expectedChainIdentity,
     ...(key !== undefined && {trustedNode: Object.freeze({chainIdentity: expectedChainIdentity, publicKey: key})}),
-    ...(cleanTrimmed(snap.DEMOS_DAILY_CAP_DEM) !== undefined && {dailyCapOs: config.dailyCapOs}),
+    ...(cleanTrimmed(snap.DEMOS_DAILY_CAP_DEM) !== undefined && config.dailyCapOs !== null && {dailyCapOs: config.dailyCapOs}),
     writesEnabled: config.writesEnabled,
     recipientAllowlist: config.recipientAllowlist === null ? null : Object.freeze([...config.recipientAllowlist]),
     approvalOrigin: BUYER_APPROVAL_ORIGIN,

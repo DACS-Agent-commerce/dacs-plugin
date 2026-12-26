@@ -158,7 +158,7 @@ test('a claimed purchase without a saved claim opens the information dialog only
   const d = await createDirectDriver(t), w = await openServedPage(t, d), p = await d.seedPurchase(), answers = signedAnswers(p, { id: 'del_1', state: 'claimed' });
   answers.start.start = { ...answers.start.start, delegation: null, resume: { kind: 'create-recovery', delivery: { id: 'del_1', state: 'claimed' } } };
   const before = d.purchaseRequests.length, relayed = d.relayRequests.length, result = await w.click(p, { answers });
-  assert.deepEqual(result, { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
+  assert.deepEqual(result, { kind: 'recovery', answer: 'readback_only', code: 'descriptor_missing', scope: null, recheck: false });
   assert.ok(Object.isFrozen(result));
   assert.deepEqual(w.dialogs.map(({ method, informationOnly }) => [method, informationOnly]), [['showRecoveryReadback', true]]);
   assert.deepEqual([d.purchaseRequests.length - before, d.signEvents.length, d.relayRequests.length - relayed], [0, 0, 0]);

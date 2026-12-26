@@ -9,7 +9,7 @@ import { sellerValue } from './helpers/model-report.mjs';
 import { startAgreementChain, linkPackagedWallet } from './helpers/offline-agreement-fixture.mjs';
 import { memoryAnchorJournal } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { createDemosSr2WalletBridge } from '../src/dacs/demos-sr2-wallet-bridge.mjs';
+import { createPurchaseWalletBridge as createDemosSr2WalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { OFFLINE_AGREEMENT_PROFILE } from '../src/dacs/protocol-purchases.mjs';
 import { canonicalize, contentHash, isPayeeBoundAgreementDocument } from '@kynesyslabs/dacs';

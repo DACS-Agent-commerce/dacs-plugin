@@ -260,7 +260,7 @@ export class SpendLedger {
   private readonly path: string;
   private readonly onboarding?: SpendLedger;
   /** Only a purchase wallet passes `onboardingDir`: the absolute directory of the onboarding limit and the other server's ledger. */
-  constructor(stateDir: string, private readonly configCapOs: bigint, private readonly now: () => Date = () => new Date(), onboardingDir?: string) {
+  constructor(stateDir: string, private readonly configCapOs: bigint | null, private readonly now: () => Date = () => new Date(), onboardingDir?: string) {
     if (onboardingDir !== undefined) {
       if (typeof onboardingDir !== 'string' || !isAbsolute(onboardingDir)) refuse();
       this.onboarding = new SpendLedger(onboardingDir, configCapOs, now);
@@ -277,13 +277,19 @@ export class SpendLedger {
    * Effective daily cap: the configured cap, lowered by the human's own spending limit
    * (set on the approval page during onboarding). The limit can never raise the cap.
    */
+  private requireConfigCap(): bigint {
+    if (this.configCapOs === null) throw new SpendCapError('purchase_limit_invalid: DEMOS_DAILY_CAP_DEM is not a valid amount; spending is refused', 'purchase_limit_invalid');
+    return this.configCapOs;
+  }
+
   get capOs(): bigint {
+    const cap = this.requireConfigCap();
     const l = this.userLimitOs();
-    return l !== null && l < this.configCapOs ? l : this.configCapOs;
+    return l !== null && l < cap ? l : cap;
   }
 
   get configuredCapOs(): bigint {
-    return this.configCapOs;
+    return this.requireConfigCap();
   }
 
   userLimitOs(): bigint | null {
@@ -408,6 +414,7 @@ export class SpendLedger {
    * one that already counts on the day takes no second place. Nothing is written, and a debit calls this under the lock.
    */
   private checkCombined(day: string, own: LedgerFile, os: bigint, what: string, purchaseId?: string, counted = os > 0n): void {
+    const ownCap = this.capOs;
     const common = this.onboarding ?? this, self = realPath(dirname(this.path)), dirs = common.budgetDirs();
     const peers = dirs.filter(dir => dir !== self).map(dir => new SpendLedger(dir, this.configCapOs, this.now));
     const files = [own, ...(this.onboarding ? [this.onboarding, ...peers] : peers).map(ledger => ledger.read())];
@@ -416,7 +423,7 @@ export class SpendLedger {
     const spent = files.reduce((sum, f) => sum + BigInt(f.days[day] ?? '0'), 0n);
     const limit = this.onboarding || dirs.length ? common.requiredLimit() : undefined;
     const limited = limit !== undefined || purchaseId !== undefined;
-    this.checkCap(spent, os, what, [this.capOs, ...(limited ? [DAILY_OS] : []), ...(limit ? [limit.dailyCapOs] : [])].reduce((a, b) => a < b ? a : b));
+    this.checkCap(spent, os, what, [ownCap, ...(limited ? [DAILY_OS] : []), ...(limit ? [limit.dailyCapOs] : [])].reduce((a, b) => a < b ? a : b));
     if (!limited || !counted) return;
     const ids = new Set(files.flatMap(f => purchasesOn(f, day))), sends = files.map(f => sendsOn(f, day));
     // A ledger without a shared state folder counts the purchases it knows.

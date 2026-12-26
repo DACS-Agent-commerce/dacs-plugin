@@ -1,18 +1,25 @@
 // A seller or a node that does not answer while a payment that was sent is read, over the real factory, the real server and local connections. One test
 // holds the doubles of the Directory and the node instead.
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { setImmediate as turn } from 'node:timers/promises';
 import { createFactoryWorld, forget, observed, settle } from '../helpers/factory-world.mjs';
 import { connectorTo, silentNode, SILENT_SELLERS } from '../helpers/silent-servers.mjs';
 
+const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
 const { DACS_SELLER_HTTP_PATHS, DACS_SELLER_SESSION_PATHS } = await import('@kynesyslabs/dacs/wire');
+const { registerWalletBinding } = await import(new URL('./wallet/journal-identity.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
-const { createPurchaseFactory } = await import('../../src/runtime.mjs');
+const { PURCHASE_CLOSE_DRAIN_MS } = await import('../../src/composition-close.mjs');
+const { createPurchaseFactory, PAYMENT_SELLER_ANSWER_MS } = await import('../../src/runtime.mjs');
 const { stopWithClient } = await import('../../src/server.mjs');
+const { wireEntryShutdown } = await import('../../src/entry-events.mjs');
 
 const PAYMENT_READS = ['getTransactionStatus', 'getTxByHash'], OUT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
-const COMMANDS = `POST ${DACS_SELLER_SESSION_PATHS.commands}`, CLOSE_MS = 10_000;
+const COMMANDS = `POST ${DACS_SELLER_SESSION_PATHS.commands}`, CLOSE_MS = PURCHASE_CLOSE_DRAIN_MS;
 test.beforeEach(forget);
 
 /** Whether the node is asked for the payment, the second transaction it got. While a world is being made there is none yet. */
@@ -28,8 +35,10 @@ async function hiddenPaymentWorld(t, { onRead, ...options } = {}) {
   return Object.assign(w, { show() { isShown = true; } });
 }
 /** Sends each payment command of the newest seller through the client's own connector to `server`. */
-async function sendPaymentsTo(w, server) {
-  const { routes } = w.sellers.at(-1), answer = routes[COMMANDS], connector = await connectorTo(server.port);
+async function sendPaymentsTo(w, server) { passPaymentsOn(w, await connectorTo(server.port)); }
+/** The same at once, for a seller that was made just now. */
+function passPaymentsOn(w, connector) {
+  const { routes } = w.sellers.at(-1), answer = routes[COMMANDS];
   // The double has run the checks before the send already.
   routes[COMMANDS] = options => JSON.parse(Buffer.from(options.body).toString()).body.route === DACS_SELLER_HTTP_PATHS.payments
     ? connector.send({ ...options, prepareTransmit: undefined, beforeTransmit: undefined }) : answer(options);
@@ -163,6 +172,71 @@ test('a close during an opening ends the open request to the node, and the next 
   assertPaidOnce(bought, await adapter.status(id));
 });
 
+/** The limits of a close, on a clock that stands still. `pass(ms)` ends each limit that is still open and not longer than `ms`. */
+function stillClock() {
+  const limits = [], open = () => limits.filter(limit => limit.isOpen);
+  const partDelay = (ms, signal) => new Promise((resolve, reject) => {
+    const limit = { ms, isOpen: true, end: resolve };
+    limits.push(limit);
+    signal.addEventListener('abort', () => { limit.isOpen = false; reject(signal.reason); }, { once: true });
+  });
+  /** Resolves with the one limit that stays open while everything else has closed. */
+  async function lastOpen() {
+    let limit, turns = 0;
+    while (turns < 100) { await turn(); const [now] = open(); turns = now && now === limit ? turns + 1 : 0; limit = now; }
+    return limit;
+  }
+  return { partDelay, lastOpen, pass(ms) { for (const limit of open()) if (limit.ms <= ms) limit.end(); } };
+}
+
+/**
+ * Lets the next opening ask the seller about the payment, through `connector`. The client does so only for a wallet connection that is registered
+ * and saved with the purchase. The factory registers none, so this does both. No factory may be open.
+ */
+function askSellerAtOpening(w, id, connector) {
+  const build = observed.change.buildPurchaseService, [{ admission: { binding: { profile, recordDigest, local: { endpoint, transportAuthority } } }, dacsProtocol }] = observed.calls.buildPurchaseService.at(-1).args;
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`);
+  let buyer;
+  try {
+    buyer = JSON.parse(db.prepare('SELECT state FROM operations WHERE id = ?').get(id).state).protocol.sessionBegin.approvalSnapshot.buyer;
+    const digest = sha256Hex(canonicalize({ journalId: dacsProtocol.walletAgreement.journal.journalId, buyer, profile, recordDigest, endpoint, transportAuthority }));
+    db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.sessionBegin.approvalSnapshot.recoveryDigest', ?) WHERE id = ?").run(digest, id);
+  } finally { db.close(); }
+  observed.change.buildPurchaseService = (real, options) => {
+    const isStart = options.dacsProtocol.sellerRequestTimeoutMs === undefined;
+    if (isStart) registerWalletBinding(options.admission.binding, options.dacsProtocol.walletAgreement.journal, buyer);
+    const built = build(real, options);
+    if (isStart) passPaymentsOn(w, connector);
+    return built;
+  };
+  return () => { observed.change.buildPurchaseService = build; };
+}
+
+test('a close during an opening waits for a silent seller as long as during a repeat, gives the wallet lock back and ends cleanly', async t => {
+  const bought = await payWithoutResult(t), { w, id } = bought, server = await SILENT_SELLERS['sends the head of its answer and then stops'](t), connector = await connectorTo(server.port);
+  await w.factory.close();
+  w.show();
+  const askNoMore = askSellerAtOpening(w, id, connector), clock = stillClock();
+  const { factory } = w.openFactory({ seams: { partDelay: clock.partDelay } }), opening = settle(factory.get());
+  await Promise.race([server.asked(1), opening.then(({ code }) => assert.fail(`the opening ended before the seller was asked: ${code}`))]);
+  assert.equal(isLocked(w), true, 'the opening reads under the wallet lock');
+
+  const proc = Object.assign(new EventEmitter(), { exitCode: undefined, written: '', stdout: new EventEmitter() });
+  proc.stderr = Object.assign(new EventEmitter(), { write(text) { proc.written += text; } });
+  const { shutdown } = wireEntryShutdown({ stdin: new EventEmitter(), transport: { async close() {} }, proc, close: () => factory.close(), onDone() {} });
+  const ended = settle(shutdown()), { ms } = await clock.lastOpen();
+  // The seller is silent for its whole time to answer, and the client then ends the request.
+  clock.pass(PAYMENT_SELLER_ANSWER_MS);
+  await turn();
+  server.drop();
+  assert.deepEqual([(await ended).code, proc.exitCode, proc.written, ms], [null, undefined, '', PURCHASE_CLOSE_DRAIN_MS], 'the end of a clean close');
+  assert.notEqual((await opening).code, null, 'nothing was opened');
+  assert.equal(isLocked(w), false, 'no lock file is left');
+
+  askNoMore();
+  assertPaidOnce(bought, await (await w.openFactory().factory.get()).adapter.status(id));
+});
+
 test('while an opening reads a payment, the other tools answer, and the purchase says that its payment is not confirmed', async t => {
   let release, noteReading, isHeld = false;
   const held = new Promise(resolve => { release = resolve; }), reading = new Promise(resolve => { noteReading = resolve; });
@@ -190,7 +264,7 @@ test('while an opening reads a payment, the other tools answer, and the purchase
 
 test('only the requests for a payment have the short time limit', async t => {
   const bought = await payWithoutResult(t), limits = observed.calls.buildPurchaseService.map(({ args: [{ dacsProtocol }] }) => dacsProtocol.sellerRequestTimeoutMs);
-  assert.deepEqual(limits, [undefined, 7_000], 'the service of the Start keeps the client\'s own limit');
+  assert.deepEqual(limits, [undefined, PAYMENT_SELLER_ANSWER_MS], 'the service of the Start keeps the client\'s own limit');
   const [first, second] = observed.calls.buildPurchaseService.map(({ args: [options] }) => options);
   for (const name of ['db', 'store', 'coordinates', 'admission', 'stopped', 'chain', 'buyerAccess']) assert.equal(second[name], first[name], name);
   assert.equal(second.dacsProtocol.sellerTransport, first.dacsProtocol.sellerTransport);

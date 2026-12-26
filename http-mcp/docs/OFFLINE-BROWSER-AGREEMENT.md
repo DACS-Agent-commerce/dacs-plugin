@@ -46,15 +46,10 @@ after apply can only reconcile by readback, never resend. Expired/lost browser
 sessions do not grant a new delivery. The caller owns the durability guarantee
 of its supplied journal; the tests use RAM, not a production-durable claim.
 
-## Repeatable checks
+## Historical broker checks
 
-Run with a supported Node version (`^22.22.2 || ^24.15.0`) and already-offline dependencies. The earlier 22.22.0 run is historical. Do not run
-`check-package.mjs`, `--prefer-offline` or dependency/network fallback.
-
-```
-node --test --test-concurrency=1 test/dacs-offline-browser-broker.test.mjs
-DACS_TEST_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' node --test --test-concurrency=1 test/browser/dacs-offline-browser-broker.browser.test.mjs
-```
+The browser broker has been removed. The following checks describe the former
+loopback profile. Agreement recovery now reads a claimed request on Start.
 
 The Chrome suite fails rather than skips when Chrome is absent. It creates a
 fresh wallet through the existing UI, links it to an OAuth/MCP account, prepares
