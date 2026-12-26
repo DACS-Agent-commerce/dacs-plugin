@@ -6,7 +6,9 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createApprovalWithdrawal } from '../../src/sdk/approval-withdrawal.mjs';
 import { createAgreementCreateDelivery } from '../../src/portal/agreement-create-delivery.mjs';
+import { createOperationStore } from '../../src/operations.mjs';
 import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
+import { endGate } from './spent-proof.mjs';
 import { GATE, HOLD_MS, LIMIT_MS, raise } from './two-conn-race.mjs';
 
 const { databasePath, action, operationId, accountId, nowMs, sab, retireArgs } = workerData;
@@ -30,7 +32,8 @@ function run() {
   const signedLane = createSignedLaneReader({ db });
   return createAgreementCreateDelivery({
     db, starts: { current: () => null, get: () => null }, signedLane: (input) => { inTransaction(); return signedLane(input); }, now,
-    gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false },
+    gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false,
+      endRetired: endGate({ db, ops: createOperationStore({ db, handoffSecret: 'TEST-'.repeat(8) }), now: () => nowMs }) },
   }).retire(retireArgs);
 }
 

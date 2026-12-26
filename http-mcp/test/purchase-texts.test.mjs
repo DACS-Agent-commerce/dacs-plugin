@@ -10,7 +10,7 @@ import { SCOPES } from '../src/auth/scopes.mjs';
 import { createAgreementCreateDelivery } from '../src/portal/agreement-create-delivery.mjs';
 import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { shownPurchase } from '../src/sdk/unsent-agreement.mjs';
-import { outcomeUnknownText } from '../src/sdk/purchase-refusals.mjs';
+import { outcomeUnknownText, withdrawnFetchedText } from '../src/sdk/purchase-refusals.mjs';
 import { purchaseArgs } from './helpers/switch-on-world.mjs';
 
 const makeAuth = (scopes = [SCOPES.ACCOUNT_READ, SCOPES.PURCHASES_WRITE]) => ({
@@ -200,4 +200,15 @@ test('get_purchase_status omits the open-payment hold sentence only when cancell
   assert.ok(!(await get(cancelledNoCoords.id)).includes(SENTENCE), 'cancelled with no coordinates omits the sentence');
   assert.ok((await get(cancelledWithCoords.id)).includes(SENTENCE), 'cancelled with saved coordinates keeps the sentence');
   assert.ok((await get(openNoCoords.id)).includes(SENTENCE), 'non-cancelled with no coordinates keeps the sentence');
+});
+
+test('a withdrawal after the fetch names each way out only where it is open', () => {
+  const locked = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
+  const record = ' If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.';
+  const number = ' Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
+  assert.equal(withdrawnFetchedText({ recordMayCome: false }), locked);
+  assert.equal(withdrawnFetchedText({ recordMayCome: true }), locked + record);
+  assert.equal(withdrawnFetchedText({ recordMayCome: false, provable: true }), locked + number);
+  assert.equal(withdrawnFetchedText({ recordMayCome: true, provable: true }), locked + record + number);
+  assert.equal(withdrawnFetchedText({ recordMayCome: true, provable: false }), locked + record);
 });

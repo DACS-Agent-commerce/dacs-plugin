@@ -16,7 +16,13 @@ import { join, posix } from 'node:path';
 
 const START_BRANCH = `    // Embedded wallet only: one Start dialog, then machine-checked signatures.
     if (walletSource === 'embedded' && startIntent?.covers({ provider, terms: t })) {
-      const next = await startIntent.run({ id, token, address, provider, broker: offlineAgreementBroker, api, log, recheck: recheckUntilSettled });
+      let next;
+      try {
+        next = await startIntent.run({ id, token, address, provider, broker: offlineAgreementBroker, api, log, recheck: recheckUntilSettled });
+      } catch (error) {
+        if (error?.view?.id === id) render(error.view);
+        throw error;
+      }
       // A recovery answer was shown in its own dialog. An Agreement CREATE is told by its outcome, and its one read is drawn.
       if (next.kind === 'recovery') return;
       if (next.kind === 'create') {

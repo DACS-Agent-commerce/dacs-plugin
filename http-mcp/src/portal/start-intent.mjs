@@ -98,7 +98,7 @@ function readBody(action, body) {
  * `endWithdrawn(id)` ends a withdrawn purchase that no wallet fetched and resolves whether it is over; a new Start asks it first.
  */
 export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, readPurchase = null, admittedBindingFor = null, paidWriteFeeCeilingOs = null,
-  endWithdrawn = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
+  endWithdrawn = null, isAsking = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
   const records = new Map();
   // Evicting a Start must never make its old id available again in this process.
   const reservedTaken = new Set();
@@ -349,7 +349,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
       // The older request may still save its signature, and until it ends the server takes no other one. So this Start asks the wallet for nothing and replaces no Start.
-      if (!over && ['begin', 'delegation', 'presentation', 'sign'].includes(flights.get(id)?.record.stage)) throw new OperationError('intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.');
+      if (!over && (['begin', 'delegation', 'presentation', 'sign'].includes(flights.get(id)?.record.stage) || isAsking?.(id))) throw new OperationError('intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.');
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {

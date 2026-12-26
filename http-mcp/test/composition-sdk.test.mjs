@@ -550,7 +550,7 @@ test('the evidence router uses the seven switch-on ports and the passive reader 
   }
 });
 
-test("the off app's retire route reads the account nonce once per authenticated never-signed request through the pinned public reader bound to the retained request, and any failure leaves the retirement pending", async t => {
+test("the off app's retire route has no reader of the whole proof: every authenticated never-signed request stays pending whatever the account nonce is, and the node is not asked", async t => {
   const identity = 'c1'.repeat(32), node = retirementNodeDouble({ identity, nonce: 8 });
   const config = { chain: { rpcUrl: 'https://node.test/', network: 'testnet', timeoutMs: 1000 } };
   const app = await evidenceApp(t, undefined, { config, fetchImpl: node });
@@ -578,21 +578,15 @@ test("the off app's retire route reads the account nonce once per authenticated 
   db.exec('ROLLBACK TO owner; RELEASE owner');
   assert.deepEqual(node.calls, []);
   assert.deepEqual(first.events(), []);
-  for (const w of [first, second]) {
-    const answer = await retire(w);
-    assert.deepEqual(node.calls.splice(0), [{ message: 'getBlockByNumber', data: { blockNumber: 0 } },
-      { message: 'getAddressNonce', data: { address: w.address } }]);
-    assert.deepEqual(answer, { status: 200, retirement: { state: 'retired' } });
-  }
   async function checkPending(w) {
     assert.deepEqual(await retire(w), { status: 200, retirement: { state: 'pending-retirement' } });
     assert.deepEqual(w.events().map(({ kind, state }) => [kind, state]), [['retirement', 'pending']]);
   }
+  for (const w of [first, second]) await checkPending(w);
   for (const { fault, w } of cases) {
     Object.assign(node, { identity, nonce: 8, simulated: false, throws: false, status500: false }, fault);
     await checkPending(w);
-    assert.equal(node.calls[0].message, 'getBlockByNumber');
-    node.calls.length = 0;
+    assert.deepEqual(node.calls, []);
   }
   node.nonce = 8;
   await checkPending(devnet);
@@ -602,7 +596,7 @@ test("the off app's retire route reads the account nonce once per authenticated 
   assert.deepEqual(node.calls, []);
 });
 
-test("the off app's retire route refuses a request whose signed relay lane is signed and writes nothing, and retires it on a lane that is not", async t => {
+test("the off app's retire route refuses a request whose signed relay lane is signed and writes nothing, and keeps it pending on a lane that is not", async t => {
   const identity = 'c1'.repeat(32), node = retirementNodeDouble({ identity, nonce: 8 });
   const app = await evidenceApp(t, undefined, { config: { chain: { rpcUrl: 'https://node.test/', network: 'testnet', timeoutMs: 1000 } }, fetchImpl: node });
   const w = await claimEvidence(app, { network: 'testnet', chainIdentity: identity, nonce: 7 }), retire = () => w.send('retire', { hash: null, history: [] });
@@ -613,7 +607,7 @@ test("the off app's retire route refuses a request whose signed relay lane is si
   const { status, error } = await retire();
   assert.deepEqual([status, error, w.events()], [409, 'signed_relay_recovery_unavailable', []]);
   db.prepare("UPDATE signed_relay_grants SET lane_stage='unsigned', first_signed_phase=NULL, signed_at=NULL").run();
-  assert.deepEqual(await retire(), { status: 200, retirement: { state: 'retired' } });
+  assert.deepEqual(await retire(), { status: 200, retirement: { state: 'pending-retirement' } });
 });
 
 /** Boots a switch-on app with the evidence recorder over `config` and `node`, optionally timing out the startup binding. */

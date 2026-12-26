@@ -20,7 +20,7 @@ const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admi
 const PAST = -1;
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
 const STARTED = 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.';
-const FETCHED = 'The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again.';
+const FETCHED = 'The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
 const UNREADABLE = 'It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.';
 const released = (state, { operationId }) => ({ state, purchaseId: operationId });
 const stageOf = async purchase => (await purchase.plan())?.stage;

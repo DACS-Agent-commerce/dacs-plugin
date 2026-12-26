@@ -20,6 +20,7 @@ const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-acc
 const { signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { openStopGuard } = await import('./helpers/create-evidence-world.mjs');
 const { finish, issuedCreate, lane, readCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
+const { spentProof } = await import('./helpers/spent-proof.mjs');
 const { raceWorker } = await import('./helpers/two-conn-race.mjs');
 
 const count = (db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
@@ -40,11 +41,11 @@ const evidencePurchase = w => (id, token) => {
   return { ...operation, kind: 'purchase', terms: { ...operation.terms, protocol: { ...operation.terms.protocol, jobId } } };
 };
 
-async function mountEvidence(t, s, { delivery = s.w.delivery, readRetirementNonce = null,
+async function mountEvidence(t, s, { delivery = s.w.delivery, readRequestProof = null,
   recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal: s.w.journal }) } = {}) {
   const { w } = s;
   const server = http.createServer(express().use(createAgreementCreateEvidenceRouter({
-    delivery, journal: w.journal, accounts: w.accounts, now: s.clock.now, readRetirementNonce, recorder,
+    delivery, journal: w.journal, accounts: w.accounts, now: s.clock.now, readRequestProof, recorder,
     readPurchase: evidencePurchase(w), stopGuard: openStopGuard(),
   })));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -78,9 +79,9 @@ test('Condition A: refused retire() changes nothing; result event, signed lane, 
     const s = await signedWorld(t), f = await claimedFlow(s);
     s.w.delivery.appendEvent({ deliveryId: f.deliveryId, kind: 'result', body: { state: 'submitted', hash: f.tx.hash } });
     const before = snapshot(s.w.db, f.deliveryId);
-    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }),
+    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) }),
       { code: 'readback_only' });
-    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: f.tx.hash, history: signedHistory, lane: laneOf(s.w.db), nonceProof: null }),
+    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: f.tx.hash, history: signedHistory, lane: laneOf(s.w.db), proof: null }),
       { code: 'readback_only' });
     assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
   });
@@ -89,11 +90,11 @@ test('Condition A: refused retire() changes nothing; result event, signed lane, 
     const s = await signedWorld(t), f = await claimedFlow(s);
     f.leaseId = await f.steps.lease();
     const before = snapshot(s.w.db, f.deliveryId);
-    const evPost = await mountEvidence(t, s, { readRetirementNonce: async () => ({ status: 'observed', nonce: 2 }) });
+    const evPost = await mountEvidence(t, s, { readRequestProof: async () => spentProof(s.w.db) });
     // Direct retire() and route retire both refuse without changing events or row.
-    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }),
+    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) }),
       { code: 'signed_relay_recovery_unavailable' });
-    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: f.tx.hash, history: signedHistory, lane: laneOf(s.w.db), nonceProof: null }),
+    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: f.tx.hash, history: signedHistory, lane: laneOf(s.w.db), proof: null }),
       { code: 'signed_relay_recovery_unavailable' });
     const viaRoute = await evPost('retire', { token: 'purchase', hash: null, history: [] }, f.journalCapability);
     assert.deepEqual([viaRoute.status, viaRoute.body.error], [409, 'signed_relay_recovery_unavailable']);
@@ -112,7 +113,7 @@ test('Condition A: refused retire() changes nothing; result event, signed lane, 
         db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: badLane,
         gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
       });
-      assert.throws(() => brokenDelivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }),
+      assert.throws(() => brokenDelivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) }),
         { code: 'signed_relay_recovery_unavailable' });
       assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
     }
@@ -120,9 +121,9 @@ test('Condition A: refused retire() changes nothing; result event, signed lane, 
 
   await t.test('on an unsigned lane, retire() saves pending-retirement and then retired', async (t) => {
     const s = await signedWorld(t), f = await claimedFlow(s);
-    assert.deepEqual(s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: null }),
+    assert.deepEqual(s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: null }),
       { state: 'pending-retirement' });
-    assert.deepEqual(s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }),
+    assert.deepEqual(s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) }),
       { state: 'retired' });
     assert.equal(f.deliveryId, deliveryRow(s.w.db).delivery_id);
   });
@@ -138,23 +139,25 @@ async function boundFlow(t, state, lease = false) {
   assert.equal(s.w.delivery.onlyBound('purchase'), !lease);
   return { s, f };
 }
-const retireRoute = async (t, { s, f }, { hash = null, history = [], nonce = 2, ...more } = {}) => (await mountEvidence(t, s, {
-  readRetirementNonce: async () => { if (nonce === null) throw new Error('TEST the node read fails'); return { status: 'observed', nonce }; }, ...more,
+const unread = () => { throw new Error('TEST the node read fails'); };
+const otherNumber = () => ({ nonce: { planned: 2, transaction: { hash: 'b1'.repeat(32), blockNumber: 11 } }, absence: { storageAddress: 'stor-' + 'a'.repeat(40), blockNumber: 12 } });
+const retireRoute = async (t, { s, f }, { hash = null, history = [], read = () => spentProof(s.w.db), ...more } = {}) => (await mountEvidence(t, s, {
+  readRequestProof: async () => read(), ...more,
 }))('retire', { token: 'purchase', hash, history }, f.journalCapability);
 
-test('a lane where only the bind was admitted is retired once its purchase is withdrawn or closed and the nonce is used, and its wallet stays held', async (t) => {
+test('a lane where only the bind was admitted is retired once its purchase is withdrawn or closed and its request is proven spent, and its record then says retired', async (t) => {
   for (const state of ['withdrawn', 'closed']) for (const [name, history] of [['an empty history', []], ['a history of one started signing', STARTED]]) await t.test(`${state}, ${name}`, async (t) => {
     const w = await boundFlow(t, state), { s, f } = w;
     assert.deepEqual(await retireRoute(t, w, { history }), { status: 200, body: { retirement: { state: 'retired' } } });
     const { events } = snapshot(s.w.db, f.deliveryId);
     assert.deepEqual(events.map(event => [event.kind, JSON.parse(event.body).state]), [['retirement', 'pending'], ['retirement', 'retired']]);
-    assert.deepEqual(JSON.parse(events[1].body), { state: 'retired', hash: null, proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned: 1, observed: 2 } } });
-    // The relay still takes no step of it, a repeat reads nothing more, and the record that frees a wallet still says fetched.
+    assert.deepEqual(JSON.parse(events[1].body), { state: 'retired', hash: null, proofs: { lane: { browserStages: 0 }, ...spentProof(s.w.db) } });
+    // The relay still takes no step of it, a repeat reads nothing more, and the record that frees a wallet says retired.
     for (const step of [() => f.steps.signature({}), () => f.steps.bind(), () => f.steps.confirm(f.tx)]) assert.equal((await step()).status, 403);
-    assert.deepEqual((await retireRoute(t, w, { history, nonce: null })).body, { retirement: { state: 'retired' } });
+    assert.deepEqual((await retireRoute(t, w, { history, read: unread })).body, { retirement: { state: 'retired' } });
     assert.equal(snapshot(s.w.db, f.deliveryId).events.length, 2);
-    assert.equal(s.w.delivery.releaseRecord({ accountId: s.w.load().accountId, operationId: 'purchase' }).delivery.state, 'claimed');
-    assert.equal(s.w.delivery.provenUnfetched('purchase'), false);
+    assert.equal(s.w.delivery.releaseRecord({ accountId: s.w.load().accountId, operationId: 'purchase' }).delivery.state, 'retired');
+    assert.equal(s.w.delivery.provenUnfetched('purchase'), true);
     assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
   });
 });
@@ -166,9 +169,9 @@ test('any other signed lane is not retired, and nothing is saved', async (t) => 
     ['the purchase is open and its signing started', 'open', false, () => ({ history: STARTED }), RECOVERY],
     ['a lease was given before the withdrawal', 'withdrawn', true, () => ({}), RECOVERY],
     ['a lease was given before the purchase closed', 'closed', true, () => ({ history: STARTED }), RECOVERY],
-    ['the nonce is the planned one', 'withdrawn', false, () => ({ nonce: 1 }), RECOVERY],
-    ['the nonce is the planned one and signing started', 'closed', false, () => ({ nonce: 1, history: STARTED }), RECOVERY],
-    ['the nonce cannot be read', 'withdrawn', false, () => ({ nonce: null }), RECOVERY],
+    ['the proof names another account number', 'withdrawn', false, () => ({ read: otherNumber }), RECOVERY],
+    ['the proof names another account number and signing started', 'closed', false, () => ({ read: otherNumber, history: STARTED }), RECOVERY],
+    ['the chain cannot be read', 'withdrawn', false, () => ({ read: unread }), RECOVERY],
     ['the wallet names a signed transaction', 'withdrawn', false, signed, RECOVERY],
     ['a wallet result is stored', 'withdrawn', false, () => ({ recorder: { resultHistory: async () => [{}] } }), 'readback_only'],
   ]) await t.test(name, async (t) => {
@@ -179,19 +182,19 @@ test('any other signed lane is not retired, and nothing is saved', async (t) => 
   });
   await t.test('a signed history comes without its hash', async (t) => {
     const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
-    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: null, history: signedHistory, lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }), { code: RECOVERY });
+    assert.throws(() => s.w.delivery.retire({ operationId: 'purchase', hash: null, history: signedHistory, lane: laneOf(s.w.db), proof: spentProof(s.w.db) }), { code: RECOVERY });
     assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
   });
   await t.test('the lane cannot be read', async (t) => {
     const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
     const unreadable = createAgreementCreateDelivery({ db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: () => { throw new Error('TEST lane unreadable'); }, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false } });
-    assert.throws(() => unreadable.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }), { code: RECOVERY });
+    assert.throws(() => unreadable.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) }), { code: RECOVERY });
     assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
   });
   await t.test('a lease is saved on another connection while the retirement waits for the write lock', async (t) => {
     const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
     const race = raceWorker(t, { databasePath: s.w.db.location(), action: 'retire-wait', nowMs: s.clock.now(),
-      retireArgs: { operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } } });
+      retireArgs: { operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) } });
     await race.ready;
     s.w.db.exec('BEGIN IMMEDIATE');
     s.w.db.prepare("UPDATE signed_relay_grants SET lease_hash = ? WHERE kind = 'create'").run('a'.repeat(64));
@@ -217,7 +220,7 @@ test('Condition B: two-connection races between relay admission and retire() exe
     const s = await signedWorld(t), f = await claimedFlow(s);
     const race = raceWorker(t, {
       databasePath: s.w.db.location(), action: 'retire-wait', nowMs: s.clock.now(),
-      retireArgs: { operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } },
+      retireArgs: { operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) },
     });
     await race.ready;
     let held = false;
@@ -253,7 +256,7 @@ test('Condition B: two-connection races between relay admission and retire() exe
     const s = await signedWorld(t), f = await claimedFlow(s);
     const race = raceWorker(t, {
       databasePath: s.w.db.location(), action: 'retire-hold', nowMs: s.clock.now(),
-      retireArgs: { operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } },
+      retireArgs: { operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) },
     });
     // Wait until retire() is inside its BEGIN IMMEDIATE transaction (uncommitted under WAL).
     await race.lockTaken();
@@ -268,7 +271,7 @@ test('Condition B: two-connection races between relay admission and retire() exe
   });
 });
 
-test('Conditions C & D: after pending and after retired, no relay write or grant is allowed, readback stays open, and wallet stays held before and after reopen', async (t) => {
+test('Conditions C & D: after pending and after retired, no relay write or grant is allowed, readback stays open, and only a retired request asks the client for the wallet, before and after reopen', async (t) => {
   for (const targetState of ['pending', 'retired']) {
     await t.test(`state ${targetState}`, async (t) => {
       const s = await signedWorld(t), f = await claimedFlow(s);
@@ -276,19 +279,18 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
       // Pre-seed a journal record before retirement to verify evidence route readback stays open.
       const savedJournal = { stage: 'sr2-readback-pending', hash: f.tx.hash, lane, nonce: 1 };
       await s.w.journal.put('sr2/wallet/' + lane, savedJournal);
-      // Pre-seed a signed payment row to verify hasReadbackHash continues to read back saved hashes.
+      const retiredAnswer = s.w.delivery.retire({
+        operationId: 'purchase', hash: null, history: [], lane,
+        proof: targetState === 'retired' ? spentProof(s.w.db) : null,
+      });
+      const expectedViewState = targetState === 'retired' ? 'retired' : 'pending-retirement';
+      assert.deepEqual(retiredAnswer, { state: expectedViewState });
+      // Seed a signed payment row, which would keep the purchase open before, to verify hasReadbackHash continues to read back saved hashes.
       const payHash = 'c'.repeat(64);
       s.w.db.prepare(`INSERT INTO signed_relay_grants
         (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase, signed_at, confirmed_hash)
         VALUES ('pay-cap', 'purchase', ?, ?, 'pay', ?, 'handoff', ?, 'signed', 'bind', ?, ?)`).run(
         s.w.load().accountId, s.wallet.address, payHash, s.clock.now() + 600000, s.clock.now(), payHash);
-
-      const retiredAnswer = s.w.delivery.retire({
-        operationId: 'purchase', hash: null, history: [], lane,
-        nonceProof: targetState === 'retired' ? { planned: 1, observed: 2 } : null,
-      });
-      const expectedViewState = targetState === 'retired' ? 'retired' : 'pending-retirement';
-      assert.deepEqual(retiredAnswer, { state: expectedViewState });
 
       const verifyAll = async (world) => {
         const { w } = world, accountId = w.load().accountId;
@@ -314,7 +316,8 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
         assert.equal(view?.retirement, expectedViewState);
         const rec = w.delivery.releaseRecord({ accountId, operationId: 'purchase' });
         assert.equal(rec.complete, true);
-        assert.equal(rec.delivery?.state, 'claimed');
+        const isRetired = targetState === 'retired';
+        assert.equal(rec.delivery?.state, isRetired ? 'retired' : 'claimed');
         assert.equal(w.delivery.admitJournal({ operationId: 'purchase', presented: f.journalCapability }).state, 'claimed');
         assert.equal(await w.delivery.hasReadbackHash({ operationId: 'purchase', wallet: world.wallet.address, hash: payHash }), true);
         assert.equal(await w.delivery.hasReadbackHash({ operationId: 'purchase', wallet: world.wallet.address, hash: f.tx.hash }), false);
@@ -323,12 +326,13 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
         const got = await evPost('journal', { token: 'purchase', op: 'get', lane }, f.journalCapability);
         assert.deepEqual(got, { status: 200, body: { record: savedJournal } });
 
-        // D: wallet stays held (releaseRecord claimed, provenUnfetched false, endAgreement already-started, releaseUnsentAgreement locked).
-        assert.equal(w.delivery.provenUnfetched('purchase'), false);
-        assert.equal(endAgreement({ db: w.db, ops: w.ops, delivery: w.delivery, accountId, operationId: 'purchase', why: 'agreement', now: world.clock.now }).state, 'already-started');
-        // Set up an ended anchor intent so releaseUnsentAgreement walks this purchase and confirms it stays locked without calling act().
+        // D: a pending one keeps the wallet held (releaseRecord claimed, provenUnfetched false, endAgreement already-started,
+        // releaseUnsentAgreement locked). A retired one is over, and the client is asked once.
+        assert.equal(w.delivery.provenUnfetched('purchase'), isRetired);
+        assert.equal(endAgreement({ db: w.db, ops: w.ops, delivery: w.delivery, accountId, operationId: 'purchase', why: 'agreement', now: world.clock.now }).state, isRetired ? 'ended' : 'already-started');
+        // Set up an ended anchor intent so releaseUnsentAgreement walks this purchase; a pending one stays locked without calling act().
         const fakeOps = {
-          list: () => [{ id: 'purchase', kind: 'purchase', status: 'cancelled', expiresAt: new Date(world.clock.now() - 1000).toISOString(),
+          listPurchasesOfWallet: () => [{ id: 'purchase', kind: 'purchase', status: 'cancelled', expiresAt: new Date(world.clock.now() - 1000).toISOString(),
             terms: { buyer: { wallet: world.wallet.address } }, state: { protocol: {} } }],
           history: () => [{ seq: 1, at: new Date(world.clock.now()).toISOString(), type: 'protocol_wallet_anchor_intent', data: {} }],
         };
@@ -338,8 +342,8 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
           end: () => ({ state: 'ended' }), delivery: w.delivery, ops: fakeOps,
           accountId, wallet: world.wallet.address, now: world.clock.now, pathHeld: () => false,
         });
-        assert.deepEqual(release, { state: 'may-have-been-sent', purchaseId: 'purchase' });
-        assert.equal(actCalls, 0);
+        assert.deepEqual(release, { state: isRetired ? 'free' : 'may-have-been-sent', purchaseId: 'purchase' });
+        assert.equal(actCalls, isRetired ? 1 : 0);
       };
 
       await verifyAll(s);

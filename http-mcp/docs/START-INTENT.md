@@ -169,14 +169,18 @@ Once the Agreement is signed and its CREATE request is saved, the request waits
 for the wallet to fetch it. Until then `sign` asked again and “Re-check DACS
 steps” only read the saved purchase and answer it: they sign, save and send
 nothing, and a pause stays. Both need a purchase that is open and in time and a
-saved request that is the one the purchase client claimed for it, held by no
-other Start.
+saved request that is the one the purchase client claimed for it. The Start that
+asked for the request may be over or replaced by a newer one: the newer one goes
+on to the claim.
 
 Once a wallet has fetched the request, it is only read back. “Re-check DACS
 steps” asks the purchase client when the wallet's signed CREATE is stored here
 in the form that client takes, and answers the saved purchase otherwise: whether
 the wallet signed is then not known, so the purchase stays open until its time is
-over and the wallet stays held. While the purchase client works on a purchase,
+over and the wallet stays held. It ends, and the purchase client is asked to free the
+wallet, once a re-check or a sign step reads from the chain that the request can no longer
+be included. A purchase on hold after a restart is not tried: see "Retirement" in
+`agreement-create-delivery.md`. While the purchase client works on a purchase,
 no wallet gets its request, and the claim is refused with `claim_conflict`. A
 re-check or a sign step asked meanwhile for the same purchase waits for it, and
 is then answered from what it saved, or asks the purchase client itself. After

@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
-const { challenged, facts, fetched } = await import('./helpers/sign-repeat-matrix.mjs');
+const { facts, fetched, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
@@ -47,7 +47,7 @@ function again(w) {
 
 test('a pause saved while a call waits refuses it, also after a withdrawal', async t => {
   const w = await installedStart(t);
-  await challenged(w);
+  await undecided(w);
   const before = await facts(w), calls = asked(w);
   for (const withdrawn of [false, true]) for (const [name, way] of Object.entries(WAYS)) {
     const answer = await waited(w, way, async w => { if (withdrawn) await withdraw(w); await pause(w); });
@@ -59,7 +59,7 @@ test('a pause saved while a call waits refuses it, also after a withdrawal', asy
 
 test('a stop file that is there after the wait refuses the call and saves the pause', async t => {
   const w = await installedStart(t);
-  await challenged(w);
+  await undecided(w);
   const before = await facts(w), calls = asked(w);
   for (const [name, way] of Object.entries(WAYS)) {
     assert.equal((await waited(w, way, async w => { await withdraw(w); w.stopFile.create(); })).error, 'writes_stopped', name);
@@ -71,7 +71,7 @@ test('a stop file that is there after the wait refuses the call and saves the pa
 
 test('an older pause does not refuse a click that waits, and goes only once the client has taken the click', async t => {
   const w = await installedStart(t);
-  await challenged(w);
+  await undecided(w);
   await pause(w);
   const other = running(w), calls = asked(w);
   const first = await w.post('protocol/recheck', { resume: true }), waiting = [w.paused(), asked(w)];
@@ -85,7 +85,7 @@ test('an older pause does not refuse a click that waits, and goes only once the 
 test('a withdrawal during the wait ends the purchase before the client is asked', async t => {
   for (const name of ['re-check', 'step-by-step sign']) await t.test(name, async t => {
     const w = await installedStart(t);
-    await challenged(w);
+    await undecided(w);
     const calls = asked(w), view = await waited(w, WAYS[name], withdraw);
     assert.deepEqual([view.http, view.status, w.ended, await w.planStage(), asked(w)], [200, 'cancelled', ['withdrawn'], 'denied-unsigned', calls]);
   });
@@ -93,7 +93,7 @@ test('a withdrawal during the wait ends the purchase before the client is asked'
 
 test('the end of the time to approve during the wait refuses the call, and a later re-check lets the client save it', async t => {
   const w = await installedStart(t);
-  await challenged(w);
+  await undecided(w);
   const over = Date.parse(w.purchase.read().expiresAt), { at } = w.clock;
   // The purchase link stays open longer than the time to approve.
   w.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(new Date(over + 3600_000).toISOString(), w.purchase.id);
@@ -114,7 +114,7 @@ test('the end of the time to approve during the wait refuses the call, and a lat
 
 test('a hold that is there after the wait refuses the call', async t => {
   const w = await installedStart(t), { id: operationId } = w.purchase, holds = { path: false, recovery: false };
-  await challenged(w);
+  await undecided(w);
   const delivery = createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now,
     gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => holds.path, recoveryHeld: id => id === operationId && holds.recovery } });
   for (const [hold, code] of [['path', 'purchase_path_held'], ['recovery', 'recovery_held']]) {
@@ -140,7 +140,7 @@ test('a pause saved while the wallet journal is read refuses the call before the
 
 test('a call gives up after the limit of its wait and changes nothing, and the call after it still waits its turn', async t => {
   const w = await installedStart(t, { askWaitMs: 150 });
-  await challenged(w);
+  await undecided(w);
   await pause(w);
   const before = await facts(w), rows = pauseRows(w), calls = asked(w), other = running(w), click = w.stopGuard.beginResume({ operationId: w.purchase.id, route: 'TEST' });
   let answer;
@@ -164,7 +164,7 @@ test('a call gives up after the limit of its wait and changes nothing, and the c
 
 test('the wait has a limit of 30 seconds, and a call that gave up lets no later one overtake the first', async t => {
   const w = await installedStart(t), { id: operationId } = w.purchase, first = Promise.withResolvers(), order = [];
-  await challenged(w);
+  await undecided(w);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const call = (name, result) => w.delivery.askClient({ operationId, journal: w.opened.journal, ask: () => { order.push(name); return result; }, readBack: () => assert.fail('the client is asked') });
   const settled = [], running = call('first', first.promise), second = call('second').catch(error => { settled.push(error.code); });

@@ -56,16 +56,6 @@ function parseRetirement(req) {
   return body;
 }
 
-async function readProof(readRetirementNonce, { network, chainIdentity, wallet, planned }) {
-  try {
-    const result = await readRetirementNonce({ network, chainIdentity, wallet });
-    if (result?.status === 'observed' && Number.isSafeInteger(result.nonce) && result.nonce > planned) {
-      return { planned, observed: result.nonce };
-    }
-  } catch { /* A failed read leaves the request pending. */ }
-  return null;
-}
-
 async function requireNoStoredResults(recorder, deliveryId) {
   if (!recorder || typeof recorder.resultHistory !== 'function' || typeof deliveryId !== 'string' || !deliveryId) fail('readback_only');
   let results;
@@ -87,27 +77,29 @@ async function underResultLock(journal, deliveryId, work) {
   }
 }
 
-async function retireRequest(delivery, journal, recorder, deliveryId, row, { hash, history }, readRetirementNonce) {
-  const binding = retainedRetirementBinding(row);
+/**
+ * Retires the fetched request in `row`, or leaves it pending. Only the proof that `readRequestProof(operationId)` reads from the chain
+ * retires it. `mayRetire(proof)` is asked last, under the result lock: while it is false nothing is saved and the state is null.
+ */
+export async function retireRequest({ delivery, journal, recorder, jobId, row, hash = null, history = [], readRequestProof, mayRetire = () => true }) {
+  const binding = retainedRetirementBinding(row), operationId = row.operation_id;
   if (!binding) fail('evidence_conflict');
   const { network, chainIdentity, wallet } = binding;
   const lane = walletLane({ network, chainIdentity, address: wallet });
+  const isRetired = () => delivery.forOperation(operationId).retirement === 'retired';
+  if (isRetired()) return delivery.retire({ operationId, hash, history, lane, proof: null });
   const retained = delivery.events(row.delivery_id);
-  const latest = retained.findLast(event => event.kind === 'retirement');
-  if (latest?.body?.state === 'retired') return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof: null });
-  let nonceProof = null;
-  // A nonce proof releases only a request whose signing never started, or whose signature lease never came and cannot come; any
+  let proof = null;
+  // The proof releases only a request whose signing never started, or whose signature lease never came and cannot come; any
   // other stays pending without a read.
-  if (hash === null && typeof readRetirementNonce === 'function'
-    && (history.length === 0 ? !retirementStarted(retained) : delivery.neverLeased(row.operation_id)) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
-    await requireNoStoredResults(recorder, deliveryId);
-    nonceProof = await readProof(readRetirementNonce, binding);
+  if (hash === null && typeof readRequestProof === 'function'
+    && (history.length === 0 ? !retirementStarted(retained) : delivery.neverLeased(operationId)) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+    await requireNoStoredResults(recorder, jobId);
+    try { proof = await readRequestProof(operationId); } catch { /* A failed read leaves the request pending. */ }
   }
-  return underResultLock(journal, deliveryId, async () => {
-    if (delivery.events(row.delivery_id).findLast(event => event.kind === 'retirement')?.body?.state !== 'retired') {
-      await requireNoStoredResults(recorder, deliveryId);
-    }
-    return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof });
+  return underResultLock(journal, jobId, async () => {
+    if (!isRetired()) await requireNoStoredResults(recorder, jobId);
+    return mayRetire(proof) ? delivery.retire({ operationId, hash, history, lane, proof }) : { state: null };
   });
 }
 
@@ -219,10 +211,11 @@ async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) 
 
 /**
  * Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. `stopGuard` is required: it refuses
- * that first write of a paused purchase, so a composition without one ends at start.
+ * that first write of a paused purchase, so a composition without one ends at start. `readRequestProof` is the delivery's own by default;
+ * without one no request is retired.
  */
 export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null, stopGuard,
-  logger = null, now = () => Date.now(), readRetirementNonce = null }) {
+  logger = null, now = () => Date.now(), readRequestProof = delivery.readRequestProof }) {
   if (typeof stopGuard?.afterAuthorization !== 'function' || typeof stopGuard.commitObservation !== 'function') {
     throw new TypeError('the evidence router requires a stop guard');
   }
@@ -241,7 +234,7 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
         return operation;
       };
       const operation = checkRead();
-      if (action === 'retire') return res.json({ retirement: await retireRequest(delivery, journal, recorder, operation.terms?.protocol?.jobId, row, body, readRetirementNonce) });
+      if (action === 'retire') return res.json({ retirement: await retireRequest({ delivery, journal, recorder, jobId: operation.terms?.protocol?.jobId, row, hash: body.hash, history: body.history, readRequestProof }) });
       if (action === 'result') return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
       const answer = await journalRequest(delivery, view, row, body, now, checkRead, stopGuard);
       if (body.op === 'get') checkRead();

@@ -197,7 +197,7 @@ test('while a forward stage result is held back, the gate stays open and finishe
   assert.ok(beforeNodes.every((node) => !w.page.nodes().includes(node)), 'fresh view replaced the page');
 });
 
-test('a null final view and a recovery Start each wait for the stage before finishing the gate once and return the identical frozen result', async (t) => {
+test('a null final view waits for the stage before finishing the gate once, a recovery Start waits for it and opens no gate, and both return the identical frozen result', async (t) => {
   await t.test('forward stage with null final view', async (t) => {
     const d = await createDirectDriver(t), p = await d.seedPurchase();
     const reached = deferred(), release = deferred();
@@ -258,8 +258,8 @@ test('a null final view and a recovery Start each wait for the stage before fini
     closeDialog.resolve();
     await clicking;
 
-    assert.equal(w.observedGate.finishes.length, 1);
-    assert.equal(w.observedGate.finishes[0], w.observedGate.begins[0]);
+    assert.equal(w.observedGate.begins.length, 0);
+    assert.equal(w.observedGate.finishes.length, 0);
     assert.equal(w.runResults[0], w.observedStage.calls[0].result);
     assert.equal(Object.isFrozen(w.runResults[0]), true);
     assert.deepEqual(w.runResults[0], RECOVERY_ANSWER);
@@ -451,7 +451,7 @@ test('the served start module returns the frozen stage result unchanged through 
     assert.equal(page.log().includes('Agreement CREATE submitted.'), true, page.log());
   });
 
-  await t.test('pre-submit stage rejection and failed resume finish the gate once and reach the page catch without fallback', async (t) => {
+  await t.test('a pre-submit stage rejection finishes the gate once, a failed resume opens none, and both reach the page catch without fallback', async (t) => {
     const d = await createDirectDriver(t), p = await d.seedPurchase();
     const w = await openObservedPage(t, d, p, {
       onFetch: async (pathname, _input, _init, forward) => (
@@ -475,7 +475,8 @@ test('the served start module returns the frozen stage result unchanged through 
     const before2 = w2.page.nodes();
     await w2.page.clickStart();
     assert.equal(w2.observedStage.calls.length, 0);
-    assert.equal(w2.observedGate.finishes.length, 1);
+    assert.equal(w2.observedGate.begins.length, 0);
+    assert.equal(w2.observedGate.finishes.length, 0);
     assert.equal(w2.page.log().includes('Bootstrap code: context_challenge_expired'), true, w2.page.log());
     assert.deepEqual(w2.page.nodes(), before2);
   });
