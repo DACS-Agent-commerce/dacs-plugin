@@ -10,15 +10,15 @@ import {join, relative} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const candidates = [
-  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.2',
-    integrity: 'sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg==',
-    archive: 'kynesyslabs-dacs-0.1.0-alpha.2.tgz'},
-  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.2',
-    integrity: 'sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ==',
-    archive: 'kynesyslabs-dacs-client-0.1.0-alpha.2.tgz'},
-  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2',
-    integrity: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w==',
-    archive: 'kynesyslabs-dacs-node-0.1.0-alpha.2.tgz'},
+  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.3',
+    integrity: 'sha512-w4uVAfLTnmXrrvxmjwYomp1p2o8ro1TAjIeuWYAa28eBQKV+2Y3eMbea5qWru3m28eLzJPknZcpKBASpVhcUVQ==',
+    archive: 'kynesyslabs-dacs-0.1.0-alpha.3.tgz'},
+  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.3',
+    integrity: 'sha512-dRFC2gYMGd1fal3J7GZn1w5sfLWFyZG9OKOIc9NeKMBFmqGuKe1FeMU5OaOc/joUzd2nh39nZaBhssjKIfN3fw==',
+    archive: 'kynesyslabs-dacs-client-0.1.0-alpha.3.tgz'},
+  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.3',
+    integrity: 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg==',
+    archive: 'kynesyslabs-dacs-node-0.1.0-alpha.3.tgz'},
 ];
 const [CORE] = candidates;
 const previousCoreDigest = 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==';

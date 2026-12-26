@@ -81,7 +81,7 @@ purchase tools answer `runtime_unsupported` before they open or write a file.
 
 Both `stdio-mcp/package.json` and `stdio-mcp/buyer/package.json` pin
 `@kynesyslabs/dacs`, `@kynesyslabs/dacs-client`, and `@kynesyslabs/dacs-node` to
-`0.1.0-alpha.2`, and `stdio-mcp/package.json` pins `@kynesyslabs/demosdk` to
+`0.1.0-alpha.3`, and `stdio-mcp/package.json` pins `@kynesyslabs/demosdk` to
 `4.0.35`, with each archive's SHA-512 in the lock files. The three
 `@kynesyslabs/dacs*` packages are not published on the public npm registry, so
 plain `npm ci` cannot fetch them. Follow [Install](README.md#install) in the
