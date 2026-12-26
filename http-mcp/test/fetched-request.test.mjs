@@ -1,6 +1,7 @@
 // A wallet that fetched the Agreement request and signed nothing with it: its purchase ends once the chain shows another transaction
 // with the request's account number and an empty address. Everything else keeps the purchase and its wallet held. Over the enabled app,
 // its routes, its database and the installed client.
+import { numberUsed } from './helpers/fetched-guidance.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -18,7 +19,7 @@ const { fetched } = await import('./helpers/sign-repeat-matrix.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 
-const HELD = 'The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
+const HELD = `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. ${numberUsed} this page again.`;
 const PROVEN = 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
 const REASON = 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address';
 const PROOF_READS = ['getTransactionHistory', 'getTxByHash', 'getNetworkInfo', 'getTransactionStatus', 'getStorageProof'];

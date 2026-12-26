@@ -19,7 +19,8 @@ import { OperationError } from '../operations.mjs';
 import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
 import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
-import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
+import { RELAY_PHASES, RelayAccessError, handoffExpiry } from '../wallet/relay-access.mjs';
+import { paymentWindowEnd } from '../wallet/signed-relay-admission.mjs';
 import { savedEvidenceView, savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
 import { displayText } from '../util/display-text.mjs';
@@ -35,7 +36,8 @@ import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
 import { createPaymentNotSent } from '../sdk/payment-not-sent.mjs';
-import { NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
+import { createRecoveryRows } from '../sdk/purchase-recovery.mjs';
+import { NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, canReleaseRetired, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { isSellerRefusal, sessionError } from './start-disposition.mjs';
@@ -75,6 +77,35 @@ function securityHeaders(_req, res, next) {
 const TERMS_MEMBERS = ['profile', 'operation', 'network', 'rail', 'domain', 'buyer', 'seller', 'listing', 'price', 'preparedAt', 'approvalExpiresAt', 'protocol',
   'deadline', 'deadlineSecAfterCommit', 'acceptanceModel'];
 const EVIDENCE_MEMBERS = ['listingMode', 'directoryMode', 'paymentMode', 'simulated', 'reportedTxHash', 'networkIdentity', 'commitment', 'receipt', 'next', 'actionable', 'protocol'];
+// The client's payment start rule reserves seven minutes before the first approval expiry.
+const PAYMENT_START_MIN_LEFT_MS = 7 * 60 * 1000;
+function approvalPaymentEnd({ terms, expiresAt, state }) {
+  const ends = [handoffExpiry(terms.approvalExpiresAt), handoffExpiry(expiresAt)];
+  if (terms.protocol?.sellerTransport?.delegation) {
+    ends.push(state?.protocol?.sessionBegin?.scope?.expiresAt, state?.protocol?.sessionDelegation?.payload?.expiresAt);
+  }
+  return ends.every(Number.isSafeInteger) ? Math.min(...ends) - PAYMENT_START_MIN_LEFT_MS : NaN;
+}
+
+export function paymentTimeView(operation, status) {
+  if (status !== 'awaiting_approval' && status !== 'approved') return {};
+  const agreement = operation.state?.protocol?.agreement;
+  const deadline = agreement?.artifact?.terms?.deadline;
+  if (agreement != null && !Number.isSafeInteger(deadline)) return {};
+  let relayEnd;
+  try {
+    relayEnd = paymentWindowEnd({
+      handoff_expires_at: operation.handoffExpiresAt, expires_at: operation.expiresAt, state: JSON.stringify(operation.state),
+    });
+  } catch { return {}; }
+  const end = Math.min(relayEnd, approvalPaymentEnd(operation), deadline ?? Infinity);
+  return end > 0 ? { paymentPossibleUntil: end } : {};
+}
+
+function termsView(operation, status) {
+  return { ...savedStateView(operation.terms, TERMS_MEMBERS), ...paymentTimeView(operation, status) };
+}
+
 // Purchase routes whose handler reads the purchase through the passive reader before any purchase action.
 const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 // Purchase effect routes guarded before body parsing and authentication while writes are stopped.
@@ -450,6 +481,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (typeof createDelivery.unsignedRequest === 'function') {
       try { out.canProveUnused = Boolean(createDelivery.unsignedRequest(operationId)); } catch { out.canProveUnused = false; }
     }
+    if (out.state === 'claimed' && (out.canProveUnused || out.retirement === 'retired')) out.canReleaseRetired = canReleaseRetired;
     return out;
   };
   const shownAs = ({ accountId, id: operationId }, status) => shownPurchase?.({ accountId, operationId, status }) ?? { status };
@@ -465,7 +497,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const answerView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), { status } = shownAs(operation, operation.status)) => ({
     id: operation.id,
     status,
-    terms: savedStateView(operation.terms, TERMS_MEMBERS),
+    terms: termsView(operation, status),
     termsHash: operation.termsHash,
     delivery: deliveryView(operation.id),
     expiresAt: operation.expiresAt,
@@ -474,7 +506,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   });
   const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, paymentUnknown, deliveryOpen, earlierVersion, nodeChanged, suspendedProof } = shown,
     answer = answerView(operation, {}, sellerIdentity, shown), held = purchasePathHeld(),
+    recoveryHeld = isRecoveryHeld(operation), linkChanged = isLinkChanged(operation),
     paused = Boolean(stopGuard?.isSuspended(operation.id)),
+    paymentStopped = (status === 'awaiting_approval' || status === 'approved') && Boolean(stopGuard?.stoppedNow()),
     expiredPause = endPurchase && paused && status === 'expired' && !outcomeUnknown && !earlierVersion && hasRunOut(operation, now),
     cancelledPause = paused && status === 'cancelled' && !outcomeUnknown && !earlierVersion && !extra.walletRelease,
     holdsWallet = (expiredPause || cancelledPause) && operations && walletHold(operation),
@@ -490,6 +524,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // The sentence about a changed node stands after the text of the state and never in its place.
     evidence = purchases.portalEvidence(operation), said = text => [text, nodeChanged ? NODE_CHANGED_TEXT : null].filter(Boolean).join(' ')) => ({
     ...answer,
+    ...(recoveryHeld || linkChanged ? { terms: withoutPaymentTime(answer.terms) } : {}),
+    serverNow: now(),
+    ...(recoveryHeld ? { recoveryHeld: true } : {}),
+    ...(linkChanged ? { linkChanged: true } : {}),
+    ...(paymentStopped ? { writesStopped: true } : {}),
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: paused,
@@ -682,6 +721,20 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const isRecoveryHeld = (operation) => {
     if (restartCheck?.isHeld(operation.id)) return true;
     try { return purchases.status?.(operation.accountId, operation.id)?.recoveryHeld === true; } catch { return false; }
+  };
+  let recoveryRows;
+  const isLinkChanged = (operation) => {
+    if (!db || typeof db.prepare !== 'function' || !accounts?.walletOwner || !accounts?.walletLinkGeneration) return false;
+    try {
+      recoveryRows ??= createRecoveryRows({ db, now });
+      const row = recoveryRows.get(operation.id);
+      return Boolean(row) && !recoveryRows.linkCurrent(operation.id, accounts);
+    } catch { return false; }
+  };
+  const withoutPaymentTime = (terms) => {
+    if (!Object.hasOwn(terms, 'paymentPossibleUntil')) return terms;
+    const { paymentPossibleUntil: _unused, ...rest } = terms;
+    return rest;
   };
   const paymentStatus = ({ operation, verification }) => {
     const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome, held: isRecoveryHeld(operation) });

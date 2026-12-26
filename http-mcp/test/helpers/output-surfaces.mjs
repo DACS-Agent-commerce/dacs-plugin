@@ -87,7 +87,7 @@ const tools = {
   start_wallet_link: ['linkUrl expiresAt proofCode'],
   cancel_wallet_handoff: ['operationId status cancelled', release],
   prepare_purchase: ['created', release, ...modelIdentity.map(key => 'sellerIdentity.' + key)],
-  get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated recoveryHeld'],
+  get_purchase_status: ['terms.paymentPossibleUntil approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated recoveryHeld'],
   start_showcase: ['livePurchaseComposed', ...expand('choices[].', 'id title realTransactions url startWith startWith[] needs needs[] note')],
   verify_deal: [readback, 'verification.chainMode verification.termsMatch verification.observation', ...observation,
     ...['verification.authority', 'verification.termsMatch', 'verification.reason', ...diagnostics].flatMap(envelope)],
@@ -127,7 +127,7 @@ const extras = {
 };
 extras.handoff = extras.approve;
 // The purchase as the Start routes answer it, and the members every other purchase route adds.
-const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs delivery.retirement delivery.canProveUnused expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
+const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs delivery.retirement delivery.canProveUnused delivery.canReleaseRetired terms.paymentPossibleUntil expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
 const stagedTerms = expand('terms.', 'profile buyer.accountId protocol.wireProfile.id protocol.wireProfile.revision protocol.wireProfile.base protocol.wireProfile.chainIdentity protocol.wireProfile.pinVersion protocol.sellerTransport.profile protocol.sellerTransport.delegation');
 const purchaseFields = [...answerFields, ...ledger, 'linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline writesStopped purchaseHeld walletHeld autoAdvance.requiresSignature evidence.paymentMode evidence.outcomeUnknown evidence.next', ...expand('evidence.protocol.', protocol),
   'evidence.protocol.next evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
@@ -592,7 +592,8 @@ const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/, '
 export function classify(discovered, id, body, prefix) {
   const row = SURFACES.find(item => item.id === id);
   for (const [field, value] of leaves(body, prefix)) {
-    if (['answer.delivery.canProveUnused', 'answer.writesStopped', 'answer.purchaseHeld', 'answer.walletHeld'].includes(field)) assert.equal(typeof value, 'boolean', 'expected a boolean: ' + id + '#' + field);
+    if (field === 'answer.terms.paymentPossibleUntil' || field === 'terms.paymentPossibleUntil') assert.ok(Number.isSafeInteger(value) && value > 0, 'expected a payment time');
+    if (['answer.delivery.canProveUnused', 'answer.delivery.canReleaseRetired', 'answer.writesStopped', 'answer.purchaseHeld', 'answer.walletHeld'].includes(field)) assert.equal(typeof value, 'boolean', 'expected a boolean: ' + id + '#' + field);
     if (checkedNumbers[field]) assert.ok(typeof value === 'string' && checkedNumbers[field].test(value), 'not a checked number: ' + id + '#' + field);
     discovered.push({ id, field });
     const fixed = !String(value).includes(canary) && row.fixed.includes(field);

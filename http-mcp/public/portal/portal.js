@@ -446,6 +446,10 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
 }
 
 // ---------------- server API ----------------
+const viewReceivedAt = new WeakMap();
+const steadyNow = () => (typeof globalThis.performance?.now === 'function' ? performance.now() : NaN);
+const readableServerTime = (value) => Number.isSafeInteger(value) && value > 0;
+const copyViewClock = (from, to) => { if (from && viewReceivedAt.has(from)) viewReceivedAt.set(to, viewReceivedAt.get(from)); return to; };
 async function api(path, body) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
@@ -459,6 +463,10 @@ async function api(path, body) {
     if (purchaseRead && (typeof data?.status !== 'string' || !data.status)) throw new Error('The response carried no purchase status.');
     if (reportRead && !data.evidence) throw new Error('the response carried no purchase status');
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), data.evidence?.protocol);
+    if (data && typeof data === 'object' && readableServerTime(data.serverNow)) {
+      const at = steadyNow();
+      if (Number.isFinite(at)) viewReceivedAt.set(data, at);
+    }
     return data;
   } catch (error) {
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), null, `Fresh purchase status read failed: ${error.message}`);
@@ -728,7 +736,11 @@ async function purchaseFlow(id) {
   const agreementCurrent = (view) => {
     const agreement = view.evidence?.protocol?.agreement;
     if (!agreement && view.terms?.protocol?.wireProfile === undefined) return true;
-    return Number.isSafeInteger(agreement?.deadline) && Date.now() < agreement.deadline;
+    const received = view && viewReceivedAt.get(view);
+    if (!Number.isSafeInteger(agreement?.deadline) || !readableServerTime(view?.serverNow) || !Number.isFinite(received)) return false;
+    const elapsed = steadyNow() - received;
+    const now = view.serverNow + elapsed;
+    return Number.isFinite(elapsed) && elapsed >= 0 && Number.isFinite(now) && now < agreement.deadline;
   };
   const needAgreementTime = (view) => {
     if (!agreementCurrent(view)) throw Object.assign(new Error('The Agreement deadline has passed or cannot be verified. Check the purchase status.'), { code: 'approval_consumed' });
@@ -898,14 +910,14 @@ async function purchaseFlow(id) {
   function clearPendingCheck() {
     if (!lastView?.writesSuspended) return;
     if (lastView.poll?.pending || (lastView.evidence?.protocol?.nativePayment && UNKNOWN_STATUSES.has(lastView.status))) {
-      render({ ...lastView, poll: undefined, checkFailed: true });
+      render(copyViewClock(lastView, { ...lastView, poll: undefined, checkFailed: true }));
     }
   }
   async function recheckUntilSettled() {
     const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
     explicitRecheck = false;
     // The click's pause stays saved until its check finishes. Keep the next click available if a poll fails.
-    const pendingView = resume && writesSuspended ? view => ({ ...view, writesSuspended: true }) : view => view;
+    const pendingView = resume && writesSuspended ? view => copyViewClock(view, { ...view, writesSuspended: true }) : view => view;
     let shown = '';
     const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
@@ -1032,7 +1044,7 @@ async function purchaseFlow(id) {
     keptPayment = null;
     render(now);
     // Only the payment and its relay access come from the answer that handed it out; the rest is what was just read.
-    await payHanded({ ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess });
+    await payHanded(copyViewClock(now, { ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess }));
   };
   // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
   const payHanded = async (next, checked = provider, checkedAddress = address) => {
@@ -1083,7 +1095,7 @@ async function purchaseFlow(id) {
     lastSuspensionId = view.sellerSuspension?.id ?? null;
     writesSuspended = view.writesSuspended === true;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
-    else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
+    else if (lastSellerIdentity) view = copyViewClock(view, { ...view, sellerIdentity: lastSellerIdentity });
     if (ENDED.has(view.status)) { approvedPayments.remove(id); keptPayment = null; }
     const ev = view.evidence ?? {};
     if (typeof unsent === 'object') {
@@ -1150,6 +1162,28 @@ async function purchaseFlow(id) {
     const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
     // The server's saved facts prove it. What this page saw itself, a payment note, a reported hash or an unknown outcome comes first.
     const notSent = view.paymentNotSent === true && !(typeof unsent === 'object' && unsent) && !paymentNotes.read(id) && !ev.reportedTxHash && !ev.outcomeUnknown;
+    const paymentStage = asked === 'awaiting_approval' || asked === 'approved';
+    const heldState = view.recoveryHeld === true || view.linkChanged === true;
+    const nodeChangedText = "This purchase is only read back, because the server's node or its settings were changed. Do not pay again.";
+    const holdText = view.recoveryHeld === true
+      ? (view.nodeChanged ? nodeChangedText : 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.')
+      : view.linkChanged === true
+        ? 'This purchase is on hold because the wallet link has changed. Do not pay again.'
+        : null;
+    const readableTime = Number.isSafeInteger(t.paymentPossibleUntil) && t.paymentPossibleUntil > 0 && Number.isFinite(new Date(t.paymentPossibleUntil).getTime());
+    const serverNow = Number.isSafeInteger(view.serverNow) && view.serverNow > 0 ? view.serverNow : Date.now();
+    const timeOver = paymentStage && readableTime && serverNow >= t.paymentPossibleUntil;
+    const newPurchase = view.writesSuspended === true || view.writesStopped === true ? '' : ' Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.';
+    const paymentTime = !paymentStage || notSent || paymentNotes.read(id) ? []
+      : holdText ? [['Payment time', holdText]]
+      : ev.reportedTxHash || view.paymentStatus ? []
+      : timeOver ? [['Payment time', `The payment time is over.${newPurchase}`]]
+      : readableTime ? [['Payment possible until', fmtTime(t.paymentPossibleUntil) + (ev.protocol?.agreement ? '' : ' at the latest. The Agreement may set an earlier deadline.')]]
+      : [['Payment time', `The payment time cannot be read.${newPurchase}`]];
+    const nodeChangedShown = Boolean(paymentTime.length && view.recoveryHeld === true && view.nodeChanged);
+    const protocolForNodes = nodeChangedShown && typeof ev.protocol?.next === 'string' && ev.protocol.next.includes(nodeChangedText)
+      ? { ...ev.protocol, next: ev.protocol.next.replace(nodeChangedText, '').replace(/\s{2,}/g, ' ').trim() }
+      : ev.protocol;
     const nodes = [
       el('h2', {}, heading),
       linkReminder,
@@ -1157,9 +1191,9 @@ async function purchaseFlow(id) {
       simulatedProfile && asked === 'awaiting_approval'
         ? el('p', { class: 'muted' }, 'This simulated step stands in for “Approve DEM testnet purchase” on a real server: the seller, chain and payment here are local fixtures, and no real DEM moves.')
         : null,
-      details([...termsRows(view), ...(asked === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
+      details([...termsRows(view), ...paymentTime]),
       renderShowcaseProgress(view.showcaseProgress, el),
-      ...protocolNodes(ev.protocol, !proven && !notSent && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
+      ...protocolNodes(protocolForNodes, !proven && !notSent && !(paymentStage && view.writesSuspended !== true && (heldState || timeOver || !readableTime)) && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
       report,
     ];
     // Before payment, or once the server has read it back, a note says nothing new.
@@ -1208,9 +1242,13 @@ async function purchaseFlow(id) {
           : view.delivery.retirement === 'pending-retirement'
             ? ' A withdrawal check for that request is still waiting.'
             : '';
-        const nextStep = view.delivery.retirement === 'retired' ? 'Check this page again.' : view.delivery.canProveUnused === true
-          ? `Another transaction from ${buyerWallet} uses up the account number of that request; after it, check this page again.`
-          : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
+        const nextStep = view.delivery.retirement === 'retired'
+          ? view.delivery.canReleaseRetired === false ? 'Check this page again to see the recorded status. The wallet stays locked.' : 'Check this page again.'
+          : view.delivery.canProveUnused === true
+            ? view.delivery.canReleaseRetired === true
+              ? `Another transaction from ${buyerWallet} uses up the account number of that request. Once that happens, check this page again.`
+              : `If the request was never recorded, this version cannot free the wallet yet. Do not pay a fee to try to free it. Another transaction from ${buyerWallet} uses up the account number of that request. Once that happens, check this page again. If the request was never recorded, the check only records that it can no longer be used and the wallet stays locked.`
+            : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
         nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet already fetched the Agreement request for this purchase.${retirementNote} Nothing new is offered to sign here. ${nextStep}`));
       } else if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), start, { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
@@ -1218,7 +1256,7 @@ async function purchaseFlow(id) {
       if (view.canDecline && (!claimed || view.delivery.retirement === 'retired')) nodes.push(decline());
     } else if (note && view.status !== 'payment_uncertain') {
       nodes.push(el('p', {}, 'No resend is offered. With the wallet of this purchase connected, this page reports the payment\'s transaction hash to the server once it knows it. verify_deal only reads the saved purchase and cannot save a new hash.'));
-    } else if (proven || notSent) {
+    } else if (proven || notSent || (paymentStage && (heldState || timeOver || !readableTime))) {
       // The message replaces the payment actions and next step.
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), async () => {

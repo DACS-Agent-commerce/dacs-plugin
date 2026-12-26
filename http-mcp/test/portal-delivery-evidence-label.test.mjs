@@ -112,7 +112,7 @@ test('portal purchase hooks show the report in receipt and status branches, with
 test('portal failed status reads clear the shown report for transport, HTTP and JSON errors; successful unavailable projection also clears it', async () => {
   const dom = reportDocument(), context = vm.createContext({ document: dom.document, showcaseReportView: true, sellerTextLine,
     $: () => dom.app, fetch: async () => { throw new Error('TEST transport unavailable'); } });
-  vm.runInContext(`${PURCHASED_REPORT_SCRIPT}${slice('async function api(path, body)', '// Re-check DACS steps')}`, context);
+  vm.runInContext(`${PURCHASED_REPORT_SCRIPT}${slice('const viewReceivedAt = new WeakMap();', '// Re-check DACS steps')}`, context);
   context.p = reportProjection();
   const fresh = () => vm.runInContext('renderPurchasedReport(document.getElementById("purchased-report"),p)', context);
   for (const fetch of [async () => { throw new Error('TEST transport unavailable'); }, async () => ({ ok: false, status: 503, json: async () => ({ message: 'TEST read unavailable' }) }), async () => ({ ok: true, json: async () => { throw new Error('TEST malformed JSON'); } })]) {

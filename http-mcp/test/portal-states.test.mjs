@@ -202,7 +202,7 @@ test('a purchase that ran out with an unclear payment shows its own text beside 
     const alerts = flowOf(page).querySelectorAll('p').filter(node => [OVER, UNKNOWN + CANCEL].includes(node.text)).map(node => node.text);
     assert.deepEqual(alerts, [OVER, UNKNOWN + CANCEL], `${status}, automatic page ${auto}: ${flowOf(page).text}`);
     assert.deepEqual(flowOf(page).querySelectorAll('button').map(button => button.text), ['Re-check DACS steps']);
-    assert.ok(!flowOf(page).text.includes('Approve before'), 'a time that has passed is no deadline');
+    assert.doesNotMatch(flowOf(page).text, /Approve before|Payment possible until|payment time cannot be read|payment time is over|prepare a new/i);
     if (auto) page.destroy();
   }
 });

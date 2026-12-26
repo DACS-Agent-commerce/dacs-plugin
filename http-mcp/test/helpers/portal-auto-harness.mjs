@@ -63,7 +63,8 @@ export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabSto
   const termsHash=fixture?.termsHash??'TEST-terms-hash',address=fixture?.address??terms.buyer.wallet,approved={id,terms,termsHash,address};
   if(approval&&['approved','payment_handoff'].includes(initial?.status))saveApproval({storage:shared,...approved});
   const layers={transfer:'not-observed',dacsPurchase:'not-evidenced',service:'not-delivered',completedCopies:'not-exchanged',humanAcceptance:'not-recorded'};
-  const enrich=view=>({...view,terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
+  const approvalTerms={paymentPossibleUntil:Date.now()+60_000,...terms};
+  const enrich=view=>({...view,terms:['awaiting_approval','approved'].includes(view.status)?approvalTerms:terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
   enrich.payment=options=>matchingPayment(terms,terms.buyer.wallet,options);
   const answered=async(path,body)=>{
     const response=await answer(path,body,enrich);

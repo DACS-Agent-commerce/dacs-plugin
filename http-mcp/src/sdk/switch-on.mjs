@@ -736,7 +736,7 @@ function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
 // purchase first and the seller gate runs the call as a recheck. A held purchase's status, evidence and plan come from
 // the passive reader, and its status says so.
 // `present()` says whether the process reader is really there: it can be built and has every passive member.
-function createPassiveReaders({ ops, accounts, now, open, lookup, settled, buildReader, tokens, off, held, pathHeld, admitEffect, dispatchRecheck, mayRecheckBindingChanged }) {
+function createPassiveReaders({ ops, accounts, now, open, lookup, settled, buildReader, tokens, off, held, linkChanged, pathHeld, admitEffect, dispatchRecheck, mayRecheckBindingChanged }) {
   let reader;
   function requireReader(name) {
     reader ??= buildReader();
@@ -798,7 +798,7 @@ function createPassiveReaders({ ops, accounts, now, open, lookup, settled, build
       const service = sessionFor('status', operation) ?? reader;
       const result = service.status(accountId, id, token);
       tokens.set(result.operation, token);
-      return { ...result, recoveryHeld: held.has(id) };
+      return { ...result, recoveryHeld: held.has(id), linkChanged: linkChanged(id) };
     },
     portalEvidence(snapshot) {
       const { operation, token } = authenticated(snapshot);
@@ -1137,7 +1137,11 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const protocol = createProtocolPurchases({ ...options, db, ops, coordinates, store: purchaseStore, fetchImpl, now, chain, buyerAccess });
     return createPurchaseService({ ...shared, ...options, verifier: atStartup.verifier, protocol });
   }
-  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, lookup, settled, buildReader, tokens, off, held, pathHeld: purchasePathHeld, admitEffect,
+  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, lookup, settled, buildReader, tokens, off, held,
+    linkChanged: id => {
+      const row = rows.get(id);
+      return Boolean(row) && (accounts.walletOwner(row.wallet) !== row.account_id || accounts.walletLinkGeneration(row.wallet) !== row.binding_generation);
+    }, pathHeld: purchasePathHeld, admitEffect,
     dispatchRecheck: sellerGate.dispatchBuyerRecheck, mayRecheckBindingChanged }) : { readers: off, present: () => false };
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive.readers[name];

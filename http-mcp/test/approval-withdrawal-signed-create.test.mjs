@@ -1,5 +1,6 @@
 // A CREATE transaction already admitted as signed before approval withdrawal may finish confirming and broadcasting once
 // for that exact hash under its existing grant, while no new signature, lease, grant, pass or payment is allowed and readback stays open.
+import { numberUsed } from './helpers/fetched-guidance.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +25,7 @@ const MAY_BE_WRITTEN = 'The order record may still be written and cost its stora
 const ONLY_LOCKED = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
 const STAYS_LOCKED = `${ONLY_LOCKED} If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.`;
 const NOT_FETCHED = 'This purchase cannot go on. No wallet fetched its request. Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.';
-const NUMBER_USED = 'Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
+const NUMBER_USED = `${numberUsed} this page again.`;
 const EXPECTED_NOTE =`${MAY_BE_WRITTEN} ${STAYS_LOCKED}`;
 const count =(db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
 async function withdrawViaRoute(t, s, delivery = s.w.delivery, more = {}) {

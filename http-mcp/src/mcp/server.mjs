@@ -14,7 +14,7 @@ import { showcaseProgressForModel } from './showcase-model.mjs';
 import { IDENTITY_NOTE, IDENTITY_KINDS, IDENTITY_READ_LIMITS, IDENTITY_WRITE_SCOPE, REQUIRED_LIVE_CHECKS } from '../identities.mjs';
 import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
-import { linkProofCode, linkToken } from '../portal/routes.mjs';
+import { linkProofCode, linkToken, paymentTimeView } from '../portal/routes.mjs';
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
@@ -537,6 +537,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       description: `Check your purchase status, approval, wallet handoff and recorded payment observation. A single node’s tuple-only transfer match proves neither finality nor a purchase-specific receipt. ${TP1_INSTRUCTION_LINES[0]}`,
       inputSchema: z.object({ operationId }).strict(),
       outputSchema: purchaseOut.extend({
+        terms: purchaseOut.shape.terms.extend({
+          paymentPossibleUntil: z.number().int().positive().optional().describe('Latest known payment cutoff in epoch milliseconds. Before an Agreement is saved, the Agreement may set an earlier deadline.'),
+        }),
         approval: z.object({ signer: z.string(), approvedAt: z.string(), termsHash: z.string() }).nullable(),
         expectedNonce: z.number().nullable(), reportedTxHash: z.string().nullable(), settlement: z.record(z.string(), z.unknown()).nullable(),
         history: z.array(historyItem), historyTruncated: z.boolean().optional(), recoveryHeld: z.boolean(),
@@ -559,10 +562,37 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         ...(cut ? { historyTruncated: true } : {}),
         recoveryHeld: r.recoveryHeld === true,
       };
+      const linkChanged = r.linkChanged === true;
+      const paymentStage = shown.status === 'awaiting_approval' || shown.status === 'approved';
+      if (!shown.outcomeUnknown && !out.recoveryHeld && !linkChanged && !out.reportedTxHash) {
+        Object.assign(out.terms, paymentTimeView(r.operation, shown.status));
+        if (paymentStage && !shown.told) {
+          const until = out.terms.paymentPossibleUntil;
+          const readable = Number.isSafeInteger(until) && until > 0 && Number.isFinite(new Date(until).getTime());
+          const stopped = Boolean(services.stopGuard?.stoppedNow());
+          const cancelAdvice = stopped ? '' : ' Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.';
+          if (!readable) {
+            out.next = `The payment time cannot be read.${cancelAdvice}`;
+            if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
+          } else if (Date.now() >= until) {
+            out.next = `The payment time is over.${cancelAdvice}`;
+            if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
+          }
+        }
+      }
       out.next += lockedText(r.operation);
       // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
       if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) {
-        out.next += nodeNotice(shown) || ' This purchase is on hold after a restart. A payment may still be open. Do not pay again.';
+        const heldNext = nodeNotice(shown).trim() || 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.';
+        if (!shown.told && !shown.outcomeUnknown && paymentStage) {
+          out.next = heldNext;
+          if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
+        } else {
+          out.next += nodeNotice(shown) || ' This purchase is on hold after a restart. A payment may still be open. Do not pay again.';
+        }
+      } else if (linkChanged && paymentStage && !shown.told && !shown.outcomeUnknown) {
+        out.next = 'This purchase is on hold because the wallet link has changed. Do not pay again.';
+        if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
       }
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
     }));

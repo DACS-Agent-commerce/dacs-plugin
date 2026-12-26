@@ -19,7 +19,7 @@ const SIGNED_RELAY_MAX_MS = 600000;
 /** Margin reserved for telling the seller after payment, matching SELLER_DELEGATION_SAFETY_MARGIN_MS in dacs-client 0.1.0-alpha.2. */
 export const PAYMENT_REPORT_MARGIN_MS = 5 * 60 * 1000;
 export const PAYMENT_WINDOW_ENDED = 'signed_relay_payment_window_ended';
-export const PAYMENT_WINDOW_ENDED_MESSAGE = 'The time for this payment or the seller session is over. Nothing was paid to the seller. Cancel this purchase and prepare a new one if you still want to buy.';
+export const PAYMENT_WINDOW_ENDED_MESSAGE = 'The time for this payment or the seller session is over. Nothing was paid to the seller. Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.';
 const AUTH_RETENTION_MS = SIGNED_RELAY_MAX_MS + 120000;
 const SWEEP_INTERVAL_MS = 60000;
 const SWEEP_LIMIT = 200;
@@ -240,6 +240,20 @@ function validAccess(access) {
   return typeof access?.operationId === 'string' && isHash(access.capabilityHash) && typeof access.recheck === 'function';
 }
 
+export function paymentWindowEnd(operation) {
+  const handoff = handoffExpiry(operation.handoff_expires_at), saved = handoffExpiry(operation.expires_at);
+  requireRelay(Number.isSafeInteger(handoff) && Number.isSafeInteger(saved), PAYMENT_WINDOW_ENDED);
+  let protocol;
+  try { protocol = JSON.parse(operation.state)?.protocol; } catch { throw refusal(PAYMENT_WINDOW_ENDED); }
+  const rawEnds = [
+    protocol?.sessionCommandCapability?.expiresAt,
+    protocol?.sessionDelegation?.payload?.expiresAt,
+    protocol?.sessionBegin?.scope?.expiresAt,
+  ].filter(value => value !== undefined);
+  requireRelay(rawEnds.length > 0 && rawEnds.every(value => Number.isSafeInteger(value) && value > 0), PAYMENT_WINDOW_ENDED);
+  return Math.min(handoff, saved, ...rawEnds) - PAYMENT_REPORT_MARGIN_MS;
+}
+
 /** Creates synchronous grant, admission and final authorization checks. Invalid dependencies throw TypeError. */
 export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport,
   recoveryHeld = () => false, journalOf, currentBinding, stopped, clientNamespace, feeCeilingOs, now } = {}) {
@@ -283,20 +297,6 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       throw refusal(ALREADY_FORWARDED);
     }
     if (phase === 'confirmTx') requireRelay(newestFirst.all(key, phase).every(row => released.get(row.auth_hash) === false), ALREADY_FORWARDED);
-  }
-
-  function paymentWindowEnd(operation) {
-    const handoff = handoffExpiry(operation.handoff_expires_at), saved = handoffExpiry(operation.expires_at);
-    requireRelay(Number.isSafeInteger(handoff) && Number.isSafeInteger(saved), PAYMENT_WINDOW_ENDED);
-    let protocol;
-    try { protocol = JSON.parse(operation.state)?.protocol; } catch { throw refusal(PAYMENT_WINDOW_ENDED); }
-    const rawEnds = [
-      protocol?.sessionCommandCapability?.expiresAt,
-      protocol?.sessionDelegation?.payload?.expiresAt,
-      protocol?.sessionBegin?.scope?.expiresAt,
-    ].filter(value => value !== undefined);
-    requireRelay(rawEnds.length > 0 && rawEnds.every(value => Number.isSafeInteger(value) && value > 0), PAYMENT_WINDOW_ENDED);
-    return Math.min(handoff, saved, ...rawEnds) - PAYMENT_REPORT_MARGIN_MS;
   }
 
   // Grant issuance and each subsequent authority check read the same approved rows.

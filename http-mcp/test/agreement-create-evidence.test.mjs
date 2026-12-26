@@ -1,3 +1,4 @@
+import { supportsRetired } from './helpers/fetched-guidance.mjs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -930,8 +931,8 @@ test('a retire request with a malformed history, a null hash beside a history, a
 test("the purchase view reports a CREATE delivery's retirement as null, pending-retirement or retired from its latest retirement event, and keeps it after a restart", async t => {
   const w = await retirementWorld(t, [null, SPENT]);
   const delivery = await w.view();
-  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'feeCeilingOs', 'retirement', 'canProveUnused']);
-  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', ...TEST_FEE_LIMIT, retirement: null, canProveUnused: true });
+  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'feeCeilingOs', 'retirement', 'canProveUnused', 'canReleaseRetired']);
+  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', ...TEST_FEE_LIMIT, retirement: null, canProveUnused: true, canReleaseRetired: supportsRetired });
   assert.deepEqual(await w.retire(), pendingRetirement);
   assert.equal((await w.view()).retirement, 'pending-retirement');
   assert.deepEqual(await w.retire(), retired);

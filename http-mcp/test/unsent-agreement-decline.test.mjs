@@ -1,5 +1,6 @@
 // A buyer who says No, or whose page ran out, before any wallet fetched the Agreement request: the purchase ends and its wallet is
 // freed. After the fetch, or without a readable record, nothing ends. Over the enabled app, its routes and the installed client.
+import { numberUsed } from './helpers/fetched-guidance.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -20,7 +21,7 @@ const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admi
 const PAST = -1;
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
 const STARTED = 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.';
-const FETCHED = 'The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
+const FETCHED = `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. ${numberUsed} this page again.`;
 const UNREADABLE = 'It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.';
 const released = (state, { operationId }) => ({ state, purchaseId: operationId });
 const stageOf = async purchase => (await purchase.plan())?.stage;
@@ -83,6 +84,23 @@ test('a yes that comes after No is refused for good, also after a restart', asyn
   await late(() => assert.throws(() => fetchRequest(w, buyer, unfetched, start), { code: 'recovery_held' }));
 });
 
+function stopRaceChild(child) {
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+}
+
+test('race cleanup stops a child with no reply and leaves an exited child alone', () => {
+  const signals = [];
+  const child = { connected: true, disconnect() {}, exitCode: null, signalCode: null, kill(signal) { signals.push(signal); } };
+  stopRaceChild(child);
+  assert.deepEqual(signals, ['SIGKILL']);
+  child.signalCode = 'SIGKILL';
+  stopRaceChild(child);
+  child.signalCode = null;
+  child.exitCode = 0;
+  stopRaceChild(child);
+  assert.deepEqual(signals, ['SIGKILL']);
+});
+
 test('yes and No at the same moment in two tabs never both win, and the page of the loser says what happened', async t => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer();
   await t.test('No against the Agreement signature', async () => {
@@ -102,9 +120,14 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
     }
   });
 
-  await t.test('No against the fetch, in two processes over one database file', async () => {
+  await t.test('No against the fetch, in two processes over one database file', async ({ signal }) => {
     const child = fork(new URL('./helpers/decline-race-child.mjs', import.meta.url), [w.h.config.databasePath]);
-    const ask = async message => { const answer = once(child, 'message'); child.send(message); return (await answer)[0]; };
+    const exit = once(child, 'exit');
+    const ask = async message => {
+      const answer = once(child, 'message', { signal });
+      child.send(message);
+      return Promise.race([answer.then(([reply]) => reply), exit.then(([code, reason]) => assert.fail(`Child exited with ${reason ?? code}`))]);
+    };
     // `order` is the side that goes first, whose saved result starts the other one, or the milliseconds No starts ahead of the fetch.
     async function race(purchase, order) {
       assert.deepEqual(await ask({ bind: { operationId: purchase.operationId, accountId: buyer.accountId, wallet: buyer.wallet } }), { bound: true });
@@ -123,7 +146,8 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
         while (performance.timeOrigin + performance.now() < claimAt - order) { /* both sides start on the same moment */ }
         ending = endOf(w, buyer, purchase);
       }
-      const { ended, walletRelease } = await ending, fetched = await answer, won = fetched.state === 'claimed';
+      const [{ ended, walletRelease }, fetched] = await Promise.all([ending, answer]);
+      const won = fetched.state === 'claimed';
       assert.deepEqual([fetched.bytes, ended.state, w.stored(buyer, purchase).status, w.delivered(purchase).state],
         won ? [true, 'already-started', 'agreement_pending', 'claimed'] : [false, 'ended', 'cancelled', 'issued']);
       return { won, walletRelease };
@@ -141,8 +165,8 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
       if (won) assert.deepEqual([(await decline(w, planned, 'agreement')).ended, await stageOf(planned)], [{ state: 'already-started', text: FETCHED }, 'handoff-issued']);
       else assert.deepEqual([walletRelease, await stageOf(planned)], [released('free', planned), 'denied-unsigned']);
     } finally {
-      child.disconnect();
-      await once(child, 'exit');
+      stopRaceChild(child);
+      await exit;
     }
     t.diagnostic(`the fetch won ${wins.filter(Boolean).length} of ${rounds} rounds`);
   });
