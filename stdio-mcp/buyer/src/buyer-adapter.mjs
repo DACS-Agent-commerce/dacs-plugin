@@ -8,7 +8,7 @@ import { operationIsOver, purchaseRecords } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, HEIGHT_REFUSED_TEXT, isClientAnswer, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, UNSIGNED_PAYMENT_TEXT, withKept } from './outcomes.mjs';
+import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, HEIGHT_REFUSED_TEXT, isClientAnswer, isOwnCheck, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, UNSIGNED_PAYMENT_TEXT, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
@@ -678,7 +678,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
     }).catch(error => unopened ?? Promise.reject(error));
     // A stop that held the ending back is what the answer says, and not the refusal that would have ended the purchase. An ending that the client has saved stays the answer.
     const saved = readers.operation(purchaseId), isHeldBack = ending?.reservation === STOPPED && !ENDED.includes(saved.status);
-    const isLocal = !isSellerAnswer(clientResult), code = isLocal ? clientResult?.code : 'buyer_operation_refused';
+    const isLocal = !isSellerAnswer(clientResult) || isOwnCheck(clientResult), code = isLocal ? clientResult?.code : 'buyer_operation_refused';
     const view = mapPurchaseView(saved, { historyMark, isHeldBack, clientResult: isUnsent && clientResult ? { code } : clientResult });
     // The frame reserved both stages before its work, and only an ending frees them. The ledger says what is still reserved.
     const withLedger = shown => isKept(purchaseId) ? withKept(shown) : shown;

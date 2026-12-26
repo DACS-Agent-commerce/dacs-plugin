@@ -5,7 +5,7 @@ import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CE
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, paidContentMatches, previewBehind, repeatsPreview } from './approval-records.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, KEPT_AMOUNT_TEXT, PAYMENT_EXPIRED_TEXT, sayPaymentRetry, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, isOwnCheck, KEPT_AMOUNT_TEXT, PAYMENT_EXPIRED_TEXT, sayPaymentRetry, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
@@ -17,6 +17,8 @@ const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2
 const PASSED_ON = ['journal_locked', 'purchase_wallet_blocked', 'purchase_journal_active_holder_invalid'];
 /** With this refusal the client says that the approved payment can never be handed out, although it leaves the purchase approved. */
 const NEVER_AGAIN = ['payment_terms_cancelled'];
+/** The client's own refusals when it reads the recorded order or the seller's commitment again and cannot confirm it. */
+const UNCONFIRMED = ['commitment_unverified', 'agreement_unverified'], isUnconfirmed = error => (!isSellerAnswer(error) || isOwnCheck(error)) && UNCONFIRMED.includes(error?.code);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
 /** Matches the client's SELLER_DELEGATION_SAFETY_MARGIN_MS (not exported by @kynesyslabs/dacs-client). */
@@ -538,15 +540,18 @@ export function createPayDriver({
   }
   /**
    * What follows a refusal once the payment was asked for, decided under the lock and only from what is saved. While the saved approval still
-   * holds, the purchase stays open and the next call goes on with it. Otherwise it ends here. A stop, a payment that may be out and records
-   * that do not match change nothing.
+   * holds, the purchase stays open and the next call goes on with it. Otherwise it ends here. A stop, a payment that may be out, records
+   * that do not match and a recorded order that the client cannot confirm change nothing.
    */
   async function refusedAfterYes(purchaseId, error) {
     const historyMark = historyLength(readers, purchaseId), show = () => mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: error });
     try {
       return await journal.withLock(async owner => {
-        const saved = savedState(owner, purchaseId), isHeld = isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
-        if (isHeld) return show();
+        const saved = savedState(owner, purchaseId), isHeld = isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
+        if (isHeld) {
+          const view = show(), { outcome } = view;
+          return outcome.class === 'held' && outcome.code === 'writes_stopped' && !outcome.cause ? withCause(view, outcome.code) : view;
+        }
         if ((isSellerAnswer(error) || !NEVER_AGAIN.includes(error?.code)) && isApprovalKept(saved, clock.now(), guard)) {
           const view = show();
           return view.outcome.class === 'unknown' && !isSellerAnswer(error) && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) ? sayPaymentRetry(view) : view;
@@ -715,6 +720,11 @@ export function createPayDriver({
     if (isFinished || (isJustOpened && isDeliveryHeld)) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
     if (!isAnchored) return endUnfinishedStart(purchaseId);
+    // The client records the order check before it issues a challenge. That hold also applies after a restart.
+    if (status === 'awaiting_approval') {
+      const check = saved.history.findLast(row => row.type === 'commitment_recheck_refused' && row.data?.stage === 'pre-approval');
+      if (UNCONFIRMED.includes(check?.data.reason)) return mapPurchaseView(saved.operation, { clientResult: { code: check.data.reason } });
+    }
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);
   }
   return Object.freeze({ pay, endUnclaimed, resume });

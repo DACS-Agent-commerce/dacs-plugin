@@ -1,5 +1,6 @@
 // What an answer, a refusal or a saved purchase means for the buyer. Nothing here sends, signs, saves or releases anything, and no words
 // of an error or a seller are passed on.
+import { WireError } from '@kynesyslabs/dacs/wire';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { gateRefusalText } from './purchase-gates.mjs';
 import { isReserved } from './journal.mjs';
@@ -17,6 +18,8 @@ const ANSWERS = Object.freeze({
 });
 /** Whether `given` carries one of the client's ten answer classes. An error, a caller's words and an unknown class do not. */
 export const isClientAnswer = given => typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass);
+/** Whether the client's own check of what a seller sent raised this error. It has a status as a seller's answer has, but its code is the check's own. */
+export const isOwnCheck = error => error instanceof WireError && error.answerClass === undefined;
 const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove', HELD_UNMATCHED = 'purchase_held_unmatched';
 const isHeldUnmatched = given => given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation' && !isSellerAnswer(given);
 const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
@@ -54,7 +57,7 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const answer = isClientAnswer(given) ? ANSWERS[given.answerClass] : null;
   // The client's own refusal, without a class, was raised on this computer.
   const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
-  const code = answer?.[0] === 'refused' || (!answer && isSellerAnswer(given)) ? REFUSED : codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
+  const code = answer?.[0] === 'refused' || (!answer && isSellerAnswer(given) && !isOwnCheck(given)) ? REFUSED : codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
   const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
 
   if (heldStep === 'unmatched-reservation' || isHeldUnmatched(given)) return Object.freeze({ class: 'held', code: HELD_UNMATCHED, retry: 'none', transportInvoked: null });
@@ -121,7 +124,7 @@ export const ORDER_RECORDED = 'The order is recorded on the network. Nothing is 
 /** The same while the seller has not confirmed the recorded order, by a refusal or without an answer. */
 export const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid.';
 export const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
-export const KEPT = 'The reserved amount still counts toward a daily limit.';
+export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
 /** How a Start that sent nothing ended, by the code of the refusal on this computer that ended it, and for every other reason. */
 export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.',

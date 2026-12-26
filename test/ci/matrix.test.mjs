@@ -629,7 +629,7 @@ const buyerCommands = (workflow) => Object.values(jobsOf(workflow)).flatMap(step
 test('the local buyer row runs the whole list of buyer tests: the shards of stdio-buyer.yml use its commands and add only the shard option', () => {
   const texts = workflowTexts();
   const [suite, installed] = BUYER_ROW.commands;
-  assert.deepEqual(buyerCommands(texts['stdio-buyer.yml']), [`${suite} -- --shard \${{ matrix.shard }}/2`, installed]);
+  assert.deepEqual(buyerCommands(texts['stdio-buyer.yml']), [`${suite} -- --shard \${{ matrix.shard }}/3`, installed]);
   assert.deepEqual(buyerCommands(texts['buyer-archives.yml']), BUYER_ROW.commands, 'the job that the row names runs the whole list too');
   const scripts = JSON.parse(readFileSync(path.join(REPO_ROOT, 'stdio-mcp', 'package.json'), 'utf8')).scripts;
   for (const text of [...BUYER_ROW.commands, ...BUYER_ROW.commands.map((command) => scripts[command.slice('npm run '.length)])]) assert.ok(text && !text.includes('--shard'), `no shard in: ${text}`);
