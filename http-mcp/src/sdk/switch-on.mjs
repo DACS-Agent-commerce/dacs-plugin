@@ -72,7 +72,7 @@ import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_BEGIN_ACTIONS, SESSION_RENEWALS, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
-import { NO_SIGNED_COPY_COMPARED, SIMULATED, SIMULATION_HEADER, createDemosChainReader, isLoopbackRpc, readNode } from './chain-reader.mjs';
+import { SIMULATED, SIMULATION_HEADER, createDemosChainReader, isLoopbackRpc, readNode } from './chain-reader.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
@@ -286,12 +286,7 @@ function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs, db
   const { endpoint, network, chainIdentity } = sourceCapability.pins;
   if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, chain.network, chain.pinnedIdentity])) throw bindingChanged();
   const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
-  const chainReads = { ...chain, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; },
-    async observeTransfer(...args) {
-      const seen = await observeTransfer(...args);
-      return seen?.status === 'included' && !Object.hasOwn(seen, 'sourceDisposition') && seen.reason === undefined
-        ? { ...seen, reason: NO_SIGNED_COPY_COMPARED } : seen;
-    } };
+  const chainReads = { ...chain, observeTransfer, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } };
   const confirmedCopy = (hash) => {
     const id = askingOperation.getStore();
     return createConfirmedCopyReader({ db, wallet, ...(id ? { operationId: id } : {}) })(hash);
