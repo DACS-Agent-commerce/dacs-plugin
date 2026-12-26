@@ -5,11 +5,22 @@ import { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX,
 export { SELLER_DATA_BEGIN, SELLER_DATA_END, SELLER_DATA_LABEL, SELLER_DATA_MAX, sellerData };
 // Lowered from 33,554,432 to fit @modelcontextprotocol/sdk's 10 MiB stdio ReadBuffer even at 8 bytes/code-point.
 export const MAX_TOOL_RESULT_CODE_POINTS = 1_048_576, SELLER_OUTPUT_REFUSED = 'seller_output_refused';
+// Report limit from @kynesyslabs/dacs-client isDevnetPurchasedReport: fixed fields (642) + title (512 * 6)
+// + content.text (16,384 * 6) + settlementId margin (4,408).
+export const REPORT_DATA_MAX = 106_496;
+const MAX_ENVELOPE_CODE_POINTS = 264 + 14 * SELLER_DATA_MAX;
+const MAX_REPORT_ENVELOPE_CODE_POINTS = 264 + 2 * (REPORT_DATA_MAX + 2);
+// Nine default envelopes (status, fulfilmentId, payloadHash, extra, deliverableRef.{contentHash,extra},
+// anchor.{kind,locator,extra}), the report envelope, and outer JSON syntax.
+export const MAX_DELIVERY_CODE_POINTS = 9 * MAX_ENVELOPE_CODE_POINTS + MAX_REPORT_ENVELOPE_CODE_POINTS + 256;
 
 const NOTHING = 'Nothing was signed or paid.', REFUSED = 'buyer_operation_refused';
 const LISTING_ID_RE = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/, CLAIM_RE = /^did:demos:agent:[0-9a-f]{64}$/;
 const HASH_RE = /^[0-9a-f]{64}$/, PID_RE = /^pur_[A-Za-z0-9_-]{16}$/, DEC_RE = /^(0|[1-9][0-9]{0,15})$/, NET_RE = /^genesis [0-9a-f]{64}$/;
+const DELIVERABLE_LOCATOR_RE = /^dacs4:deliverable:[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const words = text => new Set(text.split(' ')), nulled = text => Object.fromEntries(text.split(' ').map(c => [c, null]));
+const DELIVERY_STATUSES = words('delivery-ready delivered'), DELIVERY_KEYS = words('status fulfilmentId deliverableRef payloadHash report');
+const DELIVERY_REF_KEYS = words('anchor contentHash'), ANCHOR_KEYS = words('kind locator');
 
 /** The one fixed list of refusal codes a buyer may see, with their fixed local texts or null. */
 export const OUTWARD_REFUSALS = Object.freeze({
@@ -86,16 +97,17 @@ const SEARCH_KEYS = words('evidenceMode discoveryOnly verified listings rejected
 const ROW_KEYS = words('listingId version contentHash status anchor seller title description category tags rails publicEndpoint artifactProfile contractProblem pricingHint revocationBinding transactionReadiness catalogObservedAt');
 const LISTING_KEYS = words('evidenceMode verified reason purchaseReason purchasable purchaseProfileSupported fundedPurchaseAvailable coordinates anchor contentHash listing payee railResolution revocation catalog price checks directoryCause directoryStatus');
 const DISPLAY_KEYS = words('title description category tags deliverable seller pricing pipeline acceptedRails terms validity requiredCapabilities');
-const BUY_KEYS = words('purchaseId outcome status stage approvals labels next message blockingPurchaseId fundedPurchaseAvailable purchasable');
+const BUY_KEYS = words('purchaseId outcome status stage approvals labels next message blockingPurchaseId fundedPurchaseAvailable purchasable delivery');
 const STATUS_ROOT = new Set([...BUY_KEYS, 'verified']), FIELD_ORDER = ['listingId', 'version', 'seller', 'new_purchase', null];
 const SELLER_KEYS = words('primaryClaim displayName'), READY_KEYS = words('disposition reason'), CHECK_KEYS = words('check decision detail');
 const OUTCOME_KEYS = words('class code cause reason retry transportInvoked'), LABEL_KEYS = words('network status verification'), APPR_KEYS = words('1 2');
+const DELIVERY_FIELDS = ['delivery.status', 'delivery.fulfilmentId', 'delivery.deliverableRef.anchor.kind', 'delivery.deliverableRef.anchor.locator', 'delivery.deliverableRef.contentHash', 'delivery.deliverableRefOmitted', 'delivery.payloadHash', 'delivery.report'];
 
 export const OUTPUT_FIELDS = Object.freeze({
   dacs_search: Object.freeze(['evidenceMode', 'discoveryOnly', 'verified', 'rejected', 'total', 'cursor', 'listings[].listingId', 'listings[].version', 'listings[].contentHash', 'listings[].status', 'listings[].catalogObservedAt', 'listings[].contractProblem', 'listings[].seller.primaryClaim', 'listings[].transactionReadiness.disposition']),
   dacs_get_listing: Object.freeze(['reason', 'purchaseReason', 'purchasable', 'fundedPurchaseAvailable', 'checks[].check', 'checks[].decision', 'directoryCause', 'directoryStatus', 'listing.*']),
-  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable']),
-  dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable']),
+  dacs_buy: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'fundedPurchaseAvailable', 'purchasable', ...DELIVERY_FIELDS]),
+  dacs_purchase_status: Object.freeze(['purchaseId', 'outcome.class', 'outcome.code', 'outcome.cause', 'outcome.reason', 'outcome.retry', 'outcome.transportInvoked', 'status', 'stage', 'approvals.1', 'approvals.2', 'labels.network', 'labels.status', 'labels.verification', 'next', 'message', 'blockingPurchaseId', 'verified', 'fundedPurchaseAvailable', 'purchasable', ...DELIVERY_FIELDS]),
 });
 
 const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v), isNonNeg = v => Number.isSafeInteger(v) && v >= 0;
@@ -141,6 +153,32 @@ const projectListingResult = value => projectObj(value, LISTING_KEYS, (k, v, roo
   : k === 'checks' ? (Array.isArray(v) ? v.map(c => projectObj(c, CHECK_KEYS, (ck, cv) => ck === 'check' ? keep(cv, x => LISTING_CHECKS.has(x)) : ck === 'decision' ? keep(cv, x => CHECK_DECISIONS.has(x)) : sellerData(cv))) : sellerData(v))
   : k === 'listing' ? projectObj(v, DISPLAY_KEYS, (_, lv) => sellerData(lv)) : sellerData(v));
 
+const keepUncut = (v, ok, onOmit) => {
+  if (v === undefined || v === null || ok(v)) return v;
+  const env = sellerData(v);
+  if (env.truncated) { onOmit(); return undefined; }
+  return env;
+};
+
+function projectDelivery(value) {
+  let omitted = false;
+  const markOmitted = () => { omitted = true; };
+  const out = projectObj(value, DELIVERY_KEYS, (k, v) =>
+    k === 'status' ? keep(v, x => DELIVERY_STATUSES.has(x))
+    : k === 'fulfilmentId' ? keep(v, x => typeof x === 'string' && HASH_RE.test(x))
+    : k === 'payloadHash' ? keepUncut(v, x => typeof x === 'string' && HASH_RE.test(x), markOmitted)
+    : k === 'report' ? sellerData(v, REPORT_DATA_MAX, REPORT_DATA_MAX + 2)
+    : v === null || isPlain(v) ? projectObj(v, DELIVERY_REF_KEYS, (rk, rv) =>
+        rk === 'contentHash' ? keepUncut(rv, x => typeof x === 'string' && HASH_RE.test(x), markOmitted)
+        : rv === null || isPlain(rv) ? projectObj(rv, ANCHOR_KEYS, (ak, av) =>
+            ak === 'kind' ? keep(av, x => x === 'storage-program')
+            : keepUncut(av, x => typeof x === 'string' && DELIVERABLE_LOCATOR_RE.test(x), markOmitted))
+        : keepUncut(rv, () => false, markOmitted))
+    : keepUncut(v, () => false, markOmitted));
+  if (omitted) out.deliverableRefOmitted = true;
+  return out;
+}
+
 function projectView(toolName, value, ownTexts) {
   if (value === undefined || value === null) return value;
   if (!isPlain(value)) return sellerData(value);
@@ -165,6 +203,7 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
     else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? keep(ov, x => x === outCode) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
     else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? keep(lv, x => STATUS_HELP.has(x) || own.includes(x)) : keep(lv, x => VER_LABELS.has(x)));
+    else if (k === 'delivery') out.delivery = projectDelivery(v);
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;
       const allowedFixed = outCode === 'purchase_wallet_blocked' && blockingPurchaseId ? null : fixedRefusalText(outCode, value);

@@ -577,6 +577,12 @@ const VIEW_RULES = {
   'labels.verification': [['Saved record only. Not verified.', 'Saved record only. Not verified, because the node address is not HTTPS.'], ['Verified.', HOSTILE]],
   next: [['re-approve', 'resume', 'none'], ['pay', HOSTILE]],
   fundedPurchaseAvailable: FLAG, purchasable: FLAG,
+  'delivery.status': [['delivery-ready', 'delivered'], ['pending', 'completed', HOSTILE]],
+  'delivery.fulfilmentId': [[HASH], [HASH.toUpperCase(), 'ful-1', HOSTILE]],
+  'delivery.deliverableRef.anchor.kind': [['storage-program'], ['http', HOSTILE]],
+  'delivery.deliverableRef.anchor.locator': [['dacs4:deliverable:01ARZ3NDEKTSV4RRFFQ69G5FAV'], ['https://seller.invalid/goods', 'dacs4:deliverable:bad', HOSTILE]],
+  'delivery.deliverableRef.contentHash': [[HASH], [HASH.toUpperCase(), 'b'.repeat(63), HOSTILE]],
+  'delivery.payloadHash': [[HASH], [HASH.toUpperCase(), 'b'.repeat(63), HOSTILE]],
 };
 /** Per tool and exact path, the values that stay raw and values that must not. The two paths with rules of their own stand in the next test. */
 const RULES = {
@@ -607,7 +613,7 @@ const beside = (path, value) => path === 'outcome.code' && WALLET_CODES.includes
 test('every exact path that a tool may show raw has its closed values, and any other value there arrives in an envelope', async t => {
   const show = await registeredTools(t);
   for (const [tool, rules] of Object.entries(RULES)) {
-    const ownRules = VIEW_TOOLS.includes(tool) ? ['message', 'blockingPurchaseId'] : [];
+    const ownRules = VIEW_TOOLS.includes(tool) ? ['message', 'blockingPurchaseId', 'delivery.deliverableRefOmitted', 'delivery.report'] : [];
     assert.deepEqual([...Object.keys(rules), ...ownRules].sort(), [...OUTPUT_FIELDS[tool]].sort(), tool);
     for (const [path, [kept, wrapped]] of Object.entries(rules)) {
       for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...beside(path, value), [path]: value })), path), value, `${tool} ${path} ${value}`);

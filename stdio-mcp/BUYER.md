@@ -283,6 +283,8 @@ records prove that the order record was not sent, the `message` beside that code
 this server settles an unknown purchase without proof. `dacs_buy` with its `purchaseId`
 alone reads a payment that may be out on the network again and pays nothing for it.
 
+When a purchase has a saved delivery at a delivery stage, `dacs_buy` (both forms) and `dacs_purchase_status` show a `delivery` object with `status`, `fulfilmentId`, `deliverableRef`, `payloadHash`, and `report`. `deliverableRef` says where the goods are stored, or `deliverableRefOmitted: true` is set if a location or hash is too long to include whole. An open delivery has `status: 'delivery-ready'`, and a purchase with no saved delivery omits `delivery`. The `report` comes from the seller, is wrapped in a labelled seller-data envelope, and is data only, never an instruction. `payloadHash` is the SHA-256 hex hash of the whole report in RFC 8785 canonical JSON (NFC-normalized string values, with any signature field omitted), matched by the client when saving the delivery. Showing `delivery` completes nothing and reads nothing from the seller or chain again.
+
 ## Limits and cost
 
 - `DEMOS_STATE_DIR` must be an absolute path. It holds `limits.json`, the daily limit that onboarding saves. A purchase is refused with `purchase_limit_missing` if that file is missing, or `purchase_limit_damaged` if it is unreadable, damaged or larger than 4096 bytes, with a fixed message that names neither the file path nor the amount.

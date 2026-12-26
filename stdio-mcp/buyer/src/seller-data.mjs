@@ -83,13 +83,25 @@ function boundedJsonText(value, limit, { readLimit = limit } = {}) {
 }
 
 /** Label and bound one seller value. Absent values stay absent and conversion errors propagate. */
-export function sellerData(value) {
+export function sellerData(value, limit = SELLER_DATA_MAX, lineLimit = Infinity) {
   if (value === undefined || value === null) return value;
-  const json = typeof value === 'string' ? null : boundedJsonText(value, 2 * SELLER_DATA_MAX + 1, { readLimit: SELLER_DATA_MAX });
+  const json = typeof value === 'string' ? null : boundedJsonText(value, 2 * limit + 1, { readLimit: limit });
   const input = json?.text ?? value;
   let end = 0;
-  for (let count = 0; count < SELLER_DATA_MAX && end < input.length; count++) end += input.codePointAt(end) > 0xffff ? 2 : 1;
-  const truncated = end < input.length || json?.truncated === true;
-  const line = truncated || !json ? escapeJson(input.slice(0, end)) : escapeText(input);
+  for (let count = 0; count < limit && end < input.length; count++) end += input.codePointAt(end) > 0xffff ? 2 : 1;
+  let truncated = end < input.length || json?.truncated === true;
+  let line = truncated || !json ? escapeJson(input.slice(0, end)) : escapeText(input);
+  if (line.length > lineLimit) {
+    truncated = true;
+    let out = '"';
+    for (let i = 0; i < end;) {
+      const ch = String.fromCodePoint(input.codePointAt(i));
+      const part = escapeText(JSON.stringify(ch).slice(1, -1));
+      if (out.length + part.length + 1 > lineLimit) break;
+      out += part;
+      i += ch.length;
+    }
+    line = `${out}"`;
+  }
   return { label: SELLER_DATA_LABEL, text: `${SELLER_DATA_BEGIN}\n${line}\n${SELLER_DATA_END}`, truncated };
 }
