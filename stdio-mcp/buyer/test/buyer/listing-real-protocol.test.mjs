@@ -156,9 +156,10 @@ const allowed = {
   'test/buyer/counts-helper.test.mjs': {replaces: 'nothing itself: it starts children with the node hook, the signature hook and the observe hook',
     names: [], preloads: ['../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', '../helpers/entry-observe-hook.mjs',
       'keystore-sign-hook.mjs', 'entry-observe-hook.mjs']},
-  // A hook for the client's seller connector does not exist yet. It gets its own line in the loader and its own preload here.
-  'test/buyer/entry-fixture-loader.mjs': {replaces: 'nothing itself: it starts an entry with the activation hook, the node hook, the signature hook and the observe hook',
-    names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs', '../helpers/entry-observe-hook.mjs']},
+  'test/buyer/entry-fixture-loader.mjs': {replaces: 'nothing itself: it starts an entry with the activation, node, signature, seller and observation hooks',
+    names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/entry-node-hook.mjs', '../helpers/keystore-sign-hook.mjs',
+      '../helpers/seller-connector-hook.mjs', '../helpers/entry-observe-hook.mjs']},
+  'test/helpers/listing-resolutions.mjs': {replaces: 'nothing: it records the modules resolved by the Listing reader', names: [], preloads: []},
   'test/buyer/entry-fixture.test.mjs': {replaces: 'nothing: it reads the order of the preloads that the loader gives', names: [], preloads: []},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
   // It names the scanned words and starts the children below.
@@ -209,23 +210,10 @@ function preloadNames(text) {
   });
 }
 
-const observer = `
-  import {registerHooks} from 'node:module';
-  const seen = [];
-  registerHooks({resolve(specifier, context, next) {
-    const resolved = next(specifier, context);
-    seen.push([context.parentURL, specifier, resolved.url]);
-    return resolved;
-  }});
-  await import(process.env.READER);
-  const reader = seen.splice(0).filter(([parent]) => parent.startsWith('file:'));
-  const {PURCHASE_ADMISSION} = await import(process.env.REPLACED);
-  console.log(JSON.stringify({reader, replaced: seen[0][2], PURCHASE_ADMISSION}));`;
-
 /** Imports the Listing reader in a child, with or without a helper, and returns every address it resolved. */
 async function resolvedReader(replaced, helper, settings) {
   const preload = helper ? ['--import', new URL(`test/helpers/${helper}`, buyer).href] : [];
-  const {stdout} = await promisify(execFile)(process.execPath, [...preload, '--input-type=module', '-e', observer], {
+  const {stdout} = await promisify(execFile)(process.execPath, [...preload, 'test/helpers/listing-resolutions.mjs'], {
     cwd: fileURLToPath(buyer), timeout: 60_000,
     env: {PATH: process.env.PATH, NODE_ENV: 'test', ...settings, REPLACED: replaced, READER: new URL('src/listing.mjs', buyer).href},
   });

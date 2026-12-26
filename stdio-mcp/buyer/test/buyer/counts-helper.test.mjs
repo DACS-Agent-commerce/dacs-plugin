@@ -17,7 +17,7 @@ import {trustedNode} from '../helpers/enrollment-proof-fixture.mjs';
 import {createPageDriver} from '../helpers/page-driver.mjs';
 import {withSignedCreate} from '../helpers/saved-create.mjs';
 import {readBuyerTestCounts, readBuyerTestEvents} from '../helpers/test-counts.mjs';
-import {DIRECTORY_ORIGIN as DIRECTORY, NODE_URL as NODE, scenarioOf} from './entry-fixture-loader.mjs';
+import {DIRECTORY_ORIGIN as DIRECTORY, NODE_URL as NODE, preloadOptions, scenarioOf} from './entry-fixture-loader.mjs';
 import {bundle, CLAIM, LOCATOR, MARKER, NOW, OTHER_CLAIM, OTHER_PRIV, PUB, record, revocationFixture, row, setup, signedListing} from './fixtures/listing.mjs';
 
 const nodeHook = new URL('../helpers/entry-node-hook.mjs', import.meta.url).href;
@@ -138,6 +138,14 @@ test('a payment with another payee, another amount or a fee above the limit is r
   assert.deepEqual(counts, {...ZERO, rpcAuthenticatedRequests: steps.length, dispatches: {confirm: steps.length - 2, broadcast: 2}, unexpectedRequests: recorded});
 });
 
+test('a broadcast checks both signed amounts against the price of the Listing', async t => {
+  const amounts = [{amount: '1000000001'}, {args: [PAYEE, '1000000001']}, {amount: '999999999', args: [PAYEE, '999999999']}];
+  const {seen, counts} = await runSteps(t, [...amounts, {}].map(change => ['pay', {stage: 'broadcastTx', content: payment(change)}]));
+  assert.deepEqual(seen.map(({value, refused}) => value?.result ?? refused), [...amounts.map(() => 'test request refused'), 200]);
+  assert.deepEqual(counts, {...ZERO, rpcAuthenticatedRequests: 4, dispatches: {confirm: 0, broadcast: 4},
+    unexpectedRequests: amounts.map(() => 'execute/broadcastTx amount')});
+});
+
 test('one ordinary message through the installed signing gate counts once', async t => {
   const {seen, counts, log} = await runSteps(t, [['message', {}], ['message', {lane: 'another-lane'}], ['message', {kind: 'wire'}], ['message', {}]]);
   assert.deepEqual(seen.map(({value}) => value), Array(4).fill({calls: 1, verified: true}));
@@ -167,6 +175,37 @@ test("only the pinned node's signed answer admits the seller", async t => {
   assert.deepEqual(other.counts, {...ZERO, unexpectedRequests: Array(wrong.length + 1).fill(proof)});
 });
 
+test('an enrollment answer binds the complete request and one well-formed Listing pin', async t => {
+  const scenario = supportedScenario(), message = 'getParticipantEnrollmentProof', name = `nodeCall/${message}`;
+  const request = listingPin => ({version: 1, sellerClaim: CLAIM, participantClaim: CLAIM, listingPin, nonce: 'a'.repeat(64)});
+  const data = request(scenario.listingPin), call = {message, data};
+  const {seen, counts} = await runSteps(t, [
+    ['send', {method: 'nodeCall', params: [call], extra: true}],
+    ['send', {method: 'nodeCall', params: [{...call, extra: true}]}],
+    read([message], data),
+    read(message, data),
+  ], {scenario});
+  assert.deepEqual(seen.map(({value}) => value?.result), [undefined, undefined, undefined, 200]);
+  assert.deepEqual(counts, {...ZERO, unexpectedRequests: [name, name, 'nodeCall/other']});
+  for (const change of [{listingId: ''}, {listingId: 'x'.repeat(257)}, {version: 0}, {version: 1.5}, {version: 2 ** 53},
+    {contentHash: 'A'.repeat(64)}, {contentHash: 'a'.repeat(63)}, {extra: 1}]) {
+    const listingPin = {...scenario.listingPin, ...change};
+    const result = await runSteps(t, [read(message, request(listingPin))], {scenario: {...scenario, listingPin}});
+    assert.deepEqual(result.seen, [{refused: 'test request refused', counts: {...ZERO, unexpectedRequests: [name]}}]);
+  }
+});
+
+test('a node reply fits the byte limit including its envelope', async t => {
+  const scenario = supportedScenario(), query = read('getStorageProgram', {storageAddress: LOCATOR});
+  const size = Buffer.byteLength(JSON.stringify({result: 200, response: '', require_reply: false, extra: ''}));
+  const text = 'a'.repeat(1024 * 1024 - size);
+  for (const response of [text, `${text}a`]) {
+    const {seen: [{value, refused}]} = await runSteps(t, [query], {scenario: {...scenario, programs: {[LOCATOR]: response}}});
+    if (response === text) assert.equal(value.response.length, text.length);
+    else assert.equal(refused, 'test answer too large');
+  }
+});
+
 test('refused requests, messages and wire requests in turn each change only their own count', async t => {
   const foreign = ['fetch', {url: 'https://other.invalid/path?token=secret'}], large = ['sized', {bytes: 1024 * 1024 + 1}];
   const {seen, log} = await runSteps(t, [foreign, ['message', {}], ['pay', {stage: 'confirmTx', content: payment()}], read('getOther'), ['message', {}],
@@ -184,6 +223,24 @@ test('refused requests, messages and wire requests in turn each change only thei
 
 const all = [...preloads.node, ...preloads.sign, ...preloads.observe], reasons = ({seen}) => seen.map(({value, refused}) => value ?? refused);
 const REFUSED = 'test_network_refused';
+
+test('the entry preloads count one ordinary message, both dispatches and one scripted seller request', async t => {
+  const scenario = scenarioOf('supported'), hooks = [], env = {NODE_OPTIONS: preloadOptions({activation: 'none'})};
+  const steps = [['message'], ['pay', {stage: 'confirmTx', content: payment()}], ['pay', {stage: 'broadcastTx', content: payment()}],
+    ['directory'], ['enroll'], ['proof', {endpoint: 'https://seller.example/'}]];
+  const {seen, counts, log} = await runSteps(t, steps, {scenario, hooks, env});
+  const [signature, confirm, broadcast, directory, enrollment, seller] = seen;
+  assert.deepEqual(signature.value, {calls: 1, verified: true});
+  assert.deepEqual([confirm.value.result, broadcast.value.result], [200, 200]);
+  assert.deepEqual(directory.value.map(row => row.contentHash), [scenario.listingPin.contentHash]);
+  assert.deepEqual(enrollment.value.map(({claim, revoked}) => [claim, revoked]), [[CLAIM, false]]);
+  assert.equal(seller.refused, 'seller_https_failed');
+  assert.deepEqual(counts, {...ZERO, artifactSignatures: 1, rpcAuthenticatedRequests: 2, dispatches: {confirm: 1, broadcast: 1}});
+  assert.deepEqual(log.armed, {network: true, staging: false, seller: true});
+  assert.ok(log.events.every(event => event.kind === 'request'));
+  assert.deepEqual(log.events.filter(event => event.channel === 'seller'), [
+    {seq: log.events.length, kind: 'request', channel: 'seller', name: 'GET /.well-known/dacs-seller.json', authenticated: false}]);
+});
 
 test('an outgoing connection or name lookup that no double answers is recorded and refused', async t => {
   const reach = (way, name) => ['reach', {way, name}], name = 'name.invalid', port = '127.0.0.1:9';
@@ -233,9 +290,23 @@ test('the identity setting changes two block answers and nothing else', async t 
     read('getNetworkInfo'), read('getStorageProgram', {storageAddress: LOCATOR}), ['directory'],
     read('getParticipantEnrollmentProof', {version: 1, sellerClaim: CLAIM, participantClaim: CLAIM, listingPin: scenario.listingPin, nonce: 'd'.repeat(64)})];
   const other = digestOf('another chain'), approved = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
-  const answers = async identity => (await runSteps(t, reads, {scenario, env: identity ? {DACS_BUYER_TEST_IDENTITY: identity} : {}})).seen.map(({value}) => JSON.stringify(value));
+  const exchanges = [];
+  const answers = async identity => {
+    const env = {NODE_OPTIONS: preloadOptions({activation: 'none'}), ...(identity && {DACS_BUYER_TEST_IDENTITY: identity})};
+    const {seen, counts} = await runSteps(t, [...reads, ['exchanges']], {scenario, env, hooks: []});
+    assert.deepEqual(counts, ZERO);
+    const {value: capture} = seen.pop();
+    assert.deepEqual([capture.scenario, capture.pin, capture.requests.length], [digest(scenario), trustedNode.publicKey, reads.length]);
+    exchanges.push(capture);
+    return seen.map(({value}) => JSON.stringify(value));
+  };
   const shipped = await answers(), testnet = await answers('testnet'), mainnet = await answers('mainnet');
   assert.deepEqual(testnet, shipped);
+  const [defaults, normal, alternate] = exchanges;
+  assert.deepEqual(defaults, normal);
+  assert.deepEqual(alternate.requests, normal.requests);
+  const expected = normal.replies.map((reply, index) => [1, 2].includes(index) ? reply.replace(approved, other) : reply);
+  assert.deepEqual(alternate.replies.map(digestOf), expected.map(digestOf));
   assert.deepEqual(mainnet.flatMap((answer, index) => answer === testnet[index] ? [] : [index]), [1, 2]);
   assert.deepEqual([testnet, mainnet].map(all => [JSON.parse(all[1]).response.hash, JSON.parse(all[2]).response.content.previousHash]), [[approved, approved], [other, other]]);
   assert.deepEqual([JSON.parse(testnet[0]).result, JSON.parse(testnet[4]).response.hash], [400, 'b'.repeat(64)]);
@@ -493,6 +564,24 @@ test('the second press sends the same form to the same page, and only a refusal 
   await promisify(closed.server.close.bind(closed.server))();
   await last.pressAgain(1);
   assert.equal(closed.requests.length, 2);
+});
+
+test('each second press uses the most recently accepted form in the four-page sequence', async t => {
+  const order = [1, 'create', 2, 'payment'], links = order.map(() => Promise.withResolvers()), done = Promise.withResolvers();
+  const driver = driverFor(links.map(link => link.promise), done.promise);
+  for (const [index, card] of order.entries()) {
+    const page = await pageDouble(t, [200, 409], cards[card].join(''));
+    if (index + 1 < order.length) await assert.rejects(driver.approve(order[index + 1]), unavailable);
+    links[index].resolve(page.link);
+    await soon(driver.approve(card));
+    if (index) await assert.rejects(driver.pressAgain(order[index - 1]), unavailable);
+    if (card === 'payment') { done.resolve(); await done.promise; }
+    await soon(driver.pressAgain(card));
+    await assert.rejects(driver.pressAgain(card), unavailable);
+    assert.deepEqual(page.requests.map(([method]) => method), ['GET', 'POST', 'POST']);
+    assert.deepEqual(page.requests[2], page.requests[1]);
+    assert.deepEqual([driver.seen, driver.approved], [index + 1, order.slice(0, index + 1)]);
+  }
 });
 
 test('the page driver submits nothing for a wrong card, an extra link, a second selection or a purchase that is over', async t => {
