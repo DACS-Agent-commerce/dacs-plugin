@@ -15,11 +15,11 @@ const steps = ['guard.beginStep', 'guard.recordApproval2', 'guard.closeBinding',
 const untouched = world => [world.effects(), world.names(...steps), world.ledger.keyedAll().map(({ key, remaining, released }) => ({ key, remaining, released }))];
 const files = world => [world.journalFile, world.ledgerFile].map(path => readFileSync(path, 'utf8'));
 let template;
-async function interrupted() {
+async function interrupted(openOther = false) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'move-')));
   chmodSync(dir, 0o700);
   process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
-  let first = true;
+  let first = !openOther;
   const buyer = await createPayWorld({ after() {}, mock: { method(obj, name, fn) { obj[name] = fn; } } }, {
     home: dir, startAt: before,
     answer(page, world) {
@@ -29,9 +29,9 @@ async function interrupted() {
     },
   });
   try {
-    const other = (await buyer.buy('another-listing')).value.purchaseId;
-    assert.equal(buyer.readers.operation(other).status, 'cancelled');
-    buyer.ledger.rollover = () => { throw new Error('interrupted move'); };
+    const other = openOther ? (await buyer.startAnchored('another-listing')).id : (await buyer.buy('another-listing')).value.purchaseId;
+    assert.equal(buyer.readers.operation(other).status, openOther ? 'awaiting_approval' : 'cancelled');
+    buyer.ledger.rollover = () => { buyer.stop('kill'); throw new Error('interrupted move'); };
     const { value, code } = await buyer.buy();
     const id = value?.purchaseId, { moves, revision } = load(buyer.journalFile);
     assert.ok(moves?.length, code ?? value?.outcome.code);
@@ -57,7 +57,9 @@ test('only the payment step and explicit continuation use the shared budget roll
   assert.match(source, /record: ctx => step\.record\(\{ \.\.\.ctx, rollover: rolloverFor\(step\.purchaseId\)/);
   assert.match(source, /rolloverFor\(purchaseId\)\(\{ owner \}\)/);
   const pay = new Map(modules).get('engine-pay.mjs');
-  assert.doesNotMatch(pay.slice(pay.indexOf('async function resume(')), /refreshPreparedWrite|renewedApprovalCard|repeatsPreview/);
+  const start = pay.indexOf('function savedState(');
+  assert.ok(start > 0);
+  assert.doesNotMatch(pay.slice(start), /refreshPreparedWrite|renewedApprovalCard|repeatsPreview/);
 });
 
 for (const offset of [null, 0, 1]) {
@@ -75,6 +77,7 @@ for (const offset of [null, 0, 1]) {
     assert.deepEqual(world.names(gate, move, run), [gate, move, run]);
     assert.deepEqual(events, [[true, { purchaseId: id, moveId: prefix }], 'moved', [true, { purchaseId: id }]]);
     assert.deepEqual([answer.code, answer.value?.outcome.class, answer.value?.outcome.retry, answer.value?.next], [null, 'unknown', 'none', 'none']);
+    assert.ok(answer.value.message.endsWith('The reserved amount still counts toward a daily limit.'), answer.value.message);
     assert.equal(world.reconciliation.heldStep(id), 'anchor-readback-unavailable');
     const { moves } = load(world.journalFile);
     assert.deepEqual(moves.map(m => [m.moveId, m.state]), ['anchor', 'payment'].map(stage => [prefix + ':' + stage, 'done']));
@@ -189,4 +192,93 @@ test('the record of another purchase cannot supply a missing stage of the move',
   }
   mismatch.mock.restore();
   assert.deepEqual([files(world), untouched(world)], [before, kept]);
+});
+
+test('a stop at the end of the move leaves the read to the next continuation', async t => {
+  const { world, id } = await open(t), kept = untouched(world);
+  let moved;
+  world.on(move, async roll => {
+    await roll();
+    moved = files(world);
+    world.stop('kill');
+  });
+  const result = await resume(world, id);
+  assert.equal(result.value?.outcome.class, 'held');
+  assert.deepEqual(world.names(move, run), [move]);
+  assert.deepEqual([files(world), untouched(world)], [moved, kept]);
+  world.stop(null);
+  assert.equal((await resume(world, id)).value?.outcome.class, 'unknown');
+  assert.deepEqual(world.names(move, run), [move, run]);
+  assert.deepEqual(untouched(world), kept);
+});
+
+test('continuing another open purchase reads its own matching records and leaves the move alone', async t => {
+  const pair = await interrupted(true);
+  const { world } = await openFromTemplate(t, pair, { allowAnchorHold: false });
+  const { other, id } = pair, saved = files(world), kept = untouched(world);
+  const { record, entry } = await world.saved(other);
+  assert.equal(world.readers.operation(other).status, 'awaiting_approval');
+  assert.equal(entry.payment, 'approved');
+  assert.deepEqual(record, entry);
+  await world.journal.withLock(() => {
+    assert.equal(world.payDriverPorts.resuming.hasOpenMove(id), true);
+    assert.equal(world.payDriverPorts.resuming.hasOpenMove(other), false);
+  });
+  assert.equal((await world.buyer.resume({ purchaseId: other })).purchaseId, other);
+  assert.deepEqual(world.names(run, gate, move), [run, gate]);
+  assert.deepEqual([files(world), untouched(world)], [saved, kept]);
+});
+
+test('one Agreement check covers the local move during continuation', async t => {
+  const { createPayDriver } = await import('../../src/engine-pay.mjs');
+  const { world, id } = await open(t), { gates } = world.payDriverPorts, checked = [];
+  const driver = createPayDriver({ ...world.payDriverPorts, gates: {
+    ...gates, agreement(operation) { checked.push(operation.id); return gates.agreement(operation); },
+  } });
+  await driver.resume({ purchaseId: id });
+  assert.deepEqual(checked, [id]);
+  assert.equal(world.count(move), 1);
+});
+
+for (const offset of [-1, 0, 1]) {
+  test(`only the saved move finishes at Agreement deadline offset ${offset} ms`, async t => {
+    const { world, id } = await open(t), kept = untouched(world);
+    const deadline = world.readers.operation(id).state.protocol.agreement.artifact.terms.deadline;
+    assert.ok(Number.isSafeInteger(deadline));
+    world.clock.now = () => deadline + offset;
+    const answer = await resume(world, id);
+    assert.deepEqual([answer.code, answer.value?.outcome.class, world.names(gate, move, run)], [null, 'unknown', [gate, move, run]]);
+    assert.deepEqual(load(world.journalFile).moves.map(row => row.state), ['done', 'done']);
+    assert.deepEqual([untouched(world), (await world.saved(id)).held], [kept, ['anchor', 'payment']]);
+  });
+}
+
+test('the saved move requires a valid signed Agreement deadline', async t => {
+  const { world, id } = await open(t), saved = files(world), kept = untouched(world);
+  for (const value of [undefined, null, 'later', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    world.on('readers.operation', read => {
+      const current = structuredClone(read()), { terms } = current.state.protocol.agreement.artifact;
+      if (value === undefined) delete terms.deadline;
+      else terms.deadline = value;
+      return current;
+    });
+    assert.equal((await resume(world, id)).code, 'approval_expired');
+    assert.deepEqual([world.names(move, run), files(world), untouched(world)], [[], saved, kept]);
+  }
+});
+
+test('direct payment respects the Agreement deadline while delegation is live', async t => {
+  const world = await createPayWorld(t);
+  const anchored = await world.startAnchored(), { id, operation } = anchored;
+  const protocol = structuredClone(operation.state.protocol), deadline = world.clock.now() + 5000;
+  protocol.agreement.artifact.terms.deadline = deadline;
+  protocol.planned.draft.terms.deadline = deadline;
+  world.ops.transition(id, operation.status, operation.status, { state: { protocol } });
+  assert.ok(deadline + 1 < protocol.sessionDelegation.payload.expiresAt);
+  const kept = untouched(world), saved = files(world);
+  for (const offset of [0, 1]) {
+    world.clock.now = () => deadline + offset;
+    assert.equal((await world.pay(anchored)).code, 'approval_expired');
+    assert.deepEqual([files(world), untouched(world)], [saved, kept]);
+  }
 });

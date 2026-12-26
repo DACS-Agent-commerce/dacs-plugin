@@ -1377,7 +1377,7 @@ test('registered status follows live heldStep before publication, on unmatched h
   assert.equal(r.afterClose.verified, false);
   assert.notEqual(r.afterClose.outcome.code, 'purchase_held_unmatched');
   // Its amounts are reserved the whole time, and the text of the hold says so itself.
-  for (const view of [r.before, r.afterClose]) assert.equal(view.message, 'The reserved amount still counts toward the daily limit of the day it was reserved.');
+  for (const view of [r.before, r.afterClose]) assert.equal(view.message, 'The reserved amount still counts toward a daily limit.');
   assert.equal(r.closedByServer, 2, 'the end of the connection and the close of the server each close the factory');
 });
 

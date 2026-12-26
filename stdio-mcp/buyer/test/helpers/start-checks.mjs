@@ -27,7 +27,7 @@ export async function finished(world, answer) {
 export const anchorPages = ({ pages }) => pages.filter(({ kind }) => kind === 'anchor');
 
 /** The one sentence about a reserved amount that stays reserved, at the end of a view's message. */
-export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+export const KEPT = 'The reserved amount still counts toward a daily limit.';
 /** Such a view says so once, at its end. */
 export const assertSaysKept = ({ message }) => assert.ok(message?.endsWith(KEPT) && message.split('still counts').length === 2, String(message));
 
