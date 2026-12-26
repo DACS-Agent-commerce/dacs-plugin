@@ -97,7 +97,7 @@ test('a cancel from the chat of a purchase that ran out says what is not known o
   assert.equal(fetched.claim.delivery.state, 'claimed');
   runOut(fetched);
   const before = wireCounts(w);
-  assert.deepEqual(await cancel(fetched), { isError: false, text: `Not cancelled: ${outcomeUnknownText(fetched.operationId)}`,
+  assert.deepEqual(await cancel(fetched), { isError: false, text: `Not cancelled: ${outcomeUnknownText(fetched.operationId, true, { request: 'fetched', chat: true })}`,
     answer: { operationId: fetched.operationId, status: 'agreement_pending', cancelled: false } });
   assert.deepEqual(wireCounts(w), before);
   assert.equal(w.stored(buyer, fetched).status, 'expired');

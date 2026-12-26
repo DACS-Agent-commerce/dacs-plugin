@@ -102,7 +102,7 @@ test('cancel_wallet_handoff and get_purchase_status history show the unknown sta
   const auth = makeAuth();
   const cancelUnknown = await server._registeredTools.cancel_wallet_handoff.handler({ operationId: unknownOp.id }, auth);
   assert.equal(cancelUnknown.structuredContent.status, 'agreement_pending');
-  assert.equal(cancelUnknown.content[0].text, `Not cancelled: ${outcomeUnknownText(unknownOp.id)}`);
+  assert.equal(cancelUnknown.content[0].text, `Not cancelled: ${outcomeUnknownText(unknownOp.id, true, { request: 'unreadable', chat: true })}`);
   assert.doesNotMatch(cancelUnknown.content[0].text, /expired/i);
 
   const cancelExpired = await server._registeredTools.cancel_wallet_handoff.handler({ operationId: expiredOp.id }, auth);

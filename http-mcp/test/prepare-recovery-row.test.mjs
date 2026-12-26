@@ -248,7 +248,7 @@ test('the text of an earlier version hides neither that a wallet may have the re
     return { next, evidence, shown };
   }
   const first = await read(unknown), both = `${EARLIER_VERSION_TEXT} ${outcomeUnknownText(unknown.id)}`;
-  assert.ok(first.next.startsWith(`${EARLIER_VERSION_TEXT} ${outcomeUnknownText(unknown.id, 'The purchase page')}`), first.next);
+  assert.ok(first.next.startsWith(`${EARLIER_VERSION_TEXT} ${outcomeUnknownText(unknown.id, true, { request: 'unreadable', chat: true })}`), first.next);
   assert.equal(first.evidence.next, both);
   assert.ok(first.shown.includes(both), first.shown);
   const second = await read(paid);
