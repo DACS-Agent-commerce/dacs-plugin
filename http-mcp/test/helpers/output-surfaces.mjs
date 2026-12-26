@@ -140,10 +140,7 @@ const createRecord = expand('answer.record.', 'lane stage nonce hash signedTrans
 const held = expand('answer.testnet.', 'profile executable network reason gates[]'), simulated = expand('answer.', 'evidenceMode githubLookup label capabilities.payment capabilities.identity capabilities.publication');
 const healthFields = expand('answer.', `status writes suspension.acknowledged suspension.since server.name server.version server.title server.websiteUrl server.description mcp authMode authorizationServer dependencies.database
   dependencies.directory.configured dependencies.directory.origin dependencies.chain.configured dependencies.chain.rpcOrigin dependencies.chain.network dependencies.externalIssuer.configured
-  dependencies.walletJournal.status dependencies.walletJournal.warning dependencies.walletJournal.warnAtPercent dependencies.walletJournal.error
-  dependencies.walletJournal.maxRecords dependencies.walletJournal.maxTotalBytes dependencies.walletJournal.percent
-  dependencies.walletJournal.history.rows dependencies.walletJournal.history.bytes dependencies.walletJournal.history.freeRows dependencies.walletJournal.history.freeBytes dependencies.walletJournal.history.percent
-  dependencies.walletJournal.native.rows dependencies.walletJournal.native.bytes dependencies.walletJournal.native.freeRows dependencies.walletJournal.native.freeBytes dependencies.walletJournal.native.percent
+  dependencies.walletJournal.status dependencies.walletJournal.warning dependencies.walletJournal.percent
   sdkPurchases.switch sdkPurchases.evidence sdkPurchases.binding.state sdkPurchases.binding.recordId sdkPurchases.binding.code sdk.package sdk.version sdk.source sdk.standardPin liveness`.replaceAll('\n', ' '));
 const healthKeys = 'authMode,authorizationServer,dependencies,liveness,mcp,sdk,sdkPurchases,server,status,suspension,writes';
 /**
