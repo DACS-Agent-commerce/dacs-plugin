@@ -18,12 +18,13 @@ const reserved = provable => `The wallet stays reserved for this purchase at lea
   : '. A check can also confirm that another transaction from this wallet used the same account number, but this version cannot free the wallet from that yet.'}`;
 const requestUnknown = (provable = false, unread = 'This status cannot tell you whether a wallet received this order request.') => `${unread} ${reserved(provable)}`;
 const checkAgain = (chat = false) => (chat ? 'Check it again on its page.' : 'Check again later.');
+const unreadableRecord = (id, provable) => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. It is not known whether anything was signed or sent. Do not approve ${id}. ${requestUnknown(provable)} ${checkAgain()}`;
 const RELEASES = Object.freeze({
   'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again. ${NUMBER_USED} that purchase again on its page.`,
   'stays-locked': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`,
   'fetched-not-freed': id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
   'claim-not-freed': id => `The saved claim of purchase ${id} can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
-  'record-unreadable': (id, provable) => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. It is not known whether anything was signed or sent. Do not approve ${id}. ${requestUnknown(provable)} ${checkAgain()}`,
+  'record-unreadable': id => unreadableRecord(id),
   'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
   'held-by-another': id => `Purchase ${id} cannot be freed, because another open purchase also holds this wallet.`,
   'try-again': id => `Freeing the wallet from purchase ${id} was not started. Ask again shortly.`,
@@ -78,7 +79,8 @@ export const suspendedPurchaseText = ({ requestFetched = null, paymentHandedOut 
 export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : null);
 
 /** Returns the sentence of a wallet release, or null when there is none to tell: no release, or a wallet that is free. */
-export const walletReleaseText = release => (release && RELEASES[release.state]?.(release.purchaseId, release.provable)) ?? null;
+export const walletReleaseText = release => (release?.provable && release.state === 'record-unreadable' ? unreadableRecord(release.purchaseId, true)
+  : release && RELEASES[release.state]?.(release.purchaseId)) ?? null;
 
 /** Returns the result of an unproven network check or the status of an open payment. */
 export function paymentStatusText({ status, outcome, held = false }) {
