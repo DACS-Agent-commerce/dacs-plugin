@@ -84,3 +84,31 @@ test('declining the payment ends the order before the client asks for a challeng
   assert.deepEqual([value.outcome.code, value.outcome.cause], ['order_recorded_never_paid', 'approval_declined']);
   assert.deepEqual([world.count('service.issueApprovalChallenge'), world.count('service.cancel'), world.effects().signatures, world.node.broadcasts], [0, 1, 0, 0]);
 });
+
+test('a stop while reading a held order takes priority over the recorded check', async t => {
+  const { world, purchaseId } = await refusedOrder(t, 'service.approve', 'agreement_unverified');
+  const before = await world.saved(purchaseId);
+  world.on('journal.withLock', run => { world.stop('kill'); return run(); });
+  const result = await world.buyer.resume({ purchaseId });
+  assert.deepEqual([result.outcome.class, result.outcome.code, result.outcome.reason], ['held', 'writes_stopped', 'kill']);
+  world.on('journal.withLock');
+  world.stop(null);
+  assert.deepEqual(await world.saved(purchaseId), before);
+  assert.equal((await world.buyer.resume({ purchaseId })).outcome.code, 'agreement_unverified');
+});
+
+test('the client recheck keeps an existing payment approval from being used', async t => {
+  const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)));
+  const { id: purchaseId } = anchored;
+  world.on('guard.beginStep', () => { throw Object.assign(new Error('unavailable'), { code: 'rpc_unavailable' }); });
+  await world.pay(anchored);
+  world.on('guard.beginStep');
+  const before = await world.saved(purchaseId);
+  assert.equal(before.approval2.closed, false);
+  world.ops.record(purchaseId, 'commitment_recheck_refused', { stage: 'pre-approval', reason: 'commitment_unverified' });
+  const effects = world.effects();
+  const result = await world.buyer.resume({ purchaseId });
+  assert.deepEqual([result.status, result.outcome.class, result.outcome.code], ['awaiting_approval', 'unknown', 'commitment_unverified']);
+  assert.deepEqual(world.effects(), effects);
+  assert.deepEqual(await world.saved(purchaseId), before);
+});

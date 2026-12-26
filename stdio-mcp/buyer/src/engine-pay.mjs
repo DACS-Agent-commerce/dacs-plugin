@@ -538,8 +538,10 @@ export function createPayDriver({
       return await journal.withLock(async owner => {
         const saved = savedState(owner, purchaseId), isHeld = isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
         if (isHeld) {
-          if (!isStopped() && saved.records?.[2] && unconfirmedOrder(saved)) {
-            await guard.closeBinding(owner, { purchaseId, approval: 2 });
+          const code = unconfirmedOrder(saved);
+          if (code) {
+            if (!isStopped() && saved.records[2]) await guard.closeBinding(owner, { purchaseId, approval: 2 });
+            return heldOrderView(saved.operation, code);
           }
           const view = show(), { outcome } = view;
           return outcome.class === 'held' && outcome.code === 'writes_stopped' && !outcome.cause ? withCause(view, outcome.code) : view;
@@ -574,6 +576,11 @@ export function createPayDriver({
     const stage = { awaiting_approval: 'pre-approval', approved: 'handoff', payment_handoff: 'wallet-native-lane-read' }[status];
     const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
     return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
+  }
+
+  function heldOrderView(operation, code) {
+    if (isStopped()) return mapPurchaseView(operation, { historyMark: historyLength(readers, operation.id), isHeldBack: true });
+    return mapPurchaseView(operation, { clientResult: { code } });
   }
 
   /** What is saved about a purchase, read under the owner. `isOut` says that its payment may have left, also when that cannot be read. */
@@ -646,7 +653,7 @@ export function createPayDriver({
       const saved = savedState(owner, purchaseId), { operation, isOut, isFinished, records, slots, entry } = saved, { status, terms, expiresAt } = operation;
       if (isOut || isFinished) return { view: show() };
       const code = unconfirmedOrder(saved);
-      if (code) return { view: show({ code }) };
+      if (code) return { view: heldOrderView(operation, code) };
       const isAsked = asked.has(purchaseId), isUnasked = isCreator(purchaseId) && !isAsked && !records[2] && !slots[PAY_SLOT] && status === 'awaiting_approval';
       const isKept = isAsked && isApprovalKept(saved, clock.now(), guard);
       if (isAsked && !isKept) {
@@ -727,7 +734,7 @@ export function createPayDriver({
     if (isOut) return readPayment(purchaseId);
     if (!isAnchored) return endUnfinishedStart(purchaseId);
     const code = unconfirmedOrder(saved);
-    if (code) return mapPurchaseView(saved.operation, { clientResult: { code } });
+    if (code) return heldOrderView(saved.operation, code);
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);
   }
   return Object.freeze({ pay, endUnclaimed, resume });
