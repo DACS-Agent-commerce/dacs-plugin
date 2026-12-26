@@ -48,9 +48,9 @@ signed relay (else `signed_relay_recovery_unavailable`), a live recovery Start, 
 journal capability and complete bounded history proving no possible earlier dispatch
 or unknown confirmation (while the constant purchase hold is set, `pass` refuses
 before these checks with `purchase_path_held`). A retained
-browser dispatch or broadcast record refuses the pass with `broadcast_unproven` until the
-server also retains its own withheld record for that hash and attempt; a presented
-history never clears it. A granted pass returns a fresh relay capability with no signed
+browser dispatch or broadcast record comes only after a signature lease, so its lane refuses
+the pass with `signed_relay_recovery_unavailable`; neither a withheld record of the server
+nor a presented history clears it. A granted pass returns a fresh relay capability with no signed
 relay grant, revokes older ones and records the signed-byte hash
 and history digest. It returns no bytes and permits no new claim or signature.
 
@@ -195,8 +195,8 @@ and its relay lane allow a try. Otherwise they say that the wallet stays locked,
 release answers `stays-locked` instead of `may-have-been-sent`. A wallet result or signed
 bytes that only the client journal holds are read later, during the try.
 
-The response gives `retirement.state`. Retirement is refused with `readback_only`
-when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
+The response gives `retirement.state`. Retirement is refused with
+`signed_relay_recovery_unavailable` when a `result` event is saved, or when
 the signed relay lane is `signed` or cannot be read, also with purchases off. One signed
 lane is closed all the same: the relay admitted only its bind and gave no signature lease,
 the purchase is withdrawn, closed or out of time, so that no lease can follow, the hash is null, the

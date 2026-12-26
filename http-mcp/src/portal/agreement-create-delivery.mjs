@@ -558,6 +558,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       // A signed lane passes only without a signature: its lease never came and cannot come, and the request is proven spent.
       const unsigned = proven && hash === null && (history.length === 0 || onlySigningStarted(history)) && neverLeased(operationId);
       if (!unsigned && signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');
+      // A saved result, browser stage or hashed pass is refused above by its lane. The checks of them here are a second guard.
       if (retained.some(({ kind, body }) => kind === 'result' || (kind === 'browser-stage' && body.stage === 'broadcast-accepted'))
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
         || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
@@ -595,6 +596,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       if (!live(operation, start)) fail('start_not_live');
       if (start.recovery !== true) fail('start_not_recovery');
       const retained = events(row.delivery_id);
+      // With a saved browser stage the lane reads signed or unknown and is refused above. The checks of saved stages here are a second guard.
       if (retirementBlocks(retained) || retained.some(event => event.kind === 'browser-stage' && event.body.stage === 'broadcast-accepted')) fail('readback_only');
       if (!validHash(hash) || !historyShapeValid(history)
         || retained.some(event => ['browser-stage', 'pass'].includes(event.kind) && event.body.hash && event.body.hash !== hash)) fail('history_invalid');

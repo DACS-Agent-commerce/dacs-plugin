@@ -201,7 +201,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
   need(protocol.walletAnchorClaimed ? claims.length === 1 && claims[0].data.requestHash === delivery.request_hash : !claims.length);
   const started = text(delivery.start_record_id) && text(delivery.claim_expires_at) && /^[1-9][0-9]*$/.test(delivery.claim_expires_at)
     && Number.isSafeInteger(Number(delivery.claim_expires_at));
-  let passHash;
+  let passSigned = false;
   if (delivery.state === 'issued') {
     need(!grant && !stages.length && !protocol.walletAnchorReceipt && !protocol.agreement && delivery.claimed_at === null && delivery.journal_capability_hash === null
       && (started || (delivery.start_record_id === null && delivery.claim_expires_at === null)));
@@ -215,11 +215,11 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
       if (passes.some(value => value != null)) {
         need(grant.lease_hash === null && !stages.some(({ kind }) => kind === 'retirement')
           && passes.every(value => hash(value) && value === passes[0]));
-        passHash = passes[0];
+        passSigned = true;
       }
-    }
+    } else if (stages.some(({ kind }) => kind === 'pass')) need(hash(grant?.lease_hash));
   }
-  return { approved: delivery.request_hash, delivery, ...(passHash ? { passSigned: true, passHash } : {}) };
+  return { approved: delivery.request_hash, delivery, ...(passSigned ? { passSigned } : {}) };
 }
 
 /** Returns the lane and its checked rows. Only the close also requires an unleased signed grant. */

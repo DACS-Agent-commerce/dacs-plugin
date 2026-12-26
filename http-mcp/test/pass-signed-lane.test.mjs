@@ -61,7 +61,7 @@ test('matching hashed passes on an unleased CREATE grant report passSigned up to
   const afterFirst = relayRecord(w.db, OPERATION_ID, 'create', { at: w.clock.now() });
   assert.equal(afterFirst.lane, 'signed');
   assert.equal(afterFirst.passSigned, true);
-  assert.equal(afterFirst.passHash, SIGNED_HASH);
+  assert.equal(w.delivery.events(deliveryId).at(-1).body.hash, SIGNED_HASH);
   assert.equal(afterFirst.grant.lane_stage, 'unsigned');
   assert.equal(afterFirst.grant.lease_hash, null);
 
@@ -79,7 +79,13 @@ test('matching hashed passes on an unleased CREATE grant report passSigned up to
   assert.equal(w.delivery.events(deliveryId).filter(event => event.kind === 'pass').length, CREATE_PASS_LIMIT);
 });
 
-test('a pass with another hash, a leased grant, a browser-stage event, or a broken row is refused without appending', async t => {
+test('a pass with another hash, a bound or leased grant, a browser-stage event, or a broken row is refused without appending', async t => {
+  const signAt = lease => w => {
+    recordCreateSigning(w.db, OPERATION_ID, lease);
+    const at = w.clock.now();
+    w.db.prepare('UPDATE signed_relay_grants SET signed_at = ? WHERE operation_id = ?').run(at, OPERATION_ID);
+    w.db.prepare('UPDATE signed_relay_auth SET admitted_at = ?').run(at);
+  };
   {
     const { w, post, answer, deliveryId } = await claimed(t);
     const options = { journal: answer.journalCapability };
@@ -98,12 +104,8 @@ test('a pass with another hash, a leased grant, a browser-stage event, or a brok
     ['browser-stage alongside hashed pass', (w, id) => insertEvent(w, id, 2, 'browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH })],
     ['retirement alongside hashed pass', (w, id) => insertEvent(w, id, 2, 'retirement', { state: 'pending', hash: null })],
     ['broken delivery request bytes', w => w.db.prepare("UPDATE agreement_create_deliveries SET request_bytes = X'7b7d'").run()],
-    ['leased grant alongside hashed pass', w => {
-      recordCreateSigning(w.db, OPERATION_ID);
-      const at = w.clock.now();
-      w.db.prepare('UPDATE signed_relay_grants SET signed_at = ? WHERE operation_id = ?').run(at, OPERATION_ID);
-      w.db.prepare('UPDATE signed_relay_auth SET admitted_at = ?').run(at);
-    }],
+    ['bound grant without a lease alongside hashed pass', signAt(null)],
+    ['leased grant alongside hashed pass', signAt()],
   ]) {
     const { w, post, answer, deliveryId } = await claimed(t);
     const options = { journal: answer.journalCapability };
@@ -232,7 +234,7 @@ test('a hashed pass on an unleased CREATE grant keeps the purchase locked across
   const restarted = relayRecord(db2, OPERATION_ID, 'create', { at: nowAt() });
   assert.equal(restarted.lane, 'signed');
   assert.equal(restarted.passSigned, true);
-  assert.equal(restarted.passHash, SIGNED_HASH);
+  assert.equal(delivery2.events(answer.body.delivery.id).at(-1).body.hash, SIGNED_HASH);
   assert.equal(delivery2.provenUnfetched(OPERATION_ID), false);
   assert.equal(delivery2.onlyBound(OPERATION_ID), false);
   assert.equal(delivery2.neverLeased(OPERATION_ID), false);
