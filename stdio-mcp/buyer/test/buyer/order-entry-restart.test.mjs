@@ -16,7 +16,7 @@ for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save
   const first = answerOf(await call('dacs_buy', w.request)), entry = entryOf(purchasesOf(w)[0]);
   assert.deepEqual([first.purchaseId, first.outcome.transportInvoked], [id, null]);
   assert.deepEqual(journalOf(w).entries, { [id]: entry });
-  if (moment !== 'row') assert.deepEqual(rowOf(w, id), entry);
+  assert.deepEqual(rowOf(w, id), entry);
   const open = answerOf(await call('dacs_buy', { ...w.request, new_purchase: true }));
   assert.deepEqual([open.code, open.blockingPurchaseId], ['purchase_in_progress', id], JSON.stringify(open));
   assert.match(open.message, moment === 'receipt' ? /is recorded and waiting for the seller until/ : /is waiting for its payment approval until/);
@@ -64,31 +64,67 @@ const UNPROVEN = {
   'a slot of another program': (_db, { useIntents }) => { Object.values(useIntents)[0]['1:anchor-create'].materialHashes.createPreimage = OTHER; },
   'a trace of a payment': inState(protocol => { protocol.nativePaymentLaneIssued = true; }),
 }, UNREADABLE = ['a state that is no JSON', 'a slot of another program'];
-test('an order whose saved receipt cannot be read or names another order stays held, and nothing is signed or sent', async t => {
-  const { w, id } = await openKilled(t, 'entry'), store = `${w.keystorePath}.purchases.sqlite`;
+/** The same for files that have the entry of the order and no row of it, and for a row that differs from the entry. */
+const inEntry = change => (_db, { entries }) => { Object.assign(Object.values(entries)[0], change); };
+const HALF_SAVED = {
+  'an entry of other terms': inEntry({ termsHash: OTHER }),
+  'an entry of another amount': inEntry({ amountOs: '1' }),
+  'an entry of another payee': inEntry({ payee: `0x${OTHER}` }),
+  'a row of another payee': (db, { entries: { ...entries } }) => {
+    for (const [id, entry] of Object.entries(entries)) db.prepare('INSERT INTO stdio_saved_purchases VALUES (?, 1, ?)').run(id, JSON.stringify({ ...entry, payee: `0x${OTHER}` }));
+  },
+  ...Object.fromEntries(['a receipt of another transaction', 'a receipt with another address', 'a receipt with another nonce', 'a claim of another nonce', 'a trace of a payment'].map(name => [name, UNPROVEN[name]])),
+};
+for (const [moment, changes] of [['entry', UNPROVEN], ['row', HALF_SAVED]]) test(`an order whose saved receipt cannot be read or names another order stays held, and nothing is signed or sent, after an end at the ${moment}`, async t => {
+  const { w, id } = await openKilled(t, moment), store = `${w.keystorePath}.purchases.sqlite`, hasEntry = moment === 'row';
   const inStore = work => { const db = new DatabaseSync(store); try { return work(db); } finally { db.close(); } };
   const kept = inStore(db => ({ operation: db.prepare('SELECT id, state FROM operations').get(), events: db.prepare('SELECT seq, type, data FROM operation_events').all() }));
   const keptJournal = readFileSync(`${w.keystorePath}.purchases.json`);
-  for (const [name, change] of Object.entries(UNPROVEN)) {
+  for (const [name, change] of Object.entries(changes)) {
     const journal = journalOf(w);
     inStore(db => change(db, journal));
     writeFileSync(`${w.keystorePath}.purchases.json`, JSON.stringify(journal));
+    const row = rowOf(w, id);
     const call = await w.serverTools(), { code, blockingPurchaseId } = answerOf(await call('dacs_buy', { ...w.request, new_purchase: true }));
     await call('dacs_buy', w.request);
     await w.closeServer();
-    assert.deepEqual([code, blockingPurchaseId], UNREADABLE.includes(name) ? ['buyer_operation_refused', undefined] : ['purchase_wallet_blocked', id], name);
-    assert.deepEqual([journalOf(w).entries, stateOf(w, id), rowOf(w, id)], [{}, 'issued', null], name);
+    // With the entry there the wallet is free, and the client refuses: it names the open purchase, but not one with a trace of a payment.
+    const isUnnamed = UNREADABLE.includes(name) || (hasEntry && name === 'a trace of a payment');
+    assert.deepEqual([code, blockingPurchaseId], isUnnamed ? ['buyer_operation_refused', undefined] : [hasEntry ? 'purchase_in_progress' : 'purchase_wallet_blocked', id], name);
+    assert.deepEqual([journalOf(w).entries, stateOf(w, id), rowOf(w, id)], [hasEntry ? journal.entries : {}, 'issued', hasEntry ? row : null], name);
     assert.deepEqual([w.effects(), w.links], [nothingMore(w), []], name);
     writeFileSync(`${w.keystorePath}.purchases.json`, keptJournal);
     inStore(db => {
       db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(kept.operation.state, kept.operation.id);
       for (const { seq, type, data } of kept.events) db.prepare('UPDATE operation_events SET type = ?, data = ? WHERE seq = ?').run(type, data, seq);
+      db.prepare('DELETE FROM stdio_saved_purchases').run();
     });
+    assert.deepEqual(purchasesOf(w).map(purchase => purchase.id), [id], name);
   }
-  const call = await w.serverTools();
+  const call = await w.serverTools(), entry = entryOf(purchasesOf(w)[0]);
   await call('dacs_buy', w.request);
-  assert.deepEqual(journalOf(w).entries, { [id]: entryOf(purchasesOf(w)[0]) }, 'the same files as they were prove the order');
+  assert.deepEqual([journalOf(w).entries, rowOf(w, id)], [{ [id]: entry }, entry], 'the same files as they were prove the order');
   await w.closeServer();
+});
+
+test('a start that finds the entry without its row writes only the row, and reads the wallet history for that proof only while the row is missing', async t => {
+  const { w, id } = await openKilled(t, 'row'), before = journalOf(w), { run } = StatementSync.prototype;
+  let reads = 0;
+  t.mock.method(StatementSync.prototype, 'run', function (...args) {
+    if (this.sourceSQL.startsWith('INSERT INTO locks')) reads++;
+    return Reflect.apply(run, this, args);
+  });
+  const readsOfStart = async () => {
+    reads = 0;
+    const call = await w.serverTools();
+    await call('dacs_buy', w.request);
+    await w.closeServer();
+    assert.deepEqual([journalOf(w), rowOf(w, id)], [before, before.entries[id]]);
+    assert.deepEqual([w.effects(), w.links], [nothingMore(w), []]);
+    return reads;
+  };
+  const without = await readsOfStart(), withRow = await readsOfStart();
+  assert.deepEqual([without, withRow], [3, 2], 'both stages are read back in each start');
 });
 
 test('a stop file before or during a start leaves the order as it is, and the next call without it has the entry', async t => {

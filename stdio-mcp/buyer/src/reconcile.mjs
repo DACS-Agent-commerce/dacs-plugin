@@ -268,7 +268,8 @@ function isReleasedStart(records, allIntents, operation, view, purchaseId) {
  * - completeOrder(owner, purchaseId) saves the journal entry of an order that the client has read back, when a process ended before it saved its
  *   own. The client's saved receipt, its claim, the issued slot and the wallet's signed bytes must name the same order, and nothing of a payment
  *   may be there. It reads no node, frees no amount, and needs `walletRecords` and `savedPurchases`. It saves nothing unless `stopped()` returns
- *   false. It resolves true once the entry is saved, and false on insufficient proof. The full run tries it for each purchase.
+ *   false. It resolves true once the entry is saved, and false on insufficient proof. The full run tries it for each purchase. An entry that is
+ *   already there is never changed: when it equals the proven one and only its row in the purchase store is missing, that row is saved.
  * - readAgreementDelivery(request) is what that client asks before it gives up a plan. It names a request only while `release` ends it.
  * - recheckPayments(owner, purchaseId?) lets the client read the chain again for each payment, or that one, that was claimed and has no result.
  *   The client looks only for the hash that it or the wallet's own journal saved, and signs and sends no transaction. A read that fails
@@ -420,9 +421,11 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
       && receipt.nonce === String(claim.nonce) && nonce === claim.nonce && sha256Hex(canonicalize(program)) === slot.materialHashes?.createPreimage;
   }
   async function completeOrder(owner, purchaseId) {
-    const view = journal.liveView(), {records, slots} = purchaseRecords(journal.approvalView(owner), purchaseId), slot = slots['1:anchor-create'];
-    if (!savedPurchases || !walletRecords || slot?.writeState !== 'issued' || Object.hasOwn(view.entries, purchaseId) || records[2] || slots['2:payment']
+    const view = journal.liveView(), {records, slots} = purchaseRecords(journal.approvalView(owner), purchaseId), slot = slots['1:anchor-create'], hasEntry = Object.hasOwn(view.entries, purchaseId);
+    if (!savedPurchases || !walletRecords || slot?.writeState !== 'issued' || records[2] || slots['2:payment']
       || view.withheldOrders?.some(own(purchaseId))) return false;
+    // Only an entry without its row needs a proof. Most purchases have both, so the row is looked for first.
+    if (hasEntry && await savedPurchases.getPurchase(purchaseId, {owner})) return false;
     const operation = readers.operation(purchaseId), {agreement, walletAnchorReceipt, sellerReceipt} = operation?.state?.protocol ?? {}, receipt = agreement?.anchorReceipt ?? walletAnchorReceipt;
     if (operation?.id !== purchaseId || !receipt || !agrees(purchaseId)) return false;
     const {termsHash, terms: {price: {amountOs}, seller: {payee}}} = operation, binding = bindingOf(view, purchaseId, 'anchor');
@@ -438,6 +441,12 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const record = Object.freeze({state: 'started', agreementAnchor: 'done', payment: 'approved', termsHash, amountOs, feeCeilingOs: networkFeeOs, payee, reservation: purchaseId});
     const row = proven ? await savedPurchases.getPurchase(purchaseId, {owner}) : null;
     if (!proven || (row && canonicalize(row) !== canonicalize(record)) || stopped?.() !== false) return false;
+    if (hasEntry) {
+      // The entry stays as it is, and Approval 1 is left to a later step of this purchase.
+      if (canonicalize(journal.liveView().entries[purchaseId]) !== canonicalize(record)) return false;
+      await savedPurchases.savePurchase(purchaseId, record, {owner});
+      return true;
+    }
     await journal.updateUnderOwner(owner, doc => {
       if (doc.revision !== view.revision) throw refusal(STALE);
       doc.entries[purchaseId] = {...record};
