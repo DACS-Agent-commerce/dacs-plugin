@@ -469,7 +469,8 @@ export function createPayDriver({
 
           let sendAnswer, sendError, claimDone, preSendView, failure, claimFailed = false, unclaimed = null;
           const claimAndSend = () => wallet.runStep(async () => {
-            requireLive(owner, purchaseId, signBy, isStopped);
+            const live = requireLive(owner, purchaseId, signBy, isStopped);
+            if (live.status !== 'payment_handoff') { preSendView = mapPurchaseView(live); return; }
             try { await guard.claimPreparedWrite(owner, { purchaseId, ...PAY_WRITE, operationId }); claimDone = true; } catch (error) {
               if (error?.code === 'purchase_journal_active_holder_invalid') { await gates.freeFor(purchaseId, { paying: true }); throw error; }
               if (['approval_write_issued', 'purchase_journal_commit_uncertain'].includes(error?.code) || paySlot(owner, purchaseId)?.writeState === 'issued') {
