@@ -477,7 +477,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
-      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, Date.parse(operation.expiresAt) <= Math.max(now(), Date.now()))}`) } : {}) },
+      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver ?? (['agreement_pending', 'awaiting_approval', 'expired'].includes(status) && Date.parse(operation.expiresAt) <= Math.max(now(), Date.now())), { request: shown.request })}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(endPurchase && status === 'agreement_pending' && !outcomeUnknown ? { canDecline: true } : {}),

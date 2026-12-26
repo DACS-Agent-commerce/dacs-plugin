@@ -92,16 +92,18 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) {
     if ((status === 'agreement_pending' || (ENDED.has(status) && protocol?.walletAnchorClaimed && !protocol.walletAnchorReceipt))
       && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
-      return { status, outcomeUnknown: true };
+      return { status, outcomeUnknown: true, request: 'unreadable', timeOver: false };
     }
     return { status };
   }
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
-  if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {
-    const request = fetchState(delivery, { accountId, operationId });
+  const anchored = isAnchored(operation) || (saved === 'awaiting_approval' && Boolean(operation.terms.protocol));
+  let request = 'anchored';
+  if (!anchored) {
+    request = fetchState(delivery, { accountId, operationId });
     if (request === 'waiting' || request === 'retired' || request === 'absent') return { status: 'expired' };
   }
-  return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
+  return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true, request, timeOver: true };
 }
 
 /**
@@ -120,7 +122,7 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
     const fetched = fetchState(delivery, { accountId, operationId });
     if (fetched === 'fetched') return { ...answer('already-started', 'agreement'), provable: canBeProven(delivery, operationId) };
     if (fetched === 'unreadable') return answer('record-unreadable', 'agreement');
-    if (!pending) return fetched === 'retired' ? { ...answer('ended', 'agreement'), retired: true } : answer('ended');
+    if (!pending) return fetched === 'retired' ? { ...answer('ended', 'agreement'), retired: true, ...(delivery.forOperation?.(operationId) === null ? { missingClaim: true } : {}) } : answer('ended');
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'fetched' || (why === 'expired' && !elapsed(operation, now))) return answer('not-pending');
     ops.transition(operationId, 'agreement_pending', why === 'expired' ? 'expired' : 'cancelled',
@@ -189,7 +191,7 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
         return answer.state === 'free' && unread ? unread : answer;
       } catch (error) {
         // A client that does not know `retired` takes the record of a spent request for an unproven one.
-        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && !missing && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
+        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && error?.code === 'agreement_delivery_unproven' ? (missing ? 'claim-not-freed' : 'fetched-not-freed') : REFUSED.get(error?.code) ?? 'uncertain');
       } finally {
         if (missing) retiringClaims.get(ops).delete(operation.id);
       }
